@@ -11,9 +11,9 @@ import (
 )
 
 func TestUpdateJournalPrivacyMetadata(t *testing.T) {
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
-	claim := Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}
-	query := regexp.QuoteMeta(`UPDATE execution_turn_journal SET completion_payload=jsonb_set(jsonb_set(COALESCE(completion_payload,'{}'::jsonb),'{anonymize}','true'::jsonb,true),'{dictionary_revision}',to_jsonb($5::bigint),true),updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4 AND claim_token=$6 AND fence=$7 AND status='running' AND lease_expires_at>clock_timestamp()`)
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	claim := Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}
+	query := regexp.QuoteMeta(`UPDATE execution_turn_journal SET completion_payload=jsonb_set(jsonb_set(COALESCE(completion_payload,'{}'::jsonb),'{anonymize}','true'::jsonb,true),'{dictionary_revision}',to_jsonb($5::bigint),true),updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$2 AND project_id=$3 AND workspace_id=$4 AND claim_token=$6 AND fence=$7 AND api_key_id=$8 AND status='running' AND lease_expires_at>clock_timestamp()`)
 	for _, test := range []struct {
 		name        string
 		result      pgconn.CommandTag
@@ -32,7 +32,7 @@ func TestUpdateJournalPrivacyMetadata(t *testing.T) {
 			}
 			defer mock.Close()
 			mock.ExpectBegin()
-			expectation := mock.ExpectExec(query).WithArgs(claim.TurnID, scope.ChatID, scope.UserID, scope.WorkspaceID, int64(7), claim.Token, claim.Fence)
+			expectation := mock.ExpectExec(query).WithArgs(claim.TurnID, scope.ChatID, scope.ProjectID, scope.WorkspaceID, int64(7), claim.Token, claim.Fence, claim.APIKeyID)
 			if test.execError != nil {
 				expectation.WillReturnError(test.execError)
 			} else {

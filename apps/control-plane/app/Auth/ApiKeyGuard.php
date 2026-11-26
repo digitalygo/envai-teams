@@ -6,32 +6,44 @@ namespace App\Auth;
 
 use App\Models\ApiKey;
 use App\Models\SigningKey;
-use App\Models\User;
 use App\Services\Auth\JwtCodec;
 use Illuminate\Http\Request;
 
 final class ApiKeyGuard
 {
+    private const ALLOWED_CLAIMS = ['sub', 'jti', 'token_use', 'iss', 'aud', 'scopes', 'iat', 'exp'];
+
     public function __construct(
         private readonly JwtCodec $codec,
     ) {}
 
-    public function __invoke(Request $request): ?User
+    public function __invoke(Request $request): ?ProjectKeyPrincipal
     {
+        if (! $request->headers->has('Authorization')) {
+            return null;
+        }
+
         $token = $request->bearerToken();
 
-        if ($token === null) {
+        if ($token === null || $token === '') {
             return null;
         }
 
         return $this->verify($token);
     }
 
-    public function verify(string $token): ?User
+    public function verify(string $token): ?ProjectKeyPrincipal
     {
-        $jwt = $this->extractJwt($token);
+        $prefix = (string) config('envai.api_keys.token_prefix');
 
-        if ($jwt === null) {
+        if (! str_starts_with($token, $prefix) || strlen($token) < strlen($prefix) + 26 + 1) {
+            return null;
+        }
+
+        $outerUlid = substr($token, strlen($prefix), 26);
+        $jwt = substr($token, strlen($prefix) + 26);
+
+        if (! $this->isValidUlid($outerUlid)) {
             return null;
         }
 
@@ -66,22 +78,48 @@ final class ApiKeyGuard
 
         $payload = $this->decodePayload($payloadSegment);
 
-        if ($payload === null) {
-            return null;
-        }
-
-        if (isset($payload['exp']) && $payload['exp'] < time()) {
+        if ($payload === null || array_diff(array_keys($payload), self::ALLOWED_CLAIMS) !== []) {
             return null;
         }
 
         $jti = $payload['jti'] ?? null;
         $sub = $payload['sub'] ?? null;
+        $tokenUse = $payload['token_use'] ?? null;
+        $issuer = $payload['iss'] ?? null;
+        $audience = $payload['aud'] ?? null;
+        $issuedAt = $payload['iat'] ?? null;
+        $scopes = $payload['scopes'] ?? null;
 
-        if (! is_string($jti) || ! is_string($sub)) {
+        if (! is_string($jti) || ! is_string($sub) || ! is_string($tokenUse) || ! is_string($issuer) || ! is_string($audience) || ! is_int($issuedAt) || ! is_array($scopes)) {
             return null;
         }
 
-        $apiKey = ApiKey::query()->where('id', $jti)->where('user_id', $sub)->first();
+        if ($issuedAt <= 0) {
+            return null;
+        }
+
+        if ($tokenUse !== config('envai.api_keys.token_use')
+            || $issuer !== config('envai.api_keys.issuer')
+            || $audience !== config('envai.api_keys.audience')
+            || ! str_starts_with($sub, 'prj_')
+            || ! $this->isValidUlid(substr($sub, 4))
+            || $jti !== 'key_'.$outerUlid) {
+            return null;
+        }
+
+        if (! in_array((string) config('envai.api_keys.required_scope'), $scopes, true)) {
+            return null;
+        }
+
+        if (isset($payload['exp']) && (! is_int($payload['exp']) || $payload['exp'] < time())) {
+            return null;
+        }
+
+        $apiKey = ApiKey::query()
+            ->whereKey($jti)
+            ->where('project_id', $sub)
+            ->where('kid', $header['kid'])
+            ->first();
 
         if ($apiKey === null || $apiKey->revoked_at !== null) {
             return null;
@@ -91,18 +129,15 @@ final class ApiKeyGuard
             return null;
         }
 
-        return User::query()->find($sub);
-    }
-
-    private function extractJwt(string $token): ?string
-    {
-        $prefix = (string) config('envai.api_keys.token_prefix');
-
-        if (! str_starts_with($token, $prefix) || strlen($token) < strlen($prefix) + 26 + 1) {
+        if (! is_string($apiKey->token_hash) || ! hash_equals($apiKey->token_hash, hash('sha256', $jwt))) {
             return null;
         }
 
-        return substr($token, strlen($prefix) + 26);
+        if ($apiKey->project === null || $apiKey->project->company === null) {
+            return null;
+        }
+
+        return new ProjectKeyPrincipal($apiKey->project_id, (string) $apiKey->getKey());
     }
 
     /**
@@ -118,7 +153,7 @@ final class ApiKeyGuard
 
         $header = json_decode($decoded, true);
 
-        if (! is_array($header) || ! is_string($header['kid'] ?? null) || ($header['alg'] ?? null) !== 'EdDSA') {
+        if (! is_array($header) || ! is_string($header['kid'] ?? null) || ! str_starts_with($header['kid'], 'sig_') || ($header['alg'] ?? null) !== 'EdDSA') {
             return null;
         }
 
@@ -139,5 +174,10 @@ final class ApiKeyGuard
         $payload = json_decode($decoded, true);
 
         return is_array($payload) ? $payload : null;
+    }
+
+    private function isValidUlid(string $value): bool
+    {
+        return strlen($value) === 26 && preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/', $value) === 1;
     }
 }

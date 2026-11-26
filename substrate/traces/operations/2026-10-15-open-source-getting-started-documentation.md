@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-15
-updated_at: 2026-10-15
+updated_at: 2026-11-08
 files_edited:
   - .github/CONTRIBUTING.md
   - AGENTS.md
@@ -22,6 +22,7 @@ files_edited:
   - docs/reference/authentication.md
   - docs/reference/models.md
   - docs/reference/configuration.md
+  - docs/reference/environment-variables.md
   - docs/reference/errors.md
   - docs/self-hosting/deployment.md
   - docs/self-hosting/upgrades.md
@@ -50,6 +51,8 @@ rationale:
   - Establish a public Markdown entrypoint and a first-team walkthrough before expanding the documentation or adding a website.
   - Extend the documentation into hosted and self-hosted reader paths while preserving technical sources and approval-gated governance.
   - Apply the separately approved contributor, coding-agent, and infrastructure governance promotions without changing application behavior.
+  - Clarify verified wiki lifecycle, bulk-ingestion, callback diagnostics, and cost-aggregation semantics in the public guides.
+  - Publish a source-backed environment catalog separating production settings, secrets, development, test, build and CI inputs without copying private values.
 supporting_docs:
   - AGENTS.md
   - .github/CONTRIBUTING.md
@@ -63,6 +66,11 @@ supporting_docs:
   - apps/control-plane/substrate/expectations/orchestration/EXP-one-chat-one-history-many-turns.md
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - substrate/traces/plans/2026-10-15-hosted-and-self-hosted-documentation.md
+  - docs/guides/workspace-knowledge.md
+  - docs/self-hosting/troubleshooting.md
+  - docs/reference/authentication.md
+  - docs/reference/environment-variables.md
+  - docs/wiki.md
 ---
 
 # Open-source getting-started documentation
@@ -153,3 +161,53 @@ No `.env` file was read or changed, and no database, container, live provider, o
 - Validated DRC metadata, required sentence-case sections, and 12 unticked acceptance criteria. Both OpenAPI mirror files and the immutable ATP2 schema are unchanged.
 - Five contract-negotiation tests, 11 runtime-configuration tests, and 16 release-classification tests passed. Documented Make commands passed dry-run expansion checks; `git diff --check` passed.
 - Executable application tests, delta coverage, and automatic quality/security gates are N/A for this documentation-only change. No fresh-install, production-readiness, or runtime-remediation success is claimed.
+
+## Update 2026-10-15: verified wiki integration guidance
+
+### Wiki guidance changes
+
+Updated [Workspace knowledge](../../../docs/guides/workspace-knowledge.md) with the literal `processed` indexing state, the active-RAW original-download gate, valid success without synthesized artifacts, multi-document ingestion through single-file requests and one finite inbox snapshot, and exact per-scope cost aggregation. Replaced the claim that every run is billable with the distinction between upstream consumption and inactive platform billing. Added a known-defect entry to [Troubleshooting](../../../docs/self-hosting/troubleshooting.md) for non-POST requests to the ElevenLabs callback being mapped to HTTP 500 instead of 405.
+
+### Wiki guidance reasoning
+
+Earlier explicitly authorized alpha smoke tests exposed integration assumptions that the new public guide did not spell out. Current source and contracts confirm that conversion completion does not index a source, original download requires active RAW visibility, a successful inbox operation may create no artifact, and upload and operation costs are independent. Repeated polls and webhook snapshots are observations of those scopes, not additional consumption. Incomplete provider pricing stays unknown rather than zero; known partial subtotals are not guaranteed final amounts.
+
+The callback entry documents the existing exception-mapping defect without redefining the intended POST contract or changing application code. Authentication already documented the complete native API-key wrapper, so that reference was not duplicated or edited.
+
+### Wiki guidance impact
+
+The requested clean fast-forward pull advanced default branch `alpha` from `2b1b8f34ba68851d64d89ab09f86d5716a989345` to baseline `64ef890be069b406ecd21a14ad7ae6041b8783b6`. The follow-up changes only the two public Markdown guides and this existing operation record. The machine-local repository catalog was also corrected to the verified current repository identity. No application code, contract, configuration, directive, expectation, preserved technical body, or completed planner baseline changed. No commit or push was performed.
+
+The prior runtime observations are supporting evidence, not new provider or deployment validation performed by this documentation task. The later corpus load test is a separate operational task with its own consent and cost evidence; this update does not claim that it ran.
+
+### Wiki guidance validation
+
+- Independently inspected the changed pages against `SourceLifecycleService`, `DownloadSourceWikiAction`, `OperationService`, `UsageRecorder`, `WikiException`, callback routing, exception rendering, and current wiki contracts.
+- Corrected draft overstatements about operation-status enums, mandatory AI calls, currency standards, partial-subtotal guarantees, and pending-scope counts before acceptance.
+- Markdown lint passed on both guides and the local catalog with only MD013 disabled; structural checks validated 16 relative links and parsed 13 shell snippets with `bash -n` without executing them.
+- All 249 repository `.github/scripts/tests` unit checks passed. OpenAPI mirrors remain byte-identical and `git diff --check` passed.
+- The worktree was clean before the follow-up. Independent delta inspection confirmed no changes outside the two public guides and this audit record in the repository.
+- Executable delta tests and coverage, automatic quality gate, and automatic security review are N/A for this documentation-only slice. No local servers, containers, database mutations, or live provider calls were started for it.
+
+## Update 2026-11-08: complete environment-variable catalog
+
+### Catalog changes
+
+Added the Italian [environment-variable catalog](../../../docs/reference/environment-variables.md), linked from the documentation index and configuration reference. The file groups client API, Laravel, Go gateway, storage, providers, billing, wiki, conversion, attachments, native container variables, build arguments, test harnesses and CI secrets. It records names, public defaults, purpose and secret classification, with obsolete, commented-only or declared-but-unread entries kept out of the active runtime contract.
+
+### Catalog reasoning
+
+The user requested one complete list after reviewing missing settings and removing the manual Mistral and ElevenLabs attestation flags. The existing configuration reference was selective and omitted whole configuration families. Current source, rather than private environment files or historical traces, is the authority. The new reference explains PHP dotenv and process precedence, explicit Go container forwarding, literal Compose values, narrowly supported scenario `_FILE` inputs, and the distinction between server and client credentials.
+
+The primary documentation writer terminated with a connection error after partial navigation edits. The fallback preserved those useful edits and produced the catalog; the parent then verified and corrected bounded documentation inaccuracies and omissions. The only additional existing-reference corrections are the two Sprite fallback-rate defaults, matched to current `internal/completions/pricing.go`. No runtime pricing or billing policy changed.
+
+### Catalog impact
+
+This is documentation only, on the previously approved `feature/user-company-projects` branch at `812e811`. All preceding ENVAS-101 source, tests, contracts and attestation-removal work remain intact. No private `.env`, credential, workflow, configuration, runtime service, migration, role or schema was changed. No provider request, server, container, commit or push was started. The catalog is not a claim that every listed optional subsystem is enabled or that the deployed runtime matches the working source.
+
+### Catalog validation
+
+- Parent independently read the completed catalog and verified its source-backed runtime names against the literal inventory, then checked helper, map/list and secret-file inputs and the three current verification runners separately. False positives from vendored assets, commented-only settings, script-local sentinels and standard operating-system variables are explicitly excluded or marked inactive.
+- Checked missing families including all billing/payment fields, native container inputs, complete attachment and wiki groups, scenario runner parameters, development image build arguments and repository CI secrets. No actual secret values or machine-specific paths were copied.
+- Parent Markdown lint, relative-link checks, heading and final-newline checks, and `git diff --check` pass. The original 2,631-file preservation baseline shows changes only in the two approved existing reference/navigation documents before this operation update; the catalog is the sole new public file.
+- Executable tests, coverage, automatic quality gate and security review are N/A because only Markdown changed. No fresh install, provider authentication, end-to-end execution or deployment verification is claimed.

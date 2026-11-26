@@ -21,6 +21,8 @@ class LlmModel extends Model
 
     protected $table = 'models';
 
+    private const string CHAT_CAPABILITY_SQL = "(architecture is null or not jsonb_exists(architecture, 'output_modalities') or jsonb_exists(architecture->'output_modalities', 'text'))";
+
     /**
      * @var list<string>
      */
@@ -84,6 +86,36 @@ class LlmModel extends Model
             });
     }
 
+    public function scopeChatCapable(Builder $query): Builder
+    {
+        return $query->whereRaw(self::CHAT_CAPABILITY_SQL);
+    }
+
+    public function scopeChatAvailable(Builder $query): Builder
+    {
+        return $query
+            ->upstreamAvailable()
+            ->chatCapable();
+    }
+
+    public function isChatCapable(): bool
+    {
+        $architecture = $this->architecture;
+
+        if (! is_array($architecture) || ! array_key_exists('output_modalities', $architecture)) {
+            return true;
+        }
+
+        $modalities = $architecture['output_modalities'];
+
+        return is_array($modalities) && in_array('text', $modalities, true);
+    }
+
+    public function isChatAvailable(): bool
+    {
+        return $this->isAvailable() && $this->isChatCapable();
+    }
+
     public function isDeprecated(): bool
     {
         if ($this->deprecated_at === null) {
@@ -98,6 +130,27 @@ class LlmModel extends Model
     {
         return $this->upstream_available === true
             && ($this->sunset_at === null || $this->sunset_at->isFuture());
+    }
+
+    public function isSelectable(): bool
+    {
+        if (! $this->isAvailable() || ! is_numeric($this->context_length) || (int) $this->context_length <= 0) {
+            return false;
+        }
+        $architecture = $this->architecture;
+        $supportedParameters = $this->supported_parameters;
+        if (! is_array($architecture) || ! is_array($supportedParameters)) {
+            return false;
+        }
+        $inputModalities = $architecture['input_modalities'] ?? null;
+        $outputModalities = $architecture['output_modalities'] ?? null;
+        if (! is_array($inputModalities) || ! is_array($outputModalities)) {
+            return false;
+        }
+
+        return in_array('text', $inputModalities, true)
+            && in_array('text', $outputModalities, true)
+            && in_array('tools', $supportedParameters, true);
     }
 
     public function defaults(): HasMany

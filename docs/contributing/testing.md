@@ -10,6 +10,7 @@ By default, both the Go execution-plane tests and the Laravel control-plane Pest
 
 - **Go unit and race tests (`make ... test-go`)**: Use in-memory fakes, `pgxmock`, and `miniredis`. They do not require a running PostgreSQL container or `OPENROUTER_API_KEY`.
 - **Laravel Pest tests (`make ... test-laravel`)**: Bind `FakeDnsResolver` and `HttpIsolation` in `apps/control-plane/tests/TestCase.php`, which fail fast if any unmocked outbound HTTP request or live DNS lookup escapes a test. They require the local `pgsql` container and a dedicated `testing` database, not paid provider keys.
+- **Scenario consumer tests (`make test-scenario-example`)**: Run a dependency-free Node HTTP fixture for the external application client. The real scenario stack is a separate opt-in integration run described below.
 - **Opt-in database and live-provider suites**: Real-PostgreSQL Go recovery tests (`TestPG*`), the cross-runtime wiki harness (`scripts/wiki-integration/run.sh`), and live OpenRouter or Fly.io Sprites suites (`test-go-live`, `test-go-live-m7`) run only when explicitly invoked with their opt-in flags or environment variables.
 
 ## Protecting your local database during Laravel tests
@@ -92,37 +93,47 @@ Run `go vet` inside the same toolchain container:
 make COMPOSE="podman compose" go ARGS="vet ./..."
 ```
 
-### Real-PostgreSQL and real-Redis Go integration tests (`TestPG*`)
+### Real-PostgreSQL and real-Redis Go integration tests (`test-go-pg`)
 
-Several execution-plane packages (`internal/usage`, `internal/completions`, `internal/chat`, `internal/wiki`) include `TestPG*` tests that exercise row locking (`FOR UPDATE SKIP LOCKED`), lease expiration, turn journal recovery, and spool replay against a real PostgreSQL 18 database (`TEST_DATABASE_URL`) and optional real Redis (`TEST_REDIS_ADDR`).
+Several execution-plane packages (`internal/vfsguard`, `internal/wiki`, `internal/usage`, `internal/completions`, `internal/chat`, `internal/orchestrator`, `internal/chatcontext`, `internal/auth`) include PostgreSQL tests (`TestPG*` and restricted runtime-role checks) that exercise row locking (`FOR UPDATE SKIP LOCKED`), lease expiration, turn journal recovery, PgBouncer transaction pooling, and spool replay against a pre-migrated PostgreSQL 18 `testing` database.
 
-The existing recovery runbook, [Execution usage and turn recovery](../execution-usage-recovery.md), prescribes an isolated test database (already migrated by Laravel) and serial package execution (`-p 1`). The recipe below follows it. Packages share global expired-owner recovery queries in PostgreSQL, so running them in parallel can let one package's recovery loop claim another package's intentionally expired test fixture:
+First, migrate the dedicated `testing` database via the root `Makefile` (after completing the `testing` database preflight checks above):
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec -e DB_DATABASE=testing" artisan \
   ARGS="migrate --force --no-interaction"
 ```
 
-This example uses the known local fixture credentials for the dedicated `testing` database:
+Then run the guarded `test-go-pg` target (`scripts/verification/test-go-pg.sh`). It requires `H` pointing to a private harness directory (`chmod 700`) containing `php-tests.lock` and an exported `TEST_DATABASE_URL` targeting the internal `testing` database (`pgsql` or `postgres`), forwards DSNs into `gateway-dev` by variable name only (never inline in process arguments), verifies that no migrations are pending, and does **not** reset or re-migrate the database:
 
 ```bash
-podman compose run --rm \
-  -e TEST_DATABASE_URL="postgres://sail:secret@pgsql:5432/testing?sslmode=disable" \
-  -e TEST_REDIS_ADDR="redis:6379" \
-  gateway-dev go test -p 1 -count=1 -race -timeout=180s ./...
+make COMPOSE="podman compose" H="$H" test-go-pg
 ```
 
-Point `TEST_DATABASE_URL` only at a dedicated testing database. These tests exercise destructive fixtures, so the `laravel` development database and any shared environment database are the wrong targets.
+Point `TEST_DATABASE_URL` only at a dedicated `testing` database on the internal Compose network (`scripts/verification/test-go-pg.sh` rejects `localhost`, `127.0.0.1`, public hosts, `root`, and non-`testing` database names). See [Tenancy cutover and migration runbook](../self-hosting/tenancy-cutover-runbook.md) for full `test-go-pg` and restricted runtime-role verification details.
 
-## Debug UI, edge proxy, and combined `make test`
+## Consumer contracts, edge proxy, and combined `make test`
 
 - **Debug UI tests (`make test-debug-ui`)**: Runs `node --test debug-ui/*.test.mjs` directly on the host machine. This target requires Node.js installed on your host.
+- **Scenario consumer tests (`make test-scenario-example`)**: Runs the external application's signature, SSE, handler, replay and controller tests with Node.js 22 or later, including line coverage. No containers or model keys are required. Execution-plane CI also runs this target.
 - **Edge proxy integration tests (`make test-edge`)**: Runs `./infra/edge/edge-integration-test.sh`, which builds `envai-edge` locally and verifies path routing, `/healthz`, and legacy `/v1/*` `404` rejection.
-- **Combined suite (`make test` / `make test-all`)**: Runs `test-go`, `test-laravel`, and `test-debug-ui` in sequence. Because it invokes `test-laravel` and `test-debug-ui`, pass `DC="podman compose exec -e DB_DATABASE=testing"` (or `docker compose exec -e DB_DATABASE=testing`) to protect your `laravel` database, and ensure Node.js is available on the host:
+- **Combined suite (`make test` / `make test-all`)**: Runs `test-go`, `test-laravel`, `test-debug-ui` and `test-scenario-example` in sequence. Pass `DC="podman compose exec -e DB_DATABASE=testing"` (or `docker compose exec -e DB_DATABASE=testing`) to protect your `laravel` database, and ensure Node.js 22 or later is available on the host:
 
 ```bash
 make COMPOSE="podman compose" DC="podman compose exec -e DB_DATABASE=testing" test
 ```
+
+## Deterministic external application integration
+
+The isolated scenario stack exercises the real control plane, gateway, orchestration, signed client tools and application handler against scripted JSON or YAML provider responses. It generates private local credentials, uses its own disposable database and needs no live model key. Builds can download dependencies; the running scenario network has no external egress.
+
+```bash
+make scenario-up
+make scenario-export
+make scenario-example
+```
+
+See [Scenario testing](../guides/scenario-testing.md) before running it for credential handling, reset instructions, custom consumers, cancellation and provider-error examples, and the distinction between local scenario controls and the public ATP contract. This stack is not started by `make test`.
 
 ## Opt-in live-provider and cross-runtime harnesses
 

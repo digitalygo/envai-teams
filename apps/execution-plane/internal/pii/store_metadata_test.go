@@ -37,20 +37,20 @@ type metadataTestTx struct {
 
 func (tx *metadataTestTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 	switch {
-	case strings.HasPrefix(query, "SELECT id FROM chats"):
+	case strings.HasPrefix(query, "SELECT c.id FROM chats"):
 		return metadataTestRow{values: []any{"cht_1"}}
-	case strings.HasPrefix(query, "SELECT claim_token,fence,status,lease_expires_at"):
-		return metadataTestRow{values: []any{tx.claim.Token, tx.claim.Fence, "running", true}}
+	case strings.HasPrefix(query, "SELECT api_key_id,claim_token,fence,status,lease_expires_at"):
+		return metadataTestRow{values: []any{tx.claim.APIKeyID, tx.claim.Token, tx.claim.Fence, "running", true}}
 	case strings.HasPrefix(query, "SELECT revision,envelope,expires_at>"):
 		if tx.scopeRevision == 0 {
 			return metadataTestRow{err: pgx.ErrNoRows}
 		}
 		return metadataTestRow{values: []any{tx.scopeRevision, tx.scopeEnvelope, true}}
-	case strings.HasPrefix(query, "SELECT claim_token,claim_fence,revision,envelope,expires_at>"):
+	case strings.HasPrefix(query, "SELECT api_key_id,claim_token,claim_fence,revision,envelope,expires_at>"):
 		if tx.turnRevision == 0 {
 			return metadataTestRow{err: pgx.ErrNoRows}
 		}
-		return metadataTestRow{values: []any{tx.claim.Token, tx.claim.Fence, tx.turnRevision, tx.turnEnvelope, true}}
+		return metadataTestRow{values: []any{tx.claim.APIKeyID, tx.claim.Token, tx.claim.Fence, tx.turnRevision, tx.turnEnvelope, true}}
 	case strings.Contains(query, "SELECT EXISTS(SELECT 1 FROM pii_dictionary_turns"):
 		if tx.turnHistoryErr != nil {
 			return metadataTestRow{err: tx.turnHistoryErr}
@@ -68,7 +68,7 @@ func (tx *metadataTestTx) Exec(_ context.Context, query string, args ...any) (pg
 		tx.scopeEnvelope = args[3].(string)
 	case strings.HasPrefix(query, "INSERT INTO pii_dictionary_turns"):
 		tx.turnRevision = 1
-		tx.turnEnvelope = args[6].(string)
+		tx.turnEnvelope = args[7].(string)
 	case strings.HasPrefix(query, "UPDATE pii_dictionary_scopes SET revision="):
 		tx.scopeRevision = args[1].(int64)
 		tx.scopeEnvelope = args[2].(string)
@@ -129,8 +129,8 @@ func TestPostgresStoreForkRejectsOrphanTurnHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			source := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
-			destination := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}
+			source := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+			destination := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}
 			if _, err = store.Fork(context.Background(), source, destination); !errors.Is(err, test.wantError) {
 				t.Fatalf("fork error=%v want=%v", err, test.wantError)
 			}
@@ -139,8 +139,8 @@ func TestPostgresStoreForkRejectsOrphanTurnHistory(t *testing.T) {
 }
 
 func TestPostgresStorePrivacyMetadataFailuresAbortWrites(t *testing.T) {
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
-	claim := Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	claim := Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}
 	t.Run("begin metadata failure", func(t *testing.T) {
 		db := &metadataTestDB{tx: &metadataTestTx{claim: claim, privacyMetadataErr: errors.New("metadata update failed")}}
 		store, err := NewPostgresStore(db, testKeyring(t, "active", 1), time.Hour)
@@ -172,8 +172,8 @@ func TestPostgresStorePrivacyMetadataFailuresAbortWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		source := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
-		destination := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}
+		source := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+		destination := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}
 		if _, err = store.Fork(context.Background(), source, destination); err == nil {
 			t.Fatal("fork ignored orphan query failure")
 		}
@@ -181,13 +181,13 @@ func TestPostgresStorePrivacyMetadataFailuresAbortWrites(t *testing.T) {
 }
 
 func TestPostgresStoreWritesOnlyDictionaryRevisionToJournal(t *testing.T) {
-	db := &metadataTestDB{tx: &metadataTestTx{claim: Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}}}
+	db := &metadataTestDB{tx: &metadataTestTx{claim: Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}}}
 	store, err := NewPostgresStore(db, testKeyring(t, "active", 1), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
-	claim := Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	claim := Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}
 	begin, err := store.Begin(context.Background(), scope, claim, map[string]string{"[EMAIL_1]": "Alice✓"})
 	if err != nil {
 		t.Fatal(err)
@@ -205,5 +205,39 @@ func TestPostgresStoreWritesOnlyDictionaryRevisionToJournal(t *testing.T) {
 	}
 	if strings.Contains(db.tx.scopeEnvelope, "Alice✓") || strings.Contains(db.tx.scopeEnvelope, "Bob✓") || strings.Contains(db.tx.turnEnvelope, "Alice✓") || strings.Contains(db.tx.turnEnvelope, "Bob✓") {
 		t.Fatal("dictionary plaintext was written to encrypted state")
+	}
+}
+
+func TestPostgresStoreFencesClaimAPIKeyIDAndRecoversByProjectScope(t *testing.T) {
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	claim := Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}
+	db := &metadataTestDB{tx: &metadataTestTx{claim: claim}}
+	store, err := NewPostgresStore(db, testKeyring(t, "active", 1), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Begin(context.Background(), Scope{WorkspaceID: "wsp_1", ChatID: "cht_1"}, claim, nil); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("missing project id error=%v, want %v", err, ErrInvalidScope)
+	}
+	if _, err = store.Begin(context.Background(), scope, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil); !errors.Is(err, ErrInvalidClaim) {
+		t.Fatalf("missing api key id error=%v, want %v", err, ErrInvalidClaim)
+	}
+	begin, err := store.Begin(context.Background(), scope, claim, map[string]string{"[EMAIL_1]": "Alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Save(context.Background(), scope, claim, begin, map[string]string{"[EMAIL_1]": "Alice", "[EMAIL_2]": "Bob"}, map[string]string{"[EMAIL_2]": "Bob"}); err != nil {
+		t.Fatal(err)
+	}
+	otherKeyClaim := Claim{TurnID: "cmpl_1", APIKeyID: "key_2", Token: "claim_1", Fence: 1}
+	if _, err = store.Begin(context.Background(), scope, otherKeyClaim, nil); !errors.Is(err, ErrClaim) {
+		t.Fatalf("mismatched key replay error=%v, want %v", err, ErrClaim)
+	}
+	if _, err = store.Save(context.Background(), scope, otherKeyClaim, begin, map[string]string{"[EMAIL_1]": "Alice", "[EMAIL_3]": "Carol"}, map[string]string{"[EMAIL_3]": "Carol"}); !errors.Is(err, ErrClaim) {
+		t.Fatalf("mismatched key save error=%v, want %v", err, ErrClaim)
+	}
+	recovered, err := store.Recover(context.Background(), scope, "cmpl_1")
+	if err != nil || recovered.Delta["[EMAIL_2]"] != "Bob" {
+		t.Fatalf("recover=%+v error=%v", recovered, err)
 	}
 }

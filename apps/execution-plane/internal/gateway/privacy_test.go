@@ -66,10 +66,10 @@ func (privacyRecoveryAnalyzer) Analyze(_ context.Context, text string, dictionar
 type privacyChatTarget struct{}
 
 func (privacyChatTarget) ResolveChatTarget(_ context.Context, chatID, subject string) (auth.ChatTarget, error) {
-	if chatID != "cht_1" || subject != "usr_1" {
+	if chatID != "cht_1" || subject != "prj_test" {
 		return auth.ChatTarget{}, auth.ErrChatNotFound
 	}
-	return auth.ChatTarget{ChatID: chatID, WorkspaceID: "wsp_1", TeamID: "team_1"}, nil
+	return auth.ChatTarget{ChatID: chatID, ProjectID: "prj_test", WorkspaceID: "wsp_1", TeamID: "team_1"}, nil
 }
 
 func TestAuthenticatedDictionaryRecoveryResponsesAreNoStore(t *testing.T) {
@@ -92,7 +92,7 @@ func TestAuthenticatedDictionaryRecoveryResponsesAreNoStore(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := v3TestRequest(http.MethodGet, "/api/v1/atp/v3/chats/cht_1/dictionary"+test.query, nil)
-			req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+			req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, req)
 			if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
@@ -109,7 +109,7 @@ func TestAuthenticatedDictionaryRecoveryResponsesAreNoStore(t *testing.T) {
 	}
 
 	req := v3TestRequest(http.MethodGet, "/api/v1/atp/v3/chats/cht_1/dictionary?turn_id=cmpl_unknown", nil)
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, req)
 	if recorder.Code != http.StatusNotFound || recorder.Header().Get("Cache-Control") != "no-store" {
@@ -124,7 +124,7 @@ func TestDictionaryRecoveryDoesNotRevealForeignChat(t *testing.T) {
 	}
 	api := &api{piiService: service, authDB: privacyChatTarget{}}
 	req := v3TestRequest(http.MethodGet, "/api/v1/atp/v3/chats/cht_foreign/dictionary", nil)
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	api.dictionaryChat(recorder, req)
 	if recorder.Code != http.StatusNotFound || recorder.Header().Get("Cache-Control") != "no-store" {
@@ -144,21 +144,21 @@ func TestDictionaryRecoveryFailsClosedOnUnavailableState(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
-		name   string
-		api    *api
-		path   string
-		userID string
-		want   int
+		name      string
+		api       *api
+		path      string
+		projectID string
+		want      int
 	}{
-		{name: "service disabled", api: &api{authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary", userID: "usr_1", want: http.StatusServiceUnavailable},
-		{name: "expired", api: &api{piiService: service, authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary", userID: "usr_1", want: http.StatusServiceUnavailable},
-		{name: "invalid turn id", api: &api{piiService: service, authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary?turn_id=" + strings.Repeat("x", 81), userID: "usr_1", want: http.StatusUnprocessableEntity},
+		{name: "service disabled", api: &api{authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary", projectID: "prj_test", want: http.StatusServiceUnavailable},
+		{name: "expired", api: &api{piiService: service, authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary", projectID: "prj_test", want: http.StatusServiceUnavailable},
+		{name: "invalid turn id", api: &api{piiService: service, authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary?turn_id=" + strings.Repeat("x", 81), projectID: "prj_test", want: http.StatusUnprocessableEntity},
 		{name: "unauthenticated", api: &api{piiService: service, authDB: privacyChatTarget{}}, path: "/api/v1/atp/v3/chats/cht_1/dictionary", want: http.StatusUnauthorized},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := v3TestRequest(http.MethodGet, test.path, nil)
-			if test.userID != "" {
-				req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: test.userID}))
+			if test.projectID != "" {
+				req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: test.projectID, KeyID: "key_test"}))
 			}
 			router := chi.NewRouter()
 			router.Get("/api/v1/atp/v3/chats/{chat_id}/dictionary", http.HandlerFunc(test.api.dictionaryChat))
@@ -201,7 +201,7 @@ func TestMessageResolverMustConfirmPrivacyOptions(t *testing.T) {
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"Read","attachment_ids":["file_1"],"anonymize":true,"dictionary":{"[EMAIL_1]":"alice@example.test"}}`))
 	request.Header.Set("Idempotency-Key", "idem-1")
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "privacy_preparation_unavailable") {
@@ -216,7 +216,7 @@ func TestMessageResolverMustConfirmPrivacyOptions(t *testing.T) {
 	resolver.result.Anonymize = true
 	request = v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"Read","attachment_ids":["file_1"],"anonymize":true,"dictionary":{"[EMAIL_1]":"alice@example.test"}}`))
 	request.Header.Set("Idempotency-Key", "idem-2")
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "pii_unavailable") {
@@ -241,7 +241,7 @@ func TestMessagesChatRejectsInvalidPrivacyFieldsAndMissingService(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(test.body))
-			request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+			request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, request)
 			if recorder.Code != test.want || test.code != "" && !strings.Contains(recorder.Body.String(), test.code) {
@@ -257,7 +257,7 @@ func TestProtectedBodyLimitDoesNotChangeLegacyBodyErrors(t *testing.T) {
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"hello"}`))
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "invalid_request") {
@@ -292,7 +292,7 @@ func TestMessageAdmissionAcknowledgesProtectedTurnBeforeAsyncPreflight(t *testin
 	router := chi.NewRouter()
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(api.messagesChat))
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"alice@example.test","anonymize":true}`))
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusAccepted {
@@ -325,7 +325,7 @@ func TestWikiDecisionsProviderRejectsLongNumericData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_test", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_test", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestWikiDecisionsProviderProtectsCapturedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, dictionary)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_test", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_test", Token: "claim_1", Fence: 1}, dictionary)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,6 +497,8 @@ func (r *privacySeedResolver) Prepare(_ context.Context, request attachments.Req
 	result.Message = request.Message
 	result.Input = request.Message
 	result.Anonymize = request.Anonymize
+	result.ProjectID = request.ProjectID
+	result.APIKeyID = request.APIKeyID
 	r.result = result
 	return result, nil
 }
@@ -538,7 +540,7 @@ func sendPrivacyMessage(t *testing.T, router http.Handler, body, key string) *ht
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}
-	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	return recorder

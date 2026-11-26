@@ -46,7 +46,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	}
 	defer bSpool.Close()
 	b := &completions.Journal{DB: pool, Spool: bSpool}
-	if err = c.StartTurn(ctx, "synthetic partition"); err != nil {
+	if err = c.StartTurn(testAuthContext(), "synthetic partition"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCall(t, provider, 1)
@@ -82,7 +82,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	if err = b.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := b.TerminalSnapshot(ctx, id, testUserID, testWSPID, testChatID, testTeamID)
+	canonical, err := b.TerminalSnapshot(ctx, id, testProjectID, testAPIKeyID, testWSPID, testChatID, testTeamID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestDurableSwarmChatDoesNotEmitLocalOnlyTerminal(t *testing.T) {
 	if err = a.Recover(ctx); err != nil && !errors.Is(err, completions.ErrTurnClaim) {
 		t.Fatal(err)
 	}
-	again, err := b.TerminalSnapshot(ctx, id, testUserID, testWSPID, testChatID, testTeamID)
+	again, err := b.TerminalSnapshot(ctx, id, testProjectID, testAPIKeyID, testWSPID, testChatID, testTeamID)
 	if err != nil || string(again) != string(canonical) {
 		t.Fatal("terminal changed after late node replay", err)
 	}
@@ -155,7 +155,7 @@ func TestDurableSwarmLostCommitAcknowledgmentKeepsCommittedTerminal(t *testing.T
 	}
 	defer spoolB.Close()
 	b := &completions.Journal{DB: pool, Spool: spoolB}
-	if err = c.StartTurn(ctx, "commit acknowledgment lost"); err != nil {
+	if err = c.StartTurn(testAuthContext(), "commit acknowledgment lost"); err != nil {
 		t.Fatal(err)
 	}
 	waitForCall(t, provider, 1)
@@ -168,7 +168,7 @@ func TestDurableSwarmLostCommitAcknowledgmentKeepsCommittedTerminal(t *testing.T
 	if err = b.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := b.TerminalSnapshot(ctx, c.TurnID(), testUserID, testWSPID, testChatID, testTeamID)
+	raw, err := b.TerminalSnapshot(ctx, c.TurnID(), testProjectID, testAPIKeyID, testWSPID, testChatID, testTeamID)
 	if err != nil {
 		t.Fatal(err)
 	}

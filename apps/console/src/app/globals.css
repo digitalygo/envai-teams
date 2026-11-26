@@ -1,0 +1,88 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+
+  --color-page: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f4f4f5;
+  --color-ink: #09090b;
+  --color-ink-muted: #6f6f79;
+  --color-border: #e4e4e7;
+  --color-field-border: #71717b;
+  --color-accent: #b54714;
+  --color-accent-fill: #f37838;
+  --color-accent-fill-strong: #f59360;
+  --color-accent-contrast: #09090b;
+  --color-accent-strong: #9f3e12;
+  --color-accent-soft: #f4f4f5;
+  --color-accent-mark: #f5833f;
+  --color-accent-mark-contrast: #09090b;
+  --color-success: #2f6b3a;
+  --color-success-soft: #eef3ef;
+  --color-danger: #a3372b;
+  --color-danger-contrast: #ffffff;
+  --color-danger-soft: #f8efee;
+  --color-backdrop: #000000;
+}
+
+@layer base {
+  [data-page-appearance='light'],
+  [data-console-theme='light'] {
+    color-scheme: light;
+  }
+
+  [data-page-appearance='dark'],
+  [data-console-theme='dark'] {
+    color-scheme: dark;
+    --color-page: #09090b;
+    --color-surface: #18181b;
+    --color-surface-muted: #27272a;
+    --color-ink: #fafafa;
+    --color-ink-muted: #9f9fa9;
+    --color-border: #2f2f32;
+    --color-field-border: #71717b;
+    --color-accent: #ff6900;
+    --color-accent-fill: #ff6900;
+    --color-accent-fill-strong: #d15905;
+    --color-accent-contrast: #09090b;
+    --color-accent-strong: #ff7b1f;
+    --color-accent-soft: #27272a;
+    --color-accent-mark: #f5833f;
+    --color-accent-mark-contrast: #09090b;
+    --color-success: #91db9b;
+    --color-success-soft: #222825;
+    --color-danger: #ff9f95;
+    --color-danger-contrast: #101600;
+    --color-danger-soft: #2a2325;
+    --color-backdrop: #000000;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-page);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+  }
+
+  ::selection {
+    background-color: var(--color-accent-soft);
+    color: var(--color-ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

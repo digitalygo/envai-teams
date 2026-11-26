@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"sort"
 	"strings"
@@ -91,22 +92,11 @@ func privacyProviderError(ctx context.Context, err error) error {
 func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message, tools []Tool) ([]Message, []Tool, error) {
 	protectedMessages := make([]Message, len(messages))
 	for index, message := range messages {
-		protectedMessages[index] = message
-		content, err := protectText(ctx, p.turn, message.Content)
+		protected, err := ProtectMessage(ctx, p.turn, message)
 		if err != nil {
 			return nil, nil, err
 		}
-		protectedMessages[index].Content = content
-		if len(message.ToolCalls) > 0 {
-			protectedMessages[index].ToolCalls = make([]ToolCall, len(message.ToolCalls))
-			for callIndex, call := range message.ToolCalls {
-				protected, err := protectToolCallArguments(ctx, p.turn, call)
-				if err != nil {
-					return nil, nil, err
-				}
-				protectedMessages[index].ToolCalls[callIndex] = protected
-			}
-		}
+		protectedMessages[index] = protected
 	}
 	protectedTools := make([]Tool, len(tools))
 	for index, tool := range tools {
@@ -138,13 +128,25 @@ func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message
 }
 
 func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
+	if len(message.Files) > 0 {
+		return Message{}, pii.ErrUnsupportedJSON
+	}
 	content, err := protectText(ctx, turn, message.Content)
 	if err != nil {
+		return Message{}, err
+	}
+	if err := validateSchemaText(ctx, turn, message.ToolCallID); err != nil {
 		return Message{}, err
 	}
 	message.Content = content
 	message.ToolCalls = append([]ToolCall(nil), message.ToolCalls...)
 	for index, call := range message.ToolCalls {
+		if err := validateSchemaText(ctx, turn, call.ID); err != nil {
+			return Message{}, err
+		}
+		if err := validateSchemaText(ctx, turn, call.Name); err != nil {
+			return Message{}, err
+		}
 		protected, err := protectToolCallArguments(ctx, turn, call)
 		if err != nil {
 			return Message{}, err
@@ -342,7 +344,11 @@ func protectDataValue(ctx context.Context, turn *pii.Turn, value any) (any, erro
 		}
 		return typed, nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		if err := protectNumber(ctx, turn, fmt.Sprint(typed)); err != nil {
+		raw, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		if err := protectNumber(ctx, turn, raw); err != nil {
 			return nil, err
 		}
 		return value, nil
@@ -429,6 +435,14 @@ func protectNumber(ctx context.Context, turn *pii.Turn, number string) error {
 	return nil
 }
 
+func marshalJSONNumber(value any) (string, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", pii.ErrUnsupportedJSON
+	}
+	return string(encoded), nil
+}
+
 func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {
 	result := make(map[string]any, len(schema))
 	keys := make([]string, 0, len(schema))
@@ -481,7 +495,7 @@ func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (
 			default:
 				return nil, pii.ErrUnsupportedJSON
 			}
-		case "items", "additionalItems", "contains", "not", "if", "then", "else", "allOf", "anyOf", "oneOf", "propertyNames", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contentSchema":
+		case "items", "prefixItems", "additionalItems", "contains", "not", "if", "then", "else", "allOf", "anyOf", "oneOf", "propertyNames", "additionalProperties", "unevaluatedItems", "unevaluatedProperties", "contentSchema":
 			protected, err := protectSchemaValue(ctx, turn, value)
 			if err != nil {
 				return nil, err
@@ -508,8 +522,24 @@ func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (
 				return nil, err
 			}
 			result[key] = cloneSchemaStructure(value)
-		case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties", "uniqueItems", "readOnly", "writeOnly", "deprecated":
-			result[key] = cloneSchemaStructure(value)
+		case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf":
+			protected, err := protectSchemaNumber(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "minLength", "maxLength", "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties":
+			protected, err := protectSchemaInteger(ctx, turn, value)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = protected
+		case "uniqueItems", "readOnly", "writeOnly", "deprecated":
+			flag, ok := value.(bool)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			result[key] = flag
 		case "dependentRequired", "dependencies":
 			protected, err := protectSchemaStructure(ctx, turn, value)
 			if err != nil {
@@ -540,6 +570,12 @@ func protectSchemaEntry(ctx context.Context, turn *pii.Turn, value any) (any, er
 	switch typed := value.(type) {
 	case map[string]any:
 		return protectSchema(ctx, turn, typed)
+	case map[string]string:
+		converted := make(map[string]any, len(typed))
+		for key, item := range typed {
+			converted[key] = item
+		}
+		return protectSchema(ctx, turn, converted)
 	case bool:
 		return typed, nil
 	default:
@@ -565,6 +601,145 @@ func validateSchemaText(ctx context.Context, turn *pii.Turn, text string) error 
 		return pii.ErrUnsupportedJSON
 	}
 	return nil
+}
+
+func protectSchemaNumber(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	var raw string
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Float64()
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case float32:
+		parsed := float64(typed)
+		if math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+	if err := protectNumber(ctx, turn, raw); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func protectSchemaInteger(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	var raw string
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil || parsed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int:
+		if typed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int8:
+		if typed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int16:
+		if typed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int32:
+		if typed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case int64:
+		if typed < 0 {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case uint, uint8, uint16, uint32, uint64:
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case float32:
+		parsed := float64(typed)
+		if math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || math.Trunc(parsed) != parsed {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed < 0 || math.Trunc(typed) != typed {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		encoded, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		raw = encoded
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+	if err := protectNumber(ctx, turn, raw); err != nil {
+		return nil, err
+	}
+	return value, nil
 }
 
 func cloneSchemaStructure(value any) any {
@@ -632,7 +807,11 @@ func protectSchemaStructure(ctx context.Context, turn *pii.Turn, value any) (any
 		}
 		return typed, nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		if err := protectNumber(ctx, turn, fmt.Sprint(typed)); err != nil {
+		raw, err := marshalJSONNumber(value)
+		if err != nil {
+			return nil, err
+		}
+		if err := protectNumber(ctx, turn, raw); err != nil {
 			return nil, err
 		}
 		return value, nil
@@ -687,6 +866,8 @@ func protectSchemaStructure(ctx context.Context, turn *pii.Turn, value any) (any
 
 func protectSchemaValue(ctx context.Context, turn *pii.Turn, value any) (any, error) {
 	switch typed := value.(type) {
+	case bool:
+		return typed, nil
 	case map[string]any:
 		return protectSchema(ctx, turn, typed)
 	case map[string]string:
@@ -695,28 +876,18 @@ func protectSchemaValue(ctx context.Context, turn *pii.Turn, value any) (any, er
 			converted[key] = item
 		}
 		return protectSchema(ctx, turn, converted)
-	case []string:
-		items := make([]any, len(typed))
-		for index, item := range typed {
-			items[index] = item
-		}
-		return protectSchemaValue(ctx, turn, items)
 	case []any:
 		result := make([]any, len(typed))
 		for index, item := range typed {
-			protected, err := protectSchemaValue(ctx, turn, item)
+			protected, err := protectSchemaEntry(ctx, turn, item)
 			if err != nil {
 				return nil, err
 			}
 			result[index] = protected
 		}
 		return result, nil
-	case string:
-		return protectText(ctx, turn, typed)
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number, bool, nil:
-		return value, nil
 	default:
-		return nil, fmt.Errorf("%w: schema value", pii.ErrUnsupportedJSON)
+		return nil, pii.ErrUnsupportedJSON
 	}
 }
 

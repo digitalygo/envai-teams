@@ -22,6 +22,11 @@ final class ConversionCostEvidence
                 return [...$unknown, 'reason' => 'invalid_tariff_configuration'];
             }
         }
+        $denominator = $tariff['price_unit_denominator'] ?? null;
+        if ($denominator !== null && (! is_string($denominator) || preg_match('/^(0|[1-9][0-9]*)(\.[0-9]{1,12})?$/D', $denominator) !== 1 || bccomp($denominator, '0', 12) <= 0)) {
+            return [...$unknown, 'reason' => 'invalid_tariff_configuration'];
+        }
+        $denominator = (string) ($denominator ?? '1');
         $actual = (string) $usage[$unit];
         if (preg_match('/^(0|[1-9][0-9]*)(\.[0-9]{1,12})?$/D', $actual) !== 1 || bccomp($tariff['rounding_step'], '0', 12) <= 0) {
             return [...$unknown, 'reason' => 'invalid_tariff_units'];
@@ -33,6 +38,6 @@ final class ConversionCostEvidence
         }
         $billable = bcmul($blocks, $tariff['rounding_step'], 12);
 
-        return ['provenance' => 'tariff_calculated', 'currency' => $tariff['currency'], 'amount' => bcmul($billable, $tariff['unit_price'], 12), 'tariff_id' => $tariff['id'], 'tariff_version' => $tariff['version'], 'units' => $usage, 'formula' => ['unit' => $unit, 'actual_units' => $actual, 'billable_units' => $billable, 'unit_price' => $tariff['unit_price'], 'minimum_units' => $tariff['minimum_units'], 'rounding_step' => $tariff['rounding_step'], 'precision' => 12]];
+        return ['provenance' => 'tariff_calculated', 'currency' => $tariff['currency'], 'amount' => bcdiv(bcmul($billable, $tariff['unit_price'], 24), $denominator, 12), 'tariff_id' => $tariff['id'], 'tariff_version' => $tariff['version'], 'units' => $usage, 'formula' => ['unit' => $unit, 'actual_units' => $actual, 'billable_units' => $billable, 'unit_price' => $tariff['unit_price'], 'price_unit_denominator' => $denominator, 'minimum_units' => $tariff['minimum_units'], 'rounding_step' => $tariff['rounding_step'], 'precision' => 12]];
     }
 }

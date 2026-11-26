@@ -460,8 +460,8 @@ func TestBuildWireRequestProviderRouting(t *testing.T) {
 	if !slices.Equal(wr.Provider.Only, openrouter.TrustedProviders()) {
 		t.Errorf("provider only = %v, want the trusted provider list", wr.Provider.Only)
 	}
-	if len(wr.Provider.Only) != 36 {
-		t.Errorf("provider only has %d slugs, want 36", len(wr.Provider.Only))
+	if len(wr.Provider.Only) != 37 {
+		t.Errorf("provider only has %d slugs, want 37", len(wr.Provider.Only))
 	}
 	if wr.Provider.AllowFallbacks == nil || !*wr.Provider.AllowFallbacks {
 		t.Errorf("provider allow_fallbacks = %v, want true", wr.Provider.AllowFallbacks)

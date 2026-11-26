@@ -3,17 +3,19 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
-use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake();
     Config::set('services.openai.api_key', 'test-openai-key');
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject();
 });
 
 describe('OpenAI direct generation', function (): void {

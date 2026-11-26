@@ -13,7 +13,7 @@ import (
 	"github.com/pashagolub/pgxmock/v4"
 )
 
-const testUserID = "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+const testProjectID = "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 
 // fixedClock returns a mutable fake time source and a setter.
 func fixedClock(t0 time.Time) (now func() time.Time, advance func(d time.Duration)) {
@@ -33,16 +33,16 @@ func fixedClock(t0 time.Time) (now func() time.Time, advance func(d time.Duratio
 }
 
 func countLoader(calls *atomic.Int32) loadFunc {
-	return func(_ context.Context, userID string) ([]Definition, error) {
+	return func(_ context.Context, projectID string) ([]Definition, error) {
 		calls.Add(1)
-		return []Definition{{Name: userID}}, nil
+		return []Definition{{Name: projectID}}, nil
 	}
 }
 
-func mustForUser(t *testing.T, reg Registry, userID string) {
+func mustForProject(t *testing.T, reg Registry, projectID string) {
 	t.Helper()
-	if _, err := reg.ForUser(context.Background(), userID); err != nil {
-		t.Fatalf("ForUser(%q): %v", userID, err)
+	if _, err := reg.ForProject(context.Background(), projectID); err != nil {
+		t.Fatalf("ForProject(%q): %v", projectID, err)
 	}
 }
 
@@ -53,26 +53,26 @@ func TestDBRegistryLoadsAndCaches(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-	first, err := reg.ForUser(context.Background(), testUserID)
+	first, err := reg.ForProject(context.Background(), testProjectID)
 	if err != nil {
-		t.Fatalf("ForUser() error = %v", err)
+		t.Fatalf("ForProject() error = %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Errorf("loads = %d, want 1", calls.Load())
 	}
-	if len(first) != 1 || first[0].Name != testUserID {
+	if len(first) != 1 || first[0].Name != testProjectID {
 		t.Errorf("first = %+v", first)
 	}
 
 	// Second call within the TTL must hit the cache.
-	second, err := reg.ForUser(context.Background(), testUserID)
+	second, err := reg.ForProject(context.Background(), testProjectID)
 	if err != nil {
-		t.Fatalf("ForUser() error = %v", err)
+		t.Fatalf("ForProject() error = %v", err)
 	}
 	if calls.Load() != 1 {
 		t.Errorf("loads = %d after cache hit, want 1", calls.Load())
 	}
-	if len(second) != 1 || second[0].Name != testUserID {
+	if len(second) != 1 || second[0].Name != testProjectID {
 		t.Errorf("second = %+v", second)
 	}
 }
@@ -98,12 +98,12 @@ func TestDBRegistryTTL(t *testing.T) {
 			var calls atomic.Int32
 			reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-			if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
-				t.Fatalf("first ForUser() error = %v", err)
+			if _, err := reg.ForProject(context.Background(), testProjectID); err != nil {
+				t.Fatalf("first ForProject() error = %v", err)
 			}
 			advance(tt.advance)
-			if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
-				t.Fatalf("second ForUser() error = %v", err)
+			if _, err := reg.ForProject(context.Background(), testProjectID); err != nil {
+				t.Fatalf("second ForProject() error = %v", err)
 			}
 			if got := calls.Load(); got != tt.wantLoads {
 				t.Errorf("loads = %d after advancing %v, want %d", got, tt.advance, tt.wantLoads)
@@ -119,8 +119,8 @@ func TestDBRegistryTTLDisabled(t *testing.T) {
 	reg := NewRegistry(nil, WithCacheTTL(0), WithLoader(countLoader(&calls)))
 
 	for i := 0; i < 3; i++ {
-		if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
-			t.Fatalf("ForUser() error = %v", err)
+		if _, err := reg.ForProject(context.Background(), testProjectID); err != nil {
+			t.Fatalf("ForProject() error = %v", err)
 		}
 	}
 	if calls.Load() != 3 {
@@ -133,10 +133,10 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 
 	var calls atomic.Int32
 	release := make(chan struct{})
-	loader := func(_ context.Context, userID string) ([]Definition, error) {
+	loader := func(_ context.Context, projectID string) ([]Definition, error) {
 		calls.Add(1)
 		<-release
-		return []Definition{{Name: userID}}, nil
+		return []Definition{{Name: projectID}}, nil
 	}
 	reg := NewRegistry(nil, WithLoader(loader))
 
@@ -150,7 +150,7 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			defs, err := reg.ForUser(context.Background(), testUserID)
+			defs, err := reg.ForProject(context.Background(), testProjectID)
 			results[i] = result{defs: defs, err: err}
 		}(i)
 	}
@@ -168,41 +168,41 @@ func TestDBRegistrySingleFlight(t *testing.T) {
 		if r.err != nil {
 			t.Errorf("caller %d error = %v", i, r.err)
 		}
-		if len(r.defs) != 1 || r.defs[0].Name != testUserID {
+		if len(r.defs) != 1 || r.defs[0].Name != testProjectID {
 			t.Errorf("caller %d defs = %+v", i, r.defs)
 		}
 	}
 }
 
-func TestDBRegistryUserIsolation(t *testing.T) {
+func TestDBRegistryProjectIsolation(t *testing.T) {
 	t.Parallel()
 
 	now, _ := fixedClock(time.Unix(1000, 0))
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)))
 
-	users := []string{
-		testUserID,
-		"usr_other",
-		"usr_third",
+	projects := []string{
+		testProjectID,
+		"prj_other",
+		"prj_third",
 	}
-	for _, user := range users {
-		defs, err := reg.ForUser(context.Background(), user)
+	for _, project := range projects {
+		defs, err := reg.ForProject(context.Background(), project)
 		if err != nil {
-			t.Fatalf("ForUser(%q) error = %v", user, err)
+			t.Fatalf("ForProject(%q) error = %v", project, err)
 		}
-		if len(defs) != 1 || defs[0].Name != user {
-			t.Errorf("%s: defs = %+v, want tool named %q", user, defs, user)
+		if len(defs) != 1 || defs[0].Name != project {
+			t.Errorf("%s: defs = %+v, want tool named %q", project, defs, project)
 		}
 	}
 	// A second round within the TTL must all hit the cache.
-	for _, user := range users {
-		if _, err := reg.ForUser(context.Background(), user); err != nil {
-			t.Fatalf("second ForUser(%q) error = %v", user, err)
+	for _, project := range projects {
+		if _, err := reg.ForProject(context.Background(), project); err != nil {
+			t.Fatalf("second ForProject(%q) error = %v", project, err)
 		}
 	}
-	if calls.Load() != int32(len(users)) {
-		t.Errorf("loads = %d, want %d (one per user)", calls.Load(), len(users))
+	if calls.Load() != int32(len(projects)) {
+		t.Errorf("loads = %d, want %d (one per project)", calls.Load(), len(projects))
 	}
 }
 
@@ -210,24 +210,24 @@ func TestDBRegistryErrorFailClosed(t *testing.T) {
 	t.Parallel()
 
 	var calls atomic.Int32
-	loader := func(_ context.Context, userID string) ([]Definition, error) {
+	loader := func(_ context.Context, projectID string) ([]Definition, error) {
 		if calls.Add(1) == 1 {
 			return nil, errors.New("db down")
 		}
-		return []Definition{{Name: userID}}, nil
+		return []Definition{{Name: projectID}}, nil
 	}
 	reg := NewRegistry(nil, WithLoader(loader))
 
-	_, err := reg.ForUser(context.Background(), testUserID)
+	_, err := reg.ForProject(context.Background(), testProjectID)
 	if err == nil {
-		t.Fatal("ForUser() error = nil, want propagated db error (fail-closed)")
+		t.Fatal("ForProject() error = nil, want propagated db error (fail-closed)")
 	}
 
-	defs, err := reg.ForUser(context.Background(), testUserID)
+	defs, err := reg.ForProject(context.Background(), testProjectID)
 	if err != nil {
-		t.Fatalf("second ForUser() error = %v, want success after transient failure", err)
+		t.Fatalf("second ForProject() error = %v, want success after transient failure", err)
 	}
-	if len(defs) != 1 || defs[0].Name != testUserID {
+	if len(defs) != 1 || defs[0].Name != testProjectID {
 		t.Errorf("defs = %+v", defs)
 	}
 }
@@ -237,17 +237,17 @@ func TestDBRegistryContextCancelDoesNotPoison(t *testing.T) {
 
 	var calls atomic.Int32
 	release := make(chan struct{})
-	loader := func(_ context.Context, userID string) ([]Definition, error) {
+	loader := func(_ context.Context, projectID string) ([]Definition, error) {
 		calls.Add(1)
 		<-release
-		return []Definition{{Name: userID}}, nil
+		return []Definition{{Name: projectID}}, nil
 	}
 	reg := NewRegistry(nil, WithLoader(loader))
 
 	ctxA, cancelA := context.WithCancel(context.Background())
 	cancelA()
-	if _, err := reg.ForUser(ctxA, testUserID); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ForUser(cancelled ctx) error = %v, want context.Canceled", err)
+	if _, err := reg.ForProject(ctxA, testProjectID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ForProject(cancelled ctx) error = %v, want context.Canceled", err)
 	}
 
 	done := make(chan struct{})
@@ -255,7 +255,7 @@ func TestDBRegistryContextCancelDoesNotPoison(t *testing.T) {
 	var loadErr error
 	go func() {
 		defer close(done)
-		defs, loadErr = reg.ForUser(context.Background(), testUserID)
+		defs, loadErr = reg.ForProject(context.Background(), testProjectID)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for calls.Load() < 2 && time.Now().Before(deadline) {
@@ -265,16 +265,16 @@ func TestDBRegistryContextCancelDoesNotPoison(t *testing.T) {
 	<-done
 
 	if loadErr != nil {
-		t.Fatalf("ForUser() after cancel error = %v, want success", loadErr)
+		t.Fatalf("ForProject() after cancel error = %v, want success", loadErr)
 	}
-	if len(defs) != 1 || defs[0].Name != testUserID {
+	if len(defs) != 1 || defs[0].Name != testProjectID {
 		t.Errorf("defs = %+v", defs)
 	}
 	if got := calls.Load(); got != 2 {
 		t.Errorf("loads = %d, want 2 (one cancelled flight, one live load)", got)
 	}
-	if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
-		t.Fatalf("cached ForUser() error = %v", err)
+	if _, err := reg.ForProject(context.Background(), testProjectID); err != nil {
+		t.Fatalf("cached ForProject() error = %v", err)
 	}
 	if got := calls.Load(); got != 2 {
 		t.Errorf("loads = %d after cache hit, want 2 (no reload)", got)
@@ -293,15 +293,15 @@ func TestDBRegistryQuery(t *testing.T) {
 	now, _ := fixedClock(time.Unix(1000, 0))
 	reg := NewRegistry(mock, WithClock(now))
 
-	mock.ExpectQuery(regexp.QuoteMeta(userToolsSQL)).
-		WithArgs(testUserID).
+	mock.ExpectQuery(regexp.QuoteMeta(projectToolsSQL)).
+		WithArgs(testProjectID).
 		WillReturnRows(pgxmock.NewRows(toolCols).
 			AddRow("send_email", "Send an email", `{"type":"object","required":["to"]}`, 120).
 			AddRow("lookup_order", nil, `{}`, 30))
 
-	defs, err := reg.ForUser(context.Background(), testUserID)
+	defs, err := reg.ForProject(context.Background(), testProjectID)
 	if err != nil {
-		t.Fatalf("ForUser() error = %v", err)
+		t.Fatalf("ForProject() error = %v", err)
 	}
 	if len(defs) != 2 {
 		t.Fatalf("defs = %d, want 2", len(defs))
@@ -320,8 +320,8 @@ func TestDBRegistryQuery(t *testing.T) {
 	}
 
 	// Second call serves from cache: no additional query expected.
-	if _, err := reg.ForUser(context.Background(), testUserID); err != nil {
-		t.Fatalf("second ForUser() error = %v", err)
+	if _, err := reg.ForProject(context.Background(), testProjectID); err != nil {
+		t.Fatalf("second ForProject() error = %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
@@ -337,31 +337,31 @@ func TestDBRegistryQueryError(t *testing.T) {
 	}
 	reg := NewRegistry(mock)
 
-	mock.ExpectQuery(regexp.QuoteMeta(userToolsSQL)).
-		WithArgs(testUserID).
+	mock.ExpectQuery(regexp.QuoteMeta(projectToolsSQL)).
+		WithArgs(testProjectID).
 		WillReturnError(errors.New("db down"))
 
-	_, err = reg.ForUser(context.Background(), testUserID)
+	_, err = reg.ForProject(context.Background(), testProjectID)
 	if err == nil {
-		t.Fatal("ForUser() error = nil, want propagated db error")
+		t.Fatal("ForProject() error = nil, want propagated db error")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db queries: %v", err)
 	}
 }
 
-func cacheState(r *dbRegistry, users ...cacheKey) (present map[cacheKey]bool, size int) {
+func cacheState(r *dbRegistry, projects ...cacheKey) (present map[cacheKey]bool, size int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	present = make(map[cacheKey]bool, len(users))
-	for _, k := range users {
+	present = make(map[cacheKey]bool, len(projects))
+	for _, k := range projects {
 		_, present[k] = r.entries[k]
 	}
 	return present, len(r.entries)
 }
 
-func userKey(userID string) cacheKey {
-	return cacheKey{userID: userID}
+func projectKey(projectID string) cacheKey {
+	return cacheKey{projectID: projectID}
 }
 
 // TestDBRegistryMaxEntriesEvictsLRU verifies the cardinality cap: inserting
@@ -378,27 +378,27 @@ func TestDBRegistryMaxEntriesEvictsLRU(t *testing.T) {
 	// Fill a and b, refresh a (its last-access moves forward), then insert c:
 	// the eviction must drop b (least recently used), not a. Timestamps are
 	// advanced between steps so the LRU ordering is never ambiguous.
-	mustForUser(t, reg, "usr_a")
+	mustForProject(t, reg, "prj_a")
 	advance(time.Second)
-	mustForUser(t, reg, "usr_b")
+	mustForProject(t, reg, "prj_b")
 	advance(time.Second)
-	mustForUser(t, reg, "usr_a")
+	mustForProject(t, reg, "prj_a")
 	advance(time.Second)
-	mustForUser(t, reg, "usr_c")
+	mustForProject(t, reg, "prj_c")
 
-	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
-	if size != 2 || !present[userKey("usr_a")] || !present[userKey("usr_c")] || present[userKey("usr_b")] {
-		t.Errorf("cache after eviction: size=%d a=%v b=%v c=%v, want a and c cached, b evicted", size, present[userKey("usr_a")], present[userKey("usr_b")], present[userKey("usr_c")])
+	present, size := cacheState(reg, projectKey("prj_a"), projectKey("prj_b"), projectKey("prj_c"))
+	if size != 2 || !present[projectKey("prj_a")] || !present[projectKey("prj_c")] || present[projectKey("prj_b")] {
+		t.Errorf("cache after eviction: size=%d a=%v b=%v c=%v, want a and c cached, b evicted", size, present[projectKey("prj_a")], present[projectKey("prj_b")], present[projectKey("prj_c")])
 	}
 
 	// The survivors keep hitting the cache; the evicted entry reloads from
 	// the source on its next access.
 	before := calls.Load()
-	mustForUser(t, reg, "usr_a")
-	mustForUser(t, reg, "usr_c")
-	mustForUser(t, reg, "usr_b")
+	mustForProject(t, reg, "prj_a")
+	mustForProject(t, reg, "prj_c")
+	mustForProject(t, reg, "prj_b")
 	if got := calls.Load(); got != before+1 {
-		t.Errorf("loads = %d, want %d (only the evicted user reloads)", got, before+1)
+		t.Errorf("loads = %d, want %d (only the evicted project reloads)", got, before+1)
 	}
 }
 
@@ -412,26 +412,26 @@ func TestDBRegistryMaxEntriesSweepsExpired(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithCacheTTL(60*time.Second), WithMaxEntries(2)).(*dbRegistry)
 
-	mustForUser(t, reg, "usr_a")
-	mustForUser(t, reg, "usr_b")
+	mustForProject(t, reg, "prj_a")
+	mustForProject(t, reg, "prj_b")
 	advance(61 * time.Second)
 
 	// Inserting c sweeps the two expired entries first, so no eviction is
 	// needed and the cache holds only c.
-	mustForUser(t, reg, "usr_c")
+	mustForProject(t, reg, "prj_c")
 
-	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"), userKey("usr_c"))
-	if size != 1 || !present[userKey("usr_c")] || present[userKey("usr_a")] || present[userKey("usr_b")] {
-		t.Errorf("cache after sweep: size=%d a=%v b=%v c=%v, want only c", size, present[userKey("usr_a")], present[userKey("usr_b")], present[userKey("usr_c")])
+	present, size := cacheState(reg, projectKey("prj_a"), projectKey("prj_b"), projectKey("prj_c"))
+	if size != 1 || !present[projectKey("prj_c")] || present[projectKey("prj_a")] || present[projectKey("prj_b")] {
+		t.Errorf("cache after sweep: size=%d a=%v b=%v c=%v, want only c", size, present[projectKey("prj_a")], present[projectKey("prj_b")], present[projectKey("prj_c")])
 	}
 
 	// The swept entries reload from the source on the next access; the fresh
 	// one keeps hitting the cache.
 	before := calls.Load()
-	mustForUser(t, reg, "usr_a")
-	mustForUser(t, reg, "usr_c")
+	mustForProject(t, reg, "prj_a")
+	mustForProject(t, reg, "prj_c")
 	if got := calls.Load(); got != before+1 {
-		t.Errorf("loads = %d, want %d (only the swept user reloads)", got, before+1)
+		t.Errorf("loads = %d, want %d (only the swept project reloads)", got, before+1)
 	}
 }
 
@@ -443,20 +443,20 @@ func TestDBRegistryHitRefreshesLRU(t *testing.T) {
 	var calls atomic.Int32
 	reg := NewRegistry(nil, WithClock(now), WithLoader(countLoader(&calls)), WithMaxEntries(2)).(*dbRegistry)
 
-	mustForUser(t, reg, "usr_a")
-	mustForUser(t, reg, "usr_b")
+	mustForProject(t, reg, "prj_a")
+	mustForProject(t, reg, "prj_b")
 	for i := 0; i < 5; i++ {
 		advance(time.Second)
-		mustForUser(t, reg, "usr_b")
+		mustForProject(t, reg, "prj_b")
 		advance(time.Second)
-		mustForUser(t, reg, fmt.Sprintf("usr_new_%d", i))
+		mustForProject(t, reg, fmt.Sprintf("prj_new_%d", i))
 	}
 
-	present, size := cacheState(reg, userKey("usr_a"), userKey("usr_b"))
-	if size != 2 || !present[userKey("usr_b")] {
-		t.Errorf("cache: size=%d b=%v, want b retained by the recent hits", size, present[userKey("usr_b")])
+	present, size := cacheState(reg, projectKey("prj_a"), projectKey("prj_b"))
+	if size != 2 || !present[projectKey("prj_b")] {
+		t.Errorf("cache: size=%d b=%v, want b retained by the recent hits", size, present[projectKey("prj_b")])
 	}
-	if present[userKey("usr_a")] {
-		t.Error("usr_a still cached, want it evicted as the least recently used")
+	if present[projectKey("prj_a")] {
+		t.Error("prj_a still cached, want it evicted as the least recently used")
 	}
 }

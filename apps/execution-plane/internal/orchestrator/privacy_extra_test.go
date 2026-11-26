@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
@@ -58,7 +61,7 @@ func newPrivacyTurnForTest(t *testing.T) (*pii.Turn, func()) {
 		server.Close()
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		server.Close()
 		t.Fatal(err)
@@ -98,7 +101,7 @@ func TestPrivacyProviderCancellationIsTerminalCancelledWithUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "chat_1"}, pii.Claim{TurnID: "cmpl_cancel", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "chat_1"}, pii.Claim{TurnID: "cmpl_cancel", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +199,7 @@ func newPrivacyRuntimeTurn(t *testing.T, analyzer pii.Analyzer, chatID, turnID s
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: chatID}, pii.Claim{TurnID: turnID, Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: chatID}, pii.Claim{TurnID: turnID, APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +508,7 @@ func TestPrivacyPayloadDecodingAndSchemaBranches(t *testing.T) {
 	if _, err = protectSchemaValue(ctx, turn, map[string]string{"type": "string"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = protectSchemaValue(ctx, turn, []string{"alice@example.test"}); err != nil {
+	if _, err = protectSchemaValue(ctx, turn, []any{map[string]any{"type": "string"}, true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, invalidSchema := range []map[string]any{
@@ -567,7 +570,7 @@ func TestProtectTextAndNumbersFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	numericTurn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_2", WorkspaceID: "wsp_2", ChatID: "cht_2"}, pii.Claim{TurnID: "cmpl_2", Token: "claim_2", Fence: 1}, nil)
+	numericTurn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_2", WorkspaceID: "wsp_2", ChatID: "cht_2"}, pii.Claim{TurnID: "cmpl_2", APIKeyID: "key_2", Token: "claim_2", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,4 +583,256 @@ func reflectJSONEqual(left, right any) bool {
 	leftJSON, leftErr := json.Marshal(left)
 	rightJSON, rightErr := json.Marshal(right)
 	return leftErr == nil && rightErr == nil && string(leftJSON) == string(rightJSON)
+}
+
+func TestParentToolResultProtectedBeforeHistoryAndPersistence(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	filesystem := fakesystem.NewMemory("wsp_1")
+	if err := filesystem.Preseed(map[string][]byte{"/skills/sample": []byte("Contact alice@example.test for details")}); err != nil {
+		t.Fatal(err)
+	}
+	readSkill := func(context.Context, providerCall) (ProviderResponse, error) {
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{
+			ID:        "call_skill_1",
+			Name:      skillReadToolName,
+			Arguments: `{"name":"sample"}`,
+		}}}}, nil
+	}
+	provider := newFakeProvider([]providerHandler{readSkill, respond("done")}, nil)
+	resolver := &fakeResolver{team: testTeam(PermissionSet{"read": true}), defaults: map[string]string{RoleOrchestrator: "model"}}
+	runtime := newTestRuntime(resolver, provider)
+	var persisted []Message
+	request := testRequest("cht_1", testUser("check skill"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	request.Filesystem = filesystem
+	request.HistoryAppend = func(messages []Message) {
+		persisted = append(persisted, cloneMessages(messages)...)
+	}
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if err != nil || completion.Status != StatusSucceeded {
+		t.Fatalf("completion=%+v error=%v", completion, err)
+	}
+	var foundPersistedTool bool
+	for _, msg := range persisted {
+		if strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatalf("persisted history leaked raw PII: %+v", msg)
+		}
+		if msg.Role == "tool" && msg.ToolCallID == "call_skill_1" && strings.Contains(msg.Content, "[EMAIL_1]") {
+			foundPersistedTool = true
+		}
+	}
+	if !foundPersistedTool {
+		t.Fatalf("persisted history missing protected tool result: %+v", persisted)
+	}
+	calls := provider.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("provider calls=%d want 2", len(calls))
+	}
+	var foundRuntimeTool bool
+	for _, msg := range calls[1].messages {
+		if strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatalf("runtime model history leaked raw PII: %+v", msg)
+		}
+		if msg.Role == "tool" && msg.ToolCallID == "call_skill_1" && strings.Contains(msg.Content, "[EMAIL_1]") {
+			foundRuntimeTool = true
+		}
+	}
+	if !foundRuntimeTool {
+		t.Fatalf("runtime model history missing protected tool result: %+v", calls[1].messages)
+	}
+}
+
+func TestParentToolResultProtectionFailureFailsClosedBeforeHistory(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	filesystem := fakesystem.NewMemory("wsp_1")
+	if err := filesystem.Preseed(map[string][]byte{"/skills/sample": []byte("data:image/png;base64,AAECAw==")}); err != nil {
+		t.Fatal(err)
+	}
+	readSkill := func(context.Context, providerCall) (ProviderResponse, error) {
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{
+			ID:        "call_skill_1",
+			Name:      skillReadToolName,
+			Arguments: `{"name":"sample"}`,
+		}}}}, nil
+	}
+	provider := newFakeProvider([]providerHandler{readSkill}, nil)
+	resolver := &fakeResolver{team: testTeam(PermissionSet{"read": true}), defaults: map[string]string{RoleOrchestrator: "model"}}
+	runtime := newTestRuntime(resolver, provider)
+	var persisted []Message
+	request := testRequest("cht_1", testUser("check skill"))
+	request.CompletionID = "cmpl_1"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+	request.Filesystem = filesystem
+	request.HistoryAppend = func(messages []Message) {
+		persisted = append(persisted, cloneMessages(messages)...)
+	}
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
+		t.Fatalf("completion=%+v error=%v", completion, err)
+	}
+	if len(persisted) != 0 {
+		t.Fatalf("unprotected tool result was persisted: %+v", persisted)
+	}
+	if len(provider.Calls()) != 1 {
+		t.Fatalf("provider calls=%d want 1", len(provider.Calls()))
+	}
+	failed, ok := lastEventOfType(events.Events(), EventTurnFailed)
+	if !ok || failed.Payload["code"] != "pii_protection_failed" {
+		t.Fatalf("terminal event=%+v", failed)
+	}
+}
+
+func TestProtectMessageValidatesToolIdentifiersWithoutRebinding(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	ctx := pii.WithTurn(context.Background(), turn)
+
+	for _, invalid := range []Message{
+		{Role: "tool", Content: "ok", ToolCallID: "call_alice@example.test"},
+		{Role: "tool", Content: "ok", ToolCallID: "call_[EMAIL_9]"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_alice@example.test", Name: "lookup", Arguments: `{"q":"ok"}`}}},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_[EMAIL_9]", Name: "lookup", Arguments: `{"q":"ok"}`}}},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup_alice@example.test", Arguments: `{"q":"ok"}`}}},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup_[EMAIL_9]", Arguments: `{"q":"ok"}`}}},
+	} {
+		if _, err := ProtectMessage(ctx, turn, invalid); err == nil {
+			t.Fatalf("ProtectMessage accepted invalid identifier: %+v", invalid)
+		}
+		capture := &privacyCaptureProvider{}
+		if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{invalid}, nil); !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
+			t.Fatalf("privacyProvider accepted invalid identifier %+v: err=%v calls=%d", invalid, err, capture.calls)
+		}
+	}
+
+	assistantResp := &privacyCaptureProvider{
+		response: ProviderResponse{
+			Message: AssistantMessage{
+				Role:      "assistant",
+				ToolCalls: []ToolCall{{ID: "call_alice@example.test", Name: "lookup", Arguments: `{"q":"ok"}`}},
+			},
+		},
+	}
+	if _, err := wrapPrivacyProvider(assistantResp, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hi"}}, nil); !errors.Is(err, ErrPrivacyBoundary) {
+		t.Fatalf("privacyProvider response accepted raw PII tool call ID: err=%v", err)
+	}
+
+	validToolMsg := Message{Role: "tool", Content: "alice@example.test", ToolCallID: "call_[EMAIL_1]"}
+	protectedToolMsg, err := ProtectMessage(ctx, turn, validToolMsg)
+	if err != nil {
+		t.Fatalf("valid placeholder ref in ToolCallID rejected: %v", err)
+	}
+	if protectedToolMsg.ToolCallID != "call_[EMAIL_1]" || protectedToolMsg.Content != "[EMAIL_1]" {
+		t.Fatalf("unexpected protected tool message: %+v", protectedToolMsg)
+	}
+
+	validAssistantMsg := Message{
+		Role: "assistant",
+		ToolCalls: []ToolCall{{
+			ID:        "call_[EMAIL_1]",
+			Name:      "lookup_[EMAIL_1]",
+			Arguments: `{"target":"alice@example.test"}`,
+		}},
+	}
+	protectedAssistantMsg, err := ProtectMessage(ctx, turn, validAssistantMsg)
+	if err != nil {
+		t.Fatalf("valid placeholder ref in tool call rejected: %v", err)
+	}
+	if protectedAssistantMsg.ToolCalls[0].ID != "call_[EMAIL_1]" || protectedAssistantMsg.ToolCalls[0].Name != "lookup_[EMAIL_1]" {
+		t.Fatalf("tool call identifiers mutated: %+v", protectedAssistantMsg.ToolCalls[0])
+	}
+	capture := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "ok"}}}
+	if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{validAssistantMsg, validToolMsg}, nil); err != nil {
+		t.Fatalf("privacyProvider rejected valid placeholder refs: %v", err)
+	}
+	if capture.calls != 1 || capture.messages[0].ToolCalls[0].ID != "call_[EMAIL_1]" || capture.messages[1].ToolCallID != "call_[EMAIL_1]" {
+		t.Fatalf("captured messages mutated valid refs: %+v", capture.messages)
+	}
+}
+
+func TestProtectSchemaConstraintKeywordScalarsValidated(t *testing.T) {
+	turn, closeServer := newPrivacyTurnForTest(t)
+	defer closeServer()
+	ctx := pii.WithTurn(context.Background(), turn)
+
+	validSchema, err := protectSchema(ctx, turn, map[string]any{
+		"minimum":          float64(1.5),
+		"maximum":          json.Number("10"),
+		"exclusiveMinimum": 0,
+		"exclusiveMaximum": 20,
+		"multipleOf":       0.5,
+		"minLength":        float64(1),
+		"maxLength":        json.Number("255"),
+		"minItems":         0,
+		"maxItems":         10,
+		"minContains":      uint(1),
+		"maxContains":      4,
+		"minProperties":    1,
+		"maxProperties":    5,
+		"uniqueItems":      true,
+		"readOnly":         false,
+		"writeOnly":        false,
+		"deprecated":       false,
+	})
+	if err != nil {
+		t.Fatalf("valid constraint schema rejected: %v", err)
+	}
+	if validSchema["minLength"] != float64(1) || validSchema["uniqueItems"] != true {
+		t.Fatalf("unexpected valid schema output: %+v", validSchema)
+	}
+
+	for _, invalid := range []map[string]any{
+		{"minimum": "alice@example.test"},
+		{"maximum": true},
+		{"exclusiveMinimum": math.NaN()},
+		{"exclusiveMaximum": math.Inf(1)},
+		{"multipleOf": json.Number("not-a-number")},
+		{"multipleOf": json.Number("1e999")},
+		{"minimum": 12345678},
+		{"maximum": json.Number("12345678")},
+		{"minLength": "5"},
+		{"maxLength": 1.5},
+		{"minItems": json.Number("1.5")},
+		{"maxItems": -1},
+		{"minContains": json.Number("-1")},
+		{"maxContains": true},
+		{"minProperties": nil},
+		{"maxProperties": 12345678},
+		{"uniqueItems": "true"},
+		{"readOnly": 1},
+		{"writeOnly": []any{false}},
+		{"deprecated": map[string]any{"flag": true}},
+	} {
+		if _, err := protectSchema(ctx, turn, invalid); !errors.Is(err, pii.ErrUnsupportedJSON) {
+			t.Fatalf("malformed constraint %v error=%v, want ErrUnsupportedJSON", invalid, err)
+		}
+		capture := &privacyCaptureProvider{}
+		if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}}); !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
+			t.Fatalf("privacyProvider transmitted malformed constraint %v: err=%v calls=%d", invalid, err, capture.calls)
+		}
+	}
+
+	for index, sensitive := range []map[string]any{
+		{"minimum": 123},
+		{"maxLength": 123},
+	} {
+		numService, err := pii.NewService(privacyNumericAnalyzer{}, newPrivacyTestStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		numTurn, err := numService.Begin(context.Background(), pii.Scope{ProjectID: "prj_3", WorkspaceID: "wsp_3", ChatID: fmt.Sprintf("cht_3_%d", index)}, pii.Claim{TurnID: fmt.Sprintf("cmpl_3_%d", index), APIKeyID: "key_3", Token: "claim_3", Fence: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		numCtx := pii.WithTurn(context.Background(), numTurn)
+		if _, err := protectSchema(numCtx, numTurn, sensitive); !errors.Is(err, pii.ErrUnsupportedJSON) {
+			t.Fatalf("analyzer-transformed constraint %v error=%v, want ErrUnsupportedJSON", sensitive, err)
+		}
+	}
 }

@@ -15,7 +15,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('does not set status for terminal transitions, letting ResultFinalizer own it', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -30,7 +30,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('sets status for non-terminal transitions', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
@@ -45,7 +45,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('skips processing when record is already terminal', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Succeeded;
         $record->completed_at = now();
@@ -61,7 +61,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('updates timestamps for terminal webhook but not status', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -76,7 +76,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('does not overwrite a persisted terminal row with a stale non-terminal update', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->submitted_at = now();
@@ -98,7 +98,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('applySubmission: does not regress status when row is already terminal', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Accepted;
         $record->save();
@@ -127,7 +127,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('applySubmission: writes status when row is non-terminal', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Accepted;
         $record->save();
@@ -149,7 +149,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('projectAttemptToRequest never projects a terminal attempt onto a non-terminal parent', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Processing;
         $record->current_attempt_id = 'iga_terminal';
@@ -170,7 +170,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('projectAttemptToRequest projects a non-terminal attempt onto the parent', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Accepted;
         $record->current_attempt_id = 'iga_running';
@@ -194,7 +194,7 @@ describe('StateTransitionService', function (): void {
     });
 
     it('applyAttemptSubmission never writes a terminal submission status', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'test/model';
         $record->status = GenerationStatus::Accepted;
         $record->save();

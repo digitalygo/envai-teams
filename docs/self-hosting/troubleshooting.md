@@ -113,13 +113,13 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 
 - **Symptom**: Running `php artisan dev:api-key` returns exit code `1` with an environment error.
 - **Cause**: `DevApiKey` is restricted to `APP_ENV=local` and `APP_ENV=testing`.
-- **Fix**: In non-local environments, create a user interactively with `php artisan make:filament-user --panel=admin`, sign in at `/admin/login`, and create your API key at `/admin/api-keys` (see [Production deployment](deployment.md)).
+- **Fix**: In non-local environments, register a user and company via `POST /api/v1/auth/register` (with CSRF from `GET /api/v1/auth/csrf`), verify the email address, sign in via `POST /api/v1/auth/login`, create a project via `POST /api/v1/companies/{company}/projects`, and create your project API key via `POST /api/v1/api-keys` with `X-Envai-Project-Id` (see [Authentication reference](../reference/authentication.md) and [Production deployment](deployment.md)).
 
 ### Created agents, teams, workspaces, or chats are not accessible
 
-- **Symptom**: Resources you created earlier return `403 Forbidden` (`access_denied`), `404 Not Found` (`not_found`), or `422 Unprocessable Entity` when referenced by ID. The status depends on the route: control-plane owner policy denials are commonly `403`, foreign IDs in request bodies are `422`, and execution-plane chat lookups are `404`.
-- **Cause**: Running `php artisan dev:api-key` a second time without `--email` created a new user account. Every resource is scoped to its owner user (`user_id`), so a key belonging to a second user cannot read or bind resources owned by the first user.
-- **Fix**: Use the original `ENVAI_API_KEY`, or issue a new key for the original user by passing `--email=<original-user-email>` to `dev:api-key`.
+- **Symptom**: Resources you created earlier return `404 Not Found` (`not_found`) on route lookups or `422 Unprocessable Entity` when referenced by ID in a request body.
+- **Cause**: Running `php artisan dev:api-key` a second time without `--email` created a new user account, company, and project (`prj_<ulid>`). Every resource is scoped to its owning project (`project_id`), so a key belonging to a second project cannot read or bind resources owned by the first project.
+- **Fix**: Use the original `ENVAI_API_KEY`, or issue a new key for the original local user's project by passing `--email=<original-user-email>` to `dev:api-key`.
 
 ### `503 Service Unavailable` (`unavailable`) on authenticated gateway endpoints
 
@@ -145,7 +145,7 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 
 - **Symptom**: Creating or updating an agent definition fails validation on the `model` field with `The selected model is not available in the catalog.`
 - **Cause**: The model catalog in PostgreSQL is empty or out of date, or the requested model ID is marked upstream-unavailable or past its sunset date. Deprecated models remain selectable until they sunset.
-- **Fix**: Run `php artisan models:sync-openrouter`, then query `GET /api/v1/models` and pick an available entry with `"type": "llm"`, preferably with `"deprecated": false`.
+- **Fix**: Run `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="models:sync-openrouter"` (or `php artisan models:sync-openrouter` inside the control-plane container), then query `GET /api/v1/models` and pick an available entry with `"type": "llm"`, preferably with `"deprecated": false`.
 
 ### SSE stream emits `turn.failed`
 
@@ -154,7 +154,7 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 - **Fix**:
   1. Read `.data.code` from the `turn.failed` event payload.
   2. Inspect the gateway logs (`make ... gateway-logs` locally) for the underlying error without pasting credentials into shared channels.
-  3. Remember that every OpenRouter request enforces the 36-provider `provider.only` allowlist (`apps/execution-plane/internal/openrouter/policy.go`). If a model in `GET /api/v1/models` is served only by providers outside that allowlist, OpenRouter rejects the request with a provider routing error; select a model backed by an allowed provider.
+  3. Remember that every OpenRouter request enforces the shared 37-provider `provider.only` allowlist in `apps/execution-plane/internal/openrouter/policy.go` (which includes canonical `scaledown` alongside the original 36 trusted providers, while `scaledown/summarize` uses its narrower `provider.only: ["scaledown"]`, `allow_fallbacks: false` summary policy). If a model in `GET /api/v1/models` is served only by providers outside that allowlist, OpenRouter rejects the request with a provider routing error; select a model backed by an allowed provider.
 
 ## Workspace filesystem, media encryption, and managed wiki
 
@@ -175,3 +175,9 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 - **Symptom**: Scheduled or manual `php artisan wiki:recover-conversions` fails with `async_queue_required`.
 - **Cause**: `QUEUE_CONNECTION` is configured to an inline or otherwise unsupported driver (`sync`, `null`, `deferred`, `background`, or `failover`). The command requires one of the allowed asynchronous drivers: `database`, `redis`, `sqs`, or `beanstalkd`.
 - **Fix**: Set `QUEUE_CONNECTION` to an allowed asynchronous driver and ensure `CONTAINER_ROLE=queue-worker` is running. Selecting the shared non-persistent Redis as the queue backend does not preserve queued jobs across a Redis restart. If you need restart durability, use the `database` queue (the `.env.example` default) or another persistent backend you already operate, rather than adding another Redis or persistence layer.
+
+### `GET /api/v1/wiki/providers/elevenlabs/callback` returns `500` (`server_error`) instead of `405`
+
+- **Symptom**: Sending a `GET` request (for example from a browser check or uptime probe) to `/api/v1/wiki/providers/elevenlabs/callback` returns HTTP `500` with `{"error":{"type":"server_error","message":"An unexpected error occurred."}}` instead of `405 Method Not Allowed`.
+- **Cause**: This is a known exception-mapping defect. In `apps/control-plane/routes/api.php`, `/api/v1/wiki/providers/elevenlabs/callback` is registered as `POST`-only (`ReceiveElevenLabsCallbackAction`), and `Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException` is not explicitly listed in the `api/*` exception renderers in `apps/control-plane/bootstrap/app.php`, so it falls through to the generic `Throwable` renderer (`500 server_error`).
+- **Fix**: The actual producer repair is a separate reviewed exception-mapping change in `apps/control-plane/bootstrap/app.php` to handle `MethodNotAllowedHttpException` in the `api/*` exception renderers. As an operational workaround until that runtime repair is shipped, do not use `/api/v1/wiki/providers/elevenlabs/callback` as a readiness probe; use the standard health endpoints (`/up` on the control plane and `/health` on the execution gateway) instead. Do not send unauthenticated, unsigned, or synthetic `POST` bodies to test the callback route, and never weaken or bypass `ElevenLabs-Signature` verification (validating the `POST` callback path requires a signed `ElevenLabs-Signature` request under a separately authorized provider callback test).

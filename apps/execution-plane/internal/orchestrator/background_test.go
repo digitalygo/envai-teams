@@ -134,6 +134,10 @@ func TestBackgroundDelegate(t *testing.T) {
 	if usage["input_tokens"] != 160 || usage["output_tokens"] != 200 {
 		t.Errorf("turn.completed usage = %v, want 160/200", usage)
 	}
+	childScopes := provider.ScopesByPurpose("subagent")
+	if len(childScopes) != 1 || childScopes[0].ProjectID != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" || childScopes[0].APIKeyID != "key_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Fatalf("background child usage scopes = %+v", childScopes)
+	}
 }
 
 // TestRunBackgroundFailed covers the background failure path: the failed wrapper

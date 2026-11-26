@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -30,6 +31,7 @@ type fixture struct {
 	jwksHits atomic.Int32
 	redis    *miniredis.Miniredis
 	db       pgxmock.PgxPoolIface
+	mw       *Middleware
 	handler  http.Handler
 }
 
@@ -58,6 +60,7 @@ func newFixture(t *testing.T, jwksHandler http.HandlerFunc) *fixture {
 	rdb := redis.NewClient(&redis.Options{Addr: f.redis.Addr()})
 	revoker := NewRevocationChecker(rdb, "envai-auth:denied-jti", time.Hour, DefaultDenyCacheMaxEntries, &DB{pool: db})
 	mw := New(jwksClient, revoker, &DB{pool: db})
+	f.mw = mw
 	f.handler = mw.Wrap(http.HandlerFunc(echoIdentity))
 	return f
 }
@@ -66,7 +69,7 @@ func echoIdentity(w http.ResponseWriter, r *http.Request) {
 	id, _ := IdentityFromContext(r.Context())
 	body, _ := io.ReadAll(r.Body)
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, "%s|%s|%s", id.UserID, id.KeyID, body)
+	_, _ = fmt.Fprintf(w, "%s|%s|%s", id.ProjectID, id.KeyID, body)
 }
 
 func (f *fixture) serve(method, target, token, body string) *httptest.ResponseRecorder {
@@ -114,11 +117,11 @@ func (f *fixture) serveDefaultJWKS(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(doc)
 }
 
-func (f *fixture) expectActiveKey() {
+func (f *fixture) expectActiveKey(token string) {
 	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
 		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
 	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
-		WillReturnRows(pgxmock.NewRows([]string{"user_id", "revoked"}).AddRow(testUserID(), false))
+		WillReturnRows(pgxmock.NewRows([]string{"project_id", "token_hash", "expired", "revoked", "project_deleted", "company_deleted"}).AddRow(testProjectID(), testTokenHash(f.t, token), false, false, false, false))
 }
 
 func (f *fixture) expectMet() {
@@ -154,14 +157,15 @@ func TestMiddlewareValidTokenAccepted(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	f.expectActiveKey()
+	token := f.token()
+	f.expectActiveKey(token)
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	want := testUserID() + "|" + testKeyID() + "|" + requestBody
+	want := testProjectID() + "|" + testKeyID() + "|" + requestBody
 	if got := rec.Body.String(); got != want {
 		t.Errorf("identity/body = %q, want %q", got, want)
 	}
@@ -174,14 +178,15 @@ func TestMiddlewareValidTokenAnyPath(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	f.expectActiveKey()
+	token := f.token()
+	f.expectActiveKey(token)
 
-	rec := f.serve(http.MethodGet, "/api/v1/chats/cht_whatever/events", f.token(), "")
+	rec := f.serve(http.MethodGet, "/api/v1/chats/cht_whatever/events", token, "")
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	want := testUserID() + "|" + testKeyID() + "|"
+	want := testProjectID() + "|" + testKeyID() + "|"
 	if got := rec.Body.String(); got != want {
 		t.Errorf("identity = %q, want %q", got, want)
 	}
@@ -224,9 +229,10 @@ func TestMiddlewareUnknownKidRefreshSucceeds(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(doc))
 	})
-	f.expectActiveKey()
+	token := mintToken(t, priv, kid, testClaims{})
+	f.expectActiveKey(token)
 
-	rec := f.post(mintToken(t, priv, kid, testClaims{}), requestBody)
+	rec := f.post(token, requestBody)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -270,9 +276,10 @@ func TestMiddlewareTokenWithoutExpAccepted(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	f.expectActiveKey()
+	token := f.token()
+	f.expectActiveKey(token)
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
@@ -323,27 +330,29 @@ func TestMiddlewareAPIKeyNotFoundInDB(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
+	token := f.token()
 	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
 		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
 	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
 		WillReturnError(pgx.ErrNoRows)
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
 	f.expectMet()
 }
 
-func TestMiddlewareAPIKeyOwnerMismatch(t *testing.T) {
+func TestMiddlewareAPIKeyProjectMismatch(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
+	token := f.token()
 	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
 		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
 	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
-		WillReturnRows(pgxmock.NewRows([]string{"user_id", "revoked"}).AddRow("usr_other", false))
+		WillReturnRows(pgxmock.NewRows([]string{"project_id", "token_hash", "expired", "revoked", "project_deleted", "company_deleted"}).AddRow("prj_other", testTokenHash(f.t, token), false, false, false, false))
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
 	f.expectMet()
@@ -409,12 +418,13 @@ func TestMiddlewareAuthzUnavailableOnKeyCheck(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
+	token := f.token()
 	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
 		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
 	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
 		WillReturnError(errors.New("connection refused"))
 
-	rec := f.post(f.token(), requestBody)
+	rec := f.post(token, requestBody)
 
 	assertError(t, rec, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
 	f.expectMet()
@@ -424,13 +434,183 @@ func TestMiddlewareWrapAuthenticateIsAuthOnly(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t, nil)
-	f.expectActiveKey()
-
-	// WrapAuthenticate behaves exactly like Wrap: authenticate + identity,
-	// no target extraction.
-	rec := f.serve(http.MethodGet, "/api/v1/chats/cht_y/events", f.token(), "")
+	token := f.token()
+	f.expectActiveKey(token)
+	handler := f.mw.WrapAuthenticate(http.HandlerFunc(echoIdentity))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_y/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (body %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
+	f.expectMet()
+}
+
+func TestReauthorizationRejectsExpiredIdentityWithoutDatabaseQuery(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	expired := time.Now().Add(-time.Second).Unix()
+	if err := f.mw.reauthorize(context.Background(), Identity{ProjectID: testProjectID(), KeyID: testKeyID(), ExpiresAt: &expired}); !errors.Is(err, ErrTokenExpired) {
+		t.Fatalf("reauthorize() error = %v, want ErrTokenExpired", err)
+	}
+	f.expectMet()
+}
+
+func TestReauthorizationKeepsActiveKeyAndProjectAttribution(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	token := f.token()
+	f.expectActiveKey(token)
+	f.expectActiveKey(token)
+	f.expectActiveKey(token)
+	handler := f.mw.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := Reauthorize(r.Context()); err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
+			return
+		}
+		if err := ReauthorizeKey(r.Context(), testProjectID(), testKeyID()); err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reauthorized request status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	f.expectMet()
+}
+
+func TestReauthorizationRejectsKeyRevokedAfterHandshake(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	token := f.token()
+	f.expectActiveKey(token)
+	handler := f.mw.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := f.redis.SAdd("envai-auth:denied-jti", testKeyID()); err != nil {
+			t.Error(err)
+		}
+		if err := Reauthorize(r.Context()); err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthenticated", msgTokenRevoked)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgTokenRevoked)
+	f.expectMet()
+}
+
+func TestCopyReauthorizationPreservesBothCallbacks(t *testing.T) {
+	t.Parallel()
+	identityCalled := false
+	keyCalled := false
+	ctx := withReauthorization(WithIdentity(context.Background(), Identity{ProjectID: testProjectID(), KeyID: testKeyID()}), func(context.Context) error {
+		identityCalled = true
+		return nil
+	}, func(_ context.Context, projectID, keyID string) error {
+		keyCalled = projectID == testProjectID() && keyID == testKeyID()
+		return nil
+	})
+	copied := CopyReauthorization(ctx, context.Background())
+	if !HasReauthorization(copied) || !HasKeyReauthorization(copied) {
+		t.Fatal("reauthorization callbacks were not copied")
+	}
+	identity, ok := IdentityFromContext(copied)
+	if !ok || identity.ProjectID != testProjectID() || identity.KeyID != testKeyID() {
+		t.Fatalf("copied identity = %+v, %v", identity, ok)
+	}
+	if err := Reauthorize(copied); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReauthorizeKey(copied, testProjectID(), testKeyID()); err != nil {
+		t.Fatal(err)
+	}
+	if !identityCalled || !keyCalled {
+		t.Fatalf("callbacks called: identity=%v key=%v", identityCalled, keyCalled)
+	}
+}
+
+func TestInternalIdentityRequiresProjectKeyProvenanceAndReauthorizes(t *testing.T) {
+	projectID := testProjectID()
+	keyID := testKeyID()
+	for _, identity := range []Identity{
+		{ProjectID: "usr_01ARZ3NDEKTSV4RRFFQ69G5FAV", KeyID: keyID},
+		{ProjectID: projectID, KeyID: keyID, TokenHash: "token"},
+	} {
+		if _, err := WithInternalIdentity(context.Background(), identity, func(context.Context, string, string) error { return nil }); !errors.Is(err, ErrInvalidClaims) {
+			t.Fatalf("WithInternalIdentity(%+v) error = %v", identity, err)
+		}
+	}
+	checks := 0
+	ctx, err := WithInternalIdentity(context.Background(), Identity{ProjectID: projectID, KeyID: keyID}, func(_ context.Context, gotProjectID, gotKeyID string) error {
+		checks++
+		if gotProjectID != projectID || gotKeyID != keyID {
+			return ErrInvalidClaims
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := CopyReauthorization(ctx, context.Background())
+	identity, ok := IdentityFromContext(copied)
+	if !ok || identity.ProjectID != projectID || identity.KeyID != keyID || !HasReauthorization(copied) || !HasKeyReauthorization(copied) {
+		t.Fatalf("copied internal identity = %+v, %v", identity, ok)
+	}
+	if err := Reauthorize(copied); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReauthorizeKey(copied, projectID, keyID); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 2 {
+		t.Fatalf("reauthorization checks = %d, want 2", checks)
+	}
+}
+
+func TestMiddlewareRejectsSessionCookieWithoutBearer(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1/events", nil)
+	req.AddCookie(&http.Cookie{Name: "laravel_session", Value: "session"})
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgMissingBearer)
+	f.expectMet()
+}
+
+func TestMiddlewareRejectsStoredHashMismatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	token := f.token()
+	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
+		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
+	expectQuery(f.db, keyQuery).WithArgs(testKeyID()).
+		WillReturnRows(pgxmock.NewRows([]string{"project_id", "token_hash", "expired", "revoked", "project_deleted", "company_deleted"}).AddRow(testProjectID(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false, false, false, false))
+	rec := f.post(token, requestBody)
+	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
+	f.expectMet()
+}
+
+func TestMiddlewareProjectHeaderCannotOverrideCredential(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	token := f.token()
+	expectQuery(f.db, revokeQuery).WithArgs(testKeyID()).
+		WillReturnRows(pgxmock.NewRows([]string{"revoked"}).AddRow(false))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/chats/cht_1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Envai-Project-Id", "prj_01ARZ3NDEKTSV4RRFFQ69G5FAW")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	assertError(t, rec, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
 	f.expectMet()
 }

@@ -54,7 +54,9 @@ func (f *fakeFS) ReadAll(_ context.Context, id string) (fakesystem.Document, err
 	if f.read != nil {
 		return f.read(id)
 	}
-	return fakesystem.Document{Handle: id, Revision: 1, Content: "source"}, f.err
+	sum := sha256.Sum256([]byte(id))
+
+	return fakesystem.Document{Handle: id, Revision: 1, Content: id, Checksum: hex.EncodeToString(sum[:])}, f.err
 }
 func (f *fakeFS) Inventory(context.Context, string, string, string) (fakesystem.Inventory, error) {
 	return f.inventory, f.err
@@ -87,7 +89,7 @@ func (f *fakeFS) Receipt(context.Context, string) (fakesystem.Receipt, error) {
 	return fakesystem.Receipt{}, &fakesystem.ManagedError{Code: "not_found"}
 }
 func actor(role string) Actor {
-	a := Actor{UserID: "usr_a", WorkspaceID: "wsp_a"}
+	a := Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a"}
 	if role == "retrieval" {
 		a.TurnID = "turn"
 		a.ChatID = "chat"
@@ -131,15 +133,17 @@ func TestRolesAndDispatchDenyInjectedTools(t *testing.T) {
 func TestRAWReadRechecksLifecycleAfterStorage(t *testing.T) {
 	reads := 0
 	withdrawn := false
+	content := "private source"
+	sum := sha256.Sum256([]byte(content))
 	service := serviceWith(&fakeFS{read: func(id string) (fakesystem.Document, error) {
 		reads++
 		withdrawn = true
-		return fakesystem.Document{Handle: id, Content: "private source"}, nil
+		return fakesystem.Document{Handle: id, Revision: 1, Content: content, Checksum: hex.EncodeToString(sum[:])}, nil
 	}}, func(_ context.Context, _ Actor, action string, args, output any) error {
 		if withdrawn {
 			return &DomainError{Code: "source_unavailable", Message: "withdrawn"}
 		}
-		return resultInto(Source{ID: "file", Handle: "doc"}, output)
+		return resultInto(Source{ID: "file", Handle: "doc", Revision: 1, Checksum: hex.EncodeToString(sum[:]), SourceRevision: 1}, output)
 	})
 	if _, err := service.ReadSource(context.Background(), actor("retrieval"), map[string]any{"file_id": "file"}); ErrorCode(err) != "source_unavailable" || reads != 1 {
 		t.Fatal(err, reads)
@@ -147,6 +151,143 @@ func TestRAWReadRechecksLifecycleAfterStorage(t *testing.T) {
 	if _, err := service.ReadSource(context.Background(), actor("retrieval"), map[string]any{"file_id": "file"}); err == nil || reads != 1 {
 		t.Fatal("withdrawn source was reread")
 	}
+}
+
+func TestSourceReadRejectsSameHandleChecksumAndRevisionDrift(t *testing.T) {
+	content := "bound source"
+	sum := sha256.Sum256([]byte(content))
+	changedSum := sha256.Sum256([]byte("changed source"))
+	checksum := hex.EncodeToString(sum[:])
+	for name, document := range map[string]fakesystem.Document{
+		"revision": {Handle: "doc", Revision: 2, Content: content, Checksum: checksum},
+		"checksum": {Handle: "doc", Revision: 1, Content: "changed source", Checksum: hex.EncodeToString(changedSum[:])},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) { return document, nil }}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+				return resultInto(Source{ID: "file", Handle: "doc", Revision: 1, Checksum: checksum, SourceRevision: 1}, output)
+			})
+			if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != "source_changed" {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSourceReadBoundUsesCheckpointChecksumAndRevision(t *testing.T) {
+	content := "bound source"
+	sum := sha256.Sum256([]byte(content))
+	checksum := hex.EncodeToString(sum[:])
+	document := fakesystem.Document{Handle: "doc", Revision: 1, Content: content, Checksum: checksum}
+	service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) { return document, nil }}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+		return resultInto(Source{ID: "file", Handle: "doc", Revision: 1, Checksum: checksum, SourceRevision: 3}, output)
+	})
+	if _, err := service.ReadSourceBound(context.Background(), actor("inbox"), "file", checksum, 3); err != nil {
+		t.Fatal(err)
+	}
+	for name, binding := range map[string]struct {
+		checksum string
+		revision int64
+	}{
+		"checksum": {checksum: strings.Repeat("a", 64), revision: 3},
+		"revision": {checksum: checksum, revision: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := service.ReadSourceBound(context.Background(), actor("inbox"), "file", binding.checksum, binding.revision); ErrorCode(err) != "source_changed" {
+				t.Fatal(err)
+			}
+		})
+	}
+	unavailable := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) {
+		t.Fatal("storage read for an unresolvable source")
+		return fakesystem.Document{}, nil
+	}}, func(_ context.Context, _ Actor, _ string, _, _ any) error {
+		return &DomainError{Code: "source_unavailable"}
+	})
+	if _, err := unavailable.ReadSourceBound(context.Background(), actor("inbox"), "file", checksum, 3); ErrorCode(err) != "source_unavailable" {
+		t.Fatal(err)
+	}
+}
+
+func TestSourceReadFailsClosedOnIncompleteBinding(t *testing.T) {
+	sum := sha256.Sum256([]byte("source"))
+	checksum := hex.EncodeToString(sum[:])
+	for name, tc := range map[string]struct {
+		source Source
+		code   string
+	}{
+		"missing handle":            {source: Source{ID: "file", Revision: 1, Checksum: checksum, SourceRevision: 1}, code: "not_ready"},
+		"missing checksum":          {source: Source{ID: "file", Handle: "doc", Revision: 1, SourceRevision: 1}, code: "source_unavailable"},
+		"missing document revision": {source: Source{ID: "file", Handle: "doc", Checksum: checksum, SourceRevision: 1}, code: "source_unavailable"},
+		"missing source revision":   {source: Source{ID: "file", Handle: "doc", Revision: 1, Checksum: checksum}, code: "source_unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) {
+				t.Fatal("storage read for an incomplete binding")
+				return fakesystem.Document{}, nil
+			}}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+				return resultInto(tc.source, output)
+			})
+			if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != tc.code {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSourceReadPropagatesStorageFailuresAndDetectsPostReadDrift(t *testing.T) {
+	content := "bound source"
+	sum := sha256.Sum256([]byte(content))
+	checksum := hex.EncodeToString(sum[:])
+	resolved := Source{ID: "file", Handle: "doc", Revision: 1, Checksum: checksum, SourceRevision: 1}
+	t.Run("filesystem factory", func(t *testing.T) {
+		service := &Service{Domain: domainFunc(func(_ context.Context, _ Actor, _ string, _, output any) error {
+			return resultInto(resolved, output)
+		}), Filesystem: func(Actor) (ManagedFS, error) {
+			return nil, &DomainError{Code: "storage_unavailable"}
+		}}
+		if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != "storage_unavailable" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("storage read", func(t *testing.T) {
+		service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) {
+			return fakesystem.Document{}, &DomainError{Code: "storage_unavailable"}
+		}}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+			return resultInto(resolved, output)
+		})
+		if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != "storage_unavailable" {
+			t.Fatal(err)
+		}
+	})
+	t.Run("second resolution", func(t *testing.T) {
+		calls := 0
+		document := fakesystem.Document{Handle: "doc", Revision: 1, Content: content, Checksum: checksum}
+		service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) { return document, nil }}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+			calls++
+			if calls > 1 {
+				return &DomainError{Code: "source_unavailable"}
+			}
+			return resultInto(resolved, output)
+		})
+		if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != "source_unavailable" || calls != 2 {
+			t.Fatal(err, calls)
+		}
+	})
+	t.Run("post-read drift", func(t *testing.T) {
+		calls := 0
+		document := fakesystem.Document{Handle: "doc", Revision: 1, Content: content, Checksum: checksum}
+		service := serviceWith(&fakeFS{read: func(string) (fakesystem.Document, error) { return document, nil }}, func(_ context.Context, _ Actor, _ string, _, output any) error {
+			calls++
+			current := resolved
+			if calls > 1 {
+				current.SourceRevision = 2
+			}
+			return resultInto(current, output)
+		})
+		if _, err := service.ReadSource(context.Background(), actor("inbox"), map[string]any{"file_id": "file"}); ErrorCode(err) != "source_changed" || calls != 2 {
+			t.Fatal(err, calls)
+		}
+	})
 }
 
 func TestArtifactCASReceiptReplayAndAsyncReferences(t *testing.T) {
@@ -308,7 +449,7 @@ func TestDomainWireAndFailureModes(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
-		if request["user_id"] != "usr_a" || request["actor"].(map[string]any)["phase"] != "inbox" {
+		if request["project_id"] != "prj_a" || request["api_key_id"] != "key_a" || request["user_id"] != nil || request["actor"].(map[string]any)["phase"] != "inbox" {
 			t.Error("actor not bound")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"status": "queued"}})
@@ -341,13 +482,13 @@ func TestFilesystemLegacyReadAndWriteGates(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte("active"))
 	fs := &fakeFS{read: func(id string) (fakesystem.Document, error) {
-		return fakesystem.Document{Handle: id, Content: "active", Checksum: hex.EncodeToString(sum[:])}, nil
+		return fakesystem.Document{Handle: id, Revision: 1, Content: "active", Checksum: hex.EncodeToString(sum[:])}, nil
 	}}
 	service := serviceWith(fs, func(_ context.Context, _ Actor, _ string, args, output any) error {
 		if p, _ := args.(map[string]any)["path"].(string); strings.HasPrefix(p, "outbox/") {
 			return &DomainError{Code: "source_unavailable"}
 		}
-		return resultInto(Source{ID: "file", Handle: "doc"}, output)
+		return resultInto(Source{ID: "file", Handle: "doc", Revision: 1, Checksum: hex.EncodeToString(sum[:]), SourceRevision: 1}, output)
 	})
 	protected := &Filesystem{Legacy: legacy, Service: service, Actor: actor("retrieval")}
 	if data, err := protected.Read(context.Background(), "/MEMORY.md"); err != nil || string(data) != "ordinary" {
@@ -471,7 +612,9 @@ func TestFilesystemMetadataAndLegacyWritePaths(t *testing.T) {
 		if action == "resolve_artifact" {
 			return resultInto(Artifact{ID: "a", Handle: "doc", Revision: 1}, output)
 		}
-		return resultInto(Source{ID: "f", Handle: "doc"}, output)
+		sum := sha256.Sum256([]byte("doc"))
+
+		return resultInto(Source{ID: "f", Handle: "doc", Revision: 1, Checksum: hex.EncodeToString(sum[:]), SourceRevision: 1}, output)
 	})
 	protected := &Filesystem{Legacy: legacy, Service: service, Actor: actor("retrieval")}
 	if err := protected.EnsureWorkspace(context.Background()); err != nil {

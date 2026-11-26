@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://envai.dev/contracts/scenario.json",
+  "title": "Deterministic scenario manifest",
+  "description": "Version 1 scenario scripts. The runtime additionally rejects duplicate keys, duplicate lane and tool call IDs within a turn, overlapping lane selectors, invalid UTF-8 and NUL in manifest text. Byte limits, aggregate limits and maximum nesting depth are enforced by the parser. YAML uses JSON-compatible scalar values and excludes aliases, anchors and explicit tags.",
+  "x-runtime-limits": {
+    "manifest_bytes": 1048576,
+    "output_bytes": 1048576,
+    "steps_total": 1024,
+    "text_bytes": 65536,
+    "tool_arguments_bytes": 65536,
+    "nesting_depth": 64
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "type": "integer"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "turns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/turn"
+      },
+      "minItems": 1,
+      "maxItems": 32
+    }
+  },
+  "required": [
+    "version",
+    "turns"
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "pattern": "\\S"
+        },
+        "lanes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lane"
+          },
+          "minItems": 1,
+          "maxItems": 32,
+          "contains": {
+            "type": "object",
+            "properties": {
+              "purpose": {
+                "const": "orchestrator"
+              }
+            },
+            "required": [
+              "purpose"
+            ]
+          },
+          "minContains": 1,
+          "maxContains": 1
+        }
+      },
+      "required": [
+        "message",
+        "lanes"
+      ]
+    },
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "purpose": {
+          "enum": [
+            "orchestrator",
+            "subagent",
+            "title",
+            "compaction"
+          ]
+        },
+        "agent": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "id",
+        "purpose",
+        "steps"
+      ]
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "$ref": "#/$defs/expectation"
+        },
+        "chunks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 65536
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tool_call"
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "error": {
+          "$ref": "#/$defs/script_error"
+        },
+        "delay_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60000
+        },
+        "wait_for": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "$ref": "#/$defs/identifier"
+            }
+          ]
+        }
+      }
+    },
+    "expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "minItems": 0,
+          "maxItems": 128,
+          "uniqueItems": true
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/message_expectation"
+          },
+          "minItems": 0,
+          "maxItems": 128
+        }
+      }
+    },
+    "message_expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "",
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ]
+        },
+        "tool_call_id": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "$ref": "#/$defs/identifier"
+            }
+          ]
+        },
+        "contains": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "equals": {
+          "type": "string",
+          "maxLength": 65536
+        }
+      },
+      "not": {
+        "required": [
+          "contains",
+          "equals"
+        ]
+      },
+      "anyOf": [
+        {
+          "required": [
+            "contains"
+          ]
+        },
+        {
+          "required": [
+            "equals"
+          ]
+        },
+        {
+          "required": [
+            "role"
+          ],
+          "properties": {
+            "role": {
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "tool_call_id"
+          ],
+          "properties": {
+            "tool_call_id": {
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "tool_call": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/identifier"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ]
+    },
+    "script_error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "status",
+        "message"
+      ]
+    }
+  }
+}

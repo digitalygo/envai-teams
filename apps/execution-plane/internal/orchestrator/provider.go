@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 )
 
 type Message struct {
 	Role       string
 	Content    string
 	Attachment bool
+	Files      []attachments.NativeFile
 	// ToolCalls carries the assistant tool calls of this message: the
 	// provider wire format serializes them as tool_calls so a multi-turn
 	// tool loop keeps the provider's call ids stable across requests.
@@ -60,6 +64,7 @@ type ProviderResponse struct {
 	InvocationID         string
 	InputTokensObserved  *int
 	OutputTokensObserved *int
+	SettlementNotices    []billing.Notice
 }
 
 // Provider is the LLM contract consumed by the runtime loop.

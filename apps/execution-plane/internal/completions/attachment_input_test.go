@@ -14,12 +14,12 @@ func attachmentInputFixture(t *testing.T, pool *pgxpool.Pool, r Record) (string,
 	t.Helper()
 	ctx := context.Background()
 	file, input := usage.ID("catt_"), usage.ID("cmi_")
-	_, err := pool.Exec(ctx, `INSERT INTO chat_attachments(id,user_id,workspace_id,chat_id,idempotency_key,payload_hash,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,expires_at) VALUES($1::text,$2,$3,$4,$1::text,repeat('a',64),'synthetic.txt','text/plain',1,repeat('a',64),'fixture',$1::text,'ready','completed',clock_timestamp()+interval '1 day')`, file, r.UserID, r.WorkspaceID, r.ChatID)
+	_, err := pool.Exec(ctx, `INSERT INTO chat_attachments(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,original_name,mime_type,byte_size,original_sha256,storage_disk,storage_key,lifecycle,conversion_status,expires_at) VALUES($1::text,$2,$3,$4,$5,$1::text,repeat('a',64),'synthetic.txt','text/plain',1,repeat('a',64),'fixture',$1::text,'ready','completed',clock_timestamp()+interval '1 day')`, file, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	manifest, _ := json.Marshal([]map[string]any{{"attachment_id": file, "revision": 1}})
-	_, err = pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,user_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days) VALUES($1::text,$2,$3,$4,$1::text,repeat('b',64),$5,'read','complete synthetic attachment',$6,14)`, input, r.UserID, r.WorkspaceID, r.ChatID, r.ID, manifest)
+	_, err = pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1::text,$2,$3,$4,$5,$1::text,repeat('b',64),$6,'read','complete synthetic attachment',$7,14,clock_timestamp(),clock_timestamp())`, input, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.ID, manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,30 @@ func TestAttachmentInputAcceptanceIsAtomicAndIdempotentAcrossGateways(t *testing
 		t.Fatal("accepted replay must not reread withdrawn originals", claim, err)
 	}
 }
+func TestAttachmentInputRejectsUnfinishedSnapshots(t *testing.T) {
+	for _, state := range []string{"pending", "deleting"} {
+		t.Run(state, func(t *testing.T) {
+			pool, j, r := journalFixture(t)
+			input, _ := attachmentInputFixture(t, pool, r)
+			ctx := context.Background()
+			if _, err := pool.Exec(ctx, `UPDATE chat_message_inputs SET snapshot_state=$2 WHERE id=$1`, input, state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.AcceptInput(ctx, r, input, []byte(`[]`)); !errors.Is(err, ErrTurnClaim) {
+				t.Fatal(err)
+			}
+			var accepted bool
+			var count int
+			if err := pool.QueryRow(ctx, `SELECT accepted_at IS NOT NULL FROM chat_message_inputs WHERE id=$1`, input).Scan(&accepted); err != nil || accepted {
+				t.Fatal(accepted, err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM execution_turn_journal WHERE turn_id=$1`, r.ID).Scan(&count); err != nil || count != 0 {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
 func TestAttachmentInputRollbackRejectsExpiredWithdrawnWrongRevisionAndForeignOwnership(t *testing.T) {
 	for _, mutation := range []string{"expired", "withdrawn", "revision", "foreign", "retention"} {
 		t.Run(mutation, func(t *testing.T) {
@@ -101,7 +125,7 @@ func TestAttachmentInputRollbackRejectsExpiredWithdrawnWrongRevisionAndForeignOw
 			case "revision":
 				statement = `UPDATE chat_attachments SET source_revision=2 WHERE id=$1`
 			case "foreign":
-				r.UserID = usage.ID("usr_")
+				r.ProjectID = usage.ID("prj_")
 			case "retention":
 				statement = `UPDATE chat_message_inputs SET retention_days=0 WHERE id=$1`
 			}

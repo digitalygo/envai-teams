@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ func TestManagerDrainRejectsNewTurns(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 	mgr.BeginDrain()
-	if err := c.StartTurn(context.Background(), "Ciao"); !errors.Is(err, ErrDraining) {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); !errors.Is(err, ErrDraining) {
 		t.Fatalf("StartTurn() error = %v, want ErrDraining", err)
 	}
 	if c.TurnInProgress() {

@@ -10,6 +10,7 @@ use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\ProviderRegistry;
@@ -796,7 +797,7 @@ describe('OpenAI synchronous submit with inline base64 success', function (): vo
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test image'];
         $record->status = GenerationStatus::Accepted;
@@ -843,7 +844,7 @@ describe('OpenAI synchronous submit with inline base64 success', function (): vo
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Edit this image'];
         $record->status = GenerationStatus::Accepted;
@@ -877,7 +878,7 @@ describe('OpenAI response normalization', function (): void {
     it('normalizes single b64_json image from success payload', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'png'];
         $record->status = GenerationStatus::Accepted;
@@ -903,7 +904,7 @@ describe('OpenAI response normalization', function (): void {
     it('normalizes multiple b64_json images from success payload', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'webp'];
         $record->status = GenerationStatus::Accepted;
@@ -931,7 +932,7 @@ describe('OpenAI response normalization', function (): void {
     it('returns failure when response data is empty', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test'];
         $record->status = GenerationStatus::Accepted;
@@ -947,7 +948,7 @@ describe('OpenAI response normalization', function (): void {
     it('returns failure when no images have b64_json', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test'];
         $record->status = GenerationStatus::Accepted;
@@ -969,7 +970,7 @@ describe('OpenAI response normalization', function (): void {
     it('skips items without b64_json field', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'png'];
         $record->status = GenerationStatus::Accepted;
@@ -997,16 +998,20 @@ describe('OpenAI config validation', function (): void {
     it('throws when API key is missing', function (): void {
         Config::set('services.openai.api_key', null);
 
+        Http::fake();
+
         $factory = app(Factory::class);
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->save();
 
         expect(fn () => $provider->submit($record, $modelDriver, ['prompt' => 'test']))
-            ->toThrow(ProviderTransportException::class, 'OpenAI API key is not configured.');
+            ->toThrow(ProviderConfigurationException::class, 'Image generation is temporarily unavailable because its provider is not configured.');
+
+        Http::assertNothingSent();
     });
 
     it('accepts valid API key', function (): void {
@@ -1022,7 +1027,7 @@ describe('OpenAI config validation', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1049,7 +1054,7 @@ describe('OpenAI custom base URL', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1082,7 +1087,7 @@ describe('OpenAI API key leak prevention', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1123,7 +1128,7 @@ describe('OpenAI error handling', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1144,7 +1149,7 @@ describe('OpenAI error handling', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1165,7 +1170,7 @@ describe('OpenAI error handling', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1188,7 +1193,7 @@ describe('OpenAI error handling', function (): void {
         $provider = new OpenAIProviderDriver($factory);
         $modelDriver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'test'];
         $record->status = GenerationStatus::Accepted;
@@ -1266,7 +1271,7 @@ describe('OpenAI inline image size hardening', function (): void {
     it('rejects oversized b64_json before decode and returns openai_inline_image_too_large', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'png'];
         $record->status = GenerationStatus::Accepted;
@@ -1290,7 +1295,7 @@ describe('OpenAI inline image size hardening', function (): void {
     it('rejects aggregate overflow with multiple near-limit b64_json entries', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'png'];
         $record->status = GenerationStatus::Accepted;
@@ -1322,7 +1327,7 @@ describe('OpenAI inline image size hardening', function (): void {
     it('accepts valid b64_json within limits', function (): void {
         $driver = app(GptImage2::class);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'openai/openai/gpt-image-2';
         $record->request_payload = ['prompt' => 'Test', 'format' => 'png'];
         $record->status = GenerationStatus::Accepted;
@@ -1346,7 +1351,7 @@ describe('OpenAI inline image size hardening', function (): void {
 describe('OpenAI direct price calculation', function (): void {
     function makeOpenAIRecordForPricing(string $model, array $effectivePayload): ImageGenerationRequestRecord
     {
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = $model;
         $record->request_payload = ['prompt' => 'Test'];
         $record->effective_payload = $effectivePayload;

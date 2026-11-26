@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
@@ -41,6 +42,10 @@ func (r *pipelineResolver) ResolveOrchestratorModel(context.Context, string, orc
 
 func (r *pipelineResolver) ResolveMemberModel(context.Context, orchestrator.AgentDefinition, string) (string, error) {
 	return "model_test", nil
+}
+
+func (r *pipelineResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
 }
 
 type pipelineProvider struct {
@@ -173,7 +178,8 @@ type pipelineFixture struct {
 	service   *pii.Service
 	analyzer  *pipelineAnalyzer
 	resolver  *pipelineResolver
-	user      string
+	project   string
+	apiKey    string
 	workspace string
 	team      string
 	chat      string
@@ -210,7 +216,10 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 		t.Skip("PII dictionary migration is not applied")
 	}
 	fixture := &pipelineFixture{pool: pool}
-	fixture.user = usage.ID("usr_")
+	companyID := usage.ID("com_")
+	signingKeyID := usage.ID("sig_")
+	fixture.project = usage.ID("prj_")
+	fixture.apiKey = usage.ID("key_")
 	fixture.workspace = usage.ID("wsp_")
 	agent := usage.ID("agt_")
 	fixture.team = usage.ID("team_")
@@ -219,18 +228,20 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO users(id,name,email,password) VALUES($1,'pipeline fixture',$2,'not-a-login')`, []any{fixture.user, fixture.user + "@example.test"}},
-		{`INSERT INTO workspaces(id,user_id,name) VALUES($1,$2,'pipeline fixture')`, []any{fixture.workspace, fixture.user}},
-		{`INSERT INTO agent_definitions(id,user_id,name,system_prompt,mode) VALUES($1,$2,'pipeline fixture','fixture','orchestrator')`, []any{agent, fixture.user}},
-		{`INSERT INTO teams(id,user_id,name,orchestrator_id) VALUES($1,$2,'pipeline fixture',$3)`, []any{fixture.team, fixture.user, agent}},
-		{`INSERT INTO chats(id,workspace_id,user_id,team_id) VALUES($1,$2,$3,$4)`, []any{fixture.chat, fixture.workspace, fixture.user, fixture.team}},
+		{`INSERT INTO companies(id,name,created_at,updated_at) VALUES($1,'pipeline fixture',clock_timestamp(),clock_timestamp())`, []any{companyID}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at) VALUES($1,$2,'pipeline fixture',clock_timestamp(),clock_timestamp())`, []any{fixture.project, companyID}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at) VALUES($1,$2,'pipeline fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, []any{fixture.apiKey, fixture.project, signingKeyID}},
+		{`INSERT INTO workspaces(id,project_id,name) VALUES($1,$2,'pipeline fixture')`, []any{fixture.workspace, fixture.project}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode) VALUES($1,$2,'pipeline fixture','fixture','orchestrator')`, []any{agent, fixture.project}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id) VALUES($1,$2,'pipeline fixture',$3)`, []any{fixture.team, fixture.project, agent}},
+		{`INSERT INTO chats(id,workspace_id,project_id,team_id) VALUES($1,$2,$3,$4)`, []any{fixture.chat, fixture.workspace, fixture.project, fixture.team}},
 	} {
 		if _, err = pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `UPDATE execution_turn_journal SET status='cancelled' WHERE user_id=$1 AND status='running'`, fixture.user)
+		_, _ = pool.Exec(context.Background(), `UPDATE execution_turn_journal SET status='cancelled' WHERE project_id=$1 AND status='running'`, fixture.project)
 	})
 	spool, err := usage.NewSpool(testredis.Options(t), usage.ID("test_"))
 	if err != nil {
@@ -247,7 +258,7 @@ func newPipelineFixture(t *testing.T) *pipelineFixture {
 		t.Fatal(err)
 	}
 	fixture.journal = &completions.Journal{DB: pool, Spool: spool}
-	fixture.scope = pii.Scope{UserID: fixture.user, WorkspaceID: fixture.workspace, ChatID: fixture.chat}
+	fixture.scope = pii.Scope{ProjectID: fixture.project, WorkspaceID: fixture.workspace, ChatID: fixture.chat}
 	fixture.resolver = &pipelineResolver{team: orchestrator.TeamDefinition{
 		ID:   fixture.team,
 		Name: "pipeline fixture",
@@ -325,7 +336,7 @@ func TestProtectedChatPostgresPipelineKeepsMetadataArtifactsFreeOfRawDictionary(
 	runtime.SetPIIService(fixture.service)
 	manager := chat.NewManager(runtime, fixture.resolver, chat.Config{PIIService: fixture.service, Trace: tracer, MaxBufferedEvents: 64, HeartbeatInterval: time.Hour})
 	defer manager.Close()
-	current, err := manager.GetOrCreate(ctx, fixture.user, fixture.workspace, fixture.chat)
+	current, err := manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +350,8 @@ func TestProtectedChatPostgresPipelineKeepsMetadataArtifactsFreeOfRawDictionary(
 		spoolErr = entryErr
 		spoolMu.Unlock()
 	}
-	if err = current.StartAnonymizedTurn(ctx, "Please contact alice@example.test and Alice Researcher in Rome.", nil, nil); err != nil {
+	authCtx := auth.WithIdentity(ctx, auth.Identity{ProjectID: fixture.project, KeyID: fixture.apiKey})
+	if err = current.StartAnonymizedTurn(authCtx, "Please contact alice@example.test and Alice Researcher in Rome.", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	turnID := current.TurnID()
@@ -472,7 +484,7 @@ func TestProtectedChatPostgresPipelineKeepsMetadataArtifactsFreeOfRawDictionary(
 func TestProtectedExpiredClaimRecoversFailedTerminalFromEncryptedDictionary(t *testing.T) {
 	fixture := newPipelineFixture(t)
 	ctx := context.Background()
-	request := orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: fixture.user, WorkspaceID: fixture.workspace, ChatID: fixture.chat, TeamID: fixture.team, CompletionID: usage.ID("cmpl_"), Anonymize: true}
+	request := orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: fixture.project, APIKeyID: fixture.apiKey, WorkspaceID: fixture.workspace, ChatID: fixture.chat, TeamID: fixture.team, CompletionID: usage.ID("cmpl_"), Anonymize: true}
 	firstProvider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "must not run"}}}
 	firstRuntime := orchestrator.NewRuntime(fixture.resolver, firstProvider, subagent.Config{SubagentDepth: 1})
 	firstRuntime.SetJournal(fixture.journal)
@@ -481,7 +493,7 @@ func TestProtectedExpiredClaimRecoversFailedTerminalFromEncryptedDictionary(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := fixture.service.Begin(ctx, fixture.scope, pii.Claim{TurnID: request.CompletionID, Token: claim.Token, Fence: claim.Fence}, nil)
+	turn, err := fixture.service.Begin(ctx, fixture.scope, pii.Claim{TurnID: request.CompletionID, APIKeyID: fixture.apiKey, Token: claim.Token, Fence: claim.Fence}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +549,7 @@ func TestProtectedExpiredClaimRecoversFailedTerminalFromEncryptedDictionary(t *t
 		t.Fatalf("provider/analyzer replay: first=%d second=%d analyzer=%d", firstProvider.count(), secondProvider.count(), failingAnalyzer.count())
 	}
 
-	terminalSnapshot, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.user, fixture.workspace, fixture.chat, fixture.team)
+	terminalSnapshot, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, fixture.team)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +582,7 @@ func TestProtectedExpiredClaimRecoversFailedTerminalFromEncryptedDictionary(t *t
 	if again.ID != event.ID || again.Type != event.Type {
 		t.Fatalf("second recovery = %+v, first = %+v", again, event)
 	}
-	after, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.user, fixture.workspace, fixture.chat, fixture.team)
+	after, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, fixture.team)
 	if err != nil || string(after) != string(terminalSnapshot) {
 		t.Fatalf("terminal snapshot changed: %s error=%v", after, err)
 	}
@@ -586,7 +598,7 @@ func TestProtectedExpiredClaimRecoversFailedTerminalFromEncryptedDictionary(t *t
 func TestProtectedPreflightBeforeBeginRecoversEmptyDictionaryTerminal(t *testing.T) {
 	fixture := newPipelineFixture(t)
 	ctx := context.Background()
-	request := orchestrator.CompletionRequest{ProtocolVersion: 3, UserID: fixture.user, WorkspaceID: fixture.workspace, ChatID: fixture.chat, TeamID: fixture.team, CompletionID: usage.ID("cmpl_"), Anonymize: true}
+	request := orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: fixture.project, APIKeyID: fixture.apiKey, WorkspaceID: fixture.workspace, ChatID: fixture.chat, TeamID: fixture.team, CompletionID: usage.ID("cmpl_"), Anonymize: true}
 	firstProvider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "must not run"}}}
 	firstRuntime := orchestrator.NewRuntime(fixture.resolver, firstProvider, subagent.Config{SubagentDepth: 1})
 	firstRuntime.SetJournal(fixture.journal)
@@ -649,7 +661,7 @@ func TestProtectedPreflightBeforeBeginRecoversEmptyDictionaryTerminal(t *testing
 		t.Fatalf("provider/analyzer replay: first=%d second=%d analyzer=%d", firstProvider.count(), secondProvider.count(), failingAnalyzer.count())
 	}
 
-	terminalSnapshot, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.user, fixture.workspace, fixture.chat, fixture.team)
+	terminalSnapshot, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, fixture.team)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +699,7 @@ func TestProtectedPreflightBeforeBeginRecoversEmptyDictionaryTerminal(t *testing
 	if err != nil || again.ID != event.ID || again.Type != event.Type {
 		t.Fatalf("second recovery = %+v, first = %+v, error = %v", again, event, err)
 	}
-	after, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.user, fixture.workspace, fixture.chat, fixture.team)
+	after, err := fixture.journal.TerminalSnapshot(ctx, request.CompletionID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, fixture.team)
 	if err != nil || string(after) != string(terminalSnapshot) {
 		t.Fatalf("terminal snapshot changed: %s error=%v", after, err)
 	}
@@ -705,7 +717,7 @@ func TestProtectedPreparedAttachmentReplayKeepsSeedAndSkipsRawContext(t *testing
 	runtime.SetPIIService(fixture.service)
 	manager := chat.NewManager(runtime, fixture.resolver, chat.Config{PIIService: fixture.service, ContextStore: chatcontext.NewStore(fixture.pool), MaxBufferedEvents: 64, HeartbeatInterval: time.Hour})
 	defer manager.Close()
-	current, err := manager.GetOrCreate(ctx, fixture.user, fixture.workspace, fixture.chat)
+	current, err := manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -715,12 +727,13 @@ func TestProtectedPreparedAttachmentReplayKeepsSeedAndSkipsRawContext(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = fixture.pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,user_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days) VALUES($1,$2,$3,$4,$1,repeat('b',64),$5,'Read alice@example.test and seed@example.test','Read alice@example.test and seed@example.test',$6::jsonb,14)`, inputID, fixture.user, fixture.workspace, fixture.chat, turnID, manifest); err != nil {
+	if _, err = fixture.pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$1,repeat('b',64),$6,'Read alice@example.test and seed@example.test','Read alice@example.test and seed@example.test',$7::jsonb,14,clock_timestamp(),clock_timestamp())`, inputID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, turnID, manifest); err != nil {
 		t.Fatal(err)
 	}
 	seed := map[string]string{"[EMAIL_9]": "seed@example.test"}
-	prepared := &attachments.Prepared{InputID: inputID, TurnID: turnID, Message: "Read alice@example.test and seed@example.test", Input: "Read alice@example.test and seed@example.test", Anonymize: true}
-	if err = current.StartAnonymizedTurn(ctx, prepared.Message, seed, prepared); err != nil {
+	prepared := &attachments.Prepared{ProjectID: fixture.project, APIKeyID: fixture.apiKey, InputID: inputID, TurnID: turnID, Message: "Read alice@example.test and seed@example.test", Input: "Read alice@example.test and seed@example.test", Anonymize: true}
+	authCtx := auth.WithIdentity(ctx, auth.Identity{ProjectID: fixture.project, KeyID: fixture.apiKey})
+	if err = current.StartAnonymizedTurn(authCtx, prepared.Message, seed, prepared); err != nil {
 		t.Fatal(err)
 	}
 	pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
@@ -771,7 +784,7 @@ func TestProtectedPreparedAttachmentReplayKeepsSeedAndSkipsRawContext(t *testing
 	if !record.Anonymize || record.DictionaryRevision < 2 {
 		t.Fatalf("attachment journal record = %+v", record)
 	}
-	if err = current.StartAnonymizedTurn(ctx, prepared.Message, seed, prepared); err != nil {
+	if err = current.StartAnonymizedTurn(authCtx, prepared.Message, seed, prepared); err != nil {
 		t.Fatal(err)
 	}
 	if provider.count() != 1 {

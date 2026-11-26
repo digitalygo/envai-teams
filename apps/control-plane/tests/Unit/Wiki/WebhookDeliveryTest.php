@@ -24,6 +24,7 @@ beforeEach(function (): void {
     $seed = hex2bin('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60');
     $private = "-----BEGIN PRIVATE KEY-----\n".chunk_split(base64_encode(hex2bin('302e020100300506032b657004220420').$seed), 64, "\n")."-----END PRIVATE KEY-----\n";
     $public = "-----BEGIN PUBLIC KEY-----\n".chunk_split(base64_encode(hex2bin('302a300506032b6570032100').hex2bin('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')), 64, "\n")."-----END PUBLIC KEY-----\n";
+    SigningKey::query()->update(['is_active' => false]);
     $this->key = SigningKey::query()->create(['algorithm' => 'EdDSA', 'public_key' => $public, 'private_key' => Crypt::encryptString($private), 'is_active' => true, 'activated_at' => now()]);
     $this->target = new class extends WebhookTarget
     {
@@ -139,4 +140,21 @@ it('fails closed on DNS lookup errors and consumes every A and AAAA answer', fun
     expect($resolver->pinnedOptions('https://hooks.example/')['curl'][CURLOPT_RESOLVE])->toBe(['hooks.example:443:8.8.8.8']);
     $resolver->records[] = ['ipv6' => '2002:a00:1::'];
     expect(fn () => $resolver->pinnedOptions('https://hooks.example/'))->toThrow(WikiException::class, 'unsafe webhook target');
+});
+
+it('keeps owner-only reported explanations out of delivered terminal webhook payloads', function (): void {
+    $source = WikiFixtures::source($this->workspace);
+    $message = 'The draft needs a clearer opening section before it can be catalogued.';
+    WikiFixtures::assign($this->operation, $source)->update(['status' => 'failed', 'error_code' => 'managed_inbox_reported_problem', 'error_message' => $message]);
+    $this->operation->update(['status' => 'failed', 'phase_results' => ['inbox' => ['status' => 'failed', 'files' => [['file_id' => $source->id, 'status' => 'failed', 'error_code' => 'managed_inbox_reported_problem']]]], 'finished_at' => now()]);
+    $terminal = app(WebhookEvents::class)->terminal($this->operation, ['status' => 'complete']);
+    $payload = $terminal->payload;
+    Http::fake(['*' => Http::response('', 204)]);
+
+    (new DeliverWikiWebhook($terminal->id))->handle(app(WebhookSigner::class), $this->target);
+
+    expect($terminal->fresh()->payload)->toBe($payload)
+        ->and($payload)->not->toContain($message)
+        ->and(json_decode($payload, true, 512, JSON_THROW_ON_ERROR))->not->toHaveKey('reported_problems');
+    Http::assertSent(fn ($request): bool => $request->body() === $payload);
 });

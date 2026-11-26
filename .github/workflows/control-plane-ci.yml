@@ -63,9 +63,16 @@ jobs:
       - name: Set up PHP
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240
         with:
-          php-version: "8.5"
-          extensions: gd, pdo_pgsql, pgsql, sqlite3, pdo_sqlite, mbstring, xml, xmlreader, dom, zip, bcmath, sodium
+          php-version: "8.5.13"
+          extensions: gd, pdo_pgsql, pgsql, sqlite3, pdo_sqlite, mbstring, xml, xmlreader, dom, zip, bcmath, sodium, intl, pcntl, redis
           coverage: none
+
+      - name: Verify PHP runtime
+        run: |
+          php -r 'exit(PHP_VERSION === "8.5.13" ? 0 : 1);'
+          for extension in gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis; do
+            php -m | grep -qx "$extension"
+          done
 
       - name: Cache Composer packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -78,8 +85,8 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --no-interaction --no-progress --prefer-dist
 
-      - name: Install audio conversion tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg poppler-utils qpdf
+      - name: Provision audio and PDF conversion tools
+        run: python3 ../../.github/scripts/provision-media-tools.py
 
       - name: Run tests
         run: php artisan test --compact
@@ -102,8 +109,16 @@ jobs:
       - name: Set up PHP
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240
         with:
-          php-version: "8.5"
+          php-version: "8.5.13"
+          extensions: gd, pdo_pgsql, pgsql, sqlite3, pdo_sqlite, mbstring, xml, xmlreader, dom, zip, bcmath, sodium, intl, pcntl, redis
           coverage: none
+
+      - name: Verify PHP runtime
+        run: |
+          php -r 'exit(PHP_VERSION === "8.5.13" ? 0 : 1);'
+          for extension in gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis; do
+            php -m | grep -qx "$extension"
+          done
 
       - name: Cache Composer packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

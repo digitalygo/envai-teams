@@ -12,25 +12,29 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/go-chi/chi/v5"
 )
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
+	classifier       *phaseClassifier
 	mgr              *chat.Manager
 	authDB           chatTargetResolver
+	modelCatalog     modelCatalogValidator
+	cronClient       *cron.Client
+	cronAuth         *cron.Authenticator
 	attachments      attachments.Resolver
 	messageInputs    attachments.Resolver
 	piiService       *pii.Service
 	messageBodyLimit int64
 }
 
-// chatTargetResolver resolves the workspace/team target of one chat for the
-// calling subject. *auth.DB implements it; handlers tests stub it.
 type chatTargetResolver interface {
-	ResolveChatTarget(ctx context.Context, chatID, subject string) (auth.ChatTarget, error)
+	ResolveChatTarget(ctx context.Context, chatID, projectID string) (auth.ChatTarget, error)
 }
 
 // writeError writes the JSON error contract body.
@@ -48,43 +52,56 @@ func writeErrorCode(w http.ResponseWriter, status int, typ, code, message string
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": typ, "code": code, "message": message}})
 }
 
-func decodeStrictJSON(r *http.Request, destination any) error {
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(destination); err != nil {
-		return err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+func decodeStrictJSONRequest(r *http.Request, destination any) error {
+	if r.Body == nil {
 		return errors.New("invalid request")
 	}
-	return nil
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	return decodeStrictJSON(body, destination)
 }
 
-// chatByRequest resolves the chat from the chat_id path parameter and
-// verifies the caller owns it: the auth database resolves the chat target
-// fail-closed (404 for missing or foreign chats, no existence leak) and the
-// manager creates the in-memory chat on first use. On any failure it writes
-// the error response and reports not-ok.
-func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat, bool) {
-	id, ok := auth.IdentityFromContext(r.Context())
+func (a *api) authorizedTarget(w http.ResponseWriter, r *http.Request) (auth.Identity, auth.ChatTarget, bool) {
+	identity, ok := auth.IdentityFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
-		return nil, false
+		return auth.Identity{}, auth.ChatTarget{}, false
 	}
 	chatID := chi.URLParam(r, "chat_id")
-	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, id.UserID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "chat not found")
-		return nil, false
-	}
-	c, err := a.mgr.GetOrCreate(r.Context(), id.UserID, target.WorkspaceID, chatID)
-	if err != nil {
-		if errors.Is(err, chat.ErrChatNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "chat not found")
-			return nil, false
+	if auth.HasReauthorization(r.Context()) {
+		if err := auth.Reauthorize(r.Context()); err != nil {
+			if errors.Is(err, auth.ErrDatabase) {
+				writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+			} else {
+				writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
+			}
+			return auth.Identity{}, auth.ChatTarget{}, false
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+	}
+	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, identity.ProjectID)
+	if errors.Is(err, auth.ErrDatabase) {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+		return auth.Identity{}, auth.ChatTarget{}, false
+	}
+	if err != nil || target.ProjectID != identity.ProjectID || target.TeamID == "" {
+		writeError(w, http.StatusNotFound, "not_found", "chat not found")
+		return auth.Identity{}, auth.ChatTarget{}, false
+	}
+	return identity, target, true
+}
+
+func (a *api) loadChat(w http.ResponseWriter, r *http.Request, target auth.ChatTarget, admission bool) (*chat.Chat, bool) {
+	var c *chat.Chat
+	var err error
+	if admission {
+		c, err = a.mgr.GetOrCreateForMessageAdmission(r.Context(), target.ProjectID, target.WorkspaceID, target.ChatID)
+	} else {
+		c, err = a.mgr.GetOrCreate(r.Context(), target.ProjectID, target.WorkspaceID, target.ChatID)
+	}
+	if err != nil {
+		writeChatLoadError(w, err)
 		return nil, false
 	}
 	return c, true
@@ -92,6 +109,35 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 
 func invalidDictionaryError(err error) bool {
 	return errors.Is(err, pii.ErrDictionaryConflict) || errors.Is(err, pii.ErrInvalidDictionary) || errors.Is(err, pii.ErrInvalidKey) || errors.Is(err, pii.ErrDictionaryLimit)
+}
+
+func writeChatLoadError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, chat.ErrChatNotFound), errors.Is(err, chat.ErrWorkspaceMismatch):
+		writeError(w, http.StatusNotFound, "not_found", "chat not found")
+	case errors.Is(err, auth.ErrDatabase):
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+	}
+}
+
+func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat, bool) {
+	_, target, ok := a.authorizedTarget(w, r)
+	if !ok {
+		return nil, false
+	}
+	return a.loadChat(w, r, target, false)
+}
+
+func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs}
+	if anonymize {
+		response["anonymize"] = true
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // parseAfter reads the SSE replay cursor; a missing value means 0, and any
@@ -108,64 +154,75 @@ func parseAfter(r *http.Request) (int64, bool) {
 	return after, true
 }
 
-// messagesChat accepts a user message: it implicitly opens a turn on the
-// chat and answers 202 with the orchestrator completion id of the new turn.
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
-	if _, ok := negotiate(w, r, true); !ok {
-		return
-	}
-	c, ok := a.chatByRequest(w, r)
+	version, ok := negotiate(w, r, true)
 	if !ok {
 		return
 	}
-
-	var req struct {
-		Message     string   `json:"message"`
-		Attachments []string `json:"attachment_ids"`
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	identity, target, ok := a.authorizedTarget(w, r)
+	if !ok {
+		return
 	}
+	c, ok := a.loadChat(w, r, target, true)
+	if !ok {
+		return
+	}
+	var req messageRequest
 	anonymize := false
 	var dictionary map[string]string
-	v3 := strings.HasPrefix(r.URL.Path, "/api/v1/atp/v3/")
-	if v3 {
+	if strings.HasPrefix(r.URL.Path, protocol.V3Prefix) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
-			} else {
-				writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
-			}
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			return
 		}
 		decoded, err := decodeV3MessageRequest(raw)
 		if err != nil {
 			switch {
+			case errors.Is(err, errInvalidMessageModel):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
 			case errors.Is(err, errInvalidAnonymize):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_anonymize", "anonymize must be a boolean")
 			case errors.Is(err, errInvalidDictionary):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary must be a valid object and requires anonymize=true")
 			default:
-				writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+				writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			}
 			return
 		}
-		req.Message = decoded.Message
-		req.Attachments = decoded.Attachments
+		req = messageRequest{
+			Message:     decoded.Message,
+			Attachments: decoded.Attachments,
+			StrictModel: decoded.StrictModel,
+			Model:       decoded.Model,
+			ModelSet:    decoded.ModelSet,
+		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
 		limit := a.messageBodyLimit
 		if limit <= 0 {
 			limit = auth.DefaultCompletionBodyLimit
 		}
-		if !anonymize && int64(len(raw)) > limit {
-			writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		if anonymize {
+			limit = pii.MaxRequestBytes
+		}
+		if int64(len(raw)) > limit {
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			return
 		}
-	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
-		return
+	} else {
+		var err error
+		req, err = decodeMessageRequest(r.Body)
+		if err != nil {
+			if errors.Is(err, errInvalidMessageModel) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+				return
+			}
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+			return
+		}
 	}
-
 	if req.Attachments == nil {
 		req.Attachments = []string{}
 	}
@@ -191,11 +248,32 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
 			return
 		}
-		value, err := resolver.Prepare(r.Context(), attachments.Request{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID(), Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key"), Anonymize: anonymize, Dictionary: dictionary})
+		var exactModel *string
+		if req.ModelSet {
+			exactModel = &req.Model
+		}
+		value, err := resolver.Prepare(r.Context(), attachments.Request{
+			NativeTasks: nativeTasks,
+			StrictModel: req.StrictModel,
+			Model:       exactModel,
+			ProjectID:   identity.ProjectID,
+			APIKeyID:    identity.KeyID,
+			WorkspaceID: target.WorkspaceID,
+			ChatID:      target.ChatID,
+			Message:     req.Message,
+			IDs:         req.Attachments,
+			Key:         r.Header.Get("Idempotency-Key"),
+			Anonymize:   anonymize,
+			Dictionary:  dictionary,
+		})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
-				writeErrorCode(w, failure.Status, "validation_error", failure.Code, "attachment preparation failed")
+				code := failure.Code
+				if code == "attachment_native_anonymize_unsupported" {
+					code = "attachment_anonymization_unsupported"
+				}
+				writeErrorCode(w, failure.Status, "validation_error", code, "attachment preparation failed")
 			} else {
 				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
 			}
@@ -205,10 +283,26 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "privacy_preparation_unavailable", "privacy-protected message preparation is unavailable")
 			return
 		}
+		if !anonymize && value.Anonymize {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "anonymize differs from the prepared input policy")
+			return
+		}
+		if value.NativeTasks != nativeTasks {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the prepared input policy")
+			return
+		}
+		if value.StrictModel != req.StrictModel {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
+			return
+		}
+		if value.Model != req.Model {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
+			return
+		}
 		prepared = &value
 	}
 	if anonymize && (prepared == nil || !prepared.Accepted) {
-		err := a.piiService.ValidateSeed(r.Context(), pii.Scope{UserID: c.UserID(), WorkspaceID: c.WorkspaceID(), ChatID: c.ChatID()}, dictionary)
+		err := a.piiService.ValidateSeed(r.Context(), pii.Scope{ProjectID: identity.ProjectID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID}, dictionary)
 		if err != nil {
 			if invalidDictionaryError(err) {
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
@@ -218,48 +312,71 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if prepared != nil && prepared.Accepted {
+		writeMessageAccepted(w, prepared.TurnID, req.Attachments, anonymize)
+		return
+	}
+	if req.ModelSet {
+		if err := a.validateModelSelection(r.Context(), req.Model); err != nil {
+			writeModelSelectionError(w, err)
+			return
+		}
+	}
 	var startErr error
-	if prepared != nil && !prepared.Accepted {
-		if anonymize {
-			startErr = c.StartAnonymizedTurn(r.Context(), req.Message, dictionary, prepared)
-		} else {
-			startErr = c.StartPreparedTurn(r.Context(), *prepared)
-		}
-	} else if prepared == nil {
-		if anonymize {
-			startErr = c.StartAnonymizedTurn(r.Context(), req.Message, dictionary, nil)
-		} else {
-			startErr = c.StartTurn(r.Context(), req.Message)
-		}
+	if anonymize {
+		startErr = c.StartAnonymizedTurnWithModelSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model)
+	} else if prepared != nil {
+		startErr = c.StartPreparedTurnWithModelSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model)
+	} else {
+		startErr = c.StartTurnWithModelSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model)
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrExecutionPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
+		case errors.Is(err, chat.ErrModelPolicyConflict):
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model policy differs from the admitted turn policy")
+		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
+		case errors.Is(err, orchestrator.ErrModelCatalogUnavailable), errors.Is(err, orchestrator.ErrModelIncompatible):
+			writeModelSelectionError(w, err)
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
+		case errors.Is(err, auth.ErrKeyRevoked), errors.Is(err, auth.ErrKeyExpired), errors.Is(err, auth.ErrTokenExpired), errors.Is(err, auth.ErrProjectUnavailable), errors.Is(err, auth.ErrKeyNotFound), errors.Is(err, auth.ErrKeyHashMismatch), errors.Is(err, auth.ErrKeyProjectMismatch), errors.Is(err, auth.ErrInvalidClaims):
+			writeError(w, http.StatusUnauthorized, "unauthenticated", "invalid token")
+		case errors.Is(err, auth.ErrDatabase):
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
 		case errors.Is(err, chat.ErrDraining):
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
 		case errors.Is(err, chat.ErrAttachmentContext):
 			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
+		case errors.Is(err, chat.ErrPrivacyNativeAttachment):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "native file attachments are incompatible with anonymize=true")
+		case invalidDictionaryError(err):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
 		case errors.Is(err, chat.ErrPrivacyUnavailable):
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
+		case errors.Is(err, attachments.ErrAttributionMismatch):
+			writeErrorCode(w, http.StatusConflict, "conflict", "message_attribution_mismatch", "message attribution does not match the persisted input")
+		case errors.Is(err, chat.ErrBillingUnavailable):
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "billing_unavailable", "billing control-plane unavailable")
 		default:
+			var denial *chat.BillingDenied
+			if errors.As(err, &denial) {
+				writeBillingDenial(w, denial.Denial)
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
 	turnID := c.TurnID()
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": req.Attachments}
-	if anonymize {
-		response["anonymize"] = true
-	}
-	_ = json.NewEncoder(w).Encode(response)
+	writeMessageAccepted(w, turnID, req.Attachments, anonymize)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
@@ -269,15 +386,8 @@ func (a *api) dictionaryChat(w http.ResponseWriter, r *http.Request) {
 	if _, ok := negotiate(w, r, false); !ok {
 		return
 	}
-	identity, ok := auth.IdentityFromContext(r.Context())
+	identity, target, ok := a.authorizedTarget(w, r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
-		return
-	}
-	chatID := chi.URLParam(r, "chat_id")
-	target, err := a.authDB.ResolveChatTarget(r.Context(), chatID, identity.UserID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "chat not found")
 		return
 	}
 	if a.piiService == nil {
@@ -289,7 +399,7 @@ func (a *api) dictionaryChat(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_turn_id", "turn_id is invalid")
 		return
 	}
-	snapshot, err := a.piiService.Recover(r.Context(), pii.Scope{UserID: identity.UserID, WorkspaceID: target.WorkspaceID, ChatID: chatID}, turnID)
+	snapshot, err := a.piiService.Recover(r.Context(), pii.Scope{ProjectID: identity.ProjectID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID}, turnID)
 	if err != nil {
 		switch {
 		case errors.Is(err, pii.ErrNotFound), errors.Is(err, pii.ErrInvalidScope):
@@ -303,10 +413,10 @@ func (a *api) dictionaryChat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if turnID == "" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": chatID, "dictionary": snapshot.Dictionary, "dictionary_revision": snapshot.Revision})
+		_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": target.ChatID, "dictionary": snapshot.Dictionary, "dictionary_revision": snapshot.Revision})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": chatID, "turn_id": turnID, "dictionary_delta": snapshot.Delta, "dictionary_revision": snapshot.Revision})
+	_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": target.ChatID, "turn_id": turnID, "dictionary_delta": snapshot.Delta, "dictionary_revision": snapshot.Revision})
 }
 
 func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +433,16 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid after cursor")
 		return
 	}
+	identity, _ := auth.IdentityFromContext(r.Context())
+	r = r.WithContext(chat.WithTargetReauthorization(r.Context(), func(ctx context.Context) error {
+		_, err := a.authDB.ResolveChatTarget(ctx, c.ChatID(), identity.ProjectID)
+		return err
+	}))
 	if err := c.StreamVersion(w, r, after, version); err != nil {
+		if errors.Is(err, chat.ErrChatNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "chat not found")
+			return
+		}
 		upgradeRequired(w)
 	}
 }
@@ -337,7 +456,8 @@ func (a *api) cancelChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := c.CancelTurn(); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.CancelTurn(identity.KeyID); err != nil {
 		if errors.Is(err, chat.ErrNoTurnInProgress) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 			return
@@ -381,7 +501,8 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 		targetAgentID = *req.TargetAgentID
 	}
 
-	if err := c.SteerTurn(req.Text, targetAgentID); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.SteerTurn(req.Text, targetAgentID, identity.KeyID); err != nil {
 		if errors.Is(err, chat.ErrNoTurnInProgress) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 			return
@@ -437,7 +558,8 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError); err != nil {
+	identity, _ := auth.IdentityFromContext(r.Context())
+	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
@@ -465,10 +587,6 @@ func (a *api) approvalChat(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusConflict, "conflict", "not implemented")
 }
 
-// forkChat copies the conversation history of the source chat (the chat_id in
-// the path) into the destination chat created on the control plane. The
-// destination must exist, belong to the same workspace and user, and have no
-// history and no active turn; violations answer 422 invalid fork destination.
 func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 	if _, ok := negotiate(w, r, true); !ok {
 		return
@@ -486,7 +604,7 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestinationChatID string `json:"destination_chat_id"`
 	}
-	if err := decodeStrictJSON(r, &req); err != nil {
+	if err := decodeStrictJSONRequest(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
@@ -503,7 +621,7 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.mgr.Fork(r.Context(), id.UserID, src.WorkspaceID(), src.ChatID(), req.DestinationChatID); err != nil {
+	if err := a.mgr.Fork(r.Context(), id.ProjectID, src.WorkspaceID(), src.ChatID(), req.DestinationChatID); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "source chat busy")
@@ -547,7 +665,7 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 			} `json:"tool_calls"`
 		} `json:"orchestrator_context"`
 	}
-	if err := decodeStrictJSON(r, &req); err != nil {
+	if err := decodeStrictJSONRequest(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
@@ -584,7 +702,8 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	capabilities := CapabilitiesFor(version)
+	nativeTasks := protocol.NativeTasksRequested(r, version)
+	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
 	if version == 3 && a.piiService != nil {
 		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta)
 		capabilities.Features = append(capabilities.Features, "pii_anonymization")

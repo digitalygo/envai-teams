@@ -5,6 +5,75 @@ This report covers the managed wiki worker, Decisions adapter, managed FFS clien
 legacy access gates, managed runner and ordinary-team wiki tool integration.
 Durable turn/usage recovery has its own validation owner and tests.
 
+## Current notice: text-only wiki model contexts
+
+Wiki provider inputs now project complete canonical Markdown into text without
+inline base64 image payloads. An omission marker makes clear that visual
+contents were not analyzed. Classification, both page-routing hops, QUERY,
+summaries, leader/proposer source messages and retrieval/outbox wiki tool results
+use the projection; native chat vision and attachments remain unchanged.
+Original storage, canonical reads, source checksum/revision validation and
+summary checkpoint recovery remain intact. Summary binding is checked against
+the original bytes before projection, and model-input byte limits apply after
+projection without truncating transcribed text. Tool-result checksums and byte
+counts continue to describe the canonical document. The user explicitly accepts
+missing information present only in images. Synthetic checks and gate evidence
+are recorded in the [text-only context plan](../../../substrate/traces/plans/2026-11-02-wiki-text-only-model-context.md);
+the dated historical sections below do not establish paid-provider acceptance
+or resolution of every historical HTTP 400.
+
+## Current notice: managed inbox category team
+
+Current code (`internal/orchestrator/managed_inbox.go`, `internal/gateway/wiki.go`) handles only `new_category` inbox files with a leader and three proposers. The leader (`WIKI_SUPERVISOR_MODEL`) starts with one foreground `delegate_task`. The initial call always starts exactly three independent, parallel, tool-free proposers with the identical complete text-only projection of the bound Markdown (stable slots `managed_inbox_proposer_1` to `_3`), and a quorum is two valid proposals. The leader receives the valid proposals plus, for every slot, a safe failure kind, the HTTP status code when known, retry eligibility, and attempts used, limit, and remaining. Valid proposals are cached and never rerun. Only a later explicit `delegate_task` request from the leader can make new calls, and only for failed slots marked retry eligible. Each retry uses that slot's same configured model and the same text-only projection, with no critique, no peer round, no fallback, and no replacement agent. A completed but invalid proposal or a known HTTP status below 500 is retry eligible. A 5xx, transport error, or timeout leaves the outcome unknown, so it is not blindly retried. Retries reuse `WIKI_FILE_MAX_ATTEMPTS` (the per-slot cap including the initial call, default `3`) and `WIKI_FILE_TIMEOUT` (the total team deadline, default `3m`). The leader step bound and the deadline can end the file with a technical error when the leader cannot report. With fewer than two valid proposals the leader creates no category: it may retry eligible slots within budget or call `report_problem`. Cancellation of the whole parent or claim still blocks. The same text-only projection of the entire checksum- and revision-bound OCR Markdown goes directly to the leader and each proposer, and the server binds the exact `ready` summary into the atomic category and RAW service. The normal path with no retries still attempts five managed-team Chat calls (two leader, three proposer), in addition to the dedicated summary and any Decisions call. Retries increase leader and slot call consumption, and each retry call is a distinct metered intent. A failed or unknown-outcome call may have been charged for an unknown amount, and an unknown price stays `pending`, never zero. This does not claim live quality or cost efficacy, which need measurement. The team only names and describes the new category; classifier and summary stay outside it, and no artifacts are produced. The team change leaves existing-category, outbox and summary responsibilities
+outside the team; classification paging is described in the category-page
+routing notice below. This notice was not validated by the dated sections
+below, which describe earlier behavior and were not rerun for this change.
+
+## Current notice: inbox no-replay admission marker
+
+The existing `wiki_operations.retry_state` gains a metadata-only `InboxAdmitted` (`inbox_admitted`) map of file IDs. The admission marker itself adds no new table, schema, API or grant. It is saved durably after a valid bound-source read and before the first team provider call. On reclaim of the same operation and file, the worker first reconciles an already-applied category or RAW transition. Absent a confirmed outcome, the stored marker blocks any automatic whole-team replay, new model call and source reread, and preserves the deferred status. The marker is never cleared after an uncertain save, another file or a new explicit operation is independent, and legacy outbox state updates preserve it. This does not change the two-valid-proposal quorum or the no-critique and no-fallback rules. Current scoped verification and the unexecuted real-HTTP smoke are recorded in the [three-proposer implementation plan](../../../substrate/traces/plans/2026-10-25-inbox-category-proposal-team.md).
+
+## Current notice: leader reported problem
+
+The leader alone has `report_problem(message)`, available after the initial attempts. It chooses a free-text reason from its observations rather than a fixed offline cause, and zero or one valid proposal is not an immediate hard abort. It ends the file as `failed` without creating a category or a RAW promotion, leaves the source available to a new explicit operation, and never fakes success. The report text must be nonempty, at most 2000 Unicode characters, and free of NUL. That limit does not apply to the full source or the prepared summary. The typed error, logs, and usage carry only the machine code `managed_inbox_reported_problem`. The report text is stored only in the nullable `wiki_operation_files.error_message` column and is exposed only as an optional top-level `reported_problems: [{file_id, message}]` on the owner `GET /api/v1/workspaces/{workspace_id}/wiki/operations/{operation_id}` response. The field is omitted when there is none, and it is absent from `POST` and non-owner responses. The message is a human report of what the leader observed, not a verified provider diagnosis. Free text never enters shared `phase_results`, webhook, usage, spool, event, or completion payloads. The existing terminal webhook keeps its static failed code, so consumers follow up with the owner `GET`. Schema scope: the admission marker itself adds no new schema. The reported-problem feature does add one new incremental Laravel migration for the nullable `wiki_operation_files.error_message` column, with a 2000 character length check on PostgreSQL. It must be applied before the updated consumers run, in a future release. This documentation change does not run or deploy it. This notice was not validated by the dated sections below, and no test run is claimed here.
+
+## Current summary and category policy notice
+
+Summaries now use `wiki-summary-v2` with no output character limit, and complete valid text is stored verbatim. Category assignment prefers the best semantically fitting existing reusable topic. Sections below preserve dated historical results and were not rerun for this change, so they do not measure the current policy.
+
+## Current category-page routing notice
+
+Catalogs up to 254 categories retain one flat category-or-`new_category` choice.
+Above that count, one root question sees the complete source and full catalog
+as stable pages of at most 255 categories, then chooses a page or
+`new_category` directly. A selected page receives one category-only question,
+with no extra option or backtracking; a singleton maps directly. The same
+complete text projection and catalog snapshot are retained across the invoked hops,
+with separate usage intents, cost observations and decisive invocation IDs.
+Both hops enforce the input-byte limit and closed response validation. The
+root page-option ceiling is checked locally; no category is silently dropped.
+The shared Decisions validator rejects more than 255 choices before HTTP.
+This changes neither the three-proposer policy nor QUERY's 200-question
+batches. The dated results below do not validate this new flow or establish
+production adoption, semantic accuracy or live provider acceptance.
+
+## Current cardinality notice
+
+Current code in `internal/wiki/classifier.go` and `internal/wiki/worker.go`
+classifies and reclassifies one pending source at a time (`len(documents) > 1`
+rejected before any provider call): each provider evaluation sends one complete transcribed-text
+projection and one `file_id`-keyed `choice` question alongside the shared category
+catalog (`NewCategory: true` without a provider call when the catalog is empty,
+and reclassification may evaluate a pending source again after categories
+change). Persisted `InboxBatchSize` (`batch_sizes.inbox`, default `25`) is only
+snapshot scheduling metadata (`batch_index`), not provider request cardinality
+or an operation/upload cap. Category `Query` batching (up to 200 metadata
+questions) and OCR conversion are unchanged. Managed `RunFile` behavior is unchanged for outbox but not for inbox `new_category` files, which now attempt five managed-team Chat calls on the normal path with no retries (two leader provider calls and three parallel proposer calls, of which at least two proposals must be valid) in addition to the dedicated summary and any Decisions call. Explicit retries of eligible failed slots add leader and slot calls, as described in the managed inbox category team notice. The team only names and describes the new category; the classifier and summary stay outside it, and it produces no artifacts. This does not claim a cost or call-count comparison with the earlier tool loop, which needs measurement;
+transcribed text is never truncated, so a single large text projection can still fail
+`WIKI_DECISIONS_MAX_INPUT_BYTES` (`input_too_large`) or provider context limits.
+The sections below preserve the 2026-10-13 validation baseline, dates, and
+results unchanged.
+
 ## Environment and commands
 
 - Official Go 1.26.9, archive checksum verified against the vendor release list.

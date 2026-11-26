@@ -3,15 +3,17 @@
 declare(strict_types=1);
 
 use App\Models\ImageGenerationRequestRecord;
-use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.fal.api_key', 'test-fal-key');
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject();
 });
 
 describe('Fal Image Generate endpoint', function (): void {

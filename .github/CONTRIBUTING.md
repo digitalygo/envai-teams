@@ -9,7 +9,7 @@ Run all build, lifecycle, Artisan, Composer, Go, and test commands from the repo
 ### Prerequisites and container runtime
 
 - Install Podman with `podman compose` (preferred when available and compatible on your workstation) or Docker with `docker compose`.
-- Install Node.js on the host only when running `make test-debug-ui` or the combined `make test` target (`node --test debug-ui/*.test.mjs`).
+- Install Node.js 22 or later on the host when running the debug UI tests, scenario consumer example or tests, or the combined `make test` target.
 - You do not need PHP, Composer, Bun, or Go installed on the host for container-based API tutorials or normal container development; control-plane commands run inside `control-plane` and Go toolchain commands run inside `gateway-dev`.
 
 Because `Makefile` defines `COMPOSE := docker compose` and `DC := docker compose exec` with `:=` (which ignores environment exports), pass `COMPOSE` and `DC` as command-line arguments on `make` when using Podman:
@@ -77,7 +77,7 @@ make COMPOSE="podman compose" DC="podman compose exec" pint
 
 The Laravel control plane (`apps/control-plane/`) uses a strict action-first architecture powered by `digitalygo/laravel-action-request` (with `Lorisleiva\Actions\Concerns\AsAction`):
 
-- **1 Action = 1 Endpoint = 1 YouTrack issue**.
+- **1 Action = 1 Endpoint**.
 - API routes in `apps/control-plane/routes/api.php` bind directly to Action classes; never create controllers.
 - Avoid N+1 queries by using eager loading and focused queries, use Form Requests for validation and policies/gates for authorization, and return API Resources (or resource-appropriate responses) for consistent JSON output.
 
@@ -215,7 +215,7 @@ Format commit messages according to Conventional Commits:
 [optional footer(s)]
 ```
 
-Supported types: `feat:`, `fix:`, `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:`, and `chore:`. Reference related issues in the footer (for example, `Closes #123` or the YouTrack issue ID).
+Supported types: `feat:`, `fix:`, `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `build:`, `ci:`, and `chore:`. Reference related issues in the footer (for example, `Closes #123`).
 
 Reserve `docs:` strictly for documentation-only changes. In release automation, `docs:` commits are not release-eligible on their own, although normal CI workflows still run on the push or pull request and any commit range that also contains release-eligible commits will still cut a release. Never add CI skip markers to commits.
 

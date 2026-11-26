@@ -47,7 +47,10 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertRegex(dockerfile, r"apt-get install[^\n]*\bpoppler-utils\b")
         workflow = (ROOT / ".github/workflows/control-plane-ci.yml").read_text(encoding="utf-8")
         self.assertRegex(workflow, r"extensions: [^\n]*xmlreader[^\n]*zip[^\n]*sodium")
-        self.assertIn("--no-install-recommends ffmpeg poppler-utils", workflow)
+        self.assertIn("python3 ../../.github/scripts/provision-media-tools.py", workflow)
+        helper = (ROOT / ".github/scripts/provision-media-tools.py").read_text(encoding="utf-8")
+        for token in ("ffmpeg", "ffprobe", "poppler-utils", "pdfinfo", "qpdf", "--no-install-recommends"):
+            self.assertIn(token, helper)
 
     def test_wiki_execution_settings_reach_gateway(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
@@ -83,6 +86,26 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
             with self.subTest(setting=name):
                 self.assertIn(f'{name}: "${{{name}:-{default}}}"', gateway)
 
+    def test_inbox_proposer_models_are_explicit_and_independent_in_compose(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
+        expected = {
+            "WIKI_INBOX_PROPOSER_1_MODEL": "openai/gpt-6-luna",
+            "WIKI_INBOX_PROPOSER_2_MODEL": "openai/gpt-6-luna",
+            "WIKI_INBOX_PROPOSER_3_MODEL": "openai/gpt-6-luna",
+        }
+        for name, model in expected.items():
+            with self.subTest(setting=name):
+                self.assertEqual(
+                    re.findall(rf"^[ \t]+{name}: ([^\n]+)$", gateway, flags=re.MULTILINE),
+                    [model],
+                )
+
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        for name in expected:
+            with self.subTest(example_setting=name):
+                self.assertIsNone(re.search(rf"^{name}\s*=", example, flags=re.MULTILINE))
+
     def test_wiki_role_models_are_documented_without_active_example_assignments(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_DECISIONS_MODEL"):
@@ -93,13 +116,24 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIn("apps/execution-plane/README.md", example)
         self.assertIn("apps/execution-plane/docs/scaledown-classifier-validation.md", example)
 
-    def test_sensitive_provider_configuration_is_empty_and_gated(self):
+    def test_sensitive_provider_configuration_is_empty(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("MISTRAL_API_KEY", "ELEVENLABS_API_KEY", "WIKI_ELEVENLABS_WEBHOOK_SECRET", "WIKI_FFS_SERVICE_TOKEN"):
             self.assertIn(f"{name}=\n", example)
-        for provider in ("MISTRAL", "ELEVENLABS"):
-            self.assertIn(f"WIKI_{provider}_LIMITS_VERIFIED=false\n", example)
         self.assertIn("WIKI_FFS_DOCUMENT_MAX_BYTES=67108864\n", example)
+
+    def test_manual_limit_attestations_are_absent_from_runtime(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        config = (APP / "config" / "wiki_conversion.php").read_text(encoding="utf-8")
+        self.assertNotRegex(example, r"(?i)limits_verified")
+        self.assertNotRegex(config, r"(?i)limits_verified")
+        for relative in (
+            "app/Services/Wiki/Conversion/MistralOcrProvider.php",
+            "app/Services/Wiki/Conversion/ElevenLabsProvider.php",
+        ):
+            with self.subTest(runtime=relative):
+                runtime = (APP / relative).read_text(encoding="utf-8")
+                self.assertNotRegex(runtime, r"(?i)limits_verified")
 
     def test_wiki_callback_keys_and_service_dispatch_route_to_control_plane(self):
         edge = (ROOT / "infra/edge/Caddyfile").read_text(encoding="utf-8")

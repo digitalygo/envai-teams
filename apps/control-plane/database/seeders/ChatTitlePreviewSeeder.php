@@ -6,7 +6,10 @@ namespace Database\Seeders;
 
 use App\Models\AgentDefinition;
 use App\Models\Chat;
+use App\Models\Company;
+use App\Models\CompanyMembership;
 use App\Models\LlmModel;
+use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
 use App\Models\Workspace;
@@ -21,6 +24,10 @@ final class ChatTitlePreviewSeeder extends Seeder
     public const string TEAM_NAME = 'Prova titoli chat';
 
     public const string AGENT_NAME = 'chat_title_preview';
+
+    public const string COMPANY_NAME = 'Chat title preview company';
+
+    public const string PROJECT_NAME = 'Chat title preview project';
 
     private const array MODEL_CANDIDATES = [
         'openai/gpt-4.1-mini',
@@ -49,11 +56,13 @@ final class ChatTitlePreviewSeeder extends Seeder
         DB::transaction(function (): void {
             $user = $this->soleUser();
             $model = $this->availableModel();
+            $company = $this->previewCompany($user);
+            $project = $this->previewProject($company);
 
-            $workspace = $this->previewWorkspace($user);
-            $orchestrator = $this->previewOrchestrator($user, $model);
-            $team = $this->previewTeam($user, $orchestrator);
-            $this->previewChat($workspace, $team);
+            $workspace = $this->previewWorkspace($project, $user);
+            $orchestrator = $this->previewOrchestrator($project, $user, $model);
+            $team = $this->previewTeam($project, $user, $orchestrator);
+            $this->previewChat($project, $user, $workspace, $team);
         });
     }
 
@@ -98,10 +107,46 @@ final class ChatTitlePreviewSeeder extends Seeder
         return $fallback;
     }
 
-    private function previewWorkspace(User $user): Workspace
+    private function previewCompany(User $user): Company
+    {
+        $company = Company::query()
+            ->where('name', self::COMPANY_NAME)
+            ->first();
+
+        if ($company === null) {
+            $company = new Company(['name' => self::COMPANY_NAME]);
+            $company->forceFill(['created_by_user_id' => $user->getKey()])->save();
+        }
+
+        CompanyMembership::query()->firstOrCreate(
+            ['company_id' => $company->getKey(), 'user_id' => $user->getKey()],
+            ['role' => 'admin'],
+        );
+
+        return $company;
+    }
+
+    private function previewProject(Company $company): Project
+    {
+        $project = Project::query()
+            ->where('company_id', $company->getKey())
+            ->where('name', self::PROJECT_NAME)
+            ->first();
+
+        if ($project !== null) {
+            return $project;
+        }
+
+        $project = new Project(['name' => self::PROJECT_NAME]);
+        $project->forceFill(['company_id' => $company->getKey()])->save();
+
+        return $project;
+    }
+
+    private function previewWorkspace(Project $project, User $user): Workspace
     {
         $workspace = Workspace::query()
-            ->where('user_id', $user->getKey())
+            ->where('project_id', $project->getKey())
             ->where('name', self::WORKSPACE_NAME)
             ->first();
 
@@ -110,16 +155,18 @@ final class ChatTitlePreviewSeeder extends Seeder
         }
 
         $workspace = new Workspace(['name' => self::WORKSPACE_NAME]);
-        $workspace->user_id = $user->getKey();
-        $workspace->save();
+        $workspace->forceFill([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ])->save();
 
         return $workspace;
     }
 
-    private function previewOrchestrator(User $user, string $model): AgentDefinition
+    private function previewOrchestrator(Project $project, User $user, string $model): AgentDefinition
     {
         $orchestrator = AgentDefinition::query()
-            ->where('user_id', $user->getKey())
+            ->where('project_id', $project->getKey())
             ->where('name', self::AGENT_NAME)
             ->first();
 
@@ -132,7 +179,7 @@ final class ChatTitlePreviewSeeder extends Seeder
             'description' => 'Orchestratore locale per la prova manuale del titolo chat.',
             'system_prompt' => self::ORCHESTRATOR_PROMPT,
             'model' => $model,
-            'mode' => 'orchestrator',
+            'mode' => 'primary',
             'tools_enabled' => [],
             'external_tools_enabled' => [],
             'permissions' => [],
@@ -140,16 +187,18 @@ final class ChatTitlePreviewSeeder extends Seeder
             'can_write_skills' => false,
             'config' => [],
         ]);
-        $orchestrator->user_id = $user->getKey();
-        $orchestrator->save();
+        $orchestrator->forceFill([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ])->save();
 
         return $orchestrator;
     }
 
-    private function previewTeam(User $user, AgentDefinition $orchestrator): Team
+    private function previewTeam(Project $project, User $user, AgentDefinition $orchestrator): Team
     {
         $team = Team::query()
-            ->where('user_id', $user->getKey())
+            ->where('project_id', $project->getKey())
             ->where('name', self::TEAM_NAME)
             ->first();
 
@@ -161,18 +210,20 @@ final class ChatTitlePreviewSeeder extends Seeder
             'name' => self::TEAM_NAME,
             'description' => 'Team locale senza membri per la prova manuale del titolo chat.',
         ]);
-        $team->user_id = $user->getKey();
-        $team->orchestrator_id = $orchestrator->getKey();
-        $team->save();
+        $team->forceFill([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+            'orchestrator_id' => $orchestrator->getKey(),
+        ])->save();
 
         return $team;
     }
 
-    private function previewChat(Workspace $workspace, Team $team): Chat
+    private function previewChat(Project $project, User $user, Workspace $workspace, Team $team): Chat
     {
         $chat = Chat::query()
             ->where('workspace_id', $workspace->getKey())
-            ->where('user_id', $workspace->user_id)
+            ->where('project_id', $project->getKey())
             ->where('team_id', $team->getKey())
             ->first();
 
@@ -181,8 +232,11 @@ final class ChatTitlePreviewSeeder extends Seeder
         }
 
         $chat = new Chat(['team_id' => $team->getKey()]);
-        $chat->workspace_id = $workspace->getKey();
-        $chat->user_id = $workspace->user_id;
+        $chat->forceFill([
+            'workspace_id' => $workspace->getKey(),
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
         $chat->title = null;
         $chat->save();
 

@@ -59,7 +59,23 @@ it('creates the Laravel writable runtime directories and exports the resolved ro
 })->with([
     'default role' => [null, ['role=app']],
     'queue worker role' => ['queue-worker', ['role=queue-worker', 'queue:work']],
+    'scheduler role' => ['scheduler', ['role=scheduler', 'schedule:work']],
+    'migration role' => ['migrate', ['role=migrate', 'migrate --force --no-interaction']],
 ]);
+
+it('rejects an unknown role without dispatching a known role', function (): void {
+    $process = Process::fromShellCommandline(sprintf(
+        'env CONTAINER_ROLE=unknown PATH=%s sh %s',
+        escapeshellarg($this->stubDir.':'.(string) getenv('PATH')),
+        escapeshellarg($this->entrypoint),
+    ));
+    $process->setWorkingDirectory($this->workDir);
+    $process->run();
+
+    expect($process->getExitCode())->toBe(64)
+        ->and($process->getErrorOutput())->toContain('unknown CONTAINER_ROLE: unknown')
+        ->and($process->getOutput())->not->toContain('role=');
+});
 
 it('fails fast and skips role dispatch when the writable directories cannot be created', function (): void {
     file_put_contents($this->workDir.'/storage', 'blocked');

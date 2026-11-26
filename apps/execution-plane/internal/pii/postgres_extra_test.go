@@ -51,8 +51,8 @@ func TestPostgresNewTurnOverlayAndSaveValidation(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE execution_turn_journal SET status='completed',finished_at=clock_timestamp() WHERE turn_id=$1`, claim.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	secondClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, secondClaim.TurnID, secondClaim.Token, claim.TurnID); err != nil {
+	secondClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,project_id,api_key_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, secondClaim.TurnID, secondClaim.Token, claim.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	second, err := store.Begin(ctx, scope, secondClaim, map[string]string{"[CITY_1]": "Rome"})
@@ -71,8 +71,8 @@ func TestPostgresNewTurnOverlayAndSaveValidation(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE execution_turn_journal SET status='completed',finished_at=clock_timestamp() WHERE turn_id=$1`, secondClaim.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	thirdClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, thirdClaim.TurnID, thirdClaim.Token, secondClaim.TurnID); err != nil {
+	thirdClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,project_id,api_key_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, thirdClaim.TurnID, thirdClaim.Token, secondClaim.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	third, err := store.Begin(ctx, scope, thirdClaim, nil)
@@ -103,8 +103,8 @@ func TestPostgresNewTurnOverlayAndSaveValidation(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE execution_turn_journal SET status='completed',finished_at=clock_timestamp() WHERE turn_id=$1`, thirdClaim.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	fourthClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, fourthClaim.TurnID, fourthClaim.Token, thirdClaim.TurnID); err != nil {
+	fourthClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,project_id,api_key_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, fourthClaim.TurnID, fourthClaim.Token, thirdClaim.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	fourthExpected := thirdSaved
@@ -152,15 +152,15 @@ func TestPostgresForkRejectsOrphanTurnHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphanClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,finished_at,created_at,updated_at) SELECT $1,id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','completed',clock_timestamp(),clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, orphanClaim.TurnID, orphanClaim.Token, destination.ChatID); err != nil {
+	orphanClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,finished_at,created_at,updated_at) SELECT $1,id,project_id,$4,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','completed',clock_timestamp(),clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, orphanClaim.TurnID, orphanClaim.Token, destination.ChatID, orphanClaim.APIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	sealed, err := store.keys.encrypt(recordTurn, destination, orphanClaim.TurnID, 1, turnState{Seed: map[string]string{"[EMAIL_1]": "Alice"}, Delta: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,user_id,workspace_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,1,1,$6,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, orphanClaim.TurnID, destination.ChatID, destination.UserID, destination.WorkspaceID, orphanClaim.Token, sealed); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,project_id,workspace_id,api_key_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,1,$7,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, orphanClaim.TurnID, destination.ChatID, destination.ProjectID, destination.WorkspaceID, orphanClaim.APIKeyID, orphanClaim.Token, sealed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Fork(ctx, scope, destination); !errors.Is(err, ErrForkConflict) || !errors.Is(err, ErrCorrupt) {
@@ -176,28 +176,28 @@ func TestPostgresForkRejectsOrphanTurnHistory(t *testing.T) {
 		t.Fatal(sourceRevision, err)
 	}
 	var orphanTurns int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM pii_dictionary_turns WHERE turn_id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4`, orphanClaim.TurnID, destination.ChatID, destination.UserID, destination.WorkspaceID).Scan(&orphanTurns); err != nil || orphanTurns != 1 {
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM pii_dictionary_turns WHERE turn_id=$1 AND chat_id=$2 AND project_id=$3 AND workspace_id=$4`, orphanClaim.TurnID, destination.ChatID, destination.ProjectID, destination.WorkspaceID).Scan(&orphanTurns); err != nil || orphanTurns != 1 {
 		t.Fatal(orphanTurns, err)
 	}
 }
 
 func TestPostgresBeginRefusesOrphanTurnHistory(t *testing.T) {
-	pool, _, _, destination, _ := piiFixture(t)
+	pool, _, claim, destination, _ := piiFixture(t)
 	ctx := context.Background()
 	store := newTestStore(t, pool)
-	oldClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err := pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,finished_at,created_at,updated_at) SELECT $1,id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','completed',clock_timestamp(),clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, oldClaim.TurnID, oldClaim.Token, destination.ChatID); err != nil {
+	oldClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err := pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,finished_at,created_at,updated_at) SELECT $1,id,project_id,$4,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','completed',clock_timestamp(),clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, oldClaim.TurnID, oldClaim.Token, destination.ChatID, oldClaim.APIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	sealed, err := store.keys.encrypt(recordTurn, destination, oldClaim.TurnID, 1, turnState{Seed: map[string]string{"[EMAIL_1]": "Alice"}, Delta: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,user_id,workspace_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,1,1,$6,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, oldClaim.TurnID, destination.ChatID, destination.UserID, destination.WorkspaceID, oldClaim.Token, sealed); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,project_id,workspace_id,api_key_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,1,$7,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, oldClaim.TurnID, destination.ChatID, destination.ProjectID, destination.WorkspaceID, oldClaim.APIKeyID, oldClaim.Token, sealed); err != nil {
 		t.Fatal(err)
 	}
-	nextClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, nextClaim.TurnID, nextClaim.Token, destination.ChatID); err != nil {
+	nextClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,id,project_id,$4,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM chats WHERE id=$3`, nextClaim.TurnID, nextClaim.Token, destination.ChatID, nextClaim.APIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Begin(ctx, destination, nextClaim, nil); !errors.Is(err, ErrCorrupt) {

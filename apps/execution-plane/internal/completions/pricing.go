@@ -15,14 +15,10 @@ type Pricing struct {
 	ToolCallUSD           float64
 }
 
-// DefaultPricing returns the production Sprite rates from the
-// SPRITE_CPU_USD_PER_HOUR and SPRITE_RAM_USD_PER_GB_HOUR environment
-// variables (falling back to the public Fly.io rates 0.07 and 0.04375), plus
-// the flat per-tool-call cost from TOOL_CALL_USD (falling back to 0.001).
 func DefaultPricing() Pricing {
 	return Pricing{
-		SpriteCPUUSDPerHour:   envFloat("SPRITE_CPU_USD_PER_HOUR", 0.07),
-		SpriteRAMUSDPerGBHour: envFloat("SPRITE_RAM_USD_PER_GB_HOUR", 0.04375),
+		SpriteCPUUSDPerHour:   envFloat("SPRITE_CPU_USD_PER_HOUR", 0.0385),
+		SpriteRAMUSDPerGBHour: envFloat("SPRITE_RAM_USD_PER_GB_HOUR", 0.021875),
 		ToolCallUSD:           envFloat("TOOL_CALL_USD", 0.001),
 	}
 }

@@ -82,6 +82,18 @@ it('deletes both representations with resumable checkpoints before a single dele
     expect(WikiWebhookEvent::query()->count())->toBe(1)->and(WikiWebhookEvent::query()->first()->event_type)->toBe('wiki.outbox.file.deleted');
 });
 
+it('removes derived summary content when source deletion completes', function (): void {
+    $inbox = WikiFixtures::operation($this->workspace);
+    $inboxAssignment = WikiFixtures::assign($inbox, $this->source);
+    $inboxAssignment->update(['source_summary' => ['status' => 'ready', 'owner_nonce' => 'wsn_'.Str::ulid(), 'source_checksum' => $this->source->ffs_checksum, 'source_revision' => 1, 'model' => 'scaledown/summarize', 'prompt_version' => 'wiki-summary-v1', 'invocation_id' => 'ainv_fixture', 'description' => 'Derived description', 'description_sha256' => hash('sha256', 'Derived description'), 'error_code' => null]]);
+    $inbox->update(['status' => 'completed']);
+    app(SourceStagingService::class)->withdraw($this->workspace->id, $this->source->id);
+    $outbox = WikiFixtures::operation($this->workspace, 'outbox');
+    WikiFixtures::assign($outbox, $this->source->fresh());
+    expect($this->service->confirmOutbox(WikiFixtures::actor($outbox), $this->source->id)['status'])->toBe('succeeded');
+    expect($inboxAssignment->fresh()->source_summary)->toBeNull();
+});
+
 it('blocks final deletion while a conversion owns a live claim and rejects unwithdrawn sources', function (): void {
     $operation = WikiFixtures::operation($this->workspace, 'outbox');
     WikiFixtures::assign($operation, $this->source);
@@ -145,7 +157,7 @@ it('rejects superseded and expired file attempts before managed storage access',
     $id = 'wfat_'.Str::ulid();
     DB::table('wiki_file_attempts')->insert(['id' => $id, 'operation_id' => $operation->id, 'file_id' => $this->source->id, 'phase' => 'inbox', 'model' => 'configured-primary', 'fence' => 1, 'status' => 'running', 'lease_expires_at' => now()->addMinute(), 'created_at' => now(), 'updated_at' => now()]);
     $assignment->update(['active_attempt_id' => $id, 'attempt_fence' => 1]);
-    $actor = new WikiActor($this->workspace->user_id, $this->workspace->id, [...WikiFixtures::actor($operation)->proof, 'file_id' => $this->source->id, 'attempt_id' => $id, 'attempt_fence' => 1]);
+    $actor = new WikiActor($this->workspace->project_id, WikiFixtures::key($this->workspace)[0]->id, null, $this->workspace->id, [...WikiFixtures::actor($operation)->proof, 'file_id' => $this->source->id, 'attempt_id' => $id, 'attempt_fence' => 1]);
     expect($actor->role())->toBe('inbox')->and($actor->holder())->toBe($id);
     expect($actor->assigned($this->source->id, 'inbox')->id)->toBe($assignment->id);
     expect(fn () => $actor->assigned('different-file', 'inbox'))->toThrow(WikiException::class, 'file not assigned');

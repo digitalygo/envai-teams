@@ -3,15 +3,17 @@
 declare(strict_types=1);
 
 use App\Jobs\PrunePiiDictionaries;
+use App\Models\ApiKey;
 use App\Models\Chat;
 use Illuminate\Support\Facades\DB;
 
-function insertPiiPruneJournal(Chat $chat, string $turnId): void
+function insertPiiPruneJournal(Chat $chat, string $turnId, string $apiKeyId): void
 {
     DB::table('execution_turn_journal')->insert([
         'turn_id' => $turnId,
         'chat_id' => $chat->getKey(),
-        'user_id' => $chat->user_id,
+        'project_id' => $chat->project_id,
+        'api_key_id' => $apiKeyId,
         'workspace_id' => $chat->workspace_id,
         'team_id' => $chat->team_id,
         'status' => 'completed',
@@ -25,7 +27,7 @@ function insertPiiPruneScope(Chat $chat, DateTimeInterface $expiresAt): void
 {
     DB::table('pii_dictionary_scopes')->insert([
         'chat_id' => $chat->getKey(),
-        'user_id' => $chat->user_id,
+        'project_id' => $chat->project_id,
         'workspace_id' => $chat->workspace_id,
         'revision' => 0,
         'envelope' => 'ciphertext',
@@ -37,12 +39,14 @@ function insertPiiPruneScope(Chat $chat, DateTimeInterface $expiresAt): void
 
 function insertPiiPruneTurn(Chat $chat, string $turnId, DateTimeInterface $expiresAt): void
 {
-    insertPiiPruneJournal($chat, $turnId);
+    $apiKeyId = ApiKey::factory()->create(['project_id' => $chat->project_id])->getKey();
+    insertPiiPruneJournal($chat, $turnId, $apiKeyId);
     DB::table('pii_dictionary_turns')->insert([
         'turn_id' => $turnId,
         'chat_id' => $chat->getKey(),
-        'user_id' => $chat->user_id,
+        'project_id' => $chat->project_id,
         'workspace_id' => $chat->workspace_id,
+        'api_key_id' => $apiKeyId,
         'claim_token' => 'claim-token',
         'claim_fence' => 0,
         'revision' => 0,

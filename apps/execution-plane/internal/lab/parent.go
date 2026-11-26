@@ -67,68 +67,11 @@ func (s *session) parentLoop(ctx context.Context) {
 	}
 }
 
-// buildParentMessages assembles the OpenAI request messages: the system prompt
-// followed by the bounded parent history.
 func (s *session) buildParentMessages() []provider.ChatMessage {
 	out := make([]provider.ChatMessage, 0, len(s.history)+1)
 	out = append(out, provider.ChatMessage{Role: provider.RoleSystem, Content: parentSystemPrompt})
-	out = append(out, boundHistory(s.history)...)
+	out = append(out, s.history...)
 	return out
-}
-
-// boundHistory caps the retained parent context both by message count and by total
-// serialized bytes, and never splits an assistant tool-call turn from the
-// tool-result messages that follow it (which would corrupt the OpenAI protocol).
-// For small histories below the caps nothing is trimmed, so small tests lose no
-// messages.
-func boundHistory(h []provider.ChatMessage) []provider.ChatMessage {
-	if len(h) <= maxContextMessages && !historyOverBytes(h) {
-		return h
-	}
-	const maxBytes = 256 << 10 // 256 KiB total serialized context cap
-	// A valid cut boundary is one where the retained window starts at a non-tool
-	// message (an assistant/user/system message), so no tool result is ever orphaned
-	// from the assistant tool-call turn it belongs to.
-	start := len(h) - maxContextMessages
-	if start < 0 {
-		start = 0
-	}
-	for ; start < len(h); start++ {
-		if h[start].Role == provider.RoleTool {
-			continue
-		}
-		if estimateBytes(h[start:]) <= maxBytes {
-			return h[start:]
-		}
-	}
-	// Fallback: trim to the last safe boundary even if it exceeds the byte budget.
-	for start = 0; start < len(h); start++ {
-		if h[start].Role == provider.RoleTool {
-			continue
-		}
-		return h[start:]
-	}
-	return h
-}
-
-// historyOverBytes reports whether a history exceeds the soft byte cap, used to
-// trigger trimming even when the message count is within maxContextMessages.
-func historyOverBytes(h []provider.ChatMessage) bool {
-	const softByteCap = 256 << 10
-	return estimateBytes(h) > softByteCap
-}
-
-// estimateBytes returns a rough upper bound of the serialized size of a message
-// slice, used to keep the parent context bounded by bytes as well as by count.
-func estimateBytes(h []provider.ChatMessage) int {
-	n := 0
-	for _, m := range h {
-		n += len(m.Role) + len(m.Content) + len(m.ToolCallID) + 32
-		for _, tc := range m.ToolCalls {
-			n += len(tc.ID) + len(tc.Name) + len(tc.Type) + len(tc.Arguments) + 64
-		}
-	}
-	return n
 }
 
 // renderToolCalls produces a short human-readable rendering of an assistant turn

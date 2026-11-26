@@ -4,16 +4,23 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
@@ -26,6 +33,10 @@ const maxSuccessBodyBytes = 4 << 20
 
 const maxErrorBodyBytes = 4096
 
+type FileResolver interface {
+	Resolve(context.Context, attachments.NativeFile) ([]byte, error)
+}
+
 // OpenRouterClient is a minimal non-streaming HTTP client for the OpenRouter
 // chat completions endpoint. The api key is held only in memory, never logged,
 // and redacted from any error text.
@@ -35,6 +46,12 @@ type OpenRouterClient struct {
 	httpClient      *http.Client
 	apiKey          string
 	baseURL         string
+	files           FileResolver
+	billing         BillingLedger
+}
+
+func (c *OpenRouterClient) SetFileResolver(resolver FileResolver) {
+	c.files = resolver
 }
 
 func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
@@ -52,7 +69,27 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // context yields ErrProviderContextCancelled; a non-2xx response yields
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
-	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, false))
+	nativeFiles := messagesHaveNativeFiles(messages)
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, chatProviderPolicy(ctx))
+	if err != nil {
+		return ProviderResponse{}, err
+	}
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		if c.billingEnabled() {
+			return out, mapBillingError(err)
+		}
+		return out, err
+	}
+	reservation, resErr := c.reserveFor(ctx, intent)
+	if resErr != nil {
+		c.recordDeniedCall(ctx, intent, resErr, &out)
+		return out, resErr
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		return out, errors.Join(err, c.releaseNoCallReservation(ctx, intent, reservation, &out))
+	}
+	reqBody, err := json.Marshal(wire)
 	if err != nil {
 		return ProviderResponse{}, fmt.Errorf("provider: build chat request: %w", err)
 	}
@@ -63,11 +100,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	intent, err := c.beginUsage(ctx, model)
-	if err != nil {
-		return out, err
-	}
-	defer c.finishUsage(ctx, intent, &out, &err)
+	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -78,7 +111,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body)
+		return ProviderResponse{}, c.statusError(httpResp.StatusCode, httpResp.Body, nativeFiles)
 	}
 
 	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxSuccessBodyBytes+1))
@@ -97,7 +130,27 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // cancelled context yields ErrProviderContextCancelled; a non-2xx response
 // yields *ProviderError.
 func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
-	reqBody, err := json.Marshal(buildWireChatRequest(model, messages, tools, true))
+	nativeFiles := messagesHaveNativeFiles(messages)
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, chatProviderPolicy(ctx))
+	if err != nil {
+		return out, err
+	}
+	intent, err := c.beginUsage(ctx, model)
+	if err != nil {
+		if c.billingEnabled() {
+			return out, mapBillingError(err)
+		}
+		return out, err
+	}
+	reservation, resErr := c.reserveFor(ctx, intent)
+	if resErr != nil {
+		c.recordDeniedCall(ctx, intent, resErr, &out)
+		return out, resErr
+	}
+	if err := applySpendBounds(&wire, reservation); err != nil {
+		return out, errors.Join(err, c.releaseNoCallReservation(ctx, intent, reservation, &out))
+	}
+	reqBody, err := json.Marshal(wire)
 	if err != nil {
 		return out, fmt.Errorf("provider: build chat request: %w", err)
 	}
@@ -108,11 +161,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 
-	intent, err := c.beginUsage(ctx, model)
-	if err != nil {
-		return out, err
-	}
-	defer c.finishUsage(ctx, intent, &out, &err)
+	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -123,10 +172,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	defer func() { _ = httpResp.Body.Close() }()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return out, c.statusError(httpResp.StatusCode, httpResp.Body)
+		return out, c.statusError(httpResp.StatusCode, httpResp.Body, nativeFiles)
 	}
 
-	out.Model = model
 	var content string
 	toolCalls := make(map[int]*ToolCall)
 	var usage wireUsage
@@ -153,6 +201,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		var chunk wireStreamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return out, fmt.Errorf("provider: parse stream chunk: %w", err)
+		}
+		if nativeFiles && len(chunk.Error) > 0 {
+			return out, midStreamProviderError(chunk.Error, c.apiKey)
 		}
 		if chunk.ID != "" {
 			out.RequestID = chunk.ID
@@ -226,12 +277,31 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	return out, nil
 }
 
-func (c *OpenRouterClient) statusError(code int, r io.Reader) *ProviderError {
+var binaryDataURL = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\r\n]+`)
+
+var longBase64 = regexp.MustCompile(`[A-Za-z0-9+/]{512,}={0,2}`)
+
+var providerErrorCodePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+
+var providerRequestIDPattern = regexp.MustCompile(`^req_[A-Za-z0-9]{1,64}$`)
+
+const redactedProviderErrorMarker = "[REDACTED_PROVIDER_ERROR]"
+
+func redactBinaryPayloads(s string) string {
+	s = binaryDataURL.ReplaceAllString(s, "[REDACTED_BINARY]")
+	return longBase64.ReplaceAllString(s, "[REDACTED_BINARY]")
+}
+
+func (c *OpenRouterClient) statusError(code int, r io.Reader, nativeFiles bool) *ProviderError {
 	body, _ := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes))
 	s := string(body)
 	if c.apiKey != "" && len(s) > 0 {
 		s = strings.ReplaceAll(s, c.apiKey, "[REDACTED]")
 	}
+	if nativeFiles {
+		return &ProviderError{StatusCode: code, Body: renderSafeProviderError(safeProviderErrorFields(s))}
+	}
+	s = redactBinaryPayloads(s)
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) > maxErrorBodyBytes {
 		s = runeTruncate(s, maxErrorBodyBytes)
@@ -239,7 +309,103 @@ func (c *OpenRouterClient) statusError(code int, r io.Reader) *ProviderError {
 	return &ProviderError{StatusCode: code, Body: s}
 }
 
+func midStreamProviderError(raw []byte, apiKey string) error {
+	payload := string(raw)
+	if apiKey != "" {
+		payload = strings.ReplaceAll(payload, apiKey, "[REDACTED]")
+	}
+	fields := parseSafeProviderError([]byte(payload))
+	status := 502
+	if numeric, err := strconv.Atoi(fields.Code); err == nil && numeric >= 400 && numeric < 600 {
+		status = numeric
+	}
+	return &ProviderError{StatusCode: status, Body: renderSafeProviderError(fields)}
+}
+
+type safeProviderError struct {
+	Code      string
+	RequestID string
+}
+
+func safeProviderErrorFields(body string) safeProviderError {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &envelope); err == nil && len(envelope.Error) > 0 {
+		return parseSafeProviderError(envelope.Error)
+	}
+	return parseSafeProviderError([]byte(body))
+}
+
+func parseSafeProviderError(raw []byte) safeProviderError {
+	var envelope struct {
+		Code      json.RawMessage `json:"code"`
+		RequestID string          `json:"request_id"`
+		Metadata  struct {
+			RequestID string `json:"request_id"`
+		} `json:"metadata"`
+	}
+	var fields safeProviderError
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return fields
+	}
+	var rawCode any
+	if json.Unmarshal(envelope.Code, &rawCode) == nil {
+		fields.Code = stableProviderCode(rawCode)
+	}
+	fields.RequestID = stableProviderRequestID(envelope.Metadata.RequestID)
+	if fields.RequestID == "" {
+		fields.RequestID = stableProviderRequestID(envelope.RequestID)
+	}
+	return fields
+}
+
+func stableProviderCode(raw any) string {
+	switch value := raw.(type) {
+	case float64:
+		if value == float64(int64(value)) && value >= 100 && value < 600 {
+			return fmt.Sprintf("%d", int64(value))
+		}
+		return ""
+	case string:
+		if providerErrorCodePattern.MatchString(value) {
+			return value
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+func stableProviderRequestID(raw string) string {
+	if providerRequestIDPattern.MatchString(raw) {
+		return raw
+	}
+	return ""
+}
+
+func renderSafeProviderError(fields safeProviderError) string {
+	parts := []string{redactedProviderErrorMarker}
+	if fields.Code != "" {
+		parts = append(parts, "code="+fields.Code)
+	}
+	if fields.RequestID != "" {
+		parts = append(parts, "request_id="+fields.RequestID)
+	}
+	return strings.Join(parts, " ")
+}
+
+func messagesHaveNativeFiles(messages []Message) bool {
+	for i := range messages {
+		if len(messages[i].Files) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func boundedErrorText(s string) string {
+	s = redactBinaryPayloads(s)
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) > maxErrorBodyBytes {
 		s = runeTruncate(s, maxErrorBodyBytes)
@@ -260,7 +426,7 @@ func runeTruncate(s string, maxBytes int) string {
 
 type wireChatMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 }
@@ -276,6 +442,38 @@ type wireToolDef struct {
 	Function wireToolFunction `json:"function"`
 }
 
+type wireContentPart struct {
+	Type       string     `json:"type"`
+	Text       string     `json:"text,omitempty"`
+	File       *wireFile  `json:"file,omitempty"`
+	ImageURL   *wireURL   `json:"image_url,omitempty"`
+	InputAudio *wireAudio `json:"input_audio,omitempty"`
+	VideoURL   *wireURL   `json:"video_url,omitempty"`
+}
+
+type wireFile struct {
+	Filename string `json:"filename"`
+	FileData string `json:"file_data"`
+}
+
+type wireURL struct {
+	URL string `json:"url"`
+}
+
+type wireAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
+}
+
+type wirePlugin struct {
+	ID  string         `json:"id"`
+	PDF *wirePDFParser `json:"pdf,omitempty"`
+}
+
+type wirePDFParser struct {
+	Engine string `json:"engine"`
+}
+
 type wireChatRequest struct {
 	Model         string                      `json:"model"`
 	Messages      []wireChatMessage           `json:"messages"`
@@ -283,17 +481,80 @@ type wireChatRequest struct {
 	Stream        bool                        `json:"stream,omitempty"`
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
+	Plugins       []wirePlugin                `json:"plugins,omitempty"`
+}
+
+type chatOptions struct {
+	providerPolicy *openrouter.ProviderRouting
+}
+
+type chatOptionsKey struct{}
+
+func withChatOptions(ctx context.Context, options chatOptions) context.Context {
+	return context.WithValue(ctx, chatOptionsKey{}, options)
+}
+
+func chatProviderPolicy(ctx context.Context) openrouter.ProviderRouting {
+	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok && options.providerPolicy != nil {
+		return *options.providerPolicy
+	}
+
+	return openrouter.Policy()
 }
 
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
+	return buildWireChatRequestWithPolicy(model, messages, tools, stream, openrouter.Policy())
+}
+
+func buildWireChatRequestWithPolicy(model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) wireChatRequest {
+	w, _ := buildWireChatRequestWithFilesAndPolicy(context.Background(), nil, model, messages, tools, stream, policy)
+	return w
+}
+
+func buildWireChatRequestWithFiles(ctx context.Context, resolver FileResolver, model string, messages []Message, tools []Tool, stream bool) (wireChatRequest, error) {
+	return buildWireChatRequestWithFilesAndPolicy(ctx, resolver, model, messages, tools, stream, openrouter.Policy())
+}
+
+func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileResolver, model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) (wireChatRequest, error) {
 	w := wireChatRequest{Model: model, Stream: stream}
-	policy := openrouter.Policy()
+	if messagesHaveNativeFiles(messages) {
+		allow := false
+		policy.AllowFallbacks = &allow
+	}
 	w.Provider = &policy
 	if stream {
 		w.StreamOptions = map[string]any{"include_usage": true}
 	}
+	hasPDF := false
 	for _, m := range messages {
-		wm := wireChatMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		content := any(m.Content)
+		if len(m.Files) > 0 {
+			parts := make([]wireContentPart, 0, len(m.Files)+1)
+			if m.Content != "" {
+				parts = append(parts, wireContentPart{Type: "text", Text: m.Content})
+			}
+			for _, file := range m.Files {
+				if resolver == nil {
+					return wireChatRequest{}, &attachments.Error{Status: 503, Code: "attachment_service_unavailable"}
+				}
+				data, err := resolver.Resolve(ctx, file)
+				if err != nil {
+					return wireChatRequest{}, err
+				}
+				sum := sha256.Sum256(data)
+				if int64(len(data)) != file.Bytes || hex.EncodeToString(sum[:]) != file.SHA256 {
+					return wireChatRequest{}, &attachments.Error{Status: 503, Code: "attachment_checksum_mismatch"}
+				}
+				part, pdf, err := nativeContentPart(file, data)
+				if err != nil {
+					return wireChatRequest{}, err
+				}
+				hasPDF = hasPDF || pdf
+				parts = append(parts, part)
+			}
+			content = parts
+		}
+		wm := wireChatMessage{Role: m.Role, Content: content, ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID:   tc.ID,
@@ -305,6 +566,9 @@ func buildWireChatRequest(model string, messages []Message, tools []Tool, stream
 			})
 		}
 		w.Messages = append(w.Messages, wm)
+	}
+	if hasPDF {
+		w.Plugins = []wirePlugin{{ID: "file-parser", PDF: &wirePDFParser{Engine: "native"}}}
 	}
 	if len(tools) > 0 {
 		for _, t := range tools {
@@ -318,7 +582,59 @@ func buildWireChatRequest(model string, messages []Message, tools []Tool, stream
 			})
 		}
 	}
-	return w
+	return w, nil
+}
+
+func nativeContentPart(file attachments.NativeFile, data []byte) (wireContentPart, bool, error) {
+	mime := strings.ToLower(strings.TrimSpace(file.MIME))
+	name := path.Base(strings.ReplaceAll(file.Name, "\\", "/"))
+	if name == "" || name == "." {
+		name = "attachment"
+	}
+	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+	switch {
+	case mime == "application/pdf":
+		return wireContentPart{Type: "file", File: &wireFile{Filename: name, FileData: dataURL}}, true, nil
+	case strings.HasPrefix(mime, "text/") || mime == "application/csv" || mime == "application/json" || mime == "application/xml" || mime == "application/yaml":
+		return wireContentPart{Type: "file", File: &wireFile{Filename: name, FileData: dataURL}}, false, nil
+	case mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp":
+		return wireContentPart{Type: "image_url", ImageURL: &wireURL{URL: dataURL}}, false, nil
+	case strings.HasPrefix(mime, "audio/"):
+		format := audioFormat(name, mime)
+		if format == "" {
+			return wireContentPart{}, false, &attachments.Error{Status: 422, Code: "attachment_format_unsupported"}
+		}
+		return wireContentPart{Type: "input_audio", InputAudio: &wireAudio{Data: base64.StdEncoding.EncodeToString(data), Format: format}}, false, nil
+	case mime == "video/mp4" || mime == "video/mpeg" || mime == "video/quicktime" || mime == "video/webm" || mime == "video/mov":
+		return wireContentPart{Type: "video_url", VideoURL: &wireURL{URL: dataURL}}, false, nil
+	case mime == "application/mp4":
+		return wireContentPart{Type: "video_url", VideoURL: &wireURL{URL: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(data)}}, false, nil
+	default:
+		return wireContentPart{}, false, &attachments.Error{Status: 422, Code: "attachment_format_unsupported"}
+	}
+}
+
+func audioFormat(name, mime string) string {
+	ext := strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")
+	switch ext {
+	case "wav", "mp3", "aiff", "aac", "ogg", "flac", "m4a", "pcm16", "pcm24":
+		return ext
+	}
+	switch mime {
+	case "audio/mpeg", "audio/mp3":
+		return "mp3"
+	case "audio/wav", "audio/x-wav":
+		return "wav"
+	case "audio/mp4":
+		return "m4a"
+	case "audio/aac":
+		return "aac"
+	case "audio/ogg":
+		return "ogg"
+	case "audio/flac", "audio/x-flac":
+		return "flac"
+	}
+	return ""
 }
 
 type wireToolCallFunction struct {
@@ -355,7 +671,8 @@ type wireStreamChunk struct {
 	Choices []struct {
 		Delta wireStreamDelta `json:"delta"`
 	} `json:"choices"`
-	Usage wireUsage `json:"usage"`
+	Usage wireUsage       `json:"usage"`
+	Error json.RawMessage `json:"error"`
 }
 
 type wireResponseMessage struct {

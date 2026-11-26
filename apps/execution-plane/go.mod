@@ -1,6 +1,6 @@
 module github.com/digitalygo/envai-teams/apps/execution-plane
 
-go 1.26.9
+go 1.26.10
 
 require (
 	github.com/alicebob/miniredis/v2 v2.38.0
@@ -11,6 +11,7 @@ require (
 	github.com/redis/go-redis/v9 v9.18.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/superfly/sprites-go v0.1.1
+	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/sync v0.22.0
 	modernc.org/sqlite v1.39.1
 )

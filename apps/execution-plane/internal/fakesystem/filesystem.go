@@ -32,7 +32,8 @@ var (
 // hold additional files, but agents rely on this layout.
 const (
 	// WikiDir is the canonical directory for workspace wiki files.
-	WikiDir = "/wiki"
+	WikiDir     = "/wiki"
+	ArtifactDir = "/artifact"
 
 	// SkillsDir is the canonical directory for workspace skill files.
 	SkillsDir = "/skills"

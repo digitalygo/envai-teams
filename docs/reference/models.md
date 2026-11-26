@@ -22,12 +22,12 @@ curl --fail-with-body --silent --show-error \
 The response has three top-level keys:
 
 - `object`: always `"list"`.
-- `data`: array containing both available LLM catalog entries (`"type": "llm"`) and the authenticated user's saved teams (`"type": "team"`).
+- `data`: array containing both available LLM catalog entries (`"type": "llm"`) and the active project's saved teams (`"type": "team"`, included when called with a project API key or a human session passing `X-Envai-Project-Id`).
 - `defaults`: platform role defaults (`{ "orchestrator": "<model_id>|null", "subagent": "<model_id>|null" }`).
 
 ### `type: "llm"` entries
 
-LLM entries come from the control plane's `models` table, filtered to rows where `upstream_available = true` and `sunset_at` is `null` or in the future, ordered by `id`:
+LLM entries come from the control plane's `models` table, filtered to chat-capable rows where `upstream_available = true`, `sunset_at` is `null` or in the future, and `architecture` is `null`, omits `output_modalities`, or includes `"text"` in `architecture.output_modalities`, ordered by `id`:
 
 ```json
 {
@@ -74,7 +74,7 @@ LLM entries come from the control plane's `models` table, filtered to rows where
 
 ### `type: "team"` entries
 
-After the LLM rows, `.data` includes each team owned by the calling user (`id` and `team_id` formatted as `team_<ulid>`):
+After the LLM rows, `.data` includes each team belonging to the resolved project (`id` and `team_id` formatted as `team_<ulid>`):
 
 ```json
 {
@@ -91,7 +91,8 @@ After the LLM rows, `.data` includes each team owned by the calling user (`id` a
 
 Team entries appear in `GET /api/v1/models` for discovery:
 
-- When creating or updating an **agent definition** (`POST /api/v1/agents` or `PUT /api/v1/agents/{agent_id}`), `model` must be `null` or the `id` of an available `type: "llm"` entry. Passing a `team_<ulid>` ID or an unavailable model ID as an agent's `model` fails validation with `422 validation_error` (`The selected model is not available in the catalog.`).
+- When creating or updating an **agent definition** (`POST /api/v1/agents` or `PUT /api/v1/agents/{agent_id}`), `model` must be `null` or the `id` of an available chat-capable `type: "llm"` entry. Passing a `team_<ulid>` ID, a Decisions-only catalog row (such as `openai/gpt-6-luna-decisions`), or an unavailable model ID as an agent's `model` fails validation with `422 validation_error` (`The selected model is not available in the catalog.`).
+- Catalog rows whose `architecture.output_modalities` contains `"decisions"` without `"text"` are stored in `models` so internal services (such as OpenRouter Decisions billing quotes and model-median reservations) can resolve and quote them. They are internal and quotable, not ordinary Chat-selectable models, so `GET /api/v1/models`, `defaults`, `AvailableCatalogModel`, and Chat runtime resolution exclude them while preserving legacy rows whose `architecture` is `null` or omits `output_modalities`.
 - When creating a **chat** (`POST /api/v1/workspaces/{workspace_id}/chats`), pass your team's `team_<ulid>` ID in `team_id`.
 
 ## 2. Selecting models for orchestrators and subagents
@@ -134,7 +135,7 @@ An agent definition's `model` field is nullable. At turn execution time, the Go 
 
 ### Availability checks and silent fallback
 
-At each step of the cascade, the gateway checks whether the candidate model exists in `models` with `upstream_available = true` and `sunset_at IS NULL OR sunset_at > now()`:
+At each step of the cascade, the gateway checks whether the candidate model exists in `models` with `upstream_available = true`, `sunset_at IS NULL OR sunset_at > now()`, and chat capability (`architecture IS NULL`, no `output_modalities` key, or `"text"` in `architecture.output_modalities`). Platform defaults in `models_defaults` and Go wiki startup checks (`WIKI_SUPERVISOR_MODEL`, `WIKI_SUBAGENT_MODEL`, `WIKI_FALLBACK_SUBAGENT_MODEL`, `WIKI_SUMMARY_MODEL`, and `WIKI_INBOX_PROPOSER_*_MODEL`) enforce the same chat-capability check so Decisions-only catalog rows are never selected for Chat execution:
 
 - **Deprecated models (`deprecated: true`)**: remain available and selectable until their `sunset_at` timestamp passes.
 - **Unavailable or sunset models**: if an agent's configured `model` has become upstream-unavailable or passed `sunset_at` since the agent was created, the gateway silently skips it and falls back to the next candidate in the cascade.
@@ -146,4 +147,4 @@ At each step of the cascade, the gateway checks whether the candidate model exis
 
 - **Catalog presence is not an upstream quota guarantee**: appearing in `GET /api/v1/models` means the model was available in OpenRouter when the catalog was last synchronized. It does not guarantee that the deployment's OpenRouter account currently has credit budget, provider key access, or rate-limit capacity for that model. If the upstream provider rejects a fatal orchestrator call during a turn, the gateway closes the turn with `turn.failed` (`data.code: "provider_error"`). A rejected child request is returned to the orchestrator as a tool error, and a failed title request falls back to a generated title.
 - **Pricing metadata**: the `pricing` field on `type: "llm"` entries (and `price_classes` on `GET /api/v1/images/models`) is upstream catalog metadata and may be `null` or contain string/object rate descriptors. It is informational and is not a customer invoice.
-- **Operator-managed synchronization**: API consumers never supply an `OPENROUTER_API_KEY` or run catalog sync commands. On self-hosted deployments, the operator synchronizes the catalog from OpenRouter ( keeping text-output models where `architecture.output_modalities` includes `"text"`); see [Deployment](../self-hosting/deployment.md) and [Configuration reference](../reference/configuration.md).
+- **Operator-managed synchronization**: API consumers never supply an `OPENROUTER_API_KEY` or run catalog sync commands. On self-hosted deployments, the operator runs `models:sync-openrouter`, which queries the authenticated OpenRouter endpoint `GET /models/user` (with `Authorization: Bearer $OPENROUTER_API_KEY`, `limit`, `offset`, and `output_modalities=all`) and keeps models locally where `architecture.output_modalities` includes `"text"` or `"decisions"`. Decisions-only entries remain internal and quotable for Decisions calls without appearing in `GET /api/v1/models` or ordinary Chat selection. If an upstream fetch, pagination check, snapshot validation, or shrink confirmation fails, synchronization aborts before the database write transaction and preserves existing `models` rows and their current `upstream_available` availability; see [Deployment](../self-hosting/deployment.md) and [Configuration reference](../reference/configuration.md).

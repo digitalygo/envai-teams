@@ -19,6 +19,9 @@ var emittedEventTypes = []string{
 	orchestrator.EventPing,
 	orchestrator.EventTurnStarted,
 	orchestrator.EventChatTitleUpdated,
+	orchestrator.EventChatCronWakeup,
+	orchestrator.EventBillingLimitReached,
+	orchestrator.EventBillingCreditExhausted,
 	orchestrator.EventTurnCompleted,
 	orchestrator.EventTurnCancelled,
 	orchestrator.EventTurnFailed,
@@ -42,15 +45,29 @@ func Capabilities() CapabilitiesResponse {
 		Families:        []string{"turn", "agent", "chat"},
 		EventTypes:      append([]string(nil), emittedEventTypes...),
 		ToolKinds:       []string{orchestrator.ToolKindServer, orchestrator.ToolKindClient, orchestrator.ToolKindKnowledge, orchestrator.ToolKindCode},
-		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title"},
+		Features:        []string{"replay", "fork", "restore", "ping", "background_delegation", "client_tools", "chat_title", "cron"},
 	}
 }
 
 func CapabilitiesFor(version int) CapabilitiesResponse {
+	return CapabilitiesWithExtensions(version, false)
+}
+
+func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesResponse {
 	response := Capabilities()
 	if version == 3 {
+		response.EventTypes = append(response.EventTypes, orchestrator.EventAgentArtifact)
+		response.Features = append(response.Features, "agent_artifacts")
+		if nativeTasks {
+			response.EventTypes = append(response.EventTypes, "task.started", "task.event", "task.completed", "task.failed", "task.cancelled", "chat.delivery.queued", "chat.delivery.delivered")
+			response.Families = append(response.Families, "task")
+			response.Features = append(response.Features, "detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "finite_choice_classification", "independent_jobs", "originless_deliveries", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model")
+		}
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
-			response.Features = append(response.Features, "chat_attachments")
+			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
+		}
+		if os.Getenv("WIKI_ENABLED") == "true" {
+			response.Features = append(response.Features, "wiki_original_sources")
 		}
 		response.ProtocolVersion = 3
 		response.ContractVersion = 3

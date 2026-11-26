@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -340,12 +341,10 @@ func TestValidateResponse(t *testing.T) {
 	}
 }
 
-func TestBoundHistoryNeverSplitsToolBlock(t *testing.T) {
-	l := testLab(t, nil)
-
-	// Build a history: many user/assistant turns and a trailing assistant tool-call
-	// block followed by tool results. Trimming must never start at a tool message.
-	msgs := []provider.ChatMessage{
+func TestBuildParentMessagesPreservesFullHistory(t *testing.T) {
+	const legacyMessageCap = 48
+	const legacyByteCap = 256 << 10
+	sequentialToolBlocks := []provider.ChatMessage{
 		{Role: provider.RoleUser, Content: "a"},
 		{Role: provider.RoleAssistant, Content: "a1"},
 		{Role: provider.RoleAssistant, Content: "", ToolCalls: []provider.ToolCall{{ID: "c1", Name: "t", Type: "function", Arguments: json.RawMessage(`{}`)}}},
@@ -354,43 +353,93 @@ func TestBoundHistoryNeverSplitsToolBlock(t *testing.T) {
 		{Role: provider.RoleTool, ToolCallID: "c2", Content: "r2"},
 		{Role: provider.RoleAssistant, Content: "done"},
 	}
-	out := boundHistory(msgs)
-	if len(out) != len(msgs) {
-		t.Errorf("small history trimmed: got %d, want %d (no loss for small tests)", len(out), len(msgs))
+	historyAboveLimits := func(count, size int) []provider.ChatMessage {
+		history := append([]provider.ChatMessage{}, sequentialToolBlocks...)
+		history = append(history,
+			provider.ChatMessage{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{
+				{ID: "a", Name: "first", Type: "function", Arguments: json.RawMessage(`{"x":1}`)},
+				{ID: "b", Name: "second", Type: "function", Arguments: json.RawMessage(`{"x":2}`)},
+			}},
+			provider.ChatMessage{Role: provider.RoleTool, ToolCallID: "a", Content: "one"},
+			provider.ChatMessage{Role: provider.RoleTool, ToolCallID: "b", Content: "two"},
+		)
+		for i := 0; i < count; i++ {
+			history = append(history, provider.ChatMessage{Role: provider.RoleUser, Content: itoa(i) + ":" + strings.Repeat("x", size)})
+		}
+		return history
 	}
-	if out[0].Role == provider.RoleTool {
-		t.Errorf("trimmed history starts with a tool message (protocol break)")
-	}
-
-	// Oversized by count: force trimming; the retained window must start at a
-	// non-tool message.
-	big := make([]provider.ChatMessage, 0, maxContextMessages+8)
-	for i := 0; i < maxContextMessages+8; i++ {
-		big = append(big, provider.ChatMessage{Role: provider.RoleUser, Content: "m" + itoa(i)})
-	}
-	// append an assistant tool-call + trailing tool result at the very end.
-	big = append(big, provider.ChatMessage{Role: provider.RoleAssistant, Content: "", ToolCalls: []provider.ToolCall{{ID: "cx", Name: "t", Type: "function", Arguments: json.RawMessage(`{}`)}}})
-	big = append(big, provider.ChatMessage{Role: provider.RoleTool, ToolCallID: "cx", Content: "rx"})
-	out2 := boundHistory(big)
-	if out2[0].Role == provider.RoleTool {
-		t.Errorf("count-trimmed history starts with a tool message (protocol break)")
-	}
-	for i, m := range out2 {
-		if m.Role == provider.RoleTool {
-			// every tool message must have its assistant tool-call inside the window
-			found := false
-			for j := 0; j < i; j++ {
-				if out2[j].Role == provider.RoleAssistant {
-					found = true
+	for _, tc := range []struct {
+		name          string
+		history       []provider.ChatMessage
+		checkSmall    bool
+		aboveCount    bool
+		aboveBytes    bool
+		checkParallel bool
+	}{
+		{name: "empty", history: []provider.ChatMessage{}},
+		{name: "small sequential tool blocks", history: sequentialToolBlocks, checkSmall: true},
+		{name: "above old message cap", history: historyAboveLimits(60, 1), aboveCount: true, checkParallel: true},
+		{name: "above old byte cap", history: historyAboveLimits(2, 270000), aboveBytes: true, checkParallel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantHistory := append([]provider.ChatMessage{}, tc.history...)
+			if tc.aboveCount && len(wantHistory) <= legacyMessageCap {
+				t.Fatalf("history count = %d, want above %d", len(wantHistory), legacyMessageCap)
+			}
+			if tc.aboveBytes {
+				encoded, err := json.Marshal(wantHistory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(encoded) <= legacyByteCap {
+					t.Fatalf("serialized history bytes = %d, want above %d", len(encoded), legacyByteCap)
 				}
 			}
-			if !found {
-				t.Errorf("tool message at index %d has no preceding assistant in window", i)
+			var l *Lab
+			if tc.checkSmall {
+				l = testLab(t, nil)
 			}
-		}
-	}
-	if l.metrics.Snapshot().ProviderCallsTotal != 0 {
-		t.Errorf("ProviderCallsTotal = %d, want 0 (no network in New/tests)", l.metrics.Snapshot().ProviderCallsTotal)
+			s := &session{history: append([]provider.ChatMessage{}, wantHistory...)}
+			got := s.buildParentMessages()
+			gotHistory := append([]provider.ChatMessage{}, got[1:]...)
+			if len(got) != len(wantHistory)+1 || got[0].Role != provider.RoleSystem || got[0].Content != parentSystemPrompt || !reflect.DeepEqual(gotHistory, wantHistory) {
+				t.Fatalf("parent request = %d messages, want the system prompt plus the exact %d-message history", len(got), len(wantHistory))
+			}
+			if !reflect.DeepEqual(append([]provider.ChatMessage{}, s.history...), wantHistory) {
+				t.Fatal("parent request mutated the working history")
+			}
+			if len(gotHistory) > 0 && gotHistory[0].Role == provider.RoleTool {
+				t.Fatal("parent request starts with an orphaned tool result")
+			}
+			for i, message := range gotHistory {
+				if message.Role != provider.RoleTool {
+					continue
+				}
+				foundCall := false
+				for j := 0; j < i; j++ {
+					for _, call := range gotHistory[j].ToolCalls {
+						if call.ID == message.ToolCallID {
+							foundCall = true
+						}
+					}
+				}
+				if !foundCall {
+					t.Fatalf("tool result at index %d has no preceding matching tool call", i)
+				}
+			}
+			if tc.checkSmall && (len(gotHistory) != len(sequentialToolBlocks) || gotHistory[2].ToolCalls[0].ID != "c1" || gotHistory[4].ToolCalls[0].ID != "c2" || gotHistory[3].ToolCallID != "c1" || gotHistory[5].ToolCallID != "c2") {
+				t.Fatal("small sequential tool blocks lost their call or result ids")
+			}
+			if tc.checkParallel {
+				parallelIndex := len(sequentialToolBlocks)
+				if len(gotHistory[parallelIndex].ToolCalls) != 2 || gotHistory[parallelIndex].ToolCalls[0].ID != "a" || gotHistory[parallelIndex].ToolCalls[1].ID != "b" || gotHistory[parallelIndex+1].ToolCallID != "a" || gotHistory[parallelIndex+2].ToolCallID != "b" {
+					t.Fatal("large history lost its parallel tool call and result ids")
+				}
+			}
+			if l != nil && l.metrics.Snapshot().ProviderCallsTotal != 0 {
+				t.Errorf("ProviderCallsTotal = %d, want 0 (no network in New/tests)", l.metrics.Snapshot().ProviderCallsTotal)
+			}
+		})
 	}
 }
 

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki;
 
+use App\Models\WikiCategoryEntry;
+
 final class WikiDispatch
 {
-    public function __construct(private WikiState $state, private CatalogService $catalog, private SourceLifecycleService $sources, private ArtifactService $artifacts, private OperationCompletion $completion) {}
+    public function __construct(private WikiState $state, private CatalogService $catalog, private SourceLifecycleService $sources, private SourceSummaryService $summaries, private ArtifactService $artifacts, private OperationCompletion $completion) {}
 
     public function execute(WikiActor $actor, string $action, array $arguments): array
     {
@@ -19,6 +21,9 @@ final class WikiDispatch
             'list_categories' => $this->catalog->categories($actor->workspaceId, $actor->role() === 'inbox'),
             'get_category_index' => $this->catalog->index($actor->workspaceId, $arguments['category_id'], $arguments),
             'resolve_source' => $this->sources->resolve($actor, $arguments),
+            'begin_source_summary' => $this->summaries->begin($actor, $arguments),
+            'complete_source_summary' => $this->summaries->complete($actor, $arguments),
+            'fail_source_summary' => $this->summaries->fail($actor, $arguments),
             'create_category_with_raw' => $this->rawReference($actor, $arguments, true),
             'upsert_raw_reference' => $this->rawReference($actor, $arguments, false),
             'confirm_inbox_file' => $this->sources->confirmInbox($actor, $arguments['path']),
@@ -38,12 +43,24 @@ final class WikiDispatch
     {
         return $actor->transaction(function () use ($actor, $arguments, $create): array {
             $this->state->lock($actor->workspaceId);
-            $assignment = $actor->assigned($arguments['file_id'], 'inbox');
-            if ($assignment->classification_status === 'assigned' && ($create || $assignment->category_id !== ($arguments['category_id'] ?? null))) {
+            $fileId = (string) $arguments['file_id'];
+            $assignment = $actor->assigned($fileId, 'inbox');
+            $categoryId = $create ? null : (string) $arguments['category_id'];
+            if ($create && $assignment->classification_status !== 'new_category') {
                 throw new WikiException('classification_category_mismatch');
             }
+            if (! $create && ($assignment->classification_status !== 'assigned' || $assignment->category_id === null || $assignment->category_id !== $categoryId)) {
+                throw new WikiException('classification_category_mismatch');
+            }
+            $provided = $create ? ($arguments['entry_description'] ?? null) : ($arguments['description'] ?? null);
+            $description = $this->summaries->authoritativeDescription($actor, $fileId, $provided);
+            $result = $create ? $this->catalog->createWithRaw($actor->workspaceId, $fileId, $arguments['name'], $arguments['description'], $description) : $this->catalog->upsertRaw($actor->workspaceId, $categoryId, $fileId, $description);
+            $entry = WikiCategoryEntry::query()->where('workspace_id', $actor->workspaceId)->whereKey($result['entry_id'])->first();
+            if ($entry === null || $entry->type !== 'raw' || $entry->target_id !== $fileId || $entry->category_id !== $result['category_id'] || $entry->description !== $description) {
+                throw new WikiException('raw_reference_missing');
+            }
 
-            return $create ? $this->catalog->createWithRaw($actor->workspaceId, $arguments['file_id'], $arguments['name'], $arguments['description'], $arguments['entry_description']) : $this->catalog->upsertRaw($actor->workspaceId, $arguments['category_id'], $arguments['file_id'], $arguments['description']);
+            return [...$result, 'file_id' => $fileId, 'entry_type' => 'raw', 'description' => $description];
         });
     }
 }

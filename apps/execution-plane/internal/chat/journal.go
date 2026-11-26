@@ -30,13 +30,21 @@ func (c *Chat) prepareTerminal(event orchestrator.Event) orchestrator.Event {
 	}
 	return event
 }
-func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText string) {
+func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText string) string {
+	c.mu.Lock()
+	pending := c.turnInProgress && !c.terminalDone && c.currentTurnID == req.CompletionID
+	inbox := c.deliveryInbox
+	c.mu.Unlock()
+	if !pending || c.manager.isDraining() {
+		return ""
+	}
+	inbox.Close()
 	for {
 		c.mu.Lock()
-		pending := c.turnInProgress && !c.terminalDone && c.currentTurnID == req.CompletionID
+		pending = c.turnInProgress && !c.terminalDone && c.currentTurnID == req.CompletionID
 		c.mu.Unlock()
 		if !pending || c.manager.isDraining() {
-			return
+			return ""
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		event, err := c.manager.rt.RecoverTerminal(ctx, req)
@@ -45,8 +53,9 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 			c.mu.Lock()
 			if !c.terminalForLocked(event, req.CompletionID) {
 				c.mu.Unlock()
-				return
+				return ""
 			}
+			c.ensureTurnStartedLocked(req.CompletionID)
 			c.terminalDone = true
 			if event.Type == orchestrator.EventTurnCompleted && finalText != "" {
 				c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
@@ -55,16 +64,14 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 			projected.Payload = maps.Clone(event.Payload)
 			c.accumulateLocked(projected)
 			c.appendEventLocked(event, req.CompletionID)
-			c.turnInProgress = false
-			c.turnCancel = nil
-			c.turnStart = time.Time{}
+			c.endTurnLocked()
 			broker := c.resetBrokerLocked()
 			c.lastActivity = time.Now()
 			snapshot := c.snapshotContextLocked()
 			c.mu.Unlock()
 			cancelBroker(broker)
 			c.persistContext(snapshot)
-			return
+			return event.Type
 		}
 		time.Sleep(time.Second)
 	}

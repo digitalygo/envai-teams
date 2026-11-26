@@ -19,6 +19,7 @@ final class IndexChatAction
     {
         return Chat::query()
             ->where('workspace_id', $workspace->getKey())
+            ->where('project_id', $workspace->project_id)
             ->orderBy('created_at')
             ->orderBy('id')
             ->get();

@@ -34,7 +34,7 @@ func TestScaleDownPinnedDecisionsWireAndProvenance(t *testing.T) {
 		if wire.Model != "openai/gpt-6-luna-decisions" || wire.State["source"] != "complete raw text" || len(wire.Questions) != 1 {
 			t.Errorf("incorrect classifier request: %+v", wire)
 		}
-		if !slices.Equal(wire.Provider.Only, sharedOnly) || len(wire.Provider.Only) != 36 || !slices.Contains(wire.Provider.Only, "openai") || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks || len(wire.Provider.Order) != 0 {
+		if !slices.Equal(wire.Provider.Only, sharedOnly) || len(wire.Provider.Only) != 37 || !slices.Contains(wire.Provider.Only, "openai") || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks || len(wire.Provider.Order) != 0 {
 			t.Errorf("classifier routing is not the shared provider allowlist: %+v", wire.Provider)
 		}
 		_, _ = io.WriteString(w, strings.Replace(goodResponse, `"model":"openai/gpt-6-luna-decisions"`, `"model":"openai/gpt-6-luna-decisions-20261014"`, 1))
@@ -57,7 +57,7 @@ func TestScaleDownPinnedDecisionsWireAndProvenance(t *testing.T) {
 	if shared.AllowFallbacks == nil || !*shared.AllowFallbacks {
 		t.Fatalf("shared policy default fallback changed: %v", shared.AllowFallbacks)
 	}
-	if len(shared.Only) != 36 || !slices.Contains(shared.Only, "openai") || !slices.Equal(shared.Only, sharedOnly) {
+	if len(shared.Only) != 37 || !slices.Contains(shared.Only, "openai") || !slices.Equal(shared.Only, sharedOnly) {
 		t.Fatalf("classifier mutated the shared provider allowlist: %v", shared.Only)
 	}
 }

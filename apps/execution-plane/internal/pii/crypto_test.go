@@ -1,9 +1,15 @@
 package pii
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -24,7 +30,7 @@ func testKeyring(t *testing.T, id string, fill byte) *Keyring {
 func TestEnvelopeRoundTripAndAADBinding(t *testing.T) {
 	t.Parallel()
 	keyring := testKeyring(t, "k1", 1)
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	dictionary := map[string]string{"[EMAIL_1]": "Mario Rossi"}
 	sealed, err := keyring.encrypt(recordScope, scope, "", 7, dictionary)
 	if err != nil {
@@ -41,9 +47,9 @@ func TestEnvelopeRoundTripAndAADBinding(t *testing.T) {
 		t.Fatal(opened)
 	}
 	wrongScopes := []Scope{
-		{UserID: "usr_2", WorkspaceID: "wsp_1", ChatID: "cht_1"},
-		{UserID: "usr_1", WorkspaceID: "wsp_2", ChatID: "cht_1"},
-		{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_2"},
+		{ProjectID: "prj_2", WorkspaceID: "wsp_1", ChatID: "cht_1"},
+		{ProjectID: "prj_1", WorkspaceID: "wsp_2", ChatID: "cht_1"},
+		{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_2"},
 	}
 	for _, wrong := range wrongScopes {
 		if err = keyring.decrypt(recordScope, wrong, "", 7, sealed, &opened); !errors.Is(err, ErrCorrupt) {
@@ -64,7 +70,7 @@ func TestEnvelopeRoundTripAndAADBinding(t *testing.T) {
 func TestEnvelopeRejectsTampering(t *testing.T) {
 	t.Parallel()
 	keyring := testKeyring(t, "k1", 2)
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	sealed, err := keyring.encrypt(recordTurn, scope, "cmpl_1", 3, turnState{Seed: map[string]string{"[EMAIL_1]": "Alice"}, Delta: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +111,7 @@ func mutateBase64(value string) string {
 func TestEnvelopeWrongKeyAndPreviousRing(t *testing.T) {
 	t.Parallel()
 	oldKeyring := testKeyring(t, "old", 3)
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	sealed, err := oldKeyring.encrypt(recordScope, scope, "", 1, map[string]string{"[EMAIL_1]": "Alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -159,12 +165,58 @@ func TestKeyringValidation(t *testing.T) {
 
 func TestRecordAADIsUnambiguous(t *testing.T) {
 	t.Parallel()
-	first := recordAAD("scope", Scope{UserID: "a", WorkspaceID: "bc", ChatID: "d"}, "", 1)
-	second := recordAAD("scope", Scope{UserID: "ab", WorkspaceID: "c", ChatID: "d"}, "", 1)
+	first := recordAAD("scope", Scope{ProjectID: "a", WorkspaceID: "bc", ChatID: "d"}, "", 1)
+	second := recordAAD("scope", Scope{ProjectID: "ab", WorkspaceID: "c", ChatID: "d"}, "", 1)
+	if !strings.HasPrefix(string(first), "envai-pii-record-v2") {
+		t.Fatalf("unexpected AAD prefix: %q", string(first))
+	}
 	if string(first) == string(second) {
 		t.Fatal("ambiguous AAD")
 	}
 	if string(recordAAD(recordScope, Scope{}, "", 1)) == string(recordAAD(recordScope, Scope{}, "", 2)) {
 		t.Fatal("revision not bound")
+	}
+}
+
+func TestEnvelopeRejectsV1AAD(t *testing.T) {
+	t.Parallel()
+	keyring := testKeyring(t, "k1", 5)
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	var aad bytes.Buffer
+	aad.WriteString("envai-pii-record-v1")
+	writeAADField(&aad, recordScope)
+	writeAADField(&aad, scope.ProjectID)
+	writeAADField(&aad, scope.WorkspaceID)
+	writeAADField(&aad, scope.ChatID)
+	writeAADField(&aad, "")
+	var rev [8]byte
+	binary.BigEndian.PutUint64(rev[:], 1)
+	aad.Write(rev[:])
+	block, err := aes.NewCipher(keyring.current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		t.Fatal(err)
+	}
+	plaintext := []byte(`{"[EMAIL_1]":"Alice"}`)
+	ct := gcm.Seal(nil, nonce, plaintext, aad.Bytes())
+	sealed, err := json.Marshal(envelope{
+		Version:    envelopeVersion,
+		KeyID:      keyring.currentID,
+		Nonce:      base64.StdEncoding.EncodeToString(nonce),
+		Ciphertext: base64.StdEncoding.EncodeToString(ct),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened map[string]string
+	if err = keyring.decrypt(recordScope, scope, "", 1, string(sealed), &opened); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("v1 AAD decrypt error=%v, want %v", err, ErrCorrupt)
 	}
 }

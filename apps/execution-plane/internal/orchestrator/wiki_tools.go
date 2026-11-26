@@ -9,6 +9,8 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
+const wikiTextProjectionNotice = "Model-facing wiki text replaces inline image payloads with an omission marker; visual contents were not analyzed. Any returned checksum remains bound to the canonical stored content, not this projected text."
+
 func WikiTools(role string) []Tool {
 	definitions := []struct {
 		Name, Description string
@@ -19,7 +21,7 @@ func WikiTools(role string) []Tool {
 		{"wiki_get_category_index", "Get exact deterministic catalog entries, type raw/artifact or both. Use all:true or inclusive 1-based from/to. Supply catalog_revision when continuing; restart on revision change. No AI call.", []string{"category_id"}, map[string]any{"category_id": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "from": map[string]any{"type": "integer", "minimum": 1}, "to": map[string]any{"type": "integer", "minimum": 1}, "all": map[string]any{"type": "boolean"}, "catalog_revision": map[string]any{"type": "integer"}}},
 		{"wiki_query_category_index", "Use Decisions to score relevance. Results are probabilistic and may be incomplete; GET remains available to inspect excluded entries.", []string{"category_id", "query"}, map[string]any{"category_id": stringSchema(), "query": stringSchema(), "type": stringSchema(), "catalog_revision": map[string]any{"type": "integer"}}},
 		{"wiki_read_source", "Read complete immutable RAW after checking current lifecycle and ownership. Withdrawn sources cannot be reread by retrieval.", nil, map[string]any{"file_id": stringSchema(), "path": stringSchema()}},
-		{"wiki_create_category_with_raw", "Create category and first RAW reference atomically; inbox only.", []string{"file_id", "name", "description", "entry_description"}, stringsSchema("file_id", "name", "description", "entry_description")},
+		{"wiki_create_category_with_raw", "Create category and first RAW reference atomically; inbox only. entry_description must be the assignment summary_description verbatim.", []string{"file_id", "name", "description", "entry_description"}, stringsSchema("file_id", "name", "description", "entry_description")},
 		{"wiki_upsert_raw_reference", "Add or update the assigned source's catalog reference; inbox only.", []string{"file_id", "category_id", "description"}, stringsSchema("file_id", "category_id", "description")},
 		{"wiki_confirm_inbox_file", "Synchronously confirm original assigned path after catalog reference; processed only after durable FFS and DB confirmation.", []string{"path"}, stringsSchema("path")},
 		{"wiki_confirm_outbox_file", "Confirm cleanup and delete the assigned source by file_id; success only after FFS and original S3 deletion verified.", []string{"file_id"}, stringsSchema("file_id")},
@@ -45,7 +47,7 @@ func WikiTools(role string) []Tool {
 		if len(definition.Required) > 0 {
 			parameters["required"] = definition.Required
 		}
-		out = append(out, Tool{Name: definition.Name, Kind: ToolKindKnowledge, Description: definition.Description, Parameters: parameters})
+		out = append(out, Tool{Name: definition.Name, Kind: ToolKindKnowledge, Description: definition.Description + " " + wikiTextProjectionNotice, Parameters: parameters})
 	}
 	return out
 }
@@ -70,7 +72,7 @@ func (rt *Runtime) SetWiki(service *wiki.Service) {
 }
 func (rt *Runtime) wikiService() *wiki.Service { rt.mu.Lock(); defer rt.mu.Unlock(); return rt.wiki }
 func (st *turnState) wikiActor() wiki.Actor {
-	actor := wiki.Actor{UserID: st.req.UserID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
+	actor := wiki.Actor{ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
 	if st.req.Claim != nil {
 		actor.ClaimToken = st.req.Claim.Token
 		actor.Fence = st.req.Claim.Fence
@@ -94,11 +96,29 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 		}
 		return StructuredToolError(wiki.ErrorCode(err), err.Error()), true
 	}
-	encoded, err := json.Marshal(result)
+	encoded, err := marshalWikiModelResult(result)
 	if err != nil {
 		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
 	}
-	return string(encoded), false
+	if st.req.PrivacyTurn != nil {
+		decoded, decodeErr := decodeJSONValue(encoded)
+		if decodeErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		protected, protectErr := protectDataValue(ctx, st.req.PrivacyTurn, decoded)
+		if protectErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		protectedBytes, marshalErr := json.Marshal(protected)
+		if marshalErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		encoded = string(protectedBytes)
+	}
+	return encoded, false
 }
 func reservedTool(name string) bool {
 	if name == setChatTitleToolName || name == "delegate_task" || strings.HasPrefix(name, "wiki_") {

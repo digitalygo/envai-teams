@@ -26,7 +26,7 @@ it('preserves functional terminal when cost is reconciled later', function (): v
     $workspace = Workspace::factory()->create();
     $operation = WikiFixtures::operation($workspace);
     $usage = app(UsageRecorder::class);
-    $invocation = $usage->prepare(['logical_request_id' => 'classification', 'user_id' => $workspace->user_id, 'workspace_id' => $workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $operation->id, 'purpose' => 'classification', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'openai/gpt-6-luna-decisions']);
+    $invocation = $usage->prepare(['logical_request_id' => 'classification', 'project_id' => $operation->project_id, 'api_key_id' => $operation->api_key_id, 'workspace_id' => $workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $operation->id, 'purpose' => 'classification', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'openai/gpt-6-luna-decisions']);
     $usage->mark($invocation->id, 'completed');
     $result = app(OperationCompletion::class)->finish(WikiFixtures::actor($operation), ['status' => 'failed', 'phases' => ['inbox' => ['status' => 'failed']]]);
     expect($result['status'])->toBe('failed')->and($result['usage_cost']['status'])->toBe('pending');
@@ -57,4 +57,31 @@ it('rejects premature finalization and derives file outcome counts from durable 
     $assignment->update(['status' => 'failed', 'error_code' => 'classifier_failed']);
     $result = $service->finish(WikiFixtures::actor($operation), ['status' => 'completed', 'phases' => ['inbox' => ['failed' => 0]]]);
     expect($result['status'])->toBe('failed')->and($result['phases']['inbox']['failed'])->toBe(1);
+});
+
+it('keeps reported explanations out of phase results and immutable terminal webhook replay', function (): void {
+    $workspace = Workspace::factory()->create();
+    $source = WikiFixtures::source($workspace);
+    $operation = WikiFixtures::operation($workspace);
+    $message = 'The draft needs a clearer opening section before it can be catalogued.';
+    WikiFixtures::assign($operation, $source)->update(['status' => 'failed', 'error_code' => 'managed_inbox_reported_problem', 'error_message' => $message]);
+
+    $service = app(OperationCompletion::class);
+    $actor = WikiFixtures::actor($operation);
+    $result = $service->finish($actor, ['status' => 'failed', 'phases' => ['inbox' => ['status' => 'failed', 'reported_problems' => [['file_id' => $source->id, 'message' => $message]]]]]);
+    $storedOperation = $operation->fresh();
+    $event = WikiWebhookEvent::query()->where('transition_key', $operation->id.':terminal')->firstOrFail();
+    $eventPayload = json_decode($event->payload, true, 512, JSON_THROW_ON_ERROR);
+
+    expect($storedOperation->phase_results['inbox'])->not->toHaveKey('reported_problems')
+        ->and($storedOperation->phase_results['inbox']['files'][0])->toEqual(['file_id' => $source->id, 'status' => 'failed', 'error_code' => 'managed_inbox_reported_problem'])
+        ->and($eventPayload)->not->toHaveKey('reported_problems')
+        ->and($event->payload)->not->toContain($message)
+        ->and($result['phases']['inbox'])->not->toHaveKey('reported_problems');
+
+    $replayed = $service->finish($actor, ['status' => 'failed', 'phases' => []]);
+
+    expect($replayed)->toBe($eventPayload)
+        ->and($event->fresh()->payload)->toBe($event->payload)
+        ->and($event->fresh()->payload)->not->toContain($message);
 });

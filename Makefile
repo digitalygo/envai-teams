@@ -9,6 +9,7 @@ GWDEV         := gateway-dev
 APP_PORT          ?= 80
 GATEWAY_PORT      ?= 8081
 EDGE_PORT         ?= 8111
+CONSOLE_USERNS_MODE ?= $(if $(findstring podman,$(COMPOSE)),keep-id,private)
 FORWARD_REVERB_PORT ?= 8082
 FORWARD_DB_PORT   ?= 5432
 
@@ -19,11 +20,12 @@ FORWARD_DB_PORT   ?= 5432
 # an exported WWWUSER/WWWGROUP if needed.
 WWWUSER  ?= $(shell id -u)
 WWWGROUP ?= $(shell id -g)
-export WWWUSER WWWGROUP
+export WWWUSER WWWGROUP CONSOLE_USERNS_MODE
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-resendbox test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
+.PHONY: console-prepare console-install console-lint console-formatcheck console-typecheck console-test console-build console-dev console-e2e console-image test-console-make
 .PHONY: build rebuild clean
 
 help: ## Show this help
@@ -115,19 +117,36 @@ test-go-live-m7: ## Run M7 LIVE integration tests (real VFS + Fly.io Sprites)
 	$(COMPOSE) run --rm -e ENVAI_VFS_TEST=1 -e ENVAI_SPRITES_TEST=1 $(GWDEV) \
 		go test -count=1 -v -timeout 15m ./internal/fakesystem/ ./internal/sprites/ $(ARGS)
 
-test-edge: ## Run edge image integration tests (builds envai-edge locally)
+.PHONY: test-go-pg wiki-smoke
+
+test-go-pg: ## Opt-in real-PostgreSQL Go suite against a pre-migrated testing database (requires H and an exported TEST_DATABASE_URL)
+	H="$(H)" COMPOSE="$(COMPOSE)" GWDEV="$(GWDEV)" bash scripts/verification/test-go-pg.sh
+
+wiki-smoke: ## Opt-in cross-runtime wiki smoke (requires H, FFS_REPO and WIKI_SMOKE_DISPOSABLE_DATABASES=1)
+	H="$(H)" FFS_REPO="$(FFS_REPO)" COMPOSE="$(COMPOSE)" GWDEV="$(GWDEV)" bash scripts/wiki-integration/run.sh
+
+test-edge: console-build ## Run edge and console image integration tests
 	./infra/edge/edge-integration-test.sh
 
 test-debug-ui: ## Run debug UI Node tests (node --test)
 	node --test debug-ui/*.test.mjs
 
-test: ## Run all tests (Go + Laravel + debug UI)
+test-resendbox: ## Run ResendBox overlay config tests (node --test, needs podman or docker)
+	COMPOSE="$(COMPOSE)" node --test infra/resendbox/resendbox.test.mjs
+
+test: ## Run all tests (Go + Laravel + UI + scenarios + console)
 	@echo "==> Go tests"
 	@$(MAKE) test-go || (echo "Go tests failed" && exit 1)
 	@echo "==> Laravel tests"
 	@$(MAKE) test-laravel || (echo "Laravel tests failed" && exit 1)
 	@echo "==> debug UI tests"
 	@$(MAKE) test-debug-ui || (echo "debug UI tests failed" && exit 1)
+	@echo "==> resendbox config tests"
+	@$(MAKE) test-resendbox || (echo "ResendBox config tests failed" && exit 1)
+	@echo "==> scenario consumer tests"
+	@$(MAKE) test-scenario-example || (echo "Scenario consumer tests failed" && exit 1)
+	@echo "==> console tests"
+	@$(MAKE) console-test || (echo "Console tests failed" && exit 1)
 
 test-all: ## Alias for test (all)
 	@$(MAKE) test $(if $(ARGS),ARGS="$(ARGS)",)
@@ -187,3 +206,76 @@ rebuild: ## Rebuild without cache
 
 clean: ## Stop and remove volumes (destroys db data)
 	$(COMPOSE) down -v
+
+SCENARIO_COMPOSE := $(COMPOSE) --env-file /dev/null -p envai-scenario -f compose.scenario.yaml
+FIXTURES ?= ./scenario-fixtures.json
+
+.PHONY: scenario-up scenario-down scenario-reset scenario-logs scenario-export scenario-example test-scenario-example test-scenario-bootstrap
+
+scenario-up: ## Build and start the isolated deterministic scenario stack
+	$(SCENARIO_COMPOSE) up -d --build --wait --wait-timeout 180
+
+scenario-down: ## Stop the scenario stack and retain its disposable fixture data
+	$(SCENARIO_COMPOSE) down
+
+scenario-reset: ## Remove only scenario containers and disposable volumes
+	$(SCENARIO_COMPOSE) down --volumes --remove-orphans
+
+scenario-logs: ## Read isolated scenario stack logs
+	$(SCENARIO_COMPOSE) logs --tail=100 $(ARGS)
+
+scenario-export: ## Export the generated fixture manifest to a private local file
+	@set -eu; umask 077; temporary=$$(mktemp "$(FIXTURES).XXXXXX"); trap 'rm -f "$$temporary"' EXIT; \
+	$(SCENARIO_COMPOSE) exec -T control-plane cat /scenario/fixtures.json > "$$temporary"; \
+	ln "$$temporary" "$(FIXTURES)"
+
+scenario-example: ## Run the external client-tool scenario example
+	SCENARIO_FIXTURES="$(FIXTURES)" node scripts/scenario-testing/example.mjs $(ARGS)
+
+test-scenario-example: ## Test the external scenario example without a live provider
+	node --test --experimental-test-coverage scripts/scenario-testing/example*.test.mjs
+
+test-scenario-bootstrap: ## Test private scenario secret generation
+	$(DC) $(CP) php artisan test --compact tests/Unit/ScenarioTestingBootstrapTest.php $(ARGS)
+
+CONSOLE_WORKSPACE ?= $(CURDIR)/apps/console/.container-work-$(WWWUSER)
+CONSOLE_NODE_MODULES ?= $(CURDIR)/apps/console/node_modules
+export CONSOLE_WORKSPACE CONSOLE_NODE_MODULES
+CONSOLE_RUN = $(COMPOSE) --profile console-dev run --build --rm --no-deps console-tooling
+CONSOLE_E2E_RUN = $(COMPOSE) --profile console-dev run --build --rm --no-deps console-e2e
+
+console-prepare:
+	mkdir -p "$(CONSOLE_WORKSPACE)" "$(CONSOLE_NODE_MODULES)" "$(CONSOLE_WORKSPACE)-bun-cache"
+
+console-install: console-prepare
+	$(CONSOLE_RUN) bun install --frozen-lockfile
+
+console-lint: console-prepare
+	$(CONSOLE_RUN) bun run lint
+
+console-formatcheck: console-prepare
+	$(CONSOLE_RUN) bun run formatcheck
+
+console-typecheck: console-prepare
+	$(CONSOLE_RUN) bun run typecheck
+
+console-test: console-install
+	$(CONSOLE_RUN) bun run testcoverage
+
+console-build: console-install
+	$(CONSOLE_RUN) bun run build
+	rm -rf apps/console/out
+	mkdir -p apps/console/out
+	cp -a "$(CONSOLE_WORKSPACE)/out/." apps/console/out/
+
+console-dev: console-prepare
+	$(COMPOSE) --profile console-dev run --build --rm --no-deps -p 127.0.0.1::3000 console-tooling
+
+console-e2e: console-install
+	$(CONSOLE_E2E_RUN) bun run e2e -- --output=/tmp/playwright-test-results
+
+console-image:
+	$(COMPOSE) build console
+
+test-console-make: ## Test console Makefile defaults and overrides
+	bash scripts/verification/test-console-make.sh

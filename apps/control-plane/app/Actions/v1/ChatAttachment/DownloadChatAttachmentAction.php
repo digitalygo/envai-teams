@@ -31,6 +31,7 @@ final class DownloadChatAttachmentAction
             try {
                 while (! feof($download['stream'])) {
                     abort_if($source->fresh()->withdrawn_at !== null, 404);
+                    abort_if(! $source->newQuery()->whereKey($source->id)->where('project_id', $source->project_id)->whereHas('chat', fn ($query) => $query->where('project_id', $source->project_id)->whereHas('workspace', fn ($workspace) => $workspace->where('project_id', $source->project_id)->whereHas('project', fn ($project) => $project->whereNull('deleted_at')->whereHas('company', fn ($company) => $company->whereNull('deleted_at')))))->exists(), 404);
                     $bytes = fread($download['stream'], 65536);
                     if ($bytes === false) {
                         throw new \RuntimeException('attachment_read_failed');

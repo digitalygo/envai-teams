@@ -46,15 +46,16 @@ var (
 )
 
 type Scope struct {
-	UserID      string
+	ProjectID   string
 	WorkspaceID string
 	ChatID      string
 }
 
 type Claim struct {
-	TurnID string
-	Token  string
-	Fence  int64
+	TurnID   string
+	APIKeyID string
+	Token    string
+	Fence    int64
 }
 
 type Snapshot struct {
@@ -105,14 +106,14 @@ func (e *HTTPError) Unwrap() error {
 }
 
 func (s Scope) validate() error {
-	if s.UserID == "" || len(s.UserID) > 40 || s.WorkspaceID == "" || len(s.WorkspaceID) > 40 || s.ChatID == "" || len(s.ChatID) > 40 {
+	if s.ProjectID == "" || len(s.ProjectID) > 40 || s.WorkspaceID == "" || len(s.WorkspaceID) > 40 || s.ChatID == "" || len(s.ChatID) > 40 {
 		return ErrInvalidScope
 	}
 	return nil
 }
 
 func (c Claim) validate() error {
-	if c.TurnID == "" || len(c.TurnID) > 80 || c.Token == "" || len(c.Token) > 80 || c.Fence < 1 {
+	if c.TurnID == "" || len(c.TurnID) > 80 || c.APIKeyID == "" || len(c.APIKeyID) > 40 || c.Token == "" || len(c.Token) > 80 || c.Fence < 1 {
 		return ErrInvalidClaim
 	}
 	return nil

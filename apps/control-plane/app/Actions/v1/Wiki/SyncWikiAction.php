@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Wiki\SyncWikiRequest;
 use App\Http\Resources\v1\Wiki\WikiOperationResource;
 use App\Models\WikiOperation;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use App\Services\Wiki\OperationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -19,7 +20,7 @@ final class SyncWikiAction
 
     public function handle(Collection $data, Workspace $workspace): WikiOperation
     {
-        return app(OperationService::class)->accept($workspace, 'sync', $data['webhook_url'], $data['idempotency_key']);
+        return app(OperationService::class)->accept($workspace, 'sync', $data['webhook_url'], $data['idempotency_key'], app(ProjectContext::class));
     }
 
     public function asController(SyncWikiRequest $request, Workspace $workspace): JsonResponse

@@ -1,6 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-18
+updated_at: 2026-11-26
 files_edited:
   - apps/execution-plane/internal/pii/service.go
   - apps/execution-plane/internal/pii/client.go
@@ -19,6 +20,8 @@ files_edited:
   - apps/control-plane/app/Jobs/PrunePiiDictionaries.php
   - apps/control-plane/app/Services/ChatAttachments/MessagePreparation.php
   - apps/control-plane/config/pii.php
+  - apps/control-plane/database/migrations/2026_11_06_000001_move_pii_dictionary_to_project_tenancy.php
+  - apps/control-plane/app/Services/Cleanup/WorkspaceContentCleanup.php
   - packages/contracts/events.json
   - packages/contracts/terminal-snapshot.json
   - packages/contracts/openapi.yaml
@@ -98,3 +101,15 @@ The client uses the existing deferred cleanup convention and a new regression pr
 The leader independently ran the canonical full Go 1.26.9 race suite through an isolated Make/Compose driver, Go vet, gofmt and exact CI golangci-lint v2.13.2 with the duplicate-issue cap disabled. All passed; lint reported zero issues. The four changed production executable lines were all covered, 100%. The optional live cross-repository test was not enabled for this mechanical cleanup. Verification logs and the five-file review manifest are under `/tmp/envai-pii-errcheck-20261018/` during execution.
 
 Quality judgment returned PASS on manifest SHA256 `273732ceafc6cf2a6e27f83b7db61d480e134b1216eb08806607fe84f007dd2b`. No new security-sensitive behavior was introduced, so no cumulative security review was added. The same feature branch and PR receive the correction; the PR checks are the authoritative publication-time CI result. The user preview, its data and keys, the PII fork and all pre-existing untracked files remain untouched.
+
+## Update 2026-11-26: Merge alpha into PR 50
+
+Integrated `origin/alpha` at `e26ce55` into `feature/pii-anonymization` at `7c98bbe` in a separate worktree. Git reported 30 conflicts. Alpha's authorization, billing, model selection and execution lifecycle remain authoritative. PII is still opt-in and uses the same intake and runtime as other turns.
+
+Dictionary ownership is project, workspace and chat. The paying API key remains turn provenance, not dictionary ownership. The new schema-only migration blocks on existing legacy dictionary rows without deleting or reinterpreting their ciphertext. Protected turns reject native files that would otherwise reach a model, including historical references. Journal, completion and spool records stay free of dictionary mappings. Tenant content cleanup removes the encrypted dictionary rows without removing usage history.
+
+The full Go suite with race detection and isolated PostgreSQL and `go vet` passed. The PII package reached 87.8% statement coverage and the four PostgreSQL-backed PII pipeline tests passed. Laravel passed 182 targeted tests (2,826 assertions) and Pint checked nine files. The 20 PII runtime configuration tests and 170 debug UI tests passed. OpenAPI mirrors are byte-identical and the historical v2 event schema is unchanged. No live provider, PgBouncer fixture suite, or cross-repository analyzer test was run in this update.
+
+The final quality and privacy reviews passed on tree `937dbf457d8da69196b79a7152bcf1ce58f484ee`, before adding this record. Trivy 0.76.2 found a fixable high-severity console dependency inherited from alpha. The repository's existing `follow-redirects` 1.16.2 correction was reused and the rescan found no fixable high or critical findings. The frozen console install and type check passed; the console test command timed out locally. The scan covered source dependency manifests, not built images. Existing medium, low and unclassified dependency advisories remain separate from the PII integration.
+
+No application data, production configuration, or PII service activation was changed by this merge. The temporary database and containers were removed; the original console artifacts were left in place.

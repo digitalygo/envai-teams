@@ -56,6 +56,8 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractBflImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a BFL image model driver.',

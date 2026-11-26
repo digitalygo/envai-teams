@@ -39,11 +39,18 @@ final class SigningKeyService
 
     public function sign(ApiKey $apiKey, ?Carbon $expiresAt = null): string
     {
+        if ($apiKey->project_id === null) {
+            throw new RuntimeException('Cannot sign an API key without a project.');
+        }
+
         $signingKey = $this->ensureActive();
         $header = ['alg' => 'EdDSA', 'kid' => $signingKey->id];
         $payload = [
-            'sub' => $apiKey->user_id,
+            'sub' => $apiKey->project_id,
             'jti' => $apiKey->id,
+            'token_use' => (string) config('envai.api_keys.token_use'),
+            'iss' => (string) config('envai.api_keys.issuer'),
+            'aud' => (string) config('envai.api_keys.audience'),
             'scopes' => $apiKey->scopes,
             'iat' => now()->getTimestamp(),
         ];

@@ -4,22 +4,24 @@ In Envai Teams, a `workspace` (`wsp_<ulid>`) owns shared knowledge files and gro
 
 ## Workspaces and workspace-owned knowledge
 
-Every workspace belongs to a single user (`POST /api/v1/workspaces`):
+Every workspace belongs to a single project (`POST /api/v1/workspaces`; human session requests pass `X-Envai-Project-Id: prj_<ulid>`):
 
 - A workspace owns the virtual filesystem visible to agents: `/wiki`, `/skills`, and `/MEMORY.md`. The files are shared across all chats in the workspace only when the gateway is configured with a remote filesystem service. Without one, each chat falls back to its own non-shared, non-durable in-memory filesystem.
 - Files have no revision history; only the current state is stored, and `/MEMORY.md` is capped at 12,000 characters with priority given to recent facts.
-- Workspaces never select a team. Passing `team_id` when creating or updating a workspace is rejected with `422 Unprocessable Entity`.
+- Workspaces never select a team. Passing `team_id`, `project_id`, `created_by_user_id`, or `user_id` when creating or updating a workspace is rejected with `422 Unprocessable Entity`.
+- Deleting a workspace (`DELETE /api/v1/workspaces/{workspace_id}`) or chat (`DELETE /api/v1/workspaces/{workspace_id}/chats/{chat_id}`) immediately cuts access, leaves content-free tombstones and accounting records, and enqueues durable content cleanup (`CleanupResource`); see [Companies, projects, and principals](tenancy.md).
 
 See [Workspace knowledge guide](../guides/workspace-knowledge.md) for managing workspace files and wiki sources.
 
 ## Mandatory team binding on chats
 
-Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an explicit `team_id` in the request body (`workspace_id` and `user_id` are prohibited in the body):
+Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an explicit `team_id` in the request body (`workspace_id`, `project_id`, `created_by_user_id`, and `user_id` are prohibited in the body):
 
-- The platform has no implicit default team. Omitting `team_id` or referencing a team owned by another user fails validation (`422 Unprocessable Entity`).
-- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) accept no per-message or per-turn team override.
-- A team that has existing chats cannot be deleted until those chats are deleted.
-- Each chat has a server-managed `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
+- The platform has no implicit default team. Omitting `team_id` or referencing a team outside the workspace's project fails validation (`422 Unprocessable Entity`).
+- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) and chat updates (`PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`, which accepts only `title`) accept no team override.
+- A team that has active chats cannot be deleted until those chats are deleted.
+- All authorized members and API keys of the project share the same chat conversation history, while each turn records the specific `api_key_id` that initiated it. SSE subscribers never change the payer of a turn.
+- Each chat has a `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored, while `PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}` can update `title`). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
 
 ## Turn lifecycle and `turn_id` correlation
 
@@ -50,7 +52,7 @@ Events on a chat stream carry a positive monotonic integer `seq` (`1, 2, 3, ...`
 
 - Bounded replay window: attaching to `GET /api/v1/atp/v3/chats/{chat_id}/events?after=<seq>` replays buffered events with sequence numbers strictly greater than `<seq>`. The gateway retains up to 10,000 events in memory per resident chat.
 - Idle eviction and restarts: a chat runtime is evicted from gateway memory after 24 hours without non-ping events, and a gateway restart clears in-memory state. Either boundary discards the in-memory replay buffer and resets `seq` to `1`. `?after=<seq>` is for short-lived reconnects and tailing, not permanent transcript storage.
-- Context persistence and compaction: the gateway asynchronously persists the orchestrator's working context on a best-effort basis so a reloaded chat can hydrate its history. When the orchestrator prompt reaches the configured fraction of the model's context window (default 80 percent), the gateway emits `agent.context.compacting`, summarizes earlier history, emits `agent.context.compacted` with `new_context`, and replaces the stored context with the summary plus subsequent messages.
+- Context persistence and compaction: the gateway asynchronously persists the orchestrator's working context on a best-effort basis so a reloaded chat can hydrate its history. When the orchestrator prompt reaches the configured fraction of the model's context window (default 65 percent), the gateway emits `agent.context.compacting`, summarizes earlier history, emits `agent.context.compacted` with `new_context`, and replaces the stored context with the summary plus subsequent messages.
 - Restore and fork: clients that retain `new_context` and subsequent orchestrator assistant messages can explicitly rehydrate an evicted chat via `POST /api/v1/atp/v3/chats/{chat_id}/restore`. To branch a conversation, create an empty chat in the same workspace (`POST /api/v1/workspaces/{workspace_id}/chats`) and call `POST /api/v1/atp/v3/chats/{chat_id}/fork` with `{ "destination_chat_id": "cht_..." }` while both chats are idle.
 
 ## Usage metadata, nullable costs, and completion records
@@ -67,7 +69,7 @@ Under ATP v3 (`X-Envai-Contract-Version: 3`):
 
 Query `GET /api/v1/atp/v3/capabilities` with `X-Envai-Contract-Version: 3` to inspect the server's active protocol features:
 
-- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, and `chat_title`) before enabling optional client behaviors.
+- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, and `chat_title`, plus `chat_attachments`, `chat_attachment_originals` and `wiki_original_sources` when enabled) before enabling optional client behaviors.
 - Do not infer feature availability from event names declared in `events.json` alone. For example, `steer` and `approval` are absent from `capabilities.features` (`POST .../steer` records `turn.steered` without injecting text into the active LLM loop, and `POST .../approval` returns `409 Conflict`).
 
 ## References

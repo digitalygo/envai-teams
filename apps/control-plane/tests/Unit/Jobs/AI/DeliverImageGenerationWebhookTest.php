@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use App\Jobs\AI\DeliverImageGenerationWebhook;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
@@ -16,7 +18,11 @@ use Illuminate\Support\Facades\Http;
 
 function createDeliverableRecord(string $webhookUrl): ImageGenerationRequestRecord
 {
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
     $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
     $record->model = 'google/nano-banana-2';
     $record->webhook_url = $webhookUrl;
     $record->callback_token = '';
@@ -47,16 +53,7 @@ describe('DeliverImageGenerationWebhook DNS egress guard', function (): void {
     });
 
     it('does not deliver when webhook_url is empty', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = '';
-        $record->callback_token = '';
-        $record->provider = 'replicate';
-        $record->status = GenerationStatus::Succeeded;
-        $record->submitted_at = now();
-        $record->completed_at = now();
-        $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
-        $record->save();
+        $record = createDeliverableRecord('');
 
         Http::fake();
 
@@ -355,15 +352,7 @@ describe('DeliverImageGenerationWebhook IP deny logic', function (): void {
 
 describe('DeliverImageGenerationWebhook price in payload', function (): void {
     it('includes price in outbound webhook payload', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = '';
-        $record->provider = 'replicate';
-        $record->status = GenerationStatus::Succeeded;
-        $record->submitted_at = now();
-        $record->completed_at = now();
-        $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
+        $record = createDeliverableRecord('https://example.com/webhook');
         $record->price_amount_micros = 67_000;
         $record->price_currency = 'USD';
         $record->price_source = 'calculated';
@@ -424,16 +413,7 @@ describe('OutboundWebhookPayloadFactory routing fields', function (): void {
     });
 
     it('shows routed true when attempt history has different providers', function (): void {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'google/nano-banana-2';
-        $record->webhook_url = 'https://example.com/webhook';
-        $record->callback_token = '';
-        $record->provider = 'replicate';
-        $record->status = GenerationStatus::Succeeded;
-        $record->submitted_at = now();
-        $record->completed_at = now();
-        $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
-        $record->save();
+        $record = createDeliverableRecord('https://example.com/webhook');
 
         $attempt1 = new ImageGenerationAttemptRecord;
         $attempt1->request_id = (string) $record->getKey();

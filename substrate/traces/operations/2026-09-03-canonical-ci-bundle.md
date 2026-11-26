@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-10-06
+updated_at: 2026-11-09
 files_edited:
   - .github/CODEOWNERS
   - .github/renovate.json
@@ -23,11 +23,13 @@ files_edited:
   - .github/workflows/execution-plane-ci.yml
   - .github/workflows/release-automation-ci.yml
   - .github/workflows/release.yml
+  - .github/workflows/self-hosted-runner-smoke.yml
   - .github/workflows/trigger-build.yml
   - .github/workflows/.gitkeep
   - .gitignore
   - Dockerfile.control-plane
   - Dockerfile.execution-plane
+  - Dockerfile.scenario-gateway
   - apps/control-plane/.dockerignore
   - apps/control-plane/composer.lock
   - apps/control-plane/docker/production/apache-global.conf
@@ -186,7 +188,7 @@ files_edited:
   - apps/control-plane/public/js/filament/support/support.js
   - apps/control-plane/public/js/filament/tables/components/columns/select.js
   - apps/control-plane/public/js/filament/tables/tables.js
-rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests
+rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests; follow-up work on 2026-11-09 adds and verifies a least-privilege manual probe of the dedicated non-root self-hosted runner without moving existing hosted CI jobs
 supporting_docs:
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
@@ -214,6 +216,18 @@ supporting_docs:
   - https://github.com/aquasecurity/trivy-action/releases/tag/v0.36.0
   - https://github.com/digitalygo/envai-teams/actions/runs/37502996154
   - https://github.com/digitalygo/envai-teams/actions/runs/37503405530
+  - https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q
+  - https://github.com/go-jose/go-jose/releases/tag/v4.1.6
+  - https://github.com/digitalygo/envai-teams/actions/runs/41089138334
+  - https://pkg.go.dev/vuln/GO-2026-6809
+  - https://go.dev/doc/devel/release
+  - https://github.com/digitalygo/envai-teams/actions/runs/39635193380
+  - https://github.com/digitalygo/envai-teams/actions/runs/39778031760
+  - https://github.com/digitalygo/envai-teams/actions/runs/39778524217
+  - https://github.com/digitalygo/envai-teams/releases/tag/v2.0.0-alpha.11
+  - .github/workflows/self-hosted-runner-smoke.yml
+  - https://github.com/digitalygo/envai-teams/actions/runs/42603520926
+  - https://github.com/digitalygo/envai-teams/commit/181b255dd234f4b1b364e0a0285f21ebcd02b4cd
 ---
 
 # Canonical CI bundle for the monorepo
@@ -473,3 +487,107 @@ Second-slice commit `9f814394ad85dc42c32730ac30596026bbeec5ce` was pushed direct
 Renovate automatically closed PRs #27, #28, #29 and #36 as superseded; they were not blindly merged. PR #26 remains open for its unadopted test-tool/Symfony minor migration, with a review comment identifying the incorporated subset. PR #24 remains open and unmerged, with its contract, seed-migration and current-CI blockers recorded in a review comment.
 
 Task-owned PHP/Postgres/Redis/PgBouncer/gateway/control-plane containers, network, production test images, vendor installation, test-only dotenv placeholder and large scanner/archive/cache artifacts were removed. Audit logs and small provenance/coverage reports remain outside Git. Pre-existing volumes, foreign images and generic dependency/build caches were preserved. The temporary old-path bridge is removed as the final session cleanup step after publication checks; the real checkout stays `/home/luca/Documents/github-digitalygo/envai-teams`.
+
+## Update 2026-10-22: Go X.509 image remediation and verified republication
+
+### Summary of changes
+
+User-approved correction of the failed [alpha.9 Docker publication](https://github.com/digitalygo/envai-teams/actions/runs/39635193380) updates all four Go builder/dev references in `Dockerfile.execution-plane`, `Dockerfile.edge` and `Dockerfile.scenario-gateway` from Go 1.26.9 to digest-pinned Go 1.26.10 on Alpine 3.24. Both module Go directives, the edge verification floor and the active execution-plane README version match. Commit `432b32e324bb0e0506d8537d92e60256ac149983` is published on `alpha`; normal automation created [v2.0.0-alpha.11](https://github.com/digitalygo/envai-teams/releases/tag/v2.0.0-alpha.11), and all three images passed remote scans and promotion.
+
+### Technical reasoning
+
+Trivy reported HIGH `CVE-2026-111943` in Go 1.26.9's `crypto/x509` standard library in both the gateway and first-party Caddy binary. The [official Go advisory GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809) and [Go release history](https://go.dev/doc/devel/release) identify 1.26.10 and 1.27.3 as corrected. Staying on the 1.26 maintenance line is the smallest compatible correction; no Caddy, application dependency, API, model, schema or provider policy changes are needed.
+
+The official `golang:1.26.10-alpine3.24` OCI index digest `sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca` was independently verified with Skopeo metadata and a SHA-256 of raw manifest bytes. The edge check still requires exact build-info agreement with its module manifest, now rejects matching but vulnerable 1.26.8 and 1.26.9 builds, and accepts a matching future patched toolchain. Regression tests pin the same immutable version/digest across production, dev and scenario stages. Existing Caddy and module security floors remain enforced.
+
+### Impact assessment
+
+The application dependency graphs and both `go.sum` files are unchanged. Runtime users, image capabilities, read-only operation, routing, logging, health checks, CI scan severities, secret/config scanning, failure thresholds and promotion ordering are unchanged. No vulnerability exclusion, scan suppression or manual image promotion was added.
+
+A concurrent upstream PHP/runtime/demo-seeder correction, `39f2b5ccba9a567d9ecb352b0966cb85e5e07dc1`, arrived after initial verification. It was incorporated by fast-forward without overwriting either task. All Go, edge, contract and patched build inputs remained byte-identical; Python and debug UI checks were rerun against the updated PHP/workflow fixtures. This Go operation does not claim authorship of that independent PHP correction.
+
+### Validation steps
+
+Parent independently ran root Makefile workflows through a private ignored verifier under `tmp/go-x509-verification-20261021/`:
+
+- Full Go suite on Go 1.26.10 with race detection, serial package execution and read-only module resolution: 34 packages pass. Go vet and module verification pass independently.
+- Python automation suite: 252 tests pass. Debug UI suite: 158 tests pass. Shell syntax and diff checks pass.
+- Real `make test-edge`: all routing, streaming, redaction, module-derived Go/Caddy provenance, non-root ownership, capabilities, hardened tmpfs, health and shutdown assertions pass. The modified executable security-floor line executes, 1/1 covered.
+- Tracked Python verification delta: 41/41 executable lines covered; combined with the shell floor, 42/42, 100 percent. Compiler/module/image-pin data has no application executable-line denominator. Private adapter/trace helpers pass 64 tests with 98 percent aggregate branch-aware coverage.
+- Actual locally built gateway and edge binaries report Go 1.26.10. Four Trivy 0.75.0 scans against Docker archives pass with a fresh private database: HIGH/CRITICAL OS/library vulnerabilities and full-severity secrets including image configuration. Both images have zero gated OS and Go-binary vulnerabilities. These local artifacts are distinct from the subsequently scanned remote digests below.
+- Independent quality PASS and focused security PASS bind the unchanged 20-file source/verification package `252525f882c32b76617b6dc6a3a47701a32a46e65f92007b9695fa94cf8a2ae1`. Current/curated/read-only container manifests agree; after the upstream fast-forward the selected manifest is `4efef8fdda3ed221fd99d15991ab75b847dcd83dd4062363f832ae7a0858263e`.
+
+The optional extra `go mod tidy -diff` probe reports only reordering of three existing checksum rows. The removed and inserted rows are the identical multiset, source `go.sum` is byte-identical to the task baseline, and required tests, vet and verification pass. This non-delta formatting signal was recorded rather than changing dependency evidence to make an extra probe green.
+
+Initial local failures were verifier-fixture issues, not unresolved application failures: omitted safe PHP fixtures, rootless namespace ownership, Compose provider selection, a private race-test compiler/cache requirement, Make PID escaping, Podman's tmpfs syntax, the edge file-capability bounding set, temporary Trivy database capacity and archive format. They were corrected only in the private verifier. Real positive and fail-closed negative probes verify the adapter preserves UID/GID, 0700 modes, 8 MiB limits, noexec/nosuid, read-only rootfs and capability boundaries. No actual dotenv, provider credential, customer corpus, production database or host container socket was exposed.
+
+### Verified publication and cleanup
+
+[Release run 39778031760](https://github.com/digitalygo/envai-teams/actions/runs/39778031760) passed every job, including the full remote PHP suite, Pint, Go/race, golangci-lint, edge integration and debug UI contracts. [Docker publish run 39778524217](https://github.com/digitalygo/envai-teams/actions/runs/39778524217) passed all seven jobs: validation, all three component build-and-scan legs, promotion, normal Swarm Renovate dispatch and notification.
+
+Downloaded per-component scan evidence matches the release SHA. GitHub Packages metadata independently confirms each scanned digest has tags `2.0.0-alpha.11`, `2.0.0-alpha.11-432b32e324bb` and `alpha`:
+
+- Control plane: `sha256:812b8c9247fe85d43e2ca13e2ad1fe117b5524a5adab7c5119c4c7bc8be63746`.
+- Execution plane: `sha256:c9e891b73bd72be92ef7efa9c0e73aba7473814925570afc77509a98b144128d`.
+- Edge: `sha256:6fd6c9d35d86c74d1b422e1264e923bb5a1a6471abb993285e4c4ce2866f0241`.
+
+The Go blocker is resolved on the actual published artifacts, not just a local rebuild. Existing alpha.9 evidence remains historical and was not relabeled or promoted retroactively. No SSH, deployment or manual Swarm source change occurred; normal repository automation alone dispatched Renovate.
+
+Task containers, networks, volumes, SDK/runtime images, labelled intermediates, archives and the large private Trivy database were removed. Pre-existing development/scanner images and unrelated resources were preserved. Small private logs, coverage and remote evidence remain. This audit-only update adds no executable behavior; its tests/coverage are N/A beyond Markdown/link/diff checks and normal publication CI.
+
+## Update 2026-10-30: edge go-jose remediation, phase A checkpoint
+
+### Summary of changes
+
+In the isolated `alpha` clone at baseline `56f41fdbad7528906e4a343f24178686617c2ce4`, `infra/edge/go.mod` selects go-jose/v4 v4.1.6 instead of v4.1.5 and `infra/edge/go.sum` adds authentic module checksums. `infra/edge/edge-integration-test.sh` checks both the declared version and the installed Caddy dependency against v4.1.6. Four added cases in `.github/scripts/tests/test_edge_integration_versions.py` accept patched and future versions and reject vulnerable or missing dependencies.
+
+### Technical reasoning
+
+The [failed beta image scan](https://github.com/digitalygo/envai-teams/actions/runs/41089138334) reported fixable HIGH CVE-2026-116587 in the Caddy binary. The [maintainer advisory](https://github.com/go-jose/go-jose/security/advisories/GHSA-mgcc-cww5-fp2q) and [v4.1.6 release notes](https://github.com/go-jose/go-jose/releases/tag/v4.1.6) identify the minimal correction. The patch bounds RSA JWK parsing, with a documented default 4096-bit modulus limit. Caddy v2.11.7, Go 1.26.10, standard-module imports and every unrelated selected dependency remain unchanged. Non-selected old checksum rows remain; the optional tidy diff also proposes removing unrelated existing x/net rows, so it was not applied.
+
+### Impact assessment
+
+Only the edge dependency graph changes. No routing, application source, API, schema, runtime privilege, workflow, scan threshold or exclusion changes. The unchanged fixable HIGH/CRITICAL gate passes locally, but the image is not vulnerability-free: the complete scan retains seven findings in unchanged dependencies, including an unfixed HIGH in go-jose/v3 v3.0.5. Removing or upgrading those dependencies requires separate scope.
+
+Phase A explicitly stops before commit, push, workflow execution or beta promotion. No publication or deployment is claimed. The checkpoint report and raw evidence are retained at `/home/luca/artifacts/envai-teams-beta-fix-447584/implementation-report.md` and its sibling `evidence/` directory.
+
+### Validation steps
+
+- Leader-owned Python release and edge contracts: 275 tests pass, including 27 focused edge-version tests. Compilation, shell syntax and diff checks pass.
+- Real root `make test-edge`: 96 assertions pass, including routing, streaming, redaction, ownership, context hygiene, health, shutdown and actual binary provenance. A separate optional Bash xtrace run also passes.
+- The module list contains 599 entries before and after, with only go-jose/v4 changing. Module verification passes both through tooling and in the genuine pinned image build.
+- Actual binary: Go 1.26.10, Caddy v2.11.7, go-jose/v4 v4.1.6 and 135 standard Caddy modules. The tested Docker archive has SHA-256 `3fa2615b21062b4bc390102dc2cd471bf4e5cf363a4e6a03812302fa2fa9ae7c`; its config/image ID is `ebe675d21fbbf7eb393162470dfce498f7d05ce64e1471d0366768bed4b33225`.
+- Official checksum-verified Trivy 0.75.0 scans that exact archive using a fresh database: fixable HIGH/CRITICAL OS/library gate exit 0, full-severity secret/config gate exit 0. The separate unrestricted JSON report preserves all seven residuals.
+- Changed executable-line coverage: Python 21/21 and shell 3/3, both 100%. Module metadata and this audit-only Markdown update have no application executable-line denominator.
+- Hybrid quality judgment PASS and focused read-only security judgment PASS. Remaining advisories are disclosed in the external report.
+- The private Podman adapter stays outside Git. Docker metadata, non-root ownership, read-only operation, noexec/nosuid and capability semantics are retained; artificial tmpfs-size and PID caps are omitted locally as explicitly required. Only synthetic loopback fixtures ran.
+- Task containers and networks are gone. Owned caches, duplicate archives and identified build intermediates were removed; the original tested archive, scanner binary, complete scan reports and small evidence remain for independent readback. Existing unrelated services were not touched.
+
+## Update 2026-11-09: manual self-hosted runner smoke test
+
+### Summary of changes
+
+Published [commit 181b255](https://github.com/digitalygo/envai-teams/commit/181b255dd234f4b1b364e0a0285f21ebcd02b4cd) directly to the resolved default branch `alpha`, adding `.github/workflows/self-hosted-runner-smoke.yml` and extending `.github/scripts/tests/test_workflow_hardening.py`. The single authorized [manual smoke run](https://github.com/digitalygo/envai-teams/actions/runs/42603520926) completed successfully on runner `ci-contabo-01`, ID 138, in organization runner group `ci-contabo`, ID 3.
+
+### Technical reasoning
+
+No existing workflow was an innocuous runner probe: the manual build trigger creates a release-eligible commit, and the dispatchable CI workflows run complete suites. The new workflow accepts only `workflow_dispatch`, declares `permissions: {}`, and performs one bounded local Bash step with no checkout, actions, secrets, network probes, installation, application build, or deployment. Exact runtime checks prove runner name, Linux, x86_64, service username, and non-root execution before reporting Git and Python versions.
+
+The new workflow has its own inventory and strict contract/execution tests. The six existing workflows, all fourteen current `ubuntu-24.04` pins, five setup-go entries, scan gates, and release semantics are unchanged. Earlier thirteen-job trace counts remain historical; the current source is authoritative. The actual script is exercised through temporary command fixtures for success and incorrect identity, root, unset identity, and missing or failing tools.
+
+### Impact assessment
+
+The user explicitly authorized preparation, a normal direct commit/push to `alpha`, and exactly one smoke dispatch. Immediately before publication, the operator verified active `lucanori` membership in `digitalygo/repo-admin`, team ID 17562211, and the applicable active ruleset 13725978 with its existing always-bypass. No force push or repository policy change occurred.
+
+All eleven pre-existing dirty documentation and trace files remain byte-identical and unstaged, as recorded in the ignored `substrate/traces/status/2026-11-09-self-hosted-runner-smoke-test-preexisting-changes.md`. Only the two reviewed implementation files were committed. This audit extension remains local and unstaged rather than causing a second ordinary CI run solely to publish its results.
+
+The push also invoked the unchanged [ordinary CI workflow](https://github.com/digitalygo/envai-teams/actions/runs/42603388098), as disclosed before authorization. All eight jobs passed on the same published SHA, including PHP tests, Pint, Go tests, golangci-lint, debug UI contracts, edge integration, Python automation, and the release check. The release engine reported `released=false` with `reason=no_eligible_commits`; the latest release remains `v2.0.1-alpha.2`, so no new image publication or deployment followed this commit. No existing application job was migrated to the new server, and the smoke probe does not establish container-build or application-dependency readiness. The group policy remains all existing and future private digitalygo repositories, excluding public repositories.
+
+### Validation steps
+
+- Parent-owned Python compilation and the complete release-automation unittest suite pass: 289 cases, including 31 workflow-hardening cases. No test was deleted or skipped.
+- Changed executable Python statements are covered 152/154; the only uncovered new lines are defensive extraction fallbacks. Whole hardening-module coverage is 361/377 statements, displayed as 96 percent. Declarative workflow structure has executable coverage N/A; its actual inline Bash success and failure behavior is tested directly.
+- Actionlint 1.7.12 passes all seven workflows with only the independently verified custom `ci-contabo` label recognized through its narrow unknown-label diagnostic filter. All workflow YAML and Renovate JSON parse; the extracted actual Bash passes shellcheck and `bash -n`; diff whitespace checks pass.
+- Independent quality judgment is PASS, with non-blocking suggestions for future exact-label and failure-suppression mutation assertions. The current workflow has exactly the approved labels and no failure-suppressing configuration. Focused read-only security judgment is PASS with no blocking finding.
+- GitHub job 129113506478 confirms runner ID 138, group ID 3, all four expected labels, successful setup, successful probe, and successful completion against the published SHA. Logs confirm `github-runner`, UID 999, Linux x86_64, Git 2.47.3, Python 3.13.5, and the final success marker.
+- No provider calls, package installation, source checkout, build, deployment, host configuration change, or secret dump was performed by the smoke workflow. Temporary local command fixtures were cleaned up; small coverage evidence remains under `/tmp/envai-teams-runner-smoke-nlMDth9O/`.

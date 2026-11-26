@@ -156,9 +156,9 @@ func (k *Keyring) decrypt(kind string, scope Scope, turnID string, revision int6
 
 func recordAAD(kind string, scope Scope, turnID string, revision int64) []byte {
 	var buffer bytes.Buffer
-	buffer.WriteString("envai-pii-record-v1")
+	buffer.WriteString("envai-pii-record-v2")
 	writeAADField(&buffer, kind)
-	writeAADField(&buffer, scope.UserID)
+	writeAADField(&buffer, scope.ProjectID)
 	writeAADField(&buffer, scope.WorkspaceID)
 	writeAADField(&buffer, scope.ChatID)
 	writeAADField(&buffer, turnID)

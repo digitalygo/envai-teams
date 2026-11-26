@@ -38,14 +38,12 @@ function makeBytePlusRequest(array $overrides = []): ImageGenerationRequestData
 
 function makeBytePlusRecordWithPayload(string $model, array $effectivePayload, int $imageCount = 1): ImageGenerationRequestRecord
 {
-    $record = new ImageGenerationRequestRecord;
-    $record->model = $model;
-    $record->webhook_url = 'https://example.com/webhook';
-    $record->callback_token = 'test-token';
-    $record->effective_payload = $effectivePayload;
-    $record->save();
-
-    return $record;
+    return ImageGenerationRequestRecord::factory()->create([
+        'model' => $model,
+        'webhook_url' => 'https://example.com/webhook',
+        'callback_token' => 'test-token',
+        'effective_payload' => $effectivePayload,
+    ]);
 }
 
 function makeBytePlusResponse(int $imageCount): ImageGenerationResponseData
@@ -116,8 +114,11 @@ describe('BytePlusProviderDriver registration', function (): void {
             ], 200),
         ]);
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'seedream/seedream-5-0-lite';
+        $record = ImageGenerationRequestRecord::factory()->create([
+            'model' => 'seedream/seedream-5-0-lite',
+            'webhook_url' => 'https://example.com/webhook',
+            'callback_token' => 'test-token',
+        ]);
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
         $record->save();
@@ -156,8 +157,11 @@ describe('BytePlusProviderDriver registration', function (): void {
             ], 400),
         ]);
 
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'seedream/seedream-5-0-lite';
+        $record = ImageGenerationRequestRecord::factory()->create([
+            'model' => 'seedream/seedream-5-0-lite',
+            'webhook_url' => 'https://example.com/webhook',
+            'callback_token' => 'test-token',
+        ]);
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'test-token';
         $record->save();

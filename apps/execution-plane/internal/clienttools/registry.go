@@ -11,21 +11,11 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// DefaultCacheTTL is how long a user registry stays cached before the next
-// ForUser reloads it from Postgres (directive: 60s per user turn cycle). The
-// control plane has no cross-plane invalidation signal, so registration
-// updates and deletes take up to 60 seconds to affect running turns.
 const DefaultCacheTTL = 60 * time.Second
 
-// DefaultMaxEntries is the default cap on the number of cached user
-// registries. When the cap is exceeded the least recently used entries are
-// evicted, so a large number of distinct users cannot grow the cache without
-// bound.
 const DefaultMaxEntries = 1024
 
-// userToolsSQL selects the resolvable metadata of the client tools
-// registered by a user, in deterministic name order.
-const userToolsSQL = `SELECT name, description, parameters, timeout_seconds FROM user_tools WHERE user_id=$1 ORDER BY name`
+const projectToolsSQL = `SELECT name, description, parameters, timeout_seconds FROM project_tools WHERE project_id=$1 AND deleted_at IS NULL ORDER BY name`
 
 // DB is the pgx surface used by the db Registry, satisfied by
 // *pgxpool.Pool and by pgxmock in tests.
@@ -33,19 +23,13 @@ type DB interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// Registry resolves the client tools registered by a user, shared across all
-// the user's workspaces. The db implementation caches per user with a TTL and
-// coalesces concurrent loads of the same user with single-flight. Database
-// errors are propagated, never masked (fail-closed).
 type Registry interface {
-	ForUser(ctx context.Context, userID string) ([]Definition, error)
+	ForProject(ctx context.Context, projectID string) ([]Definition, error)
 }
 
 // Option tunes a db Registry.
 type Option func(*dbRegistry)
 
-// WithCacheTTL overrides the cache TTL; a non-positive value disables
-// caching so every ForUser loads from Postgres.
 func WithCacheTTL(ttl time.Duration) Option {
 	return func(r *dbRegistry) { r.ttl = ttl }
 }
@@ -55,10 +39,6 @@ func WithClock(now func() time.Time) Option {
 	return func(r *dbRegistry) { r.now = now }
 }
 
-// WithMaxEntries caps the number of cached user registries. On every insert
-// the cache first sweeps the TTL-expired entries; when the cap is still
-// exceeded, the least recently used entries are evicted (last-access is
-// refreshed on every ForUser hit). A non-positive value disables the cap.
 func WithMaxEntries(max int) Option {
 	return func(r *dbRegistry) { r.maxEntries = max }
 }
@@ -69,12 +49,8 @@ func WithLoader(load loadFunc) Option {
 	return func(r *dbRegistry) { r.load = load }
 }
 
-// loadFunc loads the registered tools of a user.
-type loadFunc func(ctx context.Context, userID string) ([]Definition, error)
+type loadFunc func(ctx context.Context, projectID string) ([]Definition, error)
 
-// NewRegistry returns a user-scoped client tool Registry backed by db with a
-// per-user cache (TTL DefaultCacheTTL) and single-flight for concurrent loads
-// of the same user.
 func NewRegistry(db DB, opts ...Option) Registry {
 	r := &dbRegistry{
 		db:         db,
@@ -91,7 +67,7 @@ func NewRegistry(db DB, opts ...Option) Registry {
 }
 
 type cacheKey struct {
-	userID string
+	projectID string
 }
 
 type cacheEntry struct {
@@ -114,11 +90,8 @@ type dbRegistry struct {
 	group   singleflight.Group
 }
 
-// loadFromDB reads user_tools through the pgx surface and maps each row to a
-// Definition. parameters is NOT NULL jsonb, so a NULL description is the only
-// nullable column.
-func (r *dbRegistry) loadFromDB(ctx context.Context, userID string) ([]Definition, error) {
-	rows, err := r.db.Query(ctx, userToolsSQL, userID)
+func (r *dbRegistry) loadFromDB(ctx context.Context, projectID string) ([]Definition, error) {
+	rows, err := r.db.Query(ctx, projectToolsSQL, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,21 +121,18 @@ func (r *dbRegistry) loadFromDB(ctx context.Context, userID string) ([]Definitio
 	return defs, nil
 }
 
-// ForUser returns the client tools registered by userID, cached for the
-// configured TTL. Concurrent callers of the same user share one load; a
-// cancelled context returns ctx.Err() without poisoning the cache.
-func (r *dbRegistry) ForUser(ctx context.Context, userID string) ([]Definition, error) {
-	key := cacheKey{userID: userID}
+func (r *dbRegistry) ForProject(ctx context.Context, projectID string) ([]Definition, error) {
+	key := cacheKey{projectID: projectID}
 	if defs, ok := r.cached(key); ok {
 		return defs, nil
 	}
 
-	ch := r.group.DoChan(userID, func() (any, error) {
+	ch := r.group.DoChan(projectID, func() (any, error) {
 		// Another caller may have filled the cache while we waited.
 		if defs, ok := r.cached(key); ok {
 			return defs, nil
 		}
-		defs, err := r.load(ctx, userID)
+		defs, err := r.load(ctx, projectID)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +142,7 @@ func (r *dbRegistry) ForUser(ctx context.Context, userID string) ([]Definition, 
 
 	select {
 	case <-ctx.Done():
-		r.group.Forget(userID)
+		r.group.Forget(projectID)
 		return nil, ctx.Err()
 	case res := <-ch:
 		if res.Err != nil {

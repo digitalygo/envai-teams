@@ -26,12 +26,12 @@ func TestPostgresNewStoreRecoversCumulativeDeltaAndRejectsForeignStates(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	destinationClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
+	destinationClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
 	var destinationTeam string
 	if err = pool.QueryRow(ctx, `SELECT team_id FROM chats WHERE id=$1`, destination.ChatID).Scan(&destinationTeam); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp())`, destinationClaim.TurnID, destination.ChatID, destination.UserID, destination.WorkspaceID, destinationTeam, destinationClaim.Token); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp())`, destinationClaim.TurnID, destination.ChatID, destination.ProjectID, destinationClaim.APIKeyID, destination.WorkspaceID, destinationTeam, destinationClaim.Token); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Begin(ctx, destination, destinationClaim, nil); err != nil {
@@ -51,7 +51,7 @@ func TestPostgresNewStoreRecoversCumulativeDeltaAndRejectsForeignStates(t *testi
 		t.Fatalf("turn recovery = %+v error=%v", turnSnapshot, err)
 	}
 	wrongScope := foreign
-	wrongScope.UserID = scope.UserID
+	wrongScope.ProjectID = scope.ProjectID
 	wrongScope.WorkspaceID = scope.WorkspaceID
 	if _, err = recoveredStore.Recover(ctx, wrongScope, ""); !errors.Is(err, ErrInvalidScope) {
 		t.Fatalf("wrong scope recovery = %v, want %v", err, ErrInvalidScope)

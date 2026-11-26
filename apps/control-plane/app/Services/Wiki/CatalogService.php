@@ -67,7 +67,7 @@ final class CatalogService
         return DB::transaction(function () use ($workspaceId, $fileId, $name, $description, $entryDescription): array {
             $state = $this->state->lock($workspaceId);
             $source = $this->eligibleSource($workspaceId, $fileId);
-            $category = WikiCategory::query()->create(['workspace_id' => $workspaceId, 'user_id' => $source->user_id, 'name' => trim($name), 'description' => trim($description)]);
+            $category = WikiCategory::query()->create(['workspace_id' => $workspaceId, 'created_by_user_id' => $source->created_by_user_id, 'name' => trim($name), 'description' => trim($description)]);
             $entry = $this->writeRawEntry($category, $source, $entryDescription);
             $this->state->changed($state);
 
@@ -108,7 +108,7 @@ final class CatalogService
 
     private function writeRawEntry(WikiCategory $category, WikiSource $source, string $description): WikiCategoryEntry
     {
-        return WikiCategoryEntry::query()->updateOrCreate(['workspace_id' => $source->workspace_id, 'category_id' => $category->id, 'type' => 'raw', 'canonical_path' => $source->canonical_raw_path], ['target_id' => $source->id, 'description' => trim($description), 'inserted_at' => WikiCategoryEntry::query()->where('category_id', $category->id)->where('type', 'raw')->where('target_id', $source->id)->value('inserted_at') ?? now()]);
+        return WikiCategoryEntry::query()->updateOrCreate(['workspace_id' => $source->workspace_id, 'category_id' => $category->id, 'type' => 'raw', 'canonical_path' => $source->canonical_raw_path], ['target_id' => $source->id, 'description' => $description, 'inserted_at' => WikiCategoryEntry::query()->where('category_id', $category->id)->where('type', 'raw')->where('target_id', $source->id)->value('inserted_at') ?? now()]);
     }
 
     private function eligibleSource(string $workspaceId, string $fileId): WikiSource

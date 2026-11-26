@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
@@ -226,7 +227,7 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +327,7 @@ func TestPrivacyProviderRejectsUnsafeJSONNumbersBeforeProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +350,7 @@ func TestLocalFilesystemReferencesResolveOnlyKnownPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,14 +401,15 @@ func TestRuntimeAcceptTurnSelectsProtectedInputAdmission(t *testing.T) {
 	defer spool.Close()
 	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, newFakeProvider(nil, nil))
 	runtime.SetJournal(&completions.Journal{DB: mock, Spool: spool})
-	request := CompletionRequest{ProtocolVersion: 3, UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1", CompletionID: "cmpl_1", InputID: "input_1", Anonymize: true, ContextSnapshot: []byte(`[{"role":"user","content":"raw PII must not be persisted"}]`)}
+	request := CompletionRequest{ProtocolVersion: 3, ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1", CompletionID: "cmpl_1", InputID: "input_1", Anonymize: true, ContextSnapshot: []byte(`[{"role":"user","content":"raw PII must not be persisted"}]`)}
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM chats WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND team_id=$4 FOR UPDATE`)).WithArgs(request.ChatID, request.UserID, request.WorkspaceID, request.TeamID).WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(request.ChatID))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND user_id=$4 AND workspace_id=$5 FOR UPDATE`)).WithArgs(request.InputID, request.CompletionID, request.ChatID, request.UserID, request.WorkspaceID).WillReturnRows(pgxmock.NewRows([]string{"accepted_at", "manifest", "retention_days"}).AddRow(nil, []byte("[]"), 14))
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`)).WithArgs(request.InputID).WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '90 seconds','running',$7,$8,clock_timestamp(),clock_timestamp())`)).WithArgs(request.CompletionID, request.ChatID, request.UserID, request.WorkspaceID, request.TeamID, pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg()).WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO ai_usage_scopes(id,user_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,'turn',$4,$5,'open',1,clock_timestamp(),clock_timestamp())`)).WithArgs(pgxmock.AnyArg(), request.UserID, request.WorkspaceID, request.CompletionID, request.ChatID).WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
-	mock.ExpectExec("INSERT INTO completions").WithArgs(request.CompletionID, request.WorkspaceID, request.ChatID, request.TeamID, request.UserID, nil, []byte("[]"), pgxmock.AnyArg(), (*time.Time)(nil), (*int64)(nil), pgxmock.AnyArg(), nil, StatusRunning, nil, (*string)(nil)).WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM chats WHERE id=$1 AND project_id=$2 AND workspace_id=$3 AND team_id=$4 AND deleted_at IS NULL FOR UPDATE`)).WithArgs(request.ChatID, request.ProjectID, request.WorkspaceID, request.TeamID).WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(request.ChatID))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT k.id FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL`)).WithArgs(request.APIKeyID, request.ProjectID).WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(request.APIKeyID))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6 AND snapshot_state='ready' FOR UPDATE`)).WithArgs(request.InputID, request.CompletionID, request.ChatID, request.ProjectID, request.APIKeyID, request.WorkspaceID).WillReturnRows(pgxmock.NewRows([]string{"accepted_at", "manifest", "retention_days"}).AddRow(nil, []byte("[]"), 14))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1 AND project_id=$2 AND api_key_id=$3`)).WithArgs(request.InputID, request.ProjectID, request.APIKeyID).WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`)).WithArgs(request.CompletionID, request.ChatID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.TeamID, pgxmock.AnyArg(), pgxmock.AnyArg(), pgxmock.AnyArg(), "turn").WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO ai_usage_scopes(id,project_id,api_key_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,$4,'turn',$5,$6,'open',1,clock_timestamp(),clock_timestamp())`)).WithArgs(pgxmock.AnyArg(), request.ProjectID, request.APIKeyID, request.WorkspaceID, request.CompletionID, request.ChatID).WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
+	mock.ExpectExec("INSERT INTO completions").WithArgs(request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID, nil, []byte("[]"), pgxmock.AnyArg(), (*time.Time)(nil), (*int64)(nil), pgxmock.AnyArg(), nil, StatusRunning, nil, (*string)(nil)).WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
 	mock.ExpectCommit()
 	claim, err := runtime.AcceptTurn(context.Background(), request)
 	if err != nil || claim == nil || claim.TurnID != request.CompletionID {
@@ -429,7 +431,7 @@ func TestSubagentProviderReceivesOnlyProtectedMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +555,7 @@ func TestInTurnWikiDecisionPrivacyFailureStopsTheTurn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	lifecycle := newTurnLifecycle(ctx, &EventBuffer{}, &Completion{ID: "cmpl_1"})
-	state := &turnState{rt: runtime, ctx: ctx, req: CompletionRequest{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", CompletionID: "cmpl_1", Claim: &completions.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}}, turnID: "cmpl_1", lifecycle: lifecycle, cancel: cancel}
+	state := &turnState{rt: runtime, ctx: ctx, req: CompletionRequest{ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", CompletionID: "cmpl_1", Claim: &completions.Claim{TurnID: "cmpl_1", ProjectID: "prj_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}}, turnID: "cmpl_1", lifecycle: lifecycle, cancel: cancel}
 	result, isError := runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_query_category_index", Arguments: `{"category_id":"category_1","query":"question"}`})
 	lifecycle.mu.Lock()
 	intent := lifecycle.intent
@@ -575,7 +577,7 @@ func TestSubagentFilesystemLookupResolvesOnlyKnownLocalReferences(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +643,7 @@ func TestSubagentUnknownPlaceholderStopsTheTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "alice@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,7 +683,7 @@ func TestRecoverTerminalLoadsDictionaryFromDedicatedStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,12 +707,12 @@ func TestRecoverTerminalLoadsDictionaryFromDedicatedStore(t *testing.T) {
 	now := time.Now().UTC()
 	raw := []byte(`{"v":3,"accepted_protocol_version":3,"event_id":"evt_1","event_type":"turn.completed","occurred_at":"` + now.Format(time.RFC3339Nano) + `","data":{"turn_id":"cmpl_1","anonymize":true,"dictionary_revision":2}}`)
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).WillReturnRows(pgxmock.NewRows([]string{"turn_id", "claim_token", "fence", "completion_payload"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).WillReturnRows(pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}))
 	mock.ExpectRollback()
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 AND status<>'running'`)).WithArgs("cmpl_1", "usr_1", "wsp_1", "cht_1", "team_1").WillReturnRows(pgxmock.NewRows([]string{"terminal_payload"}).AddRow(raw))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 AND status<>'running'`)).WithArgs("cmpl_1", "prj_1", "key_1", "wsp_1", "cht_1", "team_1").WillReturnRows(pgxmock.NewRows([]string{"terminal_payload"}).AddRow(raw))
 	mock.ExpectRollback()
-	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
+	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
 	event, err := runtime.RecoverTerminal(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -767,10 +769,10 @@ func recoverTerminalWithJournalFixture(t *testing.T, service *pii.Service, reque
 	runtime.SetJournal(&completions.Journal{DB: mock, Spool: spool})
 	runtime.SetPIIService(service)
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).WillReturnRows(pgxmock.NewRows([]string{"turn_id", "claim_token", "fence", "completion_payload"}))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)).WillReturnRows(pgxmock.NewRows([]string{"turn_id", "project_id", "api_key_id", "claim_token", "fence", "completion_payload", "execution_kind"}))
 	mock.ExpectRollback()
 	mock.ExpectBegin()
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 AND status<>'running'`)).WithArgs(request.CompletionID, request.UserID, request.WorkspaceID, request.ChatID, request.TeamID).WillReturnRows(pgxmock.NewRows([]string{"terminal_payload"}).AddRow(raw))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 AND status<>'running'`)).WithArgs(request.CompletionID, request.ProjectID, request.APIKeyID, request.WorkspaceID, request.ChatID, request.TeamID).WillReturnRows(pgxmock.NewRows([]string{"terminal_payload"}).AddRow(raw))
 	mock.ExpectRollback()
 	event, err := runtime.RecoverTerminal(context.Background(), request)
 	if expectationErr := mock.ExpectationsWereMet(); expectationErr != nil {
@@ -781,7 +783,7 @@ func recoverTerminalWithJournalFixture(t *testing.T, service *pii.Service, reque
 
 func TestRecoverTerminalOnlyToleratesNotFoundForExplicitZeroRevision(t *testing.T) {
 	storageErr := errors.New("dictionary storage unavailable")
-	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
+	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
 	tests := []struct {
 		name           string
 		revision       any
@@ -847,7 +849,7 @@ func (s *privacyRecoverSnapshotStore) Recover(context.Context, pii.Scope, string
 }
 
 func TestRecoverTerminalPrefersCommittedDictionaryForExplicitZeroMetadata(t *testing.T) {
-	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
+	request := CompletionRequest{ProtocolVersion: 3, CompletionID: "cmpl_1", ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", TeamID: "team_1"}
 	store := &privacyRecoverSnapshotStore{
 		privacyTestStore: newPrivacyTestStore(),
 		snapshot: pii.Snapshot{
@@ -871,5 +873,129 @@ func TestRecoverTerminalPrefersCommittedDictionaryForExplicitZeroMetadata(t *tes
 	delta, ok := event.Payload["dictionary_delta"].(map[string]string)
 	if !ok || delta["[EMAIL_9]"] != "committed@example.test" {
 		t.Fatalf("dictionary delta = %+v", event.Payload["dictionary_delta"])
+	}
+}
+
+func TestPrivacyProviderAndProtectMessageRejectNativeFilesBeforeProvider(t *testing.T) {
+	server := privacyHTTPServer(t)
+	defer server.Close()
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeMsg := Message{
+		Role:    "user",
+		Content: "read file",
+		Files:   []attachments.NativeFile{{ProjectID: "prj_1", OriginAPIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", InputID: "cmi_1", AttachmentID: "catt_1", Name: "secret.pdf", MIME: "application/pdf", Revision: 1, Bytes: 16}},
+	}
+	if _, err := ProtectMessage(context.Background(), turn, nativeMsg); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("ProtectMessage(native) error = %v, want ErrUnsupportedJSON", err)
+	}
+	provider := &privacyCaptureProvider{}
+	protected := wrapPrivacyProvider(provider, turn)
+	if _, err := protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{nativeMsg}, nil); !errors.Is(err, ErrPrivacyBoundary) || provider.calls != 0 {
+		t.Fatalf("Chat(native) error = %v calls = %d, want ErrPrivacyBoundary and 0 calls", err, provider.calls)
+	}
+}
+
+type privacyWikiPIIResultDomain struct {
+	content string
+}
+
+func (d privacyWikiPIIResultDomain) Call(_ context.Context, _ wiki.Actor, action string, _ any, target any) error {
+	if action == "list_categories" {
+		raw, _ := json.Marshal(map[string]any{"note": d.content})
+		return json.Unmarshal(raw, target)
+	}
+	return nil
+}
+
+func TestExecuteWikiToolProtectsPIIAndFailsClosedOnNativePayload(t *testing.T) {
+	server := privacyHTTPServer(t)
+	defer server.Close()
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}
+	runtime := newTestRuntime(resolver, newFakeProvider(nil, nil))
+	runtime.SetWiki(&wiki.Service{Domain: privacyWikiPIIResultDomain{content: "contact alice@example.test"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lifecycle := newTurnLifecycle(ctx, &EventBuffer{}, &Completion{ID: "cmpl_1"})
+	state := &turnState{
+		rt:        runtime,
+		ctx:       ctx,
+		req:       CompletionRequest{ProjectID: "prj_1", APIKeyID: "key_1", WorkspaceID: "wsp_1", ChatID: "cht_1", CompletionID: "cmpl_1", Claim: &completions.Claim{TurnID: "cmpl_1", ProjectID: "prj_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, Anonymize: true, PrivacyTurn: turn},
+		turnID:    "cmpl_1",
+		lifecycle: lifecycle,
+		cancel:    cancel,
+	}
+	res, isErr := runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_list_categories", Arguments: `{}`})
+	if isErr || strings.Contains(res, "alice@example.test") || !strings.Contains(res, "[EMAIL_1]") {
+		t.Fatalf("executeWikiTool() res=%q isErr=%v", res, isErr)
+	}
+
+	runtime.SetWiki(&wiki.Service{Domain: privacyWikiPIIResultDomain{content: strings.Repeat("A", 128)}})
+	res, isErr = runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_list_categories", Arguments: `{}`})
+	if !isErr || !strings.Contains(res, "pii_protection_failed") || ctx.Err() == nil {
+		t.Fatalf("executeWikiTool(base64) res=%q isErr=%v ctxErr=%v", res, isErr, ctx.Err())
+	}
+}
+
+func TestAppendDeliveryInputsProtectsInjectedMessages(t *testing.T) {
+	server := privacyHTTPServer(t)
+	defer server.Close()
+	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := pii.NewService(analyzer, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	lifecycle := newTurnLifecycle(ctx, &EventBuffer{}, &Completion{ID: "cmpl_1"})
+	var synced []Message
+	state := &turnState{
+		ctx: ctx,
+		req: CompletionRequest{
+			PrivacyTurn: turn,
+			ContextChanged: func(msgs []Message) {
+				synced = msgs
+			},
+		},
+		lifecycle: lifecycle,
+		cancel:    cancel,
+	}
+	if err := state.appendDeliveryInputs([]SyntheticInput{{Content: "notify alice@example.test"}}); err != nil {
+		t.Fatalf("appendDeliveryInputs() error = %v", err)
+	}
+	if len(synced) != 1 || strings.Contains(synced[0].Content, "alice@example.test") || !strings.Contains(synced[0].Content, "[EMAIL_1]") {
+		t.Fatalf("synced = %+v", synced)
+	}
+	if err := state.appendDeliveryInputs([]SyntheticInput{{Content: "data:image/png;base64,AAECAw=="}}); !errors.Is(err, ErrPrivacyBoundary) || ctx.Err() == nil {
+		t.Fatalf("appendDeliveryInputs(dataURI) error = %v ctxErr = %v", err, ctx.Err())
 	}
 }

@@ -22,7 +22,7 @@ final class AttachmentPublisher
         if ($document->bytes() > config('chat_attachments.max_derived_bytes')) {
             throw new ConversionException('attachment_derivative_resource_limit');
         }
-        $key = 'chat-attachments/'.$source->user_id.'/'.$source->workspace_id.'/'.$source->chat_id.'/'.$source->id.'/derived/'.$document->checksum().'.md';
+        $key = 'chat-attachments/'.$source->project_id.'/'.$source->workspace_id.'/'.$source->chat_id.'/'.$source->id.'/derived/'.$document->checksum().'.md';
         app(ConversionClaims::class)->renew($claim);
         DB::transaction(function () use ($source, $claim, $document, $key): void {
             ConversionOwner::lock($source);

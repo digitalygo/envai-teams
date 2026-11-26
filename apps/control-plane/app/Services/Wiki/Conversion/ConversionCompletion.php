@@ -10,6 +10,7 @@ use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
 use App\Services\ChatAttachments\AttachmentPublisher;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\Tenancy\WorkspaceContentGuard;
 use App\Services\Wiki\ManagedFilesystem;
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
@@ -28,7 +29,7 @@ final class ConversionCompletion
             return null;
         }
         if (! isset($this->registeredWorkspaces[$source->workspace_id])) {
-            $this->filesystem->registerScope($source->workspace_id);
+            app(WorkspaceContentGuard::class)->run($source->workspace_id, fn (): array => $this->filesystem->registerScope($source->workspace_id));
             $this->registeredWorkspaces[$source->workspace_id] = true;
         }
         $receipt = $this->filesystem->receipt($source->workspace_id, $job->mutation_id);
@@ -77,7 +78,14 @@ final class ConversionCompletion
                 throw new ConversionException('ffs_document_resource_limit', true);
             }
             $this->claims->renew($claim);
-            $receipt = $this->filesystem->mutate($source->workspace_id, ['mutation_id' => $claim->mutation_id, 'operation' => 'create', 'kind' => 'raw', 'path' => 'inbox/'.$source->id.'.md', 'content' => file_get_contents($document->path)], $claim->claim_token, $claim->id, 'lifecycle', $lease[0], $lease[1]);
+            $path = $document->path;
+            $content = file_get_contents($path);
+
+            if (! is_string($content)) {
+                throw new ConversionException('document_unreadable');
+            }
+
+            $receipt = app(WorkspaceContentGuard::class)->run($source->workspace_id, fn (): array => $this->filesystem->mutate($source->workspace_id, ['mutation_id' => $claim->mutation_id, 'operation' => 'create', 'kind' => 'raw', 'path' => 'inbox/'.$source->id.'.md', 'content' => $content], $claim->claim_token, $claim->id, 'lifecycle', $lease[0], $lease[1]));
         }
         $this->completeReceipt($source, $claim, $receipt, $document->metadata);
     }
@@ -178,7 +186,7 @@ final class ConversionCompletion
                     return $currentMetadata;
                 });
                 $this->claims->renew($job);
-                $receipt = $this->filesystem->mutate($source->workspace_id, ['mutation_id' => $metadata['cleanup_mutation_id'], 'operation' => 'delete', 'handle' => $job->output_handle, 'expected_revision' => $job->output_revision], $job->claim_token, $job->id, 'lifecycle', $metadata['cleanup_lease_request_id'], $metadata['cleanup_expected_fence']);
+                $receipt = app(WorkspaceContentGuard::class)->run($source->workspace_id, fn (): array => $this->filesystem->mutate($source->workspace_id, ['mutation_id' => $metadata['cleanup_mutation_id'], 'operation' => 'delete', 'handle' => $job->output_handle, 'expected_revision' => $job->output_revision], $job->claim_token, $job->id, 'lifecycle', $metadata['cleanup_lease_request_id'], $metadata['cleanup_expected_fence']));
             }
             if (($receipt['deleted'] ?? null) !== true || ($receipt['handle'] ?? null) !== $job->output_handle) {
                 throw new ConversionException('withdrawn_output_delete_unconfirmed', true);

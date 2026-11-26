@@ -666,7 +666,7 @@ richiesti, il test fallisce con transcript/event summary reali.
   modello può corrompere la request successiva; gli errori restano strutturati e
   sanitizzati.
 - **Provider routing**: ogni call chat del lab invia sempre il campo `provider` con
-  la lista `only` globale condivisa (36 provider fidati, nessun override da env,
+  la lista `only` globale condivisa (37 provider fidati, nessun override da env,
   modifica solo via review). Senza configurazione locale il routing resta sicuro
   (`only` più `allow_fallbacks: true` esplicito). Una configurazione locale di
   `order`/`allow_fallbacks` si applica sopra la stessa lista senza allargarla, e un

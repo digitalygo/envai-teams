@@ -32,12 +32,12 @@ func TestPrepareIdempotentReplayPreservesModeAndSeed(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":{"code":"idempotency_conflict"}}`))
 			return
 		}
-		prepared := Prepared{InputID: "input_1", TurnID: "turn_1", Message: request.Message, Input: "Read [EMAIL_1]", Manifest: []Manifest{{ID: "file_1", Name: "source.txt", Revision: 1, SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}, Anonymize: true, Accepted: count > 1}
+		prepared := Prepared{ProjectID: "prj_test", APIKeyID: "key_test", InputID: "input_1", TurnID: "turn_1", Message: request.Message, Input: "Read [EMAIL_1]", Manifest: []Manifest{{ID: "file_1", Name: "source.txt", Revision: 1, SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}, Anonymize: true, Accepted: count > 1}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": prepared})
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, "fixture-token")
-	request := Request{Message: "Read alice@example.test", IDs: []string{"file_1"}, Key: "idem-1", Anonymize: true, Dictionary: map[string]string{"[EMAIL_1]": "alice@example.test"}}
+	request := Request{ProjectID: "prj_test", APIKeyID: "key_test", Message: "Read alice@example.test", IDs: []string{"file_1"}, Key: "idem-1", Anonymize: true, Dictionary: map[string]string{"[EMAIL_1]": "alice@example.test"}}
 	first, err := client.Prepare(context.Background(), request)
 	if err != nil || first.TurnID != "turn_1" || first.Accepted || !first.Anonymize {
 		t.Fatalf("first preparation = %+v error=%v", first, err)

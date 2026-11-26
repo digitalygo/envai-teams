@@ -12,14 +12,14 @@ set -o pipefail
 
 Client tool integration has four stages:
 
-1. Register a tool definition once on your user account with `POST /api/v1/tools`. The registry is user-scoped and shared across every workspace owned by your account.
+1. Register a tool definition once on your project with `POST /api/v1/tools` (human session requests include `X-Envai-Project-Id: prj_<ulid>`; project API keys derive the project from the token). The registry is project-scoped (`project_tools`) and shared across every workspace in that project.
 2. Authorize the tool on each agent definition that should see it by adding `{ "name": "<tool_name>" }` to `external_tools_enabled` via `POST /api/v1/agents` or `PUT /api/v1/agents/{agent_id}`.
 3. Watch `GET /api/v1/atp/v3/chats/{chat_id}/events` for `agent.tool.request` events (`kind: "client"`), fetch the public signing keys from `GET /.well-known/jwks.json`, and verify the `EdDSA` signature over the RFC 8785 canonical payload before executing any local code.
 4. Send the serialized output to `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` before `timeout_seconds` elapses. The gateway responds with `204 No Content`, emits `agent.tool.result` on the stream, and resumes the waiting agent branch.
 
 Client tools never emit `agent.tool.start`, `agent.tool.delta`, or `agent.tool.complete`. Because execution happens outside the platform, `agent.tool.request` and `agent.tool.result` form the entire event lifecycle.
 
-## 1. Register a user-scoped client tool
+## 1. Register a project-scoped client tool
 
 Register `lookup_order` on the control plane with `POST /api/v1/tools`:
 
@@ -79,32 +79,32 @@ A successful registration returns `201 Created`. All identifiers in the examples
 
 The control plane enforces these rules on `POST /api/v1/tools`:
 
-- `name` is required, must match `^[a-z][a-z0-9_]{0,254}$` (1 to 255 characters), and must be unique among the tools owned by your user account. Different users can register the same tool name independently.
+- `name` is required, must match `^[a-z][a-z0-9_]{0,254}$` (1 to 255 characters), and must be unique among the tools registered in the project. Different projects can register the same tool name independently.
 - Reserved platform tool names are rejected with `422 validation_error`: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `set_chat_title`, and `delegate_task`. In particular, `set_chat_title` is a reserved built-in server tool offered only to the orchestrator and is never treated as a client tool.
 - `kind` is optional and must be `"client"` when supplied.
 - `description` is optional (`nullable` string, up to 65,535 characters) and is passed to the model as the tool description.
 - `parameters` is required and must be a JSON Schema object whose top-level `type` is `"object"`.
 - `timeout_seconds` is optional, must be an integer between `1` and `600`, and defaults to `120`.
-- `workspace_id` and `user_id` are prohibited in the request body (`422 validation_error`).
+- `project_id`, `created_by_user_id`, `workspace_id`, and `user_id` are prohibited in the request body (`422 validation_error`).
 
 ### Manage existing client tools
 
-Use the `/api/v1/tools` endpoints to inspect, update, or remove your registered tools:
+Use the `/api/v1/tools` endpoints to inspect, update, or remove your project's registered tools:
 
-- `GET /api/v1/tools` lists all client tools registered by your user account, ordered by `name`.
-- `GET /api/v1/tools/{name}` fetches a single tool by its `name` (`404 not_found` if it does not exist or belongs to another user).
-- `PUT /api/v1/tools/{name}` updates `description`, `parameters`, or `timeout_seconds`. Sending `name`, `kind`, `workspace_id`, or `user_id` in the `PUT` body is prohibited (`422 validation_error`).
+- `GET /api/v1/tools` lists all client tools registered in the project, ordered by `name`.
+- `GET /api/v1/tools/{name}` fetches a single tool by its `name` (`404 not_found` if it does not exist or belongs to another project).
+- `PUT /api/v1/tools/{name}` updates `description`, `parameters`, or `timeout_seconds`. Sending `name`, `kind`, `project_id`, `created_by_user_id`, `workspace_id`, or `user_id` in the `PUT` body is prohibited (`422 validation_error`).
 - `DELETE /api/v1/tools/{name}` deletes the registration and returns `204 No Content`.
 
 > [!note]
-> At runtime, the Go execution plane reads your `user_tools` rows from PostgreSQL and caches them per user for 60 seconds. Creating, updating, or deleting a tool via `/api/v1/tools` can take up to 60 seconds to affect newly started turns.
+> At runtime, the Go execution plane reads active `project_tools` rows (`deleted_at IS NULL`) from PostgreSQL and caches them per project for 60 seconds. Creating, updating, or deleting a tool via `/api/v1/tools` can take up to 60 seconds to affect newly started turns.
 
 ## 2. Authorize the tool on an agent definition
 
-Registering a tool on your account does not automatically expose it to every agent. An agent sees a client tool during a turn only when:
+Registering a tool on your project does not automatically expose it to every agent. An agent sees a client tool during a turn only when:
 
 1. The agent definition's `external_tools_enabled` array includes `{ "name": "<tool_name>" }`.
-2. The calling user has registered `<tool_name>` in `/api/v1/tools`.
+2. The owning project has registered `<tool_name>` in `/api/v1/tools`.
 
 Both `tools_enabled` (built-in server tools) and `external_tools_enabled` (client tools) are arrays of objects where each item carries a required `name` string (`[{ "name": "lookup_order" }]`), not flat arrays of strings.
 
@@ -130,7 +130,7 @@ jq -n '{
 - `external_tools_enabled` is the sole authorization mechanism for client tools. Derived permission restrictions apply only to built-in capabilities (`read`, `write`, `execute`, `wiki_write`, `skill_write`), never to client tools.
 - If a `subagent` definition lists `{ "name": "lookup_order" }` in `external_tools_enabled`, that subagent can call `lookup_order` when delegated a task, even if the parent orchestrator does not list `lookup_order` in its own `external_tools_enabled`.
 - Conversely, if you do not want a subagent to call a client tool, omit that tool from the subagent's `external_tools_enabled`.
-- If `external_tools_enabled` contains a tool name that is not registered in `/api/v1/tools` for the calling user, the gateway logs a warning and omits the tool from the model prompt without failing the turn.
+- If `external_tools_enabled` contains a tool name that is not registered in `/api/v1/tools` for the project, the gateway logs a warning and omits the tool from the model prompt without failing the turn.
 
 ## 3. Verify `agent.tool.request` signatures
 

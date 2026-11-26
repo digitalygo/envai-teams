@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -20,22 +21,39 @@ func TestPostgresRecoverRejectsReassignedChat(t *testing.T) {
 	if _, err := store.Begin(ctx, scope, claim, map[string]string{"[EMAIL_1]": "Alice"}); err != nil {
 		t.Fatal(err)
 	}
-	reassignedUser, reassignedWorkspace, _, reassignedTeam := createPIIOwner(t, pool)
-	if _, err := pool.Exec(ctx, `UPDATE chats SET user_id=$2,workspace_id=$3,team_id=$4 WHERE id=$1`, scope.ChatID, reassignedUser, reassignedWorkspace, reassignedTeam); err != nil {
+	reassignedProject, _, reassignedWorkspace, _, reassignedTeam := createPIIOwner(t, pool)
+	_, err := pool.Exec(ctx, `UPDATE chats SET project_id=$2,workspace_id=$3,team_id=$4 WHERE id=$1`, scope.ChatID, reassignedProject, reassignedWorkspace, reassignedTeam)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.ConstraintName != "execution_turn_journal_chat_workspace_project_foreign" {
+		t.Fatalf("reassign chat error = %v, want SQLSTATE 23503 on execution_turn_journal_chat_workspace_project_foreign", err)
+	}
+	var chatProject, chatWorkspace string
+	if err = pool.QueryRow(ctx, `SELECT project_id,workspace_id FROM chats WHERE id=$1`, scope.ChatID).Scan(&chatProject, &chatWorkspace); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Recover(ctx, scope, ""); !errors.Is(err, ErrInvalidScope) {
-		t.Fatalf("recover without turn after reassignment = %v, want %v", err, ErrInvalidScope)
+	if chatProject != scope.ProjectID || chatWorkspace != scope.WorkspaceID {
+		t.Fatalf("reassigned chat owner = %s/%s, want original %s/%s", chatProject, chatWorkspace, scope.ProjectID, scope.WorkspaceID)
 	}
-	if _, err := store.Recover(ctx, scope, claim.TurnID); !errors.Is(err, ErrInvalidScope) {
-		t.Fatalf("recover turn after reassignment = %v, want %v", err, ErrInvalidScope)
+	reassigned := Scope{ProjectID: reassignedProject, WorkspaceID: reassignedWorkspace, ChatID: scope.ChatID}
+	if _, err := store.Recover(ctx, reassigned, ""); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("recover wrong project scope = %v, want %v", err, ErrInvalidScope)
 	}
-	reassigned := Scope{UserID: reassignedUser, WorkspaceID: reassignedWorkspace, ChatID: scope.ChatID}
-	if _, err := store.Recover(ctx, reassigned, ""); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("recover reassigned scope = %v, want %v", err, ErrNotFound)
+	if _, err := store.Recover(ctx, reassigned, claim.TurnID); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("recover wrong project turn = %v, want %v", err, ErrInvalidScope)
 	}
-	if _, err := store.Recover(ctx, reassigned, claim.TurnID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("recover reassigned turn = %v, want %v", err, ErrNotFound)
+	recovered, err := store.Recover(ctx, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Revision != 1 || recovered.Dictionary["[EMAIL_1]"] != "Alice" {
+		t.Fatalf("same-project recover = %+v, want revision 1 dictionary with Alice", recovered)
+	}
+	turnRecovered, err := store.Recover(ctx, scope, claim.TurnID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turnRecovered.TurnID != claim.TurnID || turnRecovered.Seed["[EMAIL_1]"] != "Alice" || len(turnRecovered.Delta) != 0 {
+		t.Fatalf("same-project turn recover = %+v, want seed with Alice and empty delta", turnRecovered)
 	}
 }
 

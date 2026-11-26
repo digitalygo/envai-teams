@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
@@ -89,7 +90,12 @@ describe('MediaStorageObject', function (): void {
 describe('ImageUploadRecord retention binding', function (): void {
     it('exposes an optional request relation', function (): void {
         $request = ImageGenerationRequestRecord::factory()->create();
-        $upload = ImageUploadRecord::factory()->create(['request_id' => $request->getKey()]);
+        $uploadKey = ApiKey::factory()->for($request->project)->create();
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => $request->project_id,
+            'api_key_id' => $uploadKey->getKey(),
+            'request_id' => $request->getKey(),
+        ]);
 
         expect($upload->request)->not->toBeNull();
         expect($upload->request->is($request))->toBeTrue();
@@ -103,8 +109,11 @@ describe('ImageUploadRecord retention binding', function (): void {
 
     it('casts the binding timestamp and encryption envelope', function (): void {
         $request = ImageGenerationRequestRecord::factory()->create();
+        $uploadKey = ApiKey::factory()->for($request->project)->create();
 
         $upload = ImageUploadRecord::factory()->create([
+            'project_id' => $request->project_id,
+            'api_key_id' => $uploadKey->getKey(),
             'request_id' => $request->getKey(),
             'bound_at' => now(),
             'status' => 'ready',
@@ -122,8 +131,13 @@ describe('ImageUploadRecord retention binding', function (): void {
 describe('ImageGenerationRequestRecord retention relations', function (): void {
     it('relates the bound uploads and the object journal', function (): void {
         $request = ImageGenerationRequestRecord::factory()->create();
+        $uploadKey = ApiKey::factory()->for($request->project)->create();
 
-        $upload = ImageUploadRecord::factory()->create(['request_id' => $request->getKey()]);
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => $request->project_id,
+            'api_key_id' => $uploadKey->getKey(),
+            'request_id' => $request->getKey(),
+        ]);
 
         $journal = new MediaStorageObject;
         $journal->object_kind = 'generated-output';
@@ -136,7 +150,12 @@ describe('ImageGenerationRequestRecord retention relations', function (): void {
         $journal->save();
 
         $otherRequest = ImageGenerationRequestRecord::factory()->create();
-        ImageUploadRecord::factory()->create(['request_id' => $otherRequest->getKey()]);
+        $otherUploadKey = ApiKey::factory()->for($otherRequest->project)->create();
+        ImageUploadRecord::factory()->create([
+            'project_id' => $otherRequest->project_id,
+            'api_key_id' => $otherUploadKey->getKey(),
+            'request_id' => $otherRequest->getKey(),
+        ]);
 
         expect($request->uploads()->pluck('id')->all())->toBe([$upload->getKey()]);
         expect($request->storageObjects()->pluck('id')->all())->toBe([$journal->getKey()]);

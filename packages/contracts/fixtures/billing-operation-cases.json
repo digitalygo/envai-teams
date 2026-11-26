@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {
+      "name": "title",
+      "purpose": "title",
+      "phase": null,
+      "operation": "title",
+      "origin_type": "turn"
+    },
+    {
+      "name": "orchestrator",
+      "purpose": "orchestrator",
+      "phase": null,
+      "operation": "orchestrator",
+      "origin_type": "turn"
+    },
+    {
+      "name": "compaction",
+      "purpose": "compaction",
+      "phase": null,
+      "operation": "compaction",
+      "origin_type": "turn"
+    },
+    {
+      "name": "subagent",
+      "purpose": "subagent",
+      "phase": null,
+      "operation": "subagent",
+      "origin_type": "turn"
+    },
+    {
+      "name": "wiki_phase_precedence",
+      "purpose": "wiki_classify",
+      "phase": "inbox",
+      "operation": "inbox",
+      "origin_type": "wiki_operation"
+    }
+  ]
+}

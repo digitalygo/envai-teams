@@ -59,7 +59,7 @@ func TestScaleDownWikiClassificationAndIndependentRelevance(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if r.URL.Path != "/api/alpha/decisions" || wire.Model != "openai/gpt-6-luna-decisions" || len(wire.Provider.Only) != 36 || !slices.Contains(wire.Provider.Only, "openai") || !slices.Equal(wire.Provider.Only, openrouter.Policy().Only) || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
+				if r.URL.Path != "/api/alpha/decisions" || wire.Model != "openai/gpt-6-luna-decisions" || len(wire.Provider.Only) != 37 || !slices.Contains(wire.Provider.Only, "openai") || !slices.Equal(wire.Provider.Only, openrouter.Policy().Only) || wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
 					t.Error("wiki did not use the shared provider policy for Decisions")
 				}
 				answers := map[string]any{}

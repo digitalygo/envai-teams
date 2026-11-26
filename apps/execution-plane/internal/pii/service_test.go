@@ -43,7 +43,7 @@ func (s *memoryStore) Begin(ctx context.Context, scope Scope, claim Claim, seed 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, found := s.scopes[scope.ChatID]
-	if found && (record.scope.UserID != scope.UserID || record.scope.WorkspaceID != scope.WorkspaceID) {
+	if found && (record.scope.ProjectID != scope.ProjectID || record.scope.WorkspaceID != scope.WorkspaceID) {
 		return Snapshot{}, ErrInvalidScope
 	}
 	if existing, exists := s.turns[claim.TurnID]; exists {
@@ -143,7 +143,7 @@ func (s *memoryStore) Fork(ctx context.Context, source, destination Scope) (Snap
 	if !found || record.scope != source {
 		return Snapshot{}, ErrNotFound
 	}
-	if source.UserID != destination.UserID || source.WorkspaceID != destination.WorkspaceID || source.ChatID == destination.ChatID {
+	if source.ProjectID != destination.ProjectID || source.WorkspaceID != destination.WorkspaceID || source.ChatID == destination.ChatID {
 		return Snapshot{}, ErrForkConflict
 	}
 	if _, exists := s.scopes[destination.ChatID]; exists {
@@ -185,7 +185,7 @@ func serviceTurn(t *testing.T, store Store, seed map[string]string) (*Turn, *Ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, seed)
+	turn, err := service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, seed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestTurnRejectsRebindingEchoAndUnknownReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "Alice"})
+	turn, err := service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "Alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestTurnRejectsRebindingEchoAndUnknownReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err = service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_2", Token: "claim_2", Fence: 1}, nil)
+	turn, err = service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_2", APIKeyID: "key_1", Token: "claim_2", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestTurnRejectsKnownPlaceholderDeanonymization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "Alice"})
+	turn, err := service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"[EMAIL_1]": "Alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestTurnNoDeltaSkipsSaveAndObserver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestTurnContextAndSnapshotCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	captured, err = service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	captured, err = service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,16 +505,16 @@ func TestBeginValidationRecoverForkAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.Begin(context.Background(), Scope{}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil); !errors.Is(err, ErrInvalidScope) {
+	if _, err = service.Begin(context.Background(), Scope{}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil); !errors.Is(err, ErrInvalidScope) {
 		t.Fatal(err)
 	}
-	if _, err = service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{}, nil); !errors.Is(err, ErrInvalidClaim) {
+	if _, err = service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{}, nil); !errors.Is(err, ErrInvalidClaim) {
 		t.Fatal(err)
 	}
-	if _, err = service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, map[string]string{"bad": "x"}); !errors.Is(err, ErrInvalidDictionary) {
+	if _, err = service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, map[string]string{"bad": "x"}); !errors.Is(err, ErrInvalidDictionary) {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,15 +547,15 @@ func TestBeginValidationRecoverForkAndJSON(t *testing.T) {
 	if err != nil || stringSlice.([]string)[0] != "[EMAIL_3]" || stringSlice.([]string)[1] != "plain" {
 		t.Fatal(stringSlice, err)
 	}
-	recovered, err := service.Recover(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, "cmpl_1")
+	recovered, err := service.Recover(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, "cmpl_1")
 	if err != nil || recovered.Delta["[EMAIL_1]"] != "write to a@example.com" || len(recovered.Dictionary) != 3 {
 		t.Fatal(recovered, err)
 	}
-	forked, err := service.Fork(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_2"})
+	forked, err := service.Fork(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_2"})
 	if err != nil || len(forked.Dictionary) != 3 {
 		t.Fatal(forked, err)
 	}
-	if _, err = service.Fork(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}); !errors.Is(err, ErrForkConflict) {
+	if _, err = service.Fork(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_2"}); !errors.Is(err, ErrForkConflict) {
 		t.Fatal(err)
 	}
 }
@@ -583,7 +583,7 @@ func TestValidateSeedTreatsMissingScopeAsFreshAndSkipsEmptyOverlay(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	seed := map[string]string{"[EMAIL_1]": "alice@example.test"}
 	if err = service.ValidateSeed(context.Background(), scope, seed); err != nil {
 		t.Fatal(err)
@@ -609,7 +609,7 @@ func TestValidateSeedChecksCurrentScopeWithoutMutatingMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	for _, test := range []struct {
 		name string
 		seed map[string]string
@@ -648,7 +648,7 @@ func TestValidateSeedRejectsInvalidInputBeforeRecovery(t *testing.T) {
 		want  error
 	}{
 		{name: "invalid scope", scope: Scope{}, seed: map[string]string{"[EMAIL_1]": "alice@example.test"}, want: ErrInvalidScope},
-		{name: "invalid mapping", scope: Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed: map[string]string{"bad": "alice@example.test"}, want: ErrInvalidDictionary},
+		{name: "invalid mapping", scope: Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed: map[string]string{"bad": "alice@example.test"}, want: ErrInvalidDictionary},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := &validateSeedStore{}
@@ -692,7 +692,7 @@ func TestValidateSeedFailsClosedOnUnavailableOrInvalidCurrentState(t *testing.T)
 				t.Fatal(err)
 			}
 			seed := map[string]string{"[EMAIL_1]": "alice@example.test"}
-			err = service.ValidateSeed(context.Background(), Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed)
+			err = service.ValidateSeed(context.Background(), Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, seed)
 			if !errors.Is(err, test.wantErr) {
 				t.Fatalf("validation error=%v, want %v", err, test.wantErr)
 			}

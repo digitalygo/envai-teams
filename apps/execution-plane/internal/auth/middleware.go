@@ -2,10 +2,13 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Stable error messages for the JSON error contract.
@@ -25,11 +28,15 @@ const (
 
 // Identity is the authenticated caller, injected into the request context.
 type Identity struct {
-	UserID string
-	KeyID  string
+	ProjectID string
+	KeyID     string
+	TokenHash string
+	ExpiresAt *int64
 }
 
 type identityContextKey struct{}
+type reauthorizationContextKey struct{}
+type keyReauthorizationContextKey struct{}
 
 // WithIdentity returns a context carrying the authenticated Identity.
 func WithIdentity(ctx context.Context, id Identity) context.Context {
@@ -65,7 +72,14 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		if !ok {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
+		ctx := withReauthorization(WithIdentity(r.Context(), id), func(ctx context.Context) error {
+			return m.reauthorize(ctx, id)
+		}, func(ctx context.Context, projectID, keyID string) error {
+			return m.reauthorizeAttribution(ctx, projectID, keyID)
+		})
+		raw, _ := extractBearer(r)
+		ctx = withForwardedCredential(ctx, id, raw)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -78,8 +92,72 @@ func (m *Middleware) WrapAuthenticate(next http.Handler) http.Handler {
 		if !ok {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(WithIdentity(r.Context(), id)))
+		ctx := withReauthorization(WithIdentity(r.Context(), id), func(ctx context.Context) error {
+			return m.reauthorize(ctx, id)
+		}, func(ctx context.Context, projectID, keyID string) error {
+			return m.reauthorizeAttribution(ctx, projectID, keyID)
+		})
+		raw, _ := extractBearer(r)
+		ctx = withForwardedCredential(ctx, id, raw)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func withReauthorization(ctx context.Context, reauthorize func(context.Context) error, reauthorizeKey func(context.Context, string, string) error) context.Context {
+	ctx = context.WithValue(ctx, reauthorizationContextKey{}, reauthorize)
+	return context.WithValue(ctx, keyReauthorizationContextKey{}, reauthorizeKey)
+}
+
+func HasReauthorization(ctx context.Context) bool {
+	_, ok := ctx.Value(reauthorizationContextKey{}).(func(context.Context) error)
+	return ok
+}
+
+func HasKeyReauthorization(ctx context.Context) bool {
+	_, ok := ctx.Value(keyReauthorizationContextKey{}).(func(context.Context, string, string) error)
+	return ok
+}
+
+func CopyReauthorization(from, to context.Context) context.Context {
+	if credential, ok := from.Value(forwardedCredentialKey{}).(forwardedCredential); ok {
+		to = context.WithValue(to, forwardedCredentialKey{}, credential)
+	}
+	if identity, ok := IdentityFromContext(from); ok {
+		to = WithIdentity(to, identity)
+	}
+	if reauthorize, ok := from.Value(reauthorizationContextKey{}).(func(context.Context) error); ok {
+		to = context.WithValue(to, reauthorizationContextKey{}, reauthorize)
+	}
+	if reauthorizeKey, ok := from.Value(keyReauthorizationContextKey{}).(func(context.Context, string, string) error); ok {
+		to = context.WithValue(to, keyReauthorizationContextKey{}, reauthorizeKey)
+	}
+	return to
+}
+
+func WithInternalIdentity(ctx context.Context, identity Identity, reauthorizeKey func(context.Context, string, string) error) (context.Context, error) {
+	if !validEntityID(identity.ProjectID, "prj_") || !validEntityID(identity.KeyID, "key_") || identity.TokenHash != "" || identity.ExpiresAt != nil || reauthorizeKey == nil {
+		return nil, ErrInvalidClaims
+	}
+	ctx = WithIdentity(ctx, identity)
+	return withReauthorization(ctx, func(ctx context.Context) error {
+		return reauthorizeKey(ctx, identity.ProjectID, identity.KeyID)
+	}, reauthorizeKey), nil
+}
+
+func Reauthorize(ctx context.Context) error {
+	reauthorize, ok := ctx.Value(reauthorizationContextKey{}).(func(context.Context) error)
+	if !ok {
+		return ErrInvalidClaims
+	}
+	return reauthorize(ctx)
+}
+
+func ReauthorizeKey(ctx context.Context, projectID, keyID string) error {
+	reauthorize, ok := ctx.Value(keyReauthorizationContextKey{}).(func(context.Context, string, string) error)
+	if !ok {
+		return ErrInvalidClaims
+	}
+	return reauthorize(ctx, projectID, keyID)
 }
 
 type bearerState int
@@ -115,13 +193,13 @@ func (m *Middleware) authenticateToken(w http.ResponseWriter, r *http.Request) (
 		return Identity{}, false
 	}
 
-	_, jwtRaw, err := SplitAPIKey(raw)
+	outerULID, jwtRaw, err := SplitAPIKey(raw)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", msgMalformedAPIKey)
 		return Identity{}, false
 	}
 
-	tok, err := ParseToken(jwtRaw)
+	tok, err := ParseTokenForKey(jwtRaw, outerULID)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrMalformedToken):
@@ -161,12 +239,20 @@ func (m *Middleware) authenticateToken(w http.ResponseWriter, r *http.Request) (
 		return Identity{}, false
 	}
 
-	err = m.db.AuthorizeKey(r.Context(), tok.Claims.JTI, tok.Claims.Subject)
+	if projectHeader := r.Header.Get("X-Envai-Project-Id"); projectHeader != "" && projectHeader != tok.Claims.Subject {
+		writeError(w, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
+		return Identity{}, false
+	}
+	digest := sha256.Sum256([]byte(jwtRaw))
+	tokenHash := hex.EncodeToString(digest[:])
+	err = m.db.AuthorizeKey(r.Context(), tok.Claims.JTI, tok.Claims.Subject, tokenHash)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrKeyRevoked):
 			writeError(w, http.StatusUnauthorized, "unauthenticated", msgTokenRevoked)
-		case errors.Is(err, ErrKeyNotFound), errors.Is(err, ErrKeyUserMismatch):
+		case errors.Is(err, ErrKeyExpired):
+			writeError(w, http.StatusUnauthorized, "unauthenticated", msgTokenExpired)
+		case errors.Is(err, ErrKeyNotFound), errors.Is(err, ErrKeyProjectMismatch), errors.Is(err, ErrKeyHashMismatch), errors.Is(err, ErrProjectUnavailable):
 			writeError(w, http.StatusUnauthorized, "unauthenticated", msgInvalidToken)
 		default:
 			writeError(w, http.StatusServiceUnavailable, "unavailable", msgAuthzUnavailable)
@@ -174,7 +260,32 @@ func (m *Middleware) authenticateToken(w http.ResponseWriter, r *http.Request) (
 		return Identity{}, false
 	}
 
-	return Identity{UserID: tok.Claims.Subject, KeyID: tok.Claims.JTI}, true
+	return Identity{ProjectID: tok.Claims.Subject, KeyID: tok.Claims.JTI, TokenHash: tokenHash, ExpiresAt: tok.Claims.ExpiresAt}, true
+}
+
+func (m *Middleware) reauthorize(ctx context.Context, identity Identity) error {
+	if identity.ExpiresAt != nil && time.Now().Unix() >= *identity.ExpiresAt {
+		return ErrTokenExpired
+	}
+	revoked, err := m.revoker.Revoked(ctx, identity.KeyID)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrKeyRevoked
+	}
+	return m.db.AuthorizeKey(ctx, identity.KeyID, identity.ProjectID, identity.TokenHash)
+}
+
+func (m *Middleware) reauthorizeAttribution(ctx context.Context, projectID, keyID string) error {
+	revoked, err := m.revoker.Revoked(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return ErrKeyRevoked
+	}
+	return m.db.AuthorizeAttributedKey(ctx, keyID, projectID)
 }
 
 type apiError struct {

@@ -26,8 +26,8 @@ const (
 )
 
 const (
-	chatTitleGetQuery = `SELECT title FROM chats WHERE id=$1 AND workspace_id=$2 AND user_id=$3`
-	chatTitleSetQuery = `UPDATE chats SET title=$4, updated_at=now() WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND title IS DISTINCT FROM $4 AND ($5 = false OR title IS NULL OR btrim(title) = '') RETURNING title`
+	chatTitleGetQuery = `SELECT title FROM chats WHERE id=$1 AND workspace_id=$2 AND project_id=$3 AND deleted_at IS NULL`
+	chatTitleSetQuery = `UPDATE chats SET title=$4, updated_at=now() WHERE id=$1 AND workspace_id=$2 AND project_id=$3 AND deleted_at IS NULL AND title IS DISTINCT FROM $4 AND ($5 = false OR title IS NULL OR btrim(title) = '') RETURNING title`
 )
 
 const chatTitleSystemPrompt = `Write a concise title for the conversation based on the user message.
@@ -41,13 +41,13 @@ const setChatTitleToolDescription = `Rename the current chat.
 Call it only when the user asks to rename the conversation, or when the topic changes to something the current title no longer describes. The first-turn title is generated automatically, so do not call it just because the chat has no title. Pass a concise single-line title in the language of the conversation.`
 
 type ChatTitleStore interface {
-	GetChatTitle(ctx context.Context, userID, workspaceID, chatID string) (string, error)
-	SetChatTitle(ctx context.Context, userID, workspaceID, chatID, title string, initialOnly bool) (bool, error)
+	GetChatTitle(ctx context.Context, projectID, workspaceID, chatID string) (string, error)
+	SetChatTitle(ctx context.Context, projectID, workspaceID, chatID, title string, initialOnly bool) (bool, error)
 }
 
-func (s *Store) GetChatTitle(ctx context.Context, userID, workspaceID, chatID string) (string, error) {
+func (s *Store) GetChatTitle(ctx context.Context, projectID, workspaceID, chatID string) (string, error) {
 	var title sql.NullString
-	err := s.db.QueryRow(ctx, chatTitleGetQuery, chatID, workspaceID, userID).Scan(&title)
+	err := s.db.QueryRow(ctx, chatTitleGetQuery, chatID, workspaceID, projectID).Scan(&title)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("%w: chat %s", ErrChatNotFound, chatID)
 	}
@@ -57,16 +57,16 @@ func (s *Store) GetChatTitle(ctx context.Context, userID, workspaceID, chatID st
 	return title.String, nil
 }
 
-func (s *Store) SetChatTitle(ctx context.Context, userID, workspaceID, chatID, title string, initialOnly bool) (bool, error) {
+func (s *Store) SetChatTitle(ctx context.Context, projectID, workspaceID, chatID, title string, initialOnly bool) (bool, error) {
 	var stored string
-	err := s.db.QueryRow(ctx, chatTitleSetQuery, chatID, workspaceID, userID, title, initialOnly).Scan(&stored)
+	err := s.db.QueryRow(ctx, chatTitleSetQuery, chatID, workspaceID, projectID, title, initialOnly).Scan(&stored)
 	if err == nil {
 		return true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	if _, readErr := s.GetChatTitle(ctx, userID, workspaceID, chatID); readErr != nil {
+	if _, readErr := s.GetChatTitle(ctx, projectID, workspaceID, chatID); readErr != nil {
 		return false, readErr
 	}
 	return false, nil
@@ -202,7 +202,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return errTurnCancelled
 	}
-	existing, err := store.GetChatTitle(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID)
+	existing, err := store.GetChatTitle(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID)
 	if err != nil {
 		if st.ctx.Err() != nil {
 			return errTurnCancelled
@@ -236,7 +236,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.lifecycle.isClosed() {
 		return errTurnCancelled
 	}
-	changed, err := store.SetChatTitle(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID, title, true)
+	changed, err := store.SetChatTitle(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID, title, true)
 	if err != nil {
 		if st.ctx.Err() != nil {
 			return errTurnCancelled
@@ -314,7 +314,7 @@ func (rt *Runtime) runSetChatTitle(st *turnState, args map[string]any) (string, 
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return StructuredToolError("task_rejected", "turn is no longer active"), true
 	}
-	changed, err := store.SetChatTitle(st.ctx, st.req.UserID, st.req.WorkspaceID, st.req.ChatID, title, false)
+	changed, err := store.SetChatTitle(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID, title, false)
 	if err != nil {
 		if st.ctx.Err() != nil {
 			return StructuredToolError("task_rejected", "turn is no longer active"), true

@@ -164,7 +164,7 @@ func TestAnonymizeJSONBranches(t *testing.T) {
 func TestEnvelopeMarshalAndDecodeFailures(t *testing.T) {
 	t.Parallel()
 	keyring := testKeyring(t, "k1", 1)
-	scope := Scope{UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
+	scope := Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}
 	if _, err := keyring.encrypt(recordScope, scope, "", 1, make(chan int)); !errors.Is(err, ErrCorrupt) {
 		t.Fatal(err)
 	}

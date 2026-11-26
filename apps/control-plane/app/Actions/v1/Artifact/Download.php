@@ -33,7 +33,10 @@ final class Download
             return null;
         }
 
-        $request = ImageGenerationRequestRecord::query()->whereKey($generationId)->first();
+        $request = ImageGenerationRequestRecord::query()
+            ->whereKey($generationId)
+            ->whereHas('project', fn ($query) => $query->whereHas('company'))
+            ->first();
 
         if ($request === null) {
             return null;

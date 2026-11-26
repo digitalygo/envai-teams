@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Services\ChatAttachments\MessagePreparation;
 use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 require_once __DIR__.'/../../../../../Support/ChatAttachmentFixtures.php';
 
@@ -15,7 +16,8 @@ beforeEach(function (): void {
 function piiResolveBody($test, array $overrides = []): array
 {
     return [
-        'user_id' => $test->chat->user_id,
+        'project_id' => $test->project->id,
+        'api_key_id' => $test->key->id,
         'workspace_id' => $test->workspace->id,
         'chat_id' => $test->chat->id,
         'message' => 'Text only',
@@ -79,17 +81,21 @@ describe('chat attachment PII options', function (): void {
             ->and($row->prepared_input)->toBe('Read');
     });
 
-    it('conflicts when the mode or seed changes for the same idempotency key', function (): void {
+    it('conflicts when the mode, seed, or model changes for the same idempotency key', function (): void {
         $body = piiResolveBody($this, [
             'message' => 'Mode',
             'idempotency_key' => 'mode-conflict',
             'anonymize' => true,
+            'model' => 'vendor/default',
         ]);
         $this->withToken('attachment-service')->postJson(piiResolveUrl(), $body)->assertOk();
         $this->postJson(piiResolveUrl(), [...$body, 'anonymize' => false])
             ->assertConflict()
             ->assertJsonPath('error.code', 'idempotency_conflict');
         $this->postJson(piiResolveUrl(), [...$body, 'dictionary' => ['[EMAIL_1]' => 'changed@example.com']])
+            ->assertConflict()
+            ->assertJsonPath('error.code', 'idempotency_conflict');
+        $this->postJson(piiResolveUrl(), [...$body, 'model' => 'vendor/other'])
             ->assertConflict()
             ->assertJsonPath('error.code', 'idempotency_conflict');
         $this->postJson(piiResolveUrl(), $body)->assertOk();
@@ -177,6 +183,7 @@ describe('chat attachment PII options', function (): void {
         foreach ([
             ['anonymize' => 'true'],
             ['anonymize' => 1],
+            ['anonymize' => true, 'dictionary' => null],
             ['anonymize' => true, 'dictionary' => 'seed'],
             ['anonymize' => true, 'dictionary' => [['[EMAIL_1]' => 'nested@example.com']]],
             ['anonymize' => true, 'dictionary' => ['[EMAIL_1]' => 5]],
@@ -202,8 +209,8 @@ describe('chat attachment PII options', function (): void {
         expect(DB::table('chat_message_inputs')->count())->toBe(0);
     });
 
-    it('preserves attachment preparation while hashing only the seed', function (): void {
-        $source = uploadChatAttachment($this);
+    it('supports converted text attachments while hashing only the seed', function (): void {
+        $source = legacyChatAttachment($this);
         convertChatAttachment($source);
         $body = piiResolveBody($this, [
             'message' => 'Read the attachment',
@@ -221,5 +228,54 @@ describe('chat attachment PII options', function (): void {
         $row = DB::table('chat_message_inputs')->first();
         expect($row->message)->toBe('Read the attachment')
             ->and(json_encode((array) $row, JSON_THROW_ON_ERROR))->not->toContain('Mario Rossi');
+    });
+
+    it('rejects protected native originals early without persisting or snapshotting them', function (): void {
+        $native = uploadChatAttachment($this, 'native-protected', 'Sensitive native bytes');
+        $body = piiResolveBody($this, [
+            'message' => 'Read native attachment',
+            'attachment_ids' => [$native->id],
+            'idempotency_key' => 'native-protected-pii',
+            'anonymize' => true,
+        ]);
+
+        $this->withToken('attachment-service')->postJson(piiResolveUrl(), $body)
+            ->assertUnprocessable()
+            ->assertJsonPath('error.code', 'attachment_anonymization_unsupported');
+
+        expect(DB::table('chat_message_inputs')->count())->toBe(0)
+            ->and(Storage::disk('attachment-test')->allFiles('chat-message-inputs'))->toBe([]);
+    });
+
+    it('keeps content fetch on the alpha contract and prohibits PII opt-in fields', function (): void {
+        $native = uploadChatAttachment($this, 'content-alpha', 'Alpha original bytes');
+        $prepared = $this->withToken('attachment-service')->postJson(piiResolveUrl(), piiResolveBody($this, [
+            'attachment_ids' => [$native->id],
+            'idempotency_key' => 'content-alpha-prepare',
+        ]))->assertOk();
+        $inputId = $prepared->json('data.input_id');
+        $manifest = $prepared->json('data.manifest.0');
+        DB::table('chat_message_inputs')->where('id', $inputId)->update(['accepted_at' => now(), 'updated_at' => now()]);
+
+        $contentBase = [
+            'project_id' => $this->project->id,
+            'api_key_id' => $this->key->id,
+            'workspace_id' => $this->workspace->id,
+            'chat_id' => $this->chat->id,
+            'content' => [
+                'input_id' => $inputId,
+                'attachment_id' => $manifest['attachment_id'],
+                'revision' => $manifest['revision'],
+                'sha256' => $manifest['sha256'],
+                'bytes' => $manifest['bytes'],
+            ],
+        ];
+
+        $this->withToken('attachment-service')->postJson(piiResolveUrl(), [...$contentBase, 'anonymize' => true])->assertUnprocessable();
+        $this->withToken('attachment-service')->postJson(piiResolveUrl(), [...$contentBase, 'dictionary' => ['[EMAIL_1]' => 'a@example.com']])->assertUnprocessable();
+        $this->withToken('attachment-service')->postJson(piiResolveUrl(), $contentBase)
+            ->assertOk()
+            ->assertJsonMissingPath('data.anonymize')
+            ->assertJsonPath('data.data_base64', base64_encode('Alpha original bytes'));
     });
 });

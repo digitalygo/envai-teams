@@ -72,7 +72,7 @@ func (r *Remote) EnsureWorkspace(ctx context.Context) error {
 	if !r.managedWiki {
 		directories = append(directories, path.Join(vfsRoot, WikiDir))
 	}
-	directories = append(directories, path.Join(vfsRoot, SkillsDir))
+	directories = append(directories, path.Join(vfsRoot, SkillsDir), path.Join(vfsRoot, ArtifactDir))
 	for _, dir := range directories {
 		if err := r.mkdirAll(ctx, dir); err != nil {
 			return err

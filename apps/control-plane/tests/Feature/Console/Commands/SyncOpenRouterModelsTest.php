@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 
-function syncCommandPage(array $ids, ?string $next = null, ?int $totalCount = null): array
+function syncCommandPage(array $ids, ?string $next = null, ?int $totalCount = null, array $architectures = []): array
 {
     return [
         'data' => array_map(fn (string $id): array => [
@@ -17,7 +17,7 @@ function syncCommandPage(array $ids, ?string $next = null, ?int $totalCount = nu
             'name' => 'Model '.$id,
             'created' => 1_700_000_000,
             'description' => 'Synced model.',
-            'architecture' => ['output_modalities' => ['text']],
+            'architecture' => $architectures[$id] ?? ['output_modalities' => ['text']],
             'pricing' => ['prompt' => '0.000001'],
         ], $ids),
         'total_count' => $totalCount ?? count($ids),
@@ -49,6 +49,33 @@ describe('SyncOpenRouterModels command', function (): void {
         expect($row)->not->toBeNull()
             ->and($row->upstream_available)->toBeTrue()
             ->and($row->synced_at)->not->toBeNull();
+    });
+
+    it('retains chat and decisions models while excluding other output modalities', function (): void {
+        Http::fake(['*' => Http::response(syncCommandPage(
+            ['vendor/text', 'openai/gpt-6-luna-decisions', 'vendor/image-only'],
+            architectures: [
+                'openai/gpt-6-luna-decisions' => [
+                    'input_modalities' => ['text', 'image'],
+                    'output_modalities' => ['decisions'],
+                ],
+                'vendor/image-only' => ['output_modalities' => ['image']],
+            ],
+        ))]);
+
+        $this->artisan('models:sync-openrouter')
+            ->expectsOutputToContain('Model catalog synced: 2 created, 0 updated, 0 upstream unavailable.')
+            ->assertExitCode(0);
+
+        $decisions = DB::table('models')->where('id', 'openai/gpt-6-luna-decisions')->first();
+
+        expect($decisions)->not->toBeNull()
+            ->and($decisions->upstream_available)->toBeTrue()
+            ->and(json_decode($decisions->architecture, true))->toBe([
+                'input_modalities' => ['text', 'image'],
+                'output_modalities' => ['decisions'],
+            ])
+            ->and(DB::table('models')->where('id', 'vendor/image-only')->exists())->toBeFalse();
     });
 
     it('fails with a nonzero exit code when the api key is missing', function (): void {
@@ -88,7 +115,9 @@ describe('SyncOpenRouterModels command', function (): void {
         expect(DB::table('models')->count())->toBe(0);
     });
 
-    it('writes nothing when pagination fails halfway', function (): void {
+    it('writes nothing and keeps availability when pagination fails halfway', function (): void {
+        $existing = LlmModel::factory()->create(['id' => 'vendor/existing', 'upstream_available' => true]);
+
         Http::fakeSequence()
             ->push(syncCommandPage(['vendor/a'], '/api/v1/models?offset=1&limit=1', 2))
             ->push('', 500)
@@ -99,7 +128,9 @@ describe('SyncOpenRouterModels command', function (): void {
             ->expectsOutputToContain('status 500')
             ->assertExitCode(1);
 
-        expect(DB::table('models')->count())->toBe(0);
+        expect(DB::table('models')->count())->toBe(1)
+            ->and($existing->fresh()->upstream_available)->toBeTrue()
+            ->and(DB::table('models')->where('id', 'vendor/a')->exists())->toBeFalse();
     });
 
     it('writes nothing when a shrink is not confirmed', function (): void {

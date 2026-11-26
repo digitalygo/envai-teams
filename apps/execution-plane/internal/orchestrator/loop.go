@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
@@ -24,6 +25,7 @@ type turnState struct {
 	cancel           context.CancelFunc
 	history          []Message
 	model            string
+	compaction       CompactionConfig
 	perms            PermissionSet
 	fs               fakesystem.Filesystem
 	depth            int
@@ -43,8 +45,12 @@ type turnState struct {
 	// messages arrive.
 	lastCompactTokens int
 
-	bg     *bgScheduler
-	inject chan string
+	bg            *bgScheduler
+	inject        chan string
+	deliveryInbox *DeliveryInbox
+
+	billingNoticeMu  sync.Mutex
+	billingNoticeIDs map[string]struct{}
 
 	// clientTools is the per-turn broker of pending client tool calls
 	// (CompletionRequest.ClientTools, created by the chat at StartTurn).
@@ -56,6 +62,17 @@ type turnState struct {
 	clientDefs             []clienttools.Definition
 	parentClientTools      []clienttools.Definition
 	parentClientToolByName map[string]clienttools.Definition
+}
+
+func (st *turnState) appendHistory(messages ...Message) {
+	st.history = append(st.history, messages...)
+	st.recordHistory(messages)
+}
+
+func (st *turnState) recordHistory(messages []Message) {
+	if st.req.HistoryAppend != nil && len(messages) > 0 {
+		st.req.HistoryAppend(messages)
+	}
 }
 
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
@@ -78,6 +95,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.ctx.Err(); err != nil {
 			return errTurnCancelled
 		}
+		st.drainDeliveryInputs()
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}
@@ -99,6 +117,16 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
 		tools := []Tool{delegateTool, SetChatTitleTool()}
+		if st.perms["generate_image"] {
+			tools = append(tools, generateImageTool())
+		}
+		if st.perms["register_artifact"] {
+			tools = append(tools, registerArtifactTool())
+		}
+		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
+			tools = append(tools, CronTool())
+		}
+		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
 		// Client tools authorized for the orchestrator follow the delegate
 		// tool, in external_tools_enabled order (DRC client tools §runtime
 		// resolution step 3).
@@ -124,11 +152,20 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			res, err = st.provider.Chat(st.ctx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
+		if res.Model != "" {
+			st.lifecycle.updateParent(func(completion *Completion) { completion.ReportedModel = res.Model })
+		}
 		st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
 			if st.ctx.Err() != nil {
 				return errTurnCancelled
 			}
+			if noticeErr := st.emitBillingFailure(err); noticeErr != nil {
+				return noticeErr
+			}
+			return mapBillingError(err)
+		}
+		if err := st.emitBillingSettlement(res.SettlementNotices); err != nil {
 			return err
 		}
 		if st.ctx.Err() != nil {
@@ -150,7 +187,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 					if delegateWarnings >= loopEscalateAfter {
 						return fmt.Errorf("%w: delegate_task", errToolLoop)
 					}
-					st.history = append(st.history, Message{Role: "user", Content: loopWarningMessage})
+					st.appendHistory(Message{Role: "user", Content: loopWarningMessage})
 					delegateFPs = nil
 					looped = true
 					break
@@ -159,13 +196,28 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if looped {
 				continue
 			}
-			st.history = append(st.history, Message{Role: "assistant", Content: "", ToolCalls: res.Message.ToolCalls})
-			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
-			if err != nil {
-				return err
+			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
+			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
+			if len(results) == 0 && execErr != nil {
+				return execErr
 			}
-			for i, r := range results {
-				st.history = append(st.history, Message{Role: "tool", Content: r.content, ToolCallID: res.Message.ToolCalls[i].ID})
+			added := make([]Message, 0, 1+len(results))
+			added = append(added, assistantCall)
+			for i, result := range results {
+				message := Message{Role: "tool", Content: result.content, ToolCallID: res.Message.ToolCalls[i].ID}
+				if st.req.PrivacyTurn != nil {
+					protected, protectErr := ProtectMessage(st.ctx, st.req.PrivacyTurn, message)
+					if protectErr != nil {
+						st.failPrivacy()
+						return PrivacyBoundaryError(protectErr)
+					}
+					message = protected
+				}
+				added = append(added, message)
+			}
+			st.appendHistory(added...)
+			if execErr != nil {
+				return execErr
 			}
 			continue
 		}
@@ -183,31 +235,29 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				return err
 			}
 		}
+		n, err := st.drainDeliveryInputs()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			st.finalText = ""
+			continue
+		}
 		if st.bg.expected() == 0 {
 			st.finalText = content
-			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": content}); err != nil {
-				return err
-			}
 		}
 		return nil
 	}
 }
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
+	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
+	if guidance := parentSkillGuidance(st.perms); guidance != "" {
+		systemPrompt += "\n\n" + guidance
+	}
 	out := make([]Message, 0, len(st.history)+1)
-	out = append(out, Message{
-		Role:    "system",
-		Content: OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team)),
-	})
-	strict := false
-	for _, message := range st.history {
-		strict = strict || message.Attachment
-	}
-	if strict {
-		out = append(out, st.history...)
-	} else {
-		out = append(out, boundHistory(st.history)...)
-	}
+	out = append(out, Message{Role: "system", Content: systemPrompt})
+	out = append(out, cloneMessages(st.history)...)
 	return out
 }
 
@@ -231,7 +281,6 @@ func invocableDescriptions(team TeamDefinition) []string {
 
 // resolveClientTools intersects an agent's authorized client tool names
 // (agent_definition.external_tools_enabled, converted to the resolver's
-// minimal AuthorizedTool shape) with the user registry, keeping the
 // authorized order and reporting the dropped names as warnings (DRC client
 // tools §permission model).
 func resolveClientTools(authorized []ToolSpec, registered []clienttools.Definition) ([]clienttools.Definition, []clienttools.Warning) {
@@ -269,39 +318,13 @@ func parentClientToolEmit(st *turnState) clienttools.EmitFunc {
 	}
 }
 
-func boundHistory(h []Message) []Message {
-	if len(h) <= maxContextMessages && !historyOverBytes(h) {
-		return h
-	}
-	start := len(h) - maxContextMessages
-	if start < 0 {
-		start = 0
-	}
-	for ; start < len(h); start++ {
-		if h[start].Role == "tool" {
-			continue
-		}
-		if estimateBytes(h[start:]) <= maxContextBytes {
-			return h[start:]
-		}
-	}
-	for start = 0; start < len(h); start++ {
-		if h[start].Role == "tool" {
-			continue
-		}
-		return h[start:]
-	}
-	return h
-}
-
-func historyOverBytes(h []Message) bool {
-	return estimateBytes(h) > maxContextBytes
-}
-
 func estimateBytes(h []Message) int {
 	n := 0
 	for _, m := range h {
-		n += len(m.Role) + len(m.Content) + 32
+		n += len(m.Role) + len(m.Content) + len(m.ToolCallID) + 32
+		for _, call := range m.ToolCalls {
+			n += len(call.ID) + len(call.Name) + len(call.Arguments)
+		}
 	}
 	return n
 }

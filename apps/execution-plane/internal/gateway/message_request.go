@@ -5,46 +5,94 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
+var errMalformedMessageRequest = errors.New("malformed message request")
+var errInvalidMessageModel = errors.New("invalid message model")
+var errInvalidAnonymize = errors.New("invalid anonymize")
+var errInvalidDictionary = errors.New("invalid dictionary")
+
+type messageRequest struct {
+	Message     string
+	Attachments []string
+	StrictModel bool
+	Model       string
+	ModelSet    bool
+}
+
+type rawMessageRequest struct {
+	Message     string          `json:"message"`
+	Attachments []string        `json:"attachment_ids"`
+	StrictModel json.RawMessage `json:"strict_model"`
+	Model       json.RawMessage `json:"model"`
+}
+
 type v3MessageRequest struct {
 	Message     string
 	Attachments []string
+	StrictModel bool
+	Model       string
+	ModelSet    bool
 	Anonymize   bool
 	Dictionary  map[string]string
 }
 
-var errInvalidAnonymize = errors.New("invalid anonymize")
-var errInvalidDictionary = errors.New("invalid dictionary")
+func decodeMessageRequest(body io.Reader) (messageRequest, error) {
+	decoder := json.NewDecoder(body)
+	var raw rawMessageRequest
+	if err := decoder.Decode(&raw); err != nil {
+		return messageRequest{}, errMalformedMessageRequest
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return messageRequest{}, errMalformedMessageRequest
+	}
+	request := messageRequest{Message: raw.Message, Attachments: raw.Attachments}
+	if len(raw.StrictModel) > 0 && string(raw.StrictModel) != "null" {
+		if err := json.Unmarshal(raw.StrictModel, &request.StrictModel); err != nil {
+			return messageRequest{}, errMalformedMessageRequest
+		}
+	}
+	if len(raw.Model) > 0 {
+		request.ModelSet = true
+		if string(raw.Model) == "null" {
+			return messageRequest{}, errInvalidMessageModel
+		}
+		if err := json.Unmarshal(raw.Model, &request.Model); err != nil || request.Model == "" || strings.TrimSpace(request.Model) != request.Model {
+			return messageRequest{}, errInvalidMessageModel
+		}
+	}
+	return request, nil
+}
 
 func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 	var result v3MessageRequest
 	if !utf8.Valid(raw) || !json.Valid(raw) {
-		return result, errors.New("invalid request")
+		return result, errMalformedMessageRequest
 	}
 	if err := rejectDuplicatePrivacyFields(raw); err != nil {
 		return result, err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return result, errors.New("invalid request")
+		return result, errMalformedMessageRequest
 	}
-	if field, exists := fields["message"]; exists {
-		if err := json.Unmarshal(field, &result.Message); err != nil {
-			return result, errors.New("invalid request")
-		}
+	base, err := decodeMessageRequest(bytes.NewReader(raw))
+	if err != nil {
+		return result, err
 	}
-	if field, exists := fields["attachment_ids"]; exists {
-		if err := json.Unmarshal(field, &result.Attachments); err != nil {
-			return result, errors.New("invalid request")
-		}
-	}
+	result.Message = base.Message
+	result.Attachments = base.Attachments
 	if result.Attachments == nil {
 		result.Attachments = []string{}
 	}
+	result.StrictModel = base.StrictModel
+	result.Model = base.Model
+	result.ModelSet = base.ModelSet
 	if field, exists := fields["anonymize"]; exists {
 		if !bytes.Equal(field, []byte("true")) && !bytes.Equal(field, []byte("false")) {
 			return result, errInvalidAnonymize

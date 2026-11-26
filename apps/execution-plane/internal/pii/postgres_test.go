@@ -33,30 +33,33 @@ func piiFixture(t *testing.T) (*pgxpool.Pool, Scope, Claim, Scope, Scope) {
 		pool.Close()
 		t.Skip("PII dictionary migration is not applied")
 	}
-	user, workspace, _, team := createPIIOwner(t, pool)
-	chat := createPIIChat(t, pool, user, workspace, team)
-	destination := createPIIChat(t, pool, user, workspace, team)
-	foreignUser, foreignWorkspace, _, foreignTeam := createPIIOwner(t, pool)
-	foreignChat := createPIIChat(t, pool, foreignUser, foreignWorkspace, foreignTeam)
-	claim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp())`, claim.TurnID, chat, user, workspace, team, claim.Token); err != nil {
+	project, apiKey, workspace, _, team := createPIIOwner(t, pool)
+	chat := createPIIChat(t, pool, project, workspace, team)
+	destination := createPIIChat(t, pool, project, workspace, team)
+	foreignProject, foreignAPIKey, foreignWorkspace, _, foreignTeam := createPIIOwner(t, pool)
+	foreignChat := createPIIChat(t, pool, foreignProject, foreignWorkspace, foreignTeam)
+	claim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: apiKey, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp())`, claim.TurnID, chat, project, apiKey, workspace, team, claim.Token); err != nil {
 		pool.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `UPDATE execution_turn_journal SET status='cancelled' WHERE user_id=$1 AND status='running'`, user)
+		_, _ = pool.Exec(context.Background(), `UPDATE execution_turn_journal SET status='cancelled' WHERE project_id=$1 AND status='running'`, project)
 		pool.Close()
 	})
-	scope := Scope{UserID: user, WorkspaceID: workspace, ChatID: chat}
-	destinationScope := Scope{UserID: user, WorkspaceID: workspace, ChatID: destination}
-	foreignScope := Scope{UserID: foreignUser, WorkspaceID: foreignWorkspace, ChatID: foreignChat}
+	scope := Scope{ProjectID: project, WorkspaceID: workspace, ChatID: chat}
+	destinationScope := Scope{ProjectID: project, WorkspaceID: workspace, ChatID: destination}
+	foreignScope := Scope{ProjectID: foreignProject, WorkspaceID: foreignWorkspace, ChatID: foreignChat}
+	_ = foreignAPIKey
 	return pool, scope, claim, destinationScope, foreignScope
 }
 
-func createPIIOwner(t *testing.T, pool *pgxpool.Pool) (string, string, string, string) {
+func createPIIOwner(t *testing.T, pool *pgxpool.Pool) (string, string, string, string, string) {
 	t.Helper()
 	ctx := context.Background()
-	user := usage.ID("usr_")
+	company := usage.ID("com_")
+	project := usage.ID("prj_")
+	apiKey := usage.ID("key_")
 	workspace := usage.ID("wsp_")
 	agent := usage.ID("agt_")
 	team := usage.ID("team_")
@@ -64,22 +67,24 @@ func createPIIOwner(t *testing.T, pool *pgxpool.Pool) (string, string, string, s
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO users(id,name,email,password) VALUES($1,'pii fixture',$2,'not-a-login')`, []any{user, user + "@example.test"}},
-		{`INSERT INTO workspaces(id,user_id,name) VALUES($1,$2,'pii fixture')`, []any{workspace, user}},
-		{`INSERT INTO agent_definitions(id,user_id,name,system_prompt,mode) VALUES($1,$2,'pii fixture','fixture','orchestrator')`, []any{agent, user}},
-		{`INSERT INTO teams(id,user_id,name,orchestrator_id) VALUES($1,$2,'pii fixture',$3)`, []any{team, user, agent}},
+		{`INSERT INTO companies(id,name,created_at,updated_at) VALUES($1,'pii fixture',clock_timestamp(),clock_timestamp())`, []any{company}},
+		{`INSERT INTO projects(id,company_id,name,created_at,updated_at) VALUES($1,$2,'pii fixture',clock_timestamp(),clock_timestamp())`, []any{project, company}},
+		{`INSERT INTO api_keys(id,project_id,name,token_hash,kid,created_at,updated_at) VALUES($1,$2,'pii fixture',repeat('a',64),$3,clock_timestamp(),clock_timestamp())`, []any{apiKey, project, usage.ID("sig_")}},
+		{`INSERT INTO workspaces(id,project_id,name) VALUES($1,$2,'pii fixture')`, []any{workspace, project}},
+		{`INSERT INTO agent_definitions(id,project_id,name,system_prompt,mode) VALUES($1,$2,'pii fixture','fixture','orchestrator')`, []any{agent, project}},
+		{`INSERT INTO teams(id,project_id,name,orchestrator_id) VALUES($1,$2,'pii fixture',$3)`, []any{team, project, agent}},
 	} {
 		if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return user, workspace, agent, team
+	return project, apiKey, workspace, agent, team
 }
 
-func createPIIChat(t *testing.T, pool *pgxpool.Pool, user, workspace, team string) string {
+func createPIIChat(t *testing.T, pool *pgxpool.Pool, project, workspace, team string) string {
 	t.Helper()
 	chat := usage.ID("cht_")
-	if _, err := pool.Exec(context.Background(), `INSERT INTO chats(id,workspace_id,user_id,team_id) VALUES($1,$2,$3,$4)`, chat, workspace, user, team); err != nil {
+	if _, err := pool.Exec(context.Background(), `INSERT INTO chats(id,workspace_id,project_id,team_id) VALUES($1,$2,$3,$4)`, chat, workspace, project, team); err != nil {
 		t.Fatal(err)
 	}
 	return chat
@@ -190,7 +195,7 @@ func TestPostgresBeginRejectsInvalidClaimWithoutState(t *testing.T) {
 		t.Fatal(err)
 	}
 	foreign := scope
-	foreign.UserID = usage.ID("usr_")
+	foreign.ProjectID = usage.ID("prj_")
 	if _, err := store.Begin(ctx, foreign, claim, nil); !errors.Is(err, ErrInvalidScope) {
 		t.Fatal(err)
 	}
@@ -256,8 +261,8 @@ func TestPostgresExpiryFailsClosedAndFork(t *testing.T) {
 	if _, err = pool.Exec(ctx, `UPDATE execution_turn_journal SET status='completed',finished_at=clock_timestamp() WHERE turn_id=$1`, claim.TurnID); err != nil {
 		t.Fatal(err)
 	}
-	nextClaim := Claim{TurnID: usage.ID("cmpl_"), Token: usage.ID("claim_"), Fence: 1}
-	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,user_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, nextClaim.TurnID, nextClaim.Token, claim.TurnID); err != nil {
+	nextClaim := Claim{TurnID: usage.ID("cmpl_"), APIKeyID: claim.APIKeyID, Token: usage.ID("claim_"), Fence: 1}
+	if _, err = pool.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,created_at,updated_at) SELECT $1,chat_id,project_id,api_key_id,workspace_id,team_id,$2,1,clock_timestamp()+interval '1 hour','running',clock_timestamp(),clock_timestamp(),clock_timestamp() FROM execution_turn_journal WHERE turn_id=$3`, nextClaim.TurnID, nextClaim.Token, claim.TurnID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Begin(ctx, scope, nextClaim, nil); !errors.Is(err, ErrExpired) {
@@ -337,7 +342,7 @@ func TestPostgresTamperWrongKeyAndWrongScope(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT revision,envelope FROM pii_dictionary_scopes WHERE chat_id=$1`, scope.ChatID).Scan(&revision, &sealed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,user_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.UserID, destination.WorkspaceID, revision, sealed); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour',clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.ProjectID, destination.WorkspaceID, revision, sealed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Recover(ctx, destination, ""); !errors.Is(err, ErrCorrupt) {

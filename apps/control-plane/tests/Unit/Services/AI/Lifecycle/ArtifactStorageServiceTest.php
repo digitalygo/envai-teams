@@ -25,12 +25,11 @@ beforeEach(function (): void {
     app()->instance(MediaKeyStore::class, $this->keys);
 
     $this->makeAttempt = function (): ImageGenerationAttemptRecord {
-        $record = new ImageGenerationRequestRecord;
-        $record->model = 'test/model';
-        $record->status = GenerationStatus::Processing;
-        $record->request_payload = ['format' => 'png', 'prompt' => 'test'];
-        $record->expires_at = now()->addHours(2);
-        $record->save();
+        $record = ImageGenerationRequestRecord::factory()->create([
+            'model' => 'test/model',
+            'status' => GenerationStatus::Processing,
+            'request_payload' => ['format' => 'png', 'prompt' => 'test'],
+        ]);
 
         $attempt = new ImageGenerationAttemptRecord;
         $attempt->request_id = (string) $record->getKey();
@@ -271,10 +270,9 @@ it('refuses to reserve when the generation is already expired', function (): voi
     Storage::fake('s3');
     config()->set('filesystems.default', 's3');
 
-    $record = new ImageGenerationRequestRecord;
-    $record->model = 'test/model';
-    $record->expires_at = now()->subSecond();
-    $record->save();
+    $record = ImageGenerationRequestRecord::factory()->expired()->create([
+        'model' => 'test/model',
+    ]);
 
     $attempt = new ImageGenerationAttemptRecord;
     $attempt->request_id = (string) $record->getKey();
@@ -297,10 +295,9 @@ it('aborts after the provider download when the generation crosses its deadline 
     Storage::fake('s3');
     config()->set('filesystems.default', 's3');
 
-    $record = new ImageGenerationRequestRecord;
-    $record->model = 'test/model';
-    $record->expires_at = now()->addSecond();
-    $record->save();
+    $record = ImageGenerationRequestRecord::factory()->expiringAt(now()->addSecond())->create([
+        'model' => 'test/model',
+    ]);
 
     $attempt = new ImageGenerationAttemptRecord;
     $attempt->request_id = (string) $record->getKey();

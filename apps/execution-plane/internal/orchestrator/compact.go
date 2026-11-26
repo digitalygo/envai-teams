@@ -10,38 +10,20 @@ import (
 	"strings"
 )
 
-// Compaction defaults: the trigger fires when the estimated orchestrator
-// prompt tokens reach CHAT_COMPACTION_THRESHOLD (default 0.8) of the model
-// context window. The models catalog has no context-length column (see
-// apps/control-plane/database/migrations/2026_08_11_000005_create_models_table.php),
-// so the window comes from CHAT_CONTEXT_WINDOW_TOKENS, default 128000.
-const (
-	DefaultContextWindowTokens = 128000
-	DefaultCompactionThreshold = 0.8
-)
+const DefaultCompactionThreshold = 0.65
 
-// CompactionConfig tunes the token-based compaction of the orchestrator
-// prompt. The zero value disables compaction.
 type CompactionConfig struct {
-	// ContextWindowTokens is the resolved model context window in tokens.
 	ContextWindowTokens int
-	// Threshold is the fraction of the window that triggers compaction.
-	Threshold float64
+	Threshold           float64
 }
 
-// Enabled reports whether compaction is active: a positive window and a
-// threshold in (0, 1].
 func (c CompactionConfig) Enabled() bool {
-	return c.ContextWindowTokens > 0 && c.Threshold > 0 && c.Threshold <= 1
+	return c.Threshold > 0 && c.Threshold <= 1
 }
 
-// CompactionConfigFromEnv builds CompactionConfig from the environment,
-// applying defaults: CHAT_CONTEXT_WINDOW_TOKENS (default 128000) and
-// CHAT_COMPACTION_THRESHOLD (default 0.8).
 func CompactionConfigFromEnv() CompactionConfig {
 	return CompactionConfig{
-		ContextWindowTokens: envTokenInt("CHAT_CONTEXT_WINDOW_TOKENS", DefaultContextWindowTokens),
-		Threshold:           envTokenFloat("CHAT_COMPACTION_THRESHOLD", DefaultCompactionThreshold),
+		Threshold: envTokenFloat("CHAT_COMPACTION_THRESHOLD", DefaultCompactionThreshold),
 	}
 }
 
@@ -66,7 +48,7 @@ const contextCompactionSystemPrompt = `You are the compaction engine of an agent
 // and retried at the next boundary once new messages arrive. The returned
 // error only reports an event emission failure (stream closed).
 func (rt *Runtime) maybeCompact(st *turnState) error {
-	cfg := rt.compactionConfig()
+	cfg := st.compaction
 	if !cfg.Enabled() {
 		return nil
 	}
@@ -107,7 +89,8 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return nil
 	}
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
-	st.history = append([]Message{compactMsg}, st.history[idx:]...)
+	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
+	st.syncHistory()
 	if err := st.emit(EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"turn_id":        st.turnID,
 		"new_context":    compact,
@@ -124,7 +107,12 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 	msgs := []Message{
 		{Role: "system", Content: contextCompactionSystemPrompt},
-		{Role: "user", Content: renderConversation(st.history[:idx])},
+		{Role: "user", Content: renderConversation(st.history[:idx]), Files: nativeFiles(st.history[:idx])},
+	}
+	if hasAttachmentContext(msgs) {
+		if err := validateNativeFiles(st.ctx, rt.resolver, st.model, msgs); err != nil {
+			return "", err
+		}
 	}
 	finishCost := usage.BeginCost(st.ctx)
 	res, err := st.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
@@ -148,6 +136,12 @@ func renderConversation(h []Message) string {
 		b.WriteString("[" + role + "] ")
 		b.WriteString(m.Content)
 		b.WriteString("\n")
+		if m.ToolCallID != "" {
+			fmt.Fprintf(&b, "[tool_result call_id=%q]\n", m.ToolCallID)
+		}
+		for _, call := range m.ToolCalls {
+			fmt.Fprintf(&b, "[tool_call id=%q name=%q arguments=%s]\n", call.ID, call.Name, call.Arguments)
+		}
 	}
 	return b.String()
 }
@@ -196,15 +190,6 @@ func (rt *Runtime) compactionConfig() CompactionConfig {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	return rt.compaction
-}
-
-func envTokenInt(key string, fallback int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			return n
-		}
-	}
-	return fallback
 }
 
 func envTokenFloat(key string, fallback float64) float64 {

@@ -6,7 +6,7 @@ area: infrastructure
 
 # Deploy definitivo di PostgreSQL e Redis per Envai AaaS
 
-**Status:** Current infrastructure runbook (Italian) for PostgreSQL and Redis provisioning, least-privilege grants, and migration ordering. This document records binding repository contracts alongside deployment-specific `alpha` observations and unresolved pre-production decisions (including the demo-data migration blocker); it does not describe a turnkey production stack. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For public self-hosting guidance, see the [documentation index](index.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), [troubleshooting](self-hosting/troubleshooting.md), and [execution usage and turn recovery](execution-usage-recovery.md).
+**Status:** Current infrastructure runbook (Italian) for PostgreSQL and Redis provisioning, least-privilege grants, and migration ordering. This document records binding repository contracts alongside deployment-specific `alpha` observations and unresolved pre-production decisions (including the demo seeding contract); it does not describe a turnkey production stack. For canonical infrastructure invariants, see [DRC-envai-aaas-control-execution-plane.md](../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md). For public self-hosting guidance, see the [documentation index](index.md), [deployment](self-hosting/deployment.md), [upgrades](self-hosting/upgrades.md), [troubleshooting](self-hosting/troubleshooting.md), and [execution usage and turn recovery](execution-usage-recovery.md).
 
 > Handoff operativo durevole per portare PostgreSQL e Redis di Envai AaaS da alpha verificato a deploy definitivo non alpha. Separa il contratto di repository vincolante, l'implementazione alpha effettivamente verificata e le decisioni ancora obbligatorie. Non contiene valori segreti, password o token.
 
@@ -91,6 +91,8 @@ Il set sotto è il risultato dell'intersezione tra le query Go reali e le tabell
 | `chat_events` | `INSERT`, `SELECT` di colonna su `chat_id` e `seq` |
 | `completions` | `SELECT`, `INSERT`, `UPDATE` |
 
+Il percorso managed inbox `report_problem` richiede inoltre `SELECT` di colonna su `wiki_category_entries.workspace_id`, `type` e `target_id`: `SetFileReportedProblem` verifica l'assenza di un riferimento RAW già committato. Applicare il grant della Sessione B e verificarlo esplicitamente; la presenza di `SELECT/UPDATE` su `wiki_operation_files.error_message` non copre questa lettura. Non concedere `SELECT` di tabella, accesso a `description` o scritture sul catalogo.
+
 Nessun `CREATE` sullo schema per il ruolo Go e nessun `UPDATE` di tabella intera su `chats`: l'unica scrittura Go sulla tabella è il grant di colonna su `title` e `updated_at`, che alimenta il titolo della chat (evento `chat.title.updated`).
 
 I due `SELECT` servono alla semantica upsert delle scritture Go. `chat_events` scrive con `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING`: PostgreSQL legge le colonne del conflict target per inferire l'indice, quindi serve `SELECT` di colonna su `chat_id` e `seq`, non un `SELECT` di tabella. `completions` scrive con `INSERT ... ON CONFLICT (id) DO UPDATE` e campi `EXCLUDED`: PostgreSQL richiede `SELECT` sulle colonne referenziate dall'upsert, `id` del conflict target compreso, quindi il set verificato è `SELECT` di tabella, che copre le 15 colonne metadata-only riferite dall'upsert. Il set è stato verificato con un turno reale eseguito in locale su un ruolo limitato dedicato: con i soli privilegi di scrittura la prima esecuzione falliva su entrambe le tabelle, con i due `SELECT` esatti la seconda è passata. Ruoli, segreti e identificatori della prova restano fuori dal repository e non servono in questo documento.
@@ -150,9 +152,9 @@ Le migration girano a repliche zero. I consumer si avviano solo dopo che le migr
 - **Alpha**: il fake filesystem usa un database separato, `envai_aaas_ffs_alpha`, con migration goose eseguite da un'immagine pinnata e un ruolo owner dedicato. Architettura alpha approvata e verificata, non una regola della direttiva.
 - **Decisione obbligatoria**: confermare esplicitamente per il definitivo il database separato del fake filesystem con la sua immagine goose pinnata, oppure riallineare il fake filesystem al contratto vigente. In entrambi i casi Go e il runtime fake filesystem non eseguono DDL.
 
-### Blocker di produzione: seeder credenziali demo
+### Seeding credenziali demo
 
-La migration `2026_08_23_000001_seed_default_team.php` in `apps/control-plane/database/migrations/` crea utente, agent definition e team demo con credenziali note, fuori dall'ambiente di test. È un blocker di produzione: il deploy definitivo deve correggere questa migration portando il seeding in un seeder locale, secondo la regola "seed vs migration" di [AGENTS.md](../AGENTS.md), prima di eseguire le migration sul database definitivo. Il seeder con credenziali note deve essere no-op fuori dagli ambienti locali. Non riportare qui la password demo: verificare il fix sul codice.
+La migration `2026_08_23_000001_seed_default_team.php` in `apps/control-plane/database/migrations/` mantiene il nome storico ma è inerte: non scrive e non elimina righe in nessun ambiente. Utente, agent definition, team e membri demo sono stati spostati nel seeder `Database\Seeders\DemoTeamSeeder`, invocato esplicitamente, no-op fuori da `APP_ENV=local` e idempotente sulle righe esistenti. `php artisan migrate --force` non provisiona più le credenziali demo note. Altre migration storiche possono comunque scrivere dati, per esempio il catalogo modelli in `2026_08_23_000002_seed_models.php`: questa nota riguarda solo i fixture demo. Non riportare qui la password demo: verificare il fix sul codice.
 
 ### TLS verso PostgreSQL
 
@@ -173,7 +175,7 @@ Il contratto di `compose.yaml` resta senza `env_file` e con placeholder esplicit
 
 ## Preflight
 
-1. Confermare che il blocker del seeder demo sia corretto sul codice e che le migration definitive non creino credenziali note.
+1. Confermare che la migration demo sia inerte e che il seeder demo resti locale ed esplicito, così che le migration definitive non creino credenziali note.
 2. Confermare i nomi definitivi di ruoli e database senza suffisso `_alpha` e senza riuso di oggetti alpha.
 3. Confermare la decisione PgBouncer o la supersessione della direttiva.
 4. Confermare la rimozione totale del volume Redis o la supersessione della direttiva critica.
@@ -274,13 +276,26 @@ GRANT SELECT, INSERT, UPDATE ON completions TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE ON pii_dictionary_scopes, pii_dictionary_turns TO :"runtime_role";
 
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
+GRANT SELECT (workspace_id, type, target_id) ON TABLE public.wiki_category_entries TO :"runtime_role";
 ```
 
-Le tabelle `pii_dictionary_scopes` e `pii_dictionary_turns` (migration `2026_10_17_000001_create_pii_dictionary_tables`) ospitano i dizionari cifrati AES-256-GCM della anonimizzazione PII opt-in. Il ruolo Go riceve solo `SELECT`, `INSERT` e `UPDATE`, mai `DELETE` né DDL: la pulizia delle righe scadute è un job Laravel giornaliero. La chiave `PII_DICTIONARY_KEK` va custodita nel gestore dei segreti e salvata separatamente dai dump PostgreSQL e dagli archivi WAL, non in Redis e non nel keyring media volatile. La retention applicativa (14 giorni di default) non cancella crittograficamente i backup storici. Prima di attivare la funzione, drenare tutte le repliche gateway precedenti, perché un binario vecchio ignora `anonymize` ed eseguirebbe il turno senza protezione.
+Le tabelle `pii_dictionary_scopes` e `pii_dictionary_turns` (create da `2026_10_17_000001_create_pii_dictionary_tables` e spostate a tenancy di progetto da `2026_11_06_000001_move_pii_dictionary_to_project_tenancy`, con scope `project_id`/`workspace_id`/`chat_id` e `api_key_id` attribuito su `pii_dictionary_turns`; la migration di cutover blocca l'esecuzione in preflight se esistono righe legacy, senza eliminare né migrare righe automaticamente) ospitano i dizionari cifrati AES-256-GCM (AAD `envai-pii-record-v2`) della anonimizzazione PII opt-in. Il ruolo Go riceve solo `SELECT`, `INSERT` e `UPDATE`, mai `DELETE` né DDL: la pulizia delle righe scadute è un job Laravel giornaliero (`App\Jobs\PrunePiiDictionaries`). La chiave `PII_DICTIONARY_KEK` va custodita nel gestore dei segreti e salvata separatamente dai dump PostgreSQL e dagli archivi WAL, non in Redis e non nel keyring media volatile. La retention applicativa (14 giorni di default) non cancella crittograficamente i backup storici. Prima di attivare la funzione, drenare tutte le repliche gateway precedenti, perché un binario vecchio ignora `anonymize` ed eseguirebbe il turno senza protezione.
 
 Il grant di colonna su `chats` è additivo e idempotente, e va applicato dopo la migration Laravel che aggiunge `title` e prima del deploy del gateway: la migration crea la colonna, il gateway è il primo lettore e scrittore. Non concedere `UPDATE` sull'intera tabella `chats`.
 
 Il `SELECT` di colonna su `chat_events` copre il conflict target di `INSERT ... ON CONFLICT ... DO NOTHING` e non va allargato a `SELECT` di tabella. Il `SELECT` su `completions` è di tabella e copre le colonne lette dall'upsert `ON CONFLICT (id) DO UPDATE`, `id` compreso. Entrambi i `GRANT` sono additivi e idempotenti.
+
+#### Aggiunta per il rilascio corrente: skill condivise di progetto (`project_skills`)
+
+Il blocco `GRANT` sopra conserva lo snapshot storico osservato in alpha (prima del cutover tenancy che ha rinominato `user_tools` in `project_tools` e introdotto le tabelle di progetto, usage e wiki). Per il set canonico corrente dei grant del ruolo runtime Go dopo il cutover tenancy, fare riferimento a [Tenancy cutover and migration runbook](self-hosting/tenancy-cutover-runbook.md) e [Production deployment](self-hosting/deployment.md) (oltre a `scripts/scenario-testing/provision-role.php`).
+
+Quando si rilascia la funzionalità delle skill condivise e fisse di progetto (`2026_10_27_000001_create_project_skills_table.php`, non ancora presente nello snapshot storico alpha), applicare la migration Laravel one-shot prima di concedere il privilegio e prima di avviare le repliche `gateway`, quindi aggiungere per il ruolo runtime Go il solo privilegio di lettura sulla nuova tabella (sempre nella Sessione B connessa a `app_db`):
+
+```sql
+GRANT SELECT ON project_skills TO :"runtime_role";
+```
+
+Non concedere `INSERT`, `UPDATE`, `DELETE` o `TRUNCATE` su `project_skills` al ruolo runtime Go: le skill di progetto sono lette una sola volta per turno dal gateway attraverso PgBouncer (`:6432` in modalità `transaction`) e restano in sola lettura per il piano di esecuzione (qualsiasi tentativo di scrittura con il ruolo runtime deve fallire con SQLSTATE `42501`).
 
 ### Sessione C, database fake filesystem
 
@@ -344,12 +359,13 @@ Verifiche PostgreSQL:
 1. Attributi dei ruoli: `rolsuper`, `rolcreatedb`, `rolcreaterole`, `rolreplication` tutti falsi e `rolcanlogin` vero.
 2. Accesso `PUBLIC` ai database assente.
 3. Matrice dei privilegi con `has_table_privilege` e `has_column_privilege` per ogni tabella del set Go, confrontata con la tabella attesa. Per `chats`, `has_table_privilege(runtime_role, 'chats', 'UPDATE')` deve essere falso e `has_column_privilege(runtime_role, 'chats', 'title', 'UPDATE')` e `has_column_privilege(runtime_role, 'chats', 'updated_at', 'UPDATE')` veri. Per `chat_events`, `has_table_privilege(runtime_role, 'chat_events', 'SELECT')` deve essere falso, `has_column_privilege(runtime_role, 'chat_events', 'chat_id', 'SELECT')` e `has_column_privilege(runtime_role, 'chat_events', 'seq', 'SELECT')` veri. Per `completions`, `has_table_privilege(runtime_role, 'completions', 'SELECT')` vero. Per `pii_dictionary_scopes` e `pii_dictionary_turns`, `has_table_privilege` con `SELECT`, `INSERT` e `UPDATE` vero e con `DELETE` falso.
-4. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
-5. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
-6. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
-7. `search_path` include `public` e non è più ampio del necessario.
-8. Owner di `ltree` uguale al ruolo di migrazione fake filesystem.
-9. Conteggio migration Laravel e versione goose coerenti con il rilascio atteso.
+4. Per `wiki_category_entries`, `has_column_privilege` per `SELECT` su `workspace_id`, `type` e `target_id` deve essere vero; `has_table_privilege` per `SELECT`, `SELECT` su `description` e privilegi `INSERT/UPDATE/DELETE` devono restare falsi.
+5. `has_schema_privilege(runtime_role, 'public', 'CREATE')` falso.
+6. Connessione del ruolo Go al database fake filesystem rifiutata e viceversa.
+7. `CREATE TABLE` come ruolo runtime rifiutato con errore di privilegio.
+8. `search_path` include `public` e non è più ampio del necessario.
+9. Owner di `ltree` uguale al ruolo di migrazione fake filesystem.
+10. Conteggio migration Laravel e versione goose coerenti con il rilascio atteso.
 
 Verifiche Redis:
 
@@ -398,7 +414,7 @@ Regole operative:
 ## Checklist definitiva
 
 - [ ] Nessun oggetto alpha riusato: database, ruoli, porte, prefissi di chiave e chiavi sono nuovi.
-- [ ] Blocker del seeder credenziali demo corretto con seeder locale prima delle migration.
+- [ ] Migration demo inerte e seeder demo locale esplicito confermati: nessuna credenziale demo provisionata da `migrate`.
 - [ ] Nomi definitivi senza suffisso `_alpha`.
 - [ ] Ruoli, database e revoca `PUBLIC` provisionati con la Sessione A per entrambe le coppie, control plane e fake filesystem, con password distinte.
 - [ ] Decisione PgBouncer presa e direttiva aggiornata, oppure pooler transazionale deployato.
@@ -420,13 +436,14 @@ Regole operative:
 - **`permission denied for table X` sul gateway**: grant mancante o tabella nuova non coperta. Rigenerare il set dalle fonti SQL e riapplicare.
 - **`permission denied for table chats` in scrittura sul titolo**: manca il grant di colonna. Riapplicare `GRANT UPDATE (title, updated_at) ON TABLE public.chats TO ...` senza allargare a `UPDATE` di tabella intera.
 - **`permission denied for table chat_events` o `completions` al primo turno reale**: manca il `SELECT` richiesto dalla semantica upsert. Riapplicare `GRANT SELECT (chat_id, seq) ON chat_events` e `GRANT SELECT ON completions`, senza allargare `chat_events` a `SELECT` di tabella.
+- **`internal_error` dopo `report_problem`, con SQLSTATE `42501`**: verificare il `SELECT` delle sole colonne `workspace_id`, `type`, `target_id` di `wiki_category_entries`. Il guard di `SetFileReportedProblem` deve leggerle prima di salvare il messaggio; il permesso sul campo `error_message` da solo non basta. Non rimuovere il guard e non allargare a letture o scritture di tabella intera.
 - **`permission denied for schema public`**: manca `USAGE` sullo schema per il ruolo runtime.
 - **`permission denied for database Y` da Go**: url di connessione che punta al database sbagliato. Il ruolo Go non deve avere accesso cross-database.
 - **Go non si avvia per DDL**: comportamento atteso. Go non migra e non deve avere `CREATE`.
 - **Chiavi Redis ripristinate all'avvio**: volume o `dump.rdb` residuo caricato nonostante `--save ""`. Seguire la sezione sulla pulizia dump.
 - **Media attivi illeggibili prima delle due ore**: chiave di unwrapping persa per riavvio o errore Redis. Fail closed accettato, nessun fallback durevole.
 - **Revoca api key non immediata**: controllare Redis e la chiave `envai-auth:denied-jti`, poi il comando di riconciliazione.
-- **Migrazione Laravel fallisce per credenziali demo**: il blocker seeder non è stato corretto.
+- **Credenziali demo attese dopo `migrate`**: il seeding demo non è più una migration; eseguire esplicitamente `php artisan db:seed --class=DemoTeamSeeder` solo su un database locale.
 - **goose fallisce su `ltree`**: permessi o ownership dell'estensione. Verificare che la creazione avvenga come ruolo di migrazione fake filesystem.
 - **Runtime fake filesystem senza permessi su tabelle esistenti**: default privileges non retroattivi. Rieseguire il blocco di riparazione.
 - **Gateway che legge tabelle prima delle migration**: avvio delle repliche fuori ordine. Fermare le repliche e completare le migration.
@@ -444,7 +461,7 @@ Autoritativi nel repository:
 - [compose.yaml](../compose.yaml) per i servizi e i placeholder di configurazione.
 - [apps/execution-plane/internal/auth/config.go](../apps/execution-plane/internal/auth/config.go) per `DATABASE_URL` e denylist Go.
 - [apps/execution-plane/internal/orchestrator/store.go](../apps/execution-plane/internal/orchestrator/store.go) per le query Go di orchestrazione.
-- [apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php](../apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php) per il blocker del seeder demo.
+- [apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php](../apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php) e [apps/control-plane/database/seeders/DemoTeamSeeder.php](../apps/control-plane/database/seeders/DemoTeamSeeder.php) per la migration demo inerte e il seeder locale esplicito.
 
 Riferimenti esterni come percorsi di repository:
 

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Database\Factories;
 
 use App\Models\AgentDefinition;
+use App\Models\Project;
 use App\Models\Team;
-use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
@@ -20,11 +20,13 @@ class TeamFactory extends Factory
     public function definition(): array
     {
         return [
-            'user_id' => User::factory(),
+            'project_id' => Project::factory(),
+            'created_by_user_id' => null,
             'name' => fake()->unique()->company(),
             'description' => null,
             'orchestrator_id' => fn (array $attributes): string => AgentDefinition::factory()->create([
-                'user_id' => $attributes['user_id'],
+                'project_id' => $attributes['project_id'],
+                'mode' => 'primary',
             ])->getKey(),
         ];
     }

@@ -1,0 +1,14 @@
+version: 1
+name: Delayed response with a release barrier
+turns:
+  - message: Wait at the delivery barrier.
+    lanes:
+      - id: parent
+        purpose: orchestrator
+        steps:
+          - expect:
+              model: scenario/scripted
+            chunks:
+              - The turn reached the barrier.
+            delay_ms: 25
+            wait_for: continue

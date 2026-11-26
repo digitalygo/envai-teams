@@ -19,6 +19,7 @@ type delegateArgs struct {
 	SubagentType string `json:"subagent_type"`
 	TaskID       string `json:"task_id"`
 	Background   bool   `json:"background"`
+	Scheduling   string `json:"scheduling,omitempty"`
 }
 
 func parseDelegateArgs(raw string) (delegateArgs, error) {
@@ -72,6 +73,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 	accepted := 0
 
 	for i, tc := range calls {
+		if err := st.reauthorizeAdmission(); err != nil {
+			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+			continue
+		}
 		switch tc.Name {
 		case "delegate_task":
 			a, err := parseDelegateArgs(tc.Arguments)
@@ -111,6 +116,18 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			fgArgs[i] = a
 		case setChatTitleToolName:
 			results[i] = rt.executeParentSetChatTitle(st, tc)
+		case "generate_image":
+			results[i] = rt.executeParentImageTool(st, tc)
+			st.lifecycle.addRootToolCall()
+		case "register_artifact":
+			results[i] = rt.executeParentRegisterArtifactTool(st, tc)
+			st.lifecycle.addRootToolCall()
+		case cronToolName:
+			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
+			st.lifecycle.addRootToolCall()
+		case skillReadToolName, skillListToolName:
+			results[i] = rt.executeParentReadOnlySkillTool(st, tc)
+			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
 			// the per-turn broker, never to the built-in executor; the
@@ -166,6 +183,9 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {
+	if err := st.reauthorizeAdmission(); err != nil {
+		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+	}
 	if gate := rt.foregroundGate(st); gate != nil {
 		select {
 		case gate <- struct{}{}:
@@ -228,6 +248,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	switch {
 	case taskErr == nil:
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
+	case errors.Is(taskErr, ErrPrivacyBoundary):
+		st.failPrivacy()
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "privacy protection failed"), isError: true}
 	case errors.Is(taskErr, errChildCancelled):
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
 	case errors.Is(taskErr, errToolLoop):
@@ -238,6 +261,12 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 }
 
 func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolResult {
+	if err := st.reauthorizeAdmission(); err != nil {
+		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
+	}
+	if st.req.DetachedTasks != nil {
+		return rt.startDetachedDelegate(st, a)
+	}
 	member, ok := st.subagentByType(a.SubagentType)
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
@@ -301,6 +330,7 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 }
 
 type childTask struct {
+	detached    *DetachedTask
 	costs       providerCostState
 	id          string
 	description string
@@ -400,6 +430,8 @@ func (rt *Runtime) newChildTask(st *turnState, member Member, derived subagent.P
 	c := &Completion{
 		ID:                 NewCompletionID(),
 		InstanceID:         NewInstanceID(),
+		ProjectID:          st.req.ProjectID,
+		APIKeyID:           st.req.APIKeyID,
 		WorkspaceID:        st.req.WorkspaceID,
 		ChatID:             st.req.ChatID,
 		TeamID:             st.team.ID,
@@ -471,11 +503,19 @@ func (st *turnState) subagentByType(name string) (Member, bool) {
 }
 
 func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
-	child := subagent.PermissionSet(member.Agent.Permissions)
-	if len(child) == 0 {
-		child = subagent.ExplorePermissionSet()
+	child := childPermissions(member.Agent)
+	if len(member.Agent.Permissions) == 0 {
+		child = PermissionSet(subagent.ExplorePermissionSet())
+		for _, name := range []string{"generate_image", "register_artifact"} {
+			if assignedNativeTool(member.Agent, name) {
+				child[name] = true
+			}
+		}
+		if nativeToolEnabled(member.Agent) {
+			child[cronToolName] = true
+		}
 	}
-	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), child, st.rt.primaryTools...)
+	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
 }
 
 func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
@@ -483,7 +523,7 @@ func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 		return false, ""
 	}
 	child, ok := st.rt.lookupChild(taskID)
-	if !ok || child.st != st {
+	if !ok || (child.st != st && (child.detached == nil || child.st.req.ProjectID != st.req.ProjectID || child.st.req.WorkspaceID != st.req.WorkspaceID || child.st.req.ChatID != st.req.ChatID)) {
 		return false, ""
 	}
 	if err := child.deliverUpdate(prompt); err != nil {

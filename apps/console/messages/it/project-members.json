@@ -1,0 +1,56 @@
+{
+  "title": "Utenti assegnati",
+  "description": "Gestisci chi può accedere a questo progetto. Gli amministratori dell'azienda accedono a tutti i progetti e compaiono qui con accesso aziendale, anche senza un'assegnazione. I super amministratori della piattaforma mantengono l'accesso alla piattaforma e non compaiono in questo elenco. L'elenco non riguarda le chiavi API del progetto.",
+  "listLabel": "Utenti assegnati",
+  "loading": "Caricamento degli utenti in corso…",
+  "emptyTitle": "Nessun utente con accesso",
+  "emptyDescription": "Assegna un membro dell'azienda al progetto per concedere l'accesso.",
+  "nameUnknown": "Nome non disponibile",
+  "emailUnknown": "Email non disponibile",
+  "columns": {
+    "name": "Nome",
+    "email": "Indirizzo email",
+    "access": "Accesso",
+    "actions": "Azioni"
+  },
+  "badges": {
+    "admin": "Amministratore",
+    "companyAccess": "Accesso aziendale",
+    "assigned": "Assegnato al progetto"
+  },
+  "removeAction": "Rimuovi",
+  "removeActionFor": "Rimuovi {email} dal progetto",
+  "removePending": "Rimozione in corso…",
+  "assign": {
+    "title": "Assegna utente",
+    "description": "Cerca un membro dell'azienda per nome o indirizzo email e assegnalo al progetto.",
+    "fieldLabel": "Nome o indirizzo email",
+    "placeholder": "Cerca per nome o email",
+    "hint": "Digita per cercare. Usa le frecce su e giù per scegliere un suggerimento, Invio per selezionare, Esc per chiudere.",
+    "listLabel": "Suggerimenti utente",
+    "loading": "Caricamento dei membri in corso…",
+    "noResults": "Nessun risultato",
+    "error": "Impossibile caricare i membri dell'azienda. Riprova.",
+    "submit": "Assegna utente",
+    "pending": "Assegnazione in corso…",
+    "assigned": "{email} ha ora accesso al progetto."
+  },
+  "remove": {
+    "title": "Rimuovere l'assegnazione?",
+    "description": "{email} perderà l'accesso a questo progetto. Il suo account personale e l'iscrizione all'azienda resteranno attivi.",
+    "keysWarning": "Le chiavi API del progetto restano valide: se questa persona ha copiato una chiave, può continuare a usarla finché non viene revocata.",
+    "keysLink": "Gestisci le chiavi API del progetto",
+    "confirm": "Rimuovi dal progetto",
+    "pending": "Rimozione in corso…",
+    "removed": "Assegnazione rimossa dal progetto.",
+    "accessChanged": "L'accesso di questa persona è cambiato. L'assegnazione non è più presente o non è più rimovibile: l'elenco mostra la situazione aggiornata.",
+    "cancel": "Annulla"
+  },
+  "leaveWarning": "Le operazioni in corso andranno perse se lasci la pagina. Vuoi continuare?",
+  "pagination": {
+    "label": "Paginazione degli utenti assegnati",
+    "page": "Pagina {current} di {total}",
+    "previous": "Precedente",
+    "next": "Successiva"
+  }
+}

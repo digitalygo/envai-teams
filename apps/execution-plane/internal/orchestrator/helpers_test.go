@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 // providerCall records one Chat invocation for assertions.
@@ -36,6 +37,7 @@ type fakeProvider struct {
 	parentHandlers []providerHandler
 	childHandlers  []providerHandler
 	titleHandlers  []providerHandler
+	scopes         []usage.Scope
 }
 
 // newFakeProvider returns a provider serving the given parent and child
@@ -49,11 +51,14 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 	f.mu.Lock()
 	call := providerCall{
 		model:    model,
-		messages: append([]Message(nil), messages...),
+		messages: cloneMessages(messages),
 		tools:    append([]Tool(nil), tools...),
 		ctxDone:  ctx.Err() != nil,
 	}
 	f.calls = append(f.calls, call)
+	if scope, ok := usage.FromContext(ctx); ok {
+		f.scopes = append(f.scopes, scope)
+	}
 	var queue *[]providerHandler
 	switch {
 	case isTitleCall(call):
@@ -100,10 +105,26 @@ func isParentTools(tools []Tool) bool {
 func (f *fakeProvider) Calls() []providerCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]providerCall(nil), f.calls...)
+	out := append([]providerCall(nil), f.calls...)
+	for i := range out {
+		out[i].messages = cloneMessages(out[i].messages)
+	}
+	return out
 }
 
 // CallCount returns the number of recorded calls.
+func (f *fakeProvider) ScopesByPurpose(purpose string) []usage.Scope {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]usage.Scope, 0)
+	for _, scope := range f.scopes {
+		if scope.Purpose == purpose {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
 func (f *fakeProvider) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -250,9 +271,10 @@ func taskIDFromMessages(messages []Message, re *regexp.Regexp) string {
 // implements the request > config > default model cascade without
 // availability checks (the real availability behavior lives in Store).
 type fakeResolver struct {
-	team     TeamDefinition
-	defaults map[string]string
-	teamErr  error
+	contextWindow int
+	team          TeamDefinition
+	defaults      map[string]string
+	teamErr       error
 }
 
 // ResolveTeam implements TeamResolver.
@@ -280,6 +302,17 @@ func (r *fakeResolver) ResolveMemberModel(_ context.Context, member AgentDefinit
 		return parentEffective, nil
 	}
 	return r.defaults[RoleSubagent], nil
+}
+
+func (r *fakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	if r.contextWindow > 0 {
+		return r.contextWindow, nil
+	}
+	return 128000, nil
+}
+
+func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
+	return []string{"text", "file", "image", "audio", "video"}, nil
 }
 
 // testTeam builds a TeamDefinition with the given members and an orchestrator
@@ -315,7 +348,8 @@ func member(name string, perms PermissionSet) Member {
 // testRequest builds a completion request for chatID with the given messages.
 func testRequest(chatID string, messages ...Message) CompletionRequest {
 	return CompletionRequest{
-		UserID:      "user_1",
+		ProjectID:   "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		APIKeyID:    "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		WorkspaceID: "wsp_1",
 		ChatID:      chatID,
 		Messages:    messages,

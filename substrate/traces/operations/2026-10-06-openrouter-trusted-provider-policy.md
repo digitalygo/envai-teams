@@ -1,6 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-06
+updated_at: 2026-10-20
 baseline_commit: 56f24326d1852cec85d29f02bb29229601d0a173
 files_edited:
   - apps/execution-plane/internal/openrouter/policy.go
@@ -17,9 +18,16 @@ files_edited:
   - apps/execution-plane/internal/lab/runtime.go
   - apps/execution-plane/README.md
   - docs/envai-aaas-subagent-lab.md
+  - apps/execution-plane/internal/decisions/scaledown_test.go
+  - apps/execution-plane/internal/wiki/classifier_scaledown_test.go
+  - apps/execution-plane/internal/orchestrator/summary_test.go
+  - apps/execution-plane/docs/scaledown-classifier-validation.md
+  - docs/self-hosting/troubleshooting.md
+  - docs/self-hosting/upgrades.md
 rationale:
   - Restrict every OpenRouter inference request to one reviewed provider-level trust ceiling without changing selected models or inference parameters.
   - Keep recovery within eligible approved providers and preserve narrower existing lab routing preferences.
+  - Admit the explicitly user-approved ScaleDown provider without changing model selection, narrower policies or the prior 36 trusted providers.
 supporting_docs:
   - https://openrouter.ai/docs/guides/routing/provider-selection.md
   - https://openrouter.ai/docs/guides/features/service-tiers.md
@@ -29,6 +37,9 @@ supporting_docs:
   - substrate/traces/operations/2026-08-12-fifty-orchestrator-load-validation.md
   - substrate/traces/operations/2026-09-24-openrouter-model-catalog-sync.md
   - substrate/traces/research/2026-09-30-chat-compaction-review.md
+  - substrate/traces/plans/2026-10-20-ocr-corpus-and-summary-diagnostics.md
+  - substrate/traces/operations/2026-10-19-single-document-decisions-classification.md
+  - https://openrouter.ai/scaledown/classify-1
 ---
 
 # OpenRouter trusted-provider inference policy
@@ -169,3 +180,27 @@ These tests exercise the real local application/client HTTP path against control
 Both scans failed with the same findings and symbol paths; only the OpenRouter source-line offset changed. No dependency manifest or vulnerable call changed. These are out-of-scope signals, not a clean vulnerability-scan claim; remediation belongs in a separate dependency task. They did not block the scoped quality/security verdicts under the repository's delta rule.
 
 Local evidence remains in `/tmp/envai-openrouter-verification/`, including suite/race/lint/format logs, `coverage.out`, function coverage and both vulnerability scans. These transient artifacts are not committed. The detached baseline worktree, test containers, task-created cache volumes, networks and dev image were removed; no ephemeral server or container remains running. Generic pre-existing image caches were preserved.
+
+## Update 2026-10-20: ScaleDown added to the shared trust list
+
+### Summary and reasoning
+
+The user explicitly approved canonical provider slug `scaledown` for the shared OpenRouter trust boundary. The current list has 37 sorted, unique entries, retaining all initial 36 providers. The historical table above remains the exact initial selection, not a rewritten account of the current list. Provider admission does not establish suitability of any particular model.
+
+The source baseline is `7192fc05ebec817bddc705186c8f195cc0dc5ec5`, after a clean fast-forward of tracked application source that preserved pre-existing local Markdown records and incorporated PR 52 native chat-file features. Only `policy.go` and five exact-list/count test files changed executable policy or its assertions. Current documentation was updated separately. No model default, inference parameter, prompt, schema or deployed configuration changed; no commit or push is included.
+
+### Trust update impact assessment
+
+The shared policy now permits ScaleDown for ordinary Chat/ChatStream, compaction, managed roles, Decisions and lab calls when the requested model has an eligible ScaleDown endpoint. Ordinary fallback remains true; Decisions and native-file fallback remain false; the summary adapter retains its narrower `only=[scaledown]` and fallback false policy. Existing excluded providers remain excluded. PHP has no duplicated inference allowlist and was not modified.
+
+A separately authorized manual Classify-1 probe completed 67 HTTP requests but failed the predeclared semantic adoption screen: 42/60 agreement with the reference taxonomy, 2/3 held-out-family detection and 3/4 relevance answers. Its default was not adopted. The [classifier operation update](2026-10-19-single-document-decisions-classification.md) and [living diagnostic plan](../plans/2026-10-20-ocr-corpus-and-summary-diagnostics.md) preserve the result and exact cost uncertainty. Shared trust admission is independent of that model-selection decision.
+
+### Validation and cleanup
+
+- Independent root Makefile-extension verification used a digest-pinned Go 1.26.9 image under rootless Podman, a read-only 421-file curated snapshot, no external runtime network, no host ports and no real credentials or corpus. Host/container manifest SHA-256 matched `e57c3bedff38369dd39d3f7fbfe349aa5598d683b83a603726dc84bd857817bd`.
+- The full hermetic module suite passed with `-race -p 1 -count=1`, plus Go vet and gofmt. Opt-in database/provider tests are outside this allowlist delta and are not claimed as passed acceptance. Native chat-file regressions from PR 52 remained intact.
+- Exact canonical membership, sorted uniqueness, clone isolation, excluded hosts and wire consumers test the new provider. The changed package-level array literal has zero instrumented Go statements, so executable delta coverage is N/A rather than an invented percentage. Existing `policy.go` functions have 5/5 statements covered, 100%.
+- Private probe preparation passed 127 offline tests independently: 2,020/2,163 executable lines, with 92% branch-aware coverage and every module at least 81%. Quality PASS and focused strict read-only security PASS cover pre-trial 46-file package `748ac57b1cd81b5cc4351f66cdc8d007713c4026fe0807ca89b9f49576606bf0`, unchanged throughout the paid run. Later documentation-only corrections do not alter those reviewed source bytes.
+- An initial container snapshot permission failure was corrected only on the disposable imported copy, without widening host source permissions, capabilities or SELinux policy. Leader acceptance used the pinned container run, not the earlier implementer's host Go 1.27 checks.
+- All task-labelled containers, three volumes, tagged verification image and the one label-verified orphan build image were removed. Pre-existing base images and unrelated resources were preserved; no background observer remains. Protected private trial state remains to prevent accidental paid replay.
+- Current changed guides, audit and plan pass Markdown lint with MD013 disabled. The historical Italian lab guide retains 32 MD040/MD060/MD032 diagnostics: baseline and current stdin lint outputs match exactly, with none on the changed provider-count line. These are out-of-scope signals, not a clean full-guide claim. Link/snippet checks and `git diff --check` apply to documentation, not another automatic code or security gate. No release or deployment readiness is implied.

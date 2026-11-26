@@ -265,7 +265,7 @@ func newPrivacyChat(t *testing.T, provider orchestrator.Provider, mode string, e
 	manager, _ := newTestManager(t, provider, config)
 	manager.rt.SetPIIService(service)
 	manager.rt.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
-		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
+		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
 	})
 	currentChat := getTestChat(t, manager)
 	capture, _ := provider.(*chatPrivacyProvider)
@@ -306,12 +306,12 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 	manager.cfg.RequestSigner = signer
 	manager.rt.SetPIIService(service)
 	manager.rt.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
-		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
+		return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, Token: "claim_1", Fence: 1, StartedAt: time.Now().UTC()}, nil
 	})
 	currentChat := getTestChat(t, manager)
 	liveEvents, cancelLive := currentChat.Subscribe()
 	defer cancelLive()
-	if err = currentChat.StartAnonymizedTurn(context.Background(), "send the requested message", nil, nil); err != nil {
+	if err = currentChat.StartAnonymizedTurn(testAuthContext(), "send the requested message", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	var live orchestrator.Event
@@ -351,7 +351,7 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 		}
 	}
 	callID := replayed.Payload["call_id"].(string)
-	if err = currentChat.ResolveClientTool(callID, `{"sent":true}`, false); err != nil {
+	if err = currentChat.ResolveClientTool(callID, `{"sent":true}`, false, testAPIKeyID); err != nil {
 		t.Fatal(err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
@@ -360,7 +360,7 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	manager, currentChat, capture, store := newPrivacyChat(t, provider, "success", nil)
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "Please contact alice@example.test", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "Please contact alice@example.test", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
@@ -394,11 +394,11 @@ func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
 		}
 	}
 
-	destination, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_forked")
+	destination, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_forked")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_forked"); err != nil {
+	if err = manager.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_forked"); err != nil {
 		t.Fatal(err)
 	}
 	if err = destination.RestoreWithContext(context.Background(), []RestoreEntry{
@@ -434,7 +434,7 @@ func TestAnonymizedAdmissionCleanupBranches(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
 			manager.rt.SetTurnAdmission(test.fn)
-			err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil)
+			err := currentChat.StartAnonymizedTurn(testAuthContext(), "hello", nil, nil)
 			if test.want != nil && (err == nil || err.Error() != test.want.Error()) || test.want == nil && err != nil {
 				t.Fatalf("start error=%v want=%v", err, test.want)
 			}
@@ -445,10 +445,10 @@ func TestAnonymizedAdmissionCleanupBranches(t *testing.T) {
 	}
 	manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
 	manager.cfg.PIIService = nil
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil); !errors.Is(err, ErrPrivacyUnavailable) {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "hello", nil, nil); !errors.Is(err, ErrPrivacyUnavailable) {
 		t.Fatalf("missing service error=%v", err)
 	}
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "   ", nil, nil); !errors.Is(err, ErrInvalidMessage) {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "   ", nil, nil); !errors.Is(err, ErrInvalidMessage) {
 		t.Fatalf("blank message error=%v", err)
 	}
 }
@@ -465,7 +465,7 @@ func TestProtectedTextRejectsBinaryPayloads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{UserID: testUserID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: testProjectID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", APIKeyID: testAPIKeyID, Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestAnonymizedHistoryRejectsEmbeddedDataURIBeforeAnalyzerOrProvider(t *test
 	currentChat.mu.Lock()
 	currentChat.history = []orchestrator.Message{{Role: "assistant", Content: "Earlier screenshot: data:image/png;base64,AAECAw=="}}
 	currentChat.mu.Unlock()
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "continue", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
@@ -552,7 +552,7 @@ func TestDefaultTurnDoesNotCallPIIAnalyzer(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	entered := make(chan struct{}, 1)
 	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", entered)
-	if err := currentChat.StartTurn(context.Background(), "Please contact alice@example.test"); err != nil {
+	if err := currentChat.StartTurn(testAuthContext(), "Please contact alice@example.test"); err != nil {
 		t.Fatal(err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
@@ -576,7 +576,7 @@ func TestAnonymizedTurnValidatesAllInitialReferencesBeforeAllocation(t *testing.
 		{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/[EMAIL_1]/report.md"}`}}},
 	}
 	currentChat.mu.Unlock()
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "continue", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
@@ -597,10 +597,254 @@ func TestAnonymizedTurnValidatesAllInitialReferencesBeforeAllocation(t *testing.
 	}
 }
 
+func TestRestoreRejectsUnknownPlaceholderInToolIdentifiers(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name    string
+		entries []RestoreEntry
+	}{
+		{name: "message tool call id", entries: []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCallID: "call_[EMAIL_9]"}}},
+		{name: "compacted tool call id", entries: []RestoreEntry{{Kind: "compacted", Content: "summary", ToolCallID: "call_[EMAIL_9]"}, {Kind: "assistant", Content: "answer"}}},
+		{name: "call id", entries: []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_[EMAIL_9]", Name: "lookup", Arguments: `{}`}}}}},
+		{name: "call name", entries: []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "lookup_[EMAIL_9]", Arguments: `{}`}}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			if err := currentChat.RestoreWithContext(context.Background(), test.entries); !errors.Is(err, ErrInvalidRestoreContext) {
+				t.Fatalf("restore error=%v, want ErrInvalidRestoreContext", err)
+			}
+			store.mu.Lock()
+			recoverCalls := store.recoverCalls
+			store.mu.Unlock()
+			if recoverCalls != 1 {
+				t.Fatalf("PII Recover calls=%d, want 1 for identifier placeholder", recoverCalls)
+			}
+			currentChat.mu.Lock()
+			historyLen := len(currentChat.history)
+			currentChat.mu.Unlock()
+			if historyLen != 0 {
+				t.Fatalf("history after failed restore=%d, want 0", historyLen)
+			}
+		})
+	}
+}
+
+func TestRestorePreservesValidPlaceholderInToolIdentifiersWithoutRewriting(t *testing.T) {
+	t.Parallel()
+
+	_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	store.mu.Lock()
+	store.scopes[testChatID] = map[string]string{"[EMAIL_1]": "alice@example.test"}
+	store.rev[testChatID] = 1
+	store.mu.Unlock()
+	entries := []RestoreEntry{
+		{Kind: "compacted", Content: "summary"},
+		{Kind: "assistant", Content: "answer", ToolCallID: "call_[EMAIL_1]", ToolCalls: []orchestrator.ToolCall{{ID: "call_[EMAIL_1]", Name: "lookup_[EMAIL_1]", Arguments: `{}`}}},
+	}
+	if err := currentChat.RestoreWithContext(context.Background(), entries); err != nil {
+		t.Fatalf("restore with known identifier placeholder error=%v", err)
+	}
+	store.mu.Lock()
+	recoverCalls := store.recoverCalls
+	saveCalls := store.saveCalls
+	store.mu.Unlock()
+	if recoverCalls != 1 || saveCalls != 0 {
+		t.Fatalf("PII Recover calls=%d Save calls=%d, want 1 and 0", recoverCalls, saveCalls)
+	}
+	currentChat.mu.Lock()
+	history := cloneMessages(currentChat.history)
+	currentChat.mu.Unlock()
+	if len(history) != 2 || history[1].ToolCallID != "call_[EMAIL_1]" || len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].ID != "call_[EMAIL_1]" || history[1].ToolCalls[0].Name != "lookup_[EMAIL_1]" {
+		t.Fatalf("restored tool identifiers rewritten: %+v", history)
+	}
+}
+
+func TestAnonymizedTurnRejectsSyntheticUnknownToolIdentifierPlaceholdersBeforeAllocation(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name    string
+		history []orchestrator.Message
+	}{
+		{name: "message tool call id", history: []orchestrator.Message{{Role: "tool", Content: "result", ToolCallID: "call_[EMAIL_9]"}}},
+		{name: "call id", history: []orchestrator.Message{{Role: "assistant", Content: "previous answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_[EMAIL_9]", Name: "lookup", Arguments: `{"q":"ok"}`}}}}},
+		{name: "call name", history: []orchestrator.Message{{Role: "assistant", Content: "previous answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "lookup_[EMAIL_9]", Arguments: `{"q":"ok"}`}}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider := &chatPrivacyProvider{}
+			entered := make(chan struct{}, 8)
+			_, currentChat, capture, store := newPrivacyChat(t, provider, "success", entered)
+			currentChat.mu.Lock()
+			currentChat.history = test.history
+			currentChat.mu.Unlock()
+			if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+			if terminal.Payload["code"] != "pii_preflight_failed" || capture == nil || capture.calls != 0 {
+				t.Fatalf("terminal=%+v providerCalls=%d", terminal.Payload, capture.calls)
+			}
+			select {
+			case <-entered:
+				t.Fatal("analyzer was called before synthetic unknown identifier placeholders were rejected")
+			default:
+			}
+			store.mu.Lock()
+			saveCalls := store.saveCalls
+			dictionary := copyMap(store.scopes[testChatID])
+			store.mu.Unlock()
+			if saveCalls != 0 || len(dictionary) != 0 {
+				t.Fatalf("preflight saves=%d dictionary=%v, want no allocation or save", saveCalls, dictionary)
+			}
+			currentChat.mu.Lock()
+			history := cloneMessages(currentChat.history)
+			currentChat.mu.Unlock()
+			if len(history) != 1 {
+				t.Fatalf("history after failed preflight=%+v, want synthetic history preserved", history)
+			}
+		})
+	}
+}
+
+func TestRestoreRejectsDecodedUnknownToolArgumentReferences(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		arguments string
+	}{
+		{name: "escaped value", arguments: `{"path":"/wiki/\u005bEMAIL_9\u005d/report.md"}`},
+		{name: "escaped key", arguments: `{"\u005bEMAIL_9\u005d":"ok"}`},
+		{name: "escaped nested value", arguments: `{"values":["ok","\u005bEMAIL_9\u005d"]}`},
+		{name: "escaped underscore", arguments: `{"path":"/wiki/[EMAIL\u005f9]/report.md"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			entries := []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: test.arguments}}}}
+			if err := currentChat.RestoreWithContext(context.Background(), entries); !errors.Is(err, ErrInvalidRestoreContext) {
+				t.Fatalf("restore error=%v, want ErrInvalidRestoreContext", err)
+			}
+			store.mu.Lock()
+			recoverCalls := store.recoverCalls
+			store.mu.Unlock()
+			if recoverCalls != 1 {
+				t.Fatalf("PII Recover calls=%d, want 1 for decoded identifier placeholder", recoverCalls)
+			}
+			currentChat.mu.Lock()
+			historyLen := len(currentChat.history)
+			currentChat.mu.Unlock()
+			if historyLen != 0 {
+				t.Fatalf("history after failed restore=%d, want 0", historyLen)
+			}
+		})
+	}
+}
+
+func TestRestorePreservesValidDecodedToolArgumentReferencesWithoutRewriting(t *testing.T) {
+	t.Parallel()
+
+	_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+	store.mu.Lock()
+	store.scopes[testChatID] = map[string]string{"[EMAIL_1]": "alice@example.test"}
+	store.rev[testChatID] = 1
+	store.mu.Unlock()
+	arguments := `{"path":"/wiki/\u005bEMAIL_1\u005d/report.md"}`
+	entries := []RestoreEntry{
+		{Kind: "compacted", Content: "summary"},
+		{Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: arguments}}},
+	}
+	if err := currentChat.RestoreWithContext(context.Background(), entries); err != nil {
+		t.Fatalf("restore with known decoded tool argument placeholder error=%v", err)
+	}
+	store.mu.Lock()
+	recoverCalls := store.recoverCalls
+	saveCalls := store.saveCalls
+	store.mu.Unlock()
+	if recoverCalls != 1 || saveCalls != 0 {
+		t.Fatalf("PII Recover calls=%d Save calls=%d, want 1 and 0", recoverCalls, saveCalls)
+	}
+	currentChat.mu.Lock()
+	history := cloneMessages(currentChat.history)
+	currentChat.mu.Unlock()
+	if len(history) != 2 || len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].Arguments != arguments {
+		t.Fatalf("restored tool arguments rewritten: %+v", history)
+	}
+}
+
+func TestAnonymizedTurnRejectsDecodedUnknownToolArgumentReferencesBeforeAllocation(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		arguments string
+	}{
+		{name: "escaped value", arguments: `{"path":"/wiki/\u005bEMAIL_1\u005d/report.md"}`},
+		{name: "escaped key", arguments: `{"\u005bEMAIL_1\u005d":"ok"}`},
+		{name: "escaped nested value", arguments: `{"values":["ok","\u005bEMAIL_1\u005d"]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider := &chatPrivacyProvider{}
+			entered := make(chan struct{}, 8)
+			_, currentChat, capture, store := newPrivacyChat(t, provider, "success", entered)
+			currentChat.mu.Lock()
+			currentChat.history = []orchestrator.Message{
+				{Role: "user", Content: "alice@example.test"},
+				{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: test.arguments}}},
+			}
+			currentChat.mu.Unlock()
+			if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+			if terminal.Payload["code"] != "pii_preflight_failed" || capture == nil || capture.calls != 0 {
+				t.Fatalf("terminal=%+v providerCalls=%d", terminal.Payload, capture.calls)
+			}
+			select {
+			case <-entered:
+				t.Fatal("analyzer was called before decoded stale historical references were rejected")
+			default:
+			}
+			store.mu.Lock()
+			saveCalls := store.saveCalls
+			dictionary := copyMap(store.scopes[testChatID])
+			store.mu.Unlock()
+			if saveCalls != 0 || len(dictionary) != 0 {
+				t.Fatalf("preflight saves=%d dictionary=%v, want no allocation or save", saveCalls, dictionary)
+			}
+			currentChat.mu.Lock()
+			history := cloneMessages(currentChat.history)
+			currentChat.mu.Unlock()
+			if len(history) != 2 || len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].Arguments != test.arguments {
+				t.Fatalf("history after failed preflight=%+v, want synthetic history preserved", history)
+			}
+		})
+	}
+}
+
+func TestAnonymizedTurnPreservesValidDecodedToolArgumentReferences(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	_, currentChat, capture, store := newPrivacyChat(t, provider, "success", nil)
+	store.mu.Lock()
+	store.scopes[testChatID] = map[string]string{"[EMAIL_1]": "alice@example.test"}
+	store.rev[testChatID] = 1
+	store.mu.Unlock()
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{{Role: "assistant", Content: "previous answer", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/\u005bEMAIL_1\u005d/report.md"}`}}}}
+	currentChat.mu.Unlock()
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	if capture == nil || capture.calls == 0 {
+		t.Fatal("provider was not called for valid decoded tool argument references")
+	}
+}
+
 func TestAnonymizedTurnRejectsUnknownHistoricalPlaceholder(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "Use [EMAIL_9]", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "Use [EMAIL_9]", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
@@ -614,10 +858,12 @@ func TestAnonymizedAttachmentManifestIsProtectedBeforeStart(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	_, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
 	prepared := attachments.Prepared{
-		InputID: "input_1",
-		TurnID:  "cmpl_attachment",
-		Message: "Read the report",
-		Input:   "Read alice@example.test/report.md",
+		ProjectID: testProjectID,
+		APIKeyID:  testAPIKeyID,
+		InputID:   "input_1",
+		TurnID:    "cmpl_attachment",
+		Message:   "Read the report",
+		Input:     "Read alice@example.test/report.md",
 		Manifest: []attachments.Manifest{{
 			ID:         "file_1",
 			Name:       "alice@example.test.md",
@@ -626,7 +872,7 @@ func TestAnonymizedAttachmentManifestIsProtectedBeforeStart(t *testing.T) {
 			Conversion: map[string]any{"extracted_text": "alice@example.test"},
 		}},
 	}
-	if err := currentChat.StartAnonymizedTurn(context.Background(), prepared.Message, nil, &prepared); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), prepared.Message, nil, &prepared); err != nil {
 		t.Fatal(err)
 	}
 	started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
@@ -644,7 +890,7 @@ func TestAnonymizedTurnWithoutAdmissionFailsSafe(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	manager, currentChat, capture, _ := newPrivacyChat(t, provider, "success", nil)
 	manager.rt.SetTurnAdmission(nil)
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "alice@example.test", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "alice@example.test", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
@@ -657,11 +903,11 @@ func TestAnonymizedTurnWithoutAdmissionFailsSafe(t *testing.T) {
 func TestProtectedCompactionKeepsContextMasked(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	manager, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
-	manager.rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 64, Threshold: 0.5})
+	manager.rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 64, Threshold: 0.0001})
 	currentChat.mu.Lock()
 	currentChat.history = []orchestrator.Message{{Role: "user", Content: "Old contact alice@example.test " + strings.Repeat("x", 128)}, {Role: "assistant", Content: "Previous answer"}}
 	currentChat.mu.Unlock()
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "Continue", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "Continue", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
@@ -674,7 +920,7 @@ func TestProtectedCompactionKeepsContextMasked(t *testing.T) {
 func TestProviderResponseDictionaryDeltaPrecedesDependentText(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	_, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
-	if err := currentChat.StartAnonymizedTurn(context.Background(), "hello", nil, nil); err != nil {
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "hello", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
@@ -710,23 +956,23 @@ func TestForkWithoutDictionaryStaysOrdinaryAndRejectsUnknownTokens(t *testing.T)
 	source.mu.Lock()
 	source.history = []orchestrator.Message{{Role: "user", Content: "ordinary context"}}
 	source.mu.Unlock()
-	if _, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_plain_fork"); err != nil {
+	if _, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_plain_fork"); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_plain_fork"); err != nil {
+	if err := manager.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_plain_fork"); err != nil {
 		t.Fatalf("ordinary fork with no PII scope: %v", err)
 	}
-	sourceUnknown, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_unknown_source")
+	sourceUnknown, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_unknown_source")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sourceUnknown.mu.Lock()
 	sourceUnknown.history = []orchestrator.Message{{Role: "user", Content: "unknown [EMAIL_1]"}}
 	sourceUnknown.mu.Unlock()
-	if _, err = manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_unknown_destination"); err != nil {
+	if _, err = manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_unknown_destination"); err != nil {
 		t.Fatal(err)
 	}
-	if err = manager.Fork(context.Background(), testUserID, testWSPID, "cht_unknown_source", "cht_unknown_destination"); !errors.Is(err, ErrInvalidForkDestination) {
+	if err = manager.Fork(context.Background(), testProjectID, testWSPID, "cht_unknown_source", "cht_unknown_destination"); !errors.Is(err, ErrInvalidForkDestination) {
 		t.Fatalf("fork unknown protected reference error=%v", err)
 	}
 }
@@ -745,10 +991,10 @@ func TestPiiForkStateErrorsFailClosed(t *testing.T) {
 			manager, _, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
 			store.forkErr = test.forkErr
 			store.recoverErr = test.recoverErr
-			if _, err := manager.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_fork_target"); err != nil {
+			if _, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_fork_target"); err != nil {
 				t.Fatal(err)
 			}
-			err := manager.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_fork_target")
+			err := manager.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_fork_target")
 			if err == nil {
 				t.Fatal("invalid PII fork state accepted")
 			}
@@ -762,7 +1008,7 @@ func TestAnonymizedPreflightFailureAndCancellationNeverCallProvider(t *testing.T
 			provider := &chatPrivacyProvider{}
 			entered := make(chan struct{}, 1)
 			_, currentChat, capture, _ := newPrivacyChat(t, provider, mode, entered)
-			if err := currentChat.StartAnonymizedTurn(context.Background(), "Please contact alice@example.test", nil, nil); err != nil {
+			if err := currentChat.StartAnonymizedTurn(testAuthContext(), "Please contact alice@example.test", nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -771,7 +1017,7 @@ func TestAnonymizedPreflightFailureAndCancellationNeverCallProvider(t *testing.T
 				t.Fatal("privacy preflight did not start")
 			}
 			if mode == "cancel" {
-				if err := currentChat.CancelTurn(); err != nil {
+				if err := currentChat.CancelTurn(testAPIKeyID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -797,7 +1043,7 @@ func TestAnonymizedPreflightFailureAndCancellationNeverCallProvider(t *testing.T
 
 func TestTerminalDictionaryIsAddedOnlyToWireCopy(t *testing.T) {
 	manager, currentChat, _, _ := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
-	turn, err := manager.cfg.PIIService.Begin(context.Background(), pii.Scope{UserID: testUserID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := manager.cfg.PIIService.Begin(context.Background(), pii.Scope{ProjectID: testProjectID, WorkspaceID: testWSPID, ChatID: testChatID}, pii.Claim{TurnID: "cmpl_1", APIKeyID: testAPIKeyID, Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,4 +1165,348 @@ func TestReplayAndSubscribersDeepCopyDictionaryDelta(t *testing.T) {
 	buffered = currentChat.events[len(currentChat.events)-1]
 	currentChat.mu.Unlock()
 	assertUntouched(buffered.Payload, "buffer after replay mutation")
+}
+
+type modelCapturePrivacyProvider struct {
+	mu     sync.Mutex
+	models []string
+	calls  int
+}
+
+func (p *modelCapturePrivacyProvider) Chat(_ context.Context, model string, _ []orchestrator.Message, _ []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
+	p.mu.Lock()
+	p.calls++
+	p.models = append(p.models, model)
+	p.mu.Unlock()
+	return orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "ok"}, PromptTokens: 1, CompletionTokens: 1, CostPresent: true, Model: model}, nil
+}
+
+func TestStartAnonymizedTurnWithModelSelectionRejectsNativeAttachments(t *testing.T) {
+	provider := &modelCapturePrivacyProvider{}
+	manager, currentChat, _, store := newPrivacyChat(t, provider, "success", nil)
+
+	nativePrepared := attachments.Prepared{
+		ProjectID: testProjectID,
+		APIKeyID:  testAPIKeyID,
+		InputID:   "input_native",
+		TurnID:    "cmpl_native",
+		Message:   "Read native",
+		Input:     "Read native",
+		Model:     "vendor/pinned",
+		Manifest: []attachments.Manifest{{
+			ID:       "file_native",
+			Name:     "secret.pdf",
+			MIME:     "application/pdf",
+			Mode:     "native",
+			Revision: 1,
+			SHA256:   strings.Repeat("a", 64),
+			Bytes:    128,
+		}},
+	}
+	err := currentChat.StartAnonymizedTurnWithModelSelection(testAuthContext(), nativePrepared.Input, nil, &nativePrepared, false, true, "vendor/pinned")
+	if !errors.Is(err, ErrPrivacyNativeAttachment) {
+		t.Fatalf("current native attachment error = %v, want ErrPrivacyNativeAttachment", err)
+	}
+
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{{
+		Role:  "user",
+		Files: []attachments.NativeFile{{ProjectID: testProjectID, OriginAPIKeyID: testAPIKeyID, WorkspaceID: testWSPID, ChatID: testChatID, InputID: "old_in", AttachmentID: "old_file", Name: "old.pdf", MIME: "application/pdf", Revision: 1, SHA256: strings.Repeat("b", 64), Bytes: 64}},
+	}}
+	currentChat.mu.Unlock()
+	err = currentChat.StartAnonymizedTurnWithModelSelection(testAuthContext(), "hello alice@example.test", nil, nil, false, true, "vendor/pinned")
+	if !errors.Is(err, ErrPrivacyNativeAttachment) {
+		t.Fatalf("historical native attachment error = %v, want ErrPrivacyNativeAttachment", err)
+	}
+
+	currentChat.mu.Lock()
+	currentChat.history = nil
+	currentChat.mu.Unlock()
+
+	if err := currentChat.StartAnonymizedTurnWithModelSelection(testAuthContext(), "hello alice@example.test", nil, nil, true, false, "vendor/pinned"); err != nil {
+		t.Fatalf("StartAnonymizedTurnWithModelSelection() error = %v", err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+
+	provider.mu.Lock()
+	calls := provider.calls
+	models := append([]string(nil), provider.models...)
+	provider.mu.Unlock()
+	if calls == 0 || len(models) == 0 || models[0] != "vendor/pinned" {
+		t.Fatalf("provider calls=%d models=%v, want vendor/pinned", calls, models)
+	}
+	events := currentChat.Replay(0)
+	if len(events) < 3 || events[0].Type != orchestrator.EventTurnStarted || events[1].Type != orchestrator.EventTurnDictionaryDelta {
+		t.Fatalf("unexpected event order: %+v", events)
+	}
+	_ = manager
+	_ = store
+}
+
+func TestDeliverSyntheticIntoAnonymizedTurnProtectsContentAndFailsClosed(t *testing.T) {
+	provider := newBlockingProvider()
+	_, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "hello alice@example.test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-provider.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider was not called")
+	}
+
+	_, injected, err := currentChat.DeliverSynthetic(testAuthContext(), "follow up for alice@example.test", DeliveryOptions{
+		Source: "cron",
+		Event: &orchestrator.Event{
+			Type: "cron.wakeup",
+			Payload: map[string]any{
+				"turn_id": "placeholder",
+				"note":    "notify alice@example.test",
+			},
+		},
+	})
+	if err != nil || !injected {
+		t.Fatalf("DeliverSynthetic() injected=%v err=%v", injected, err)
+	}
+	close(provider.release)
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+
+	currentChat.mu.Lock()
+	history := cloneMessages(currentChat.history)
+	events := append([]orchestrator.Event(nil), currentChat.events...)
+	currentChat.mu.Unlock()
+	for _, msg := range history {
+		if strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatalf("history leaked raw PII from synthetic delivery: %q", msg.Content)
+		}
+	}
+	sawCron := false
+	for _, ev := range events {
+		if ev.Type == "cron.wakeup" {
+			sawCron = true
+			if note, _ := ev.Payload["note"].(string); strings.Contains(note, "alice@example.test") || !strings.Contains(note, "[EMAIL_1]") {
+				t.Fatalf("cron.wakeup event leaked raw PII: %+v", ev.Payload)
+			}
+		}
+	}
+	if !sawCron {
+		t.Fatal("expected cron.wakeup event")
+	}
+}
+
+func TestDecodedJSONScanCoversLargeNumbersAndMalformedData(t *testing.T) {
+	t.Parallel()
+
+	known := map[string]string{"[EMAIL_1]": "alice@example.test"}
+	valid := []struct {
+		name      string
+		arguments string
+		wantFound bool
+	}{
+		{name: "blank empty", arguments: "", wantFound: false},
+		{name: "blank whitespace", arguments: "  \t\n ", wantFound: false},
+		{name: "valid without placeholder", arguments: `{"path":"/wiki/report.md","count":42}`, wantFound: false},
+		{name: "valid with surrounding whitespace", arguments: "  {\"path\":\"/wiki/report.md\"}  ", wantFound: false},
+		{name: "large exponent without placeholder", arguments: `{"big":1e1000,"path":"/wiki/report.md"}`, wantFound: false},
+		{name: "large integer without placeholder", arguments: `{"big":123456789012345678901234567890,"path":"/wiki/report.md"}`, wantFound: false},
+		{name: "large exponent with placeholder after", arguments: `{"big":1e1000,"path":"/wiki/[EMAIL_1]/report.md"}`, wantFound: true},
+		{name: "large integer with escaped placeholder after", arguments: `{"big":123456789012345678901234567890,"path":"/wiki/\u005bEMAIL_1\u005d/report.md"}`, wantFound: true},
+		{name: "placeholder before large exponent", arguments: `{"path":"/wiki/[EMAIL_1]/report.md","big":1e1000}`, wantFound: true},
+		{name: "nested large exponent with placeholder after", arguments: `{"nested":{"big":1e1000},"path":"/wiki/[EMAIL_1]/report.md"}`, wantFound: true},
+		{name: "escaped placeholder before large exponent", arguments: `{"path":"/wiki/\u005bEMAIL_1\u005d/report.md","big":1e1000}`, wantFound: true},
+	}
+	for _, tt := range valid {
+		t.Run(tt.name, func(t *testing.T) {
+			found, err := hasDecodedJSONReferences(tt.arguments)
+			if err != nil {
+				t.Fatalf("hasDecodedJSONReferences(%q) error = %v, want nil", tt.arguments, err)
+			}
+			if found != tt.wantFound {
+				t.Errorf("hasDecodedJSONReferences(%q) = %v, want %v", tt.arguments, found, tt.wantFound)
+			}
+			if err := validateToolCallArgumentsReferences(tt.arguments, known); err != nil {
+				t.Errorf("validateToolCallArgumentsReferences(%q) error = %v, want nil", tt.arguments, err)
+			}
+		})
+	}
+
+	if err := validateToolCallArgumentsReferences(`{"big":1e1000,"path":"/wiki/\u005bEMAIL_9\u005d/report.md"}`, known); !errors.Is(err, pii.ErrPlaceholder) {
+		t.Errorf("validateToolCallArgumentsReferences with unknown placeholder after large exponent error = %v, want ErrPlaceholder", err)
+	}
+
+	malformed := []struct {
+		name      string
+		arguments string
+	}{
+		{name: "incomplete object", arguments: `{"a":1`},
+		{name: "incomplete value", arguments: `{"a":`},
+		{name: "extra object value", arguments: `{"a":1} {"b":2}`},
+		{name: "extra scalar values", arguments: `"a" "b"`},
+		{name: "extra number values", arguments: `123 456`},
+		{name: "trailing garbage", arguments: `{"a":1} trailing`},
+		{name: "plain text", arguments: `not json`},
+		{name: "unterminated string", arguments: `{"a":"unterminated}`},
+	}
+	for _, tt := range malformed {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := hasDecodedJSONReferences(tt.arguments); !errors.Is(err, pii.ErrUnsupportedJSON) {
+				t.Errorf("hasDecodedJSONReferences(%q) error = %v, want ErrUnsupportedJSON", tt.arguments, err)
+			}
+			if err := validateToolCallArgumentsReferences(tt.arguments, known); !errors.Is(err, pii.ErrUnsupportedJSON) {
+				t.Errorf("validateToolCallArgumentsReferences(%q) error = %v, want ErrUnsupportedJSON", tt.arguments, err)
+			}
+		})
+	}
+
+	if err := validateToolCallArgumentsReferences(`{"path":"/wiki/[EMAIL_1]/report.md"`, known); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Errorf("validateToolCallArgumentsReferences truncated known-placeholder error = %v, want ErrUnsupportedJSON", err)
+	}
+	if err := validateToolCallArgumentsReferences(`{"path":"/wiki/[EMAIL_1]/report.md"} {"b":2}`, known); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Errorf("validateToolCallArgumentsReferences extra value error = %v, want ErrUnsupportedJSON", err)
+	}
+}
+
+func TestRestoreRejectsMalformedToolArgumentsWithoutRewriting(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		arguments string
+	}{
+		{name: "incomplete object", arguments: `{"path":"/wiki/report.md"`},
+		{name: "extra object value", arguments: `{"a":1} {"b":2}`},
+		{name: "trailing garbage", arguments: `{"a":1} trailing`},
+		{name: "plain text", arguments: `not json`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			entries := []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: test.arguments}}}}
+			if err := currentChat.RestoreWithContext(context.Background(), entries); !errors.Is(err, ErrInvalidRestoreContext) {
+				t.Fatalf("restore error = %v, want ErrInvalidRestoreContext", err)
+			}
+			store.mu.Lock()
+			recoverCalls := store.recoverCalls
+			store.mu.Unlock()
+			if recoverCalls != 0 {
+				t.Fatalf("PII Recover calls = %d, want 0 for malformed tool arguments", recoverCalls)
+			}
+			currentChat.mu.Lock()
+			historyLen := len(currentChat.history)
+			currentChat.mu.Unlock()
+			if historyLen != 0 {
+				t.Fatalf("history after failed restore = %d, want 0", historyLen)
+			}
+		})
+	}
+}
+
+func TestRestorePreservesLargeNumberBlankAndValidArgumentsWithoutRewriting(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name      string
+		arguments string
+		seed      map[string]string
+		wantCalls int
+	}{
+		{name: "large exponent without placeholder", arguments: `{"big":1e1000,"path":"/wiki/report.md"}`, wantCalls: 0},
+		{name: "large integer without placeholder", arguments: `{"big":123456789012345678901234567890,"path":"/wiki/report.md"}`, wantCalls: 0},
+		{name: "blank empty", arguments: ``, wantCalls: 0},
+		{name: "blank whitespace", arguments: `   `, wantCalls: 0},
+		{name: "valid with surrounding whitespace", arguments: `  {"path":"/wiki/report.md"}  `, wantCalls: 0},
+		{name: "large exponent with known placeholder", arguments: `{"big":1e1000,"path":"/wiki/[EMAIL_1]/report.md"}`, seed: map[string]string{"[EMAIL_1]": "alice@example.test"}, wantCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, currentChat, _, store := newPrivacyChat(t, &chatPrivacyProvider{}, "success", nil)
+			if test.seed != nil {
+				store.mu.Lock()
+				store.scopes[testChatID] = copyMap(test.seed)
+				store.rev[testChatID] = 1
+				store.mu.Unlock()
+			}
+			entries := []RestoreEntry{{Kind: "compacted", Content: "summary"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "call_1", Name: "read", Arguments: test.arguments}}}}
+			if err := currentChat.RestoreWithContext(context.Background(), entries); err != nil {
+				t.Fatalf("restore error = %v, want nil", err)
+			}
+			store.mu.Lock()
+			recoverCalls := store.recoverCalls
+			saveCalls := store.saveCalls
+			store.mu.Unlock()
+			if recoverCalls != test.wantCalls || saveCalls != 0 {
+				t.Fatalf("PII Recover calls = %d Save calls = %d, want %d and 0", recoverCalls, saveCalls, test.wantCalls)
+			}
+			currentChat.mu.Lock()
+			history := cloneMessages(currentChat.history)
+			currentChat.mu.Unlock()
+			if len(history) != 2 || len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].Arguments != test.arguments {
+				t.Fatalf("restored tool arguments rewritten: %+v, want %q", history, test.arguments)
+			}
+		})
+	}
+}
+
+func TestAnonymizedTurnRejectsMalformedToolArgumentsBeforeAllocation(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		arguments string
+	}{
+		{name: "incomplete object", arguments: `{"path":"/wiki/report.md"`},
+		{name: "extra object value", arguments: `{"a":1} {"b":2}`},
+		{name: "plain text", arguments: `not json`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			provider := &chatPrivacyProvider{}
+			entered := make(chan struct{}, 8)
+			_, currentChat, capture, store := newPrivacyChat(t, provider, "success", entered)
+			currentChat.mu.Lock()
+			currentChat.history = []orchestrator.Message{
+				{Role: "user", Content: "alice@example.test"},
+				{Role: "assistant", Content: "previous answer", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: test.arguments}}},
+			}
+			currentChat.mu.Unlock()
+			if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			terminal := waitForEventType(t, currentChat, orchestrator.EventTurnFailed)
+			if terminal.Payload["code"] != "pii_preflight_failed" || capture == nil || capture.calls != 0 {
+				t.Fatalf("terminal = %+v providerCalls = %d", terminal.Payload, capture.calls)
+			}
+			select {
+			case <-entered:
+				t.Fatal("analyzer was called before malformed tool arguments were rejected")
+			default:
+			}
+			store.mu.Lock()
+			saveCalls := store.saveCalls
+			store.mu.Unlock()
+			if saveCalls != 0 {
+				t.Fatalf("preflight saves = %d, want 0", saveCalls)
+			}
+			currentChat.mu.Lock()
+			history := cloneMessages(currentChat.history)
+			currentChat.mu.Unlock()
+			if len(history) != 2 || len(history[1].ToolCalls) != 1 || history[1].ToolCalls[0].Arguments != test.arguments {
+				t.Fatalf("history after failed preflight = %+v, want synthetic history preserved", history)
+			}
+		})
+	}
+}
+
+func TestAnonymizedTurnPreservesLargeExponentToolArguments(t *testing.T) {
+	provider := &chatPrivacyProvider{}
+	_, currentChat, capture, store := newPrivacyChat(t, provider, "success", nil)
+	store.mu.Lock()
+	store.scopes[testChatID] = map[string]string{"[EMAIL_1]": "alice@example.test"}
+	store.rev[testChatID] = 1
+	store.mu.Unlock()
+	currentChat.mu.Lock()
+	currentChat.history = []orchestrator.Message{{Role: "assistant", Content: "previous answer", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"big":1e1000,"path":"/wiki/[EMAIL_1]/report.md"}`}}}}
+	currentChat.mu.Unlock()
+	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "continue", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	if capture == nil || capture.calls == 0 {
+		t.Fatal("provider was not called for valid large-exponent tool arguments")
+	}
 }

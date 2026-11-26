@@ -18,14 +18,29 @@ func longMessage(role, ch string, n int) Message {
 func newCompactRuntime(t *testing.T, window int, threshold float64, compactHandler providerHandler) (*Runtime, *fakeProvider, *EventBuffer) {
 	t.Helper()
 	team := testTeam(nil)
-	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+	resolver := &fakeResolver{contextWindow: window, team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
 	provider := newFakeProvider(
 		[]providerHandler{respondUsage("final answer", 5, 3)},
 		[]providerHandler{compactHandler},
 	)
 	rt := newTestRuntime(resolver, provider)
+	if window <= 0 {
+		threshold = 0
+	}
 	rt.SetCompaction(CompactionConfig{ContextWindowTokens: window, Threshold: threshold})
 	return rt, provider, &EventBuffer{}
+}
+
+func TestRenderConversationIncludesToolCallAndResultBindings(t *testing.T) {
+	rendered := renderConversation([]Message{
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"path":"/source.txt"}`}}},
+		{Role: "tool", Content: "source result", ToolCallID: "call_1"},
+	})
+	for _, want := range []string{"call_1", "read", `{"path":"/source.txt"}`, "source result"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered conversation missing %q: %s", want, rendered)
+		}
+	}
 }
 
 // TestCompactionTriggersAndEmitsEvents verifies the full trigger path: the

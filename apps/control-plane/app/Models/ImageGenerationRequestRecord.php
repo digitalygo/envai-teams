@@ -13,6 +13,7 @@ use App\Services\Media\Casts\EncryptedGenerationString;
 use App\Services\Media\Contracts\HasGenerationScope;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 final class ImageGenerationRequestRecord extends Model implements HasGenerationScope
@@ -27,13 +28,13 @@ final class ImageGenerationRequestRecord extends Model implements HasGenerationS
     protected $table = 'image_generation_requests';
 
     protected $hidden = [
+        'idempotency_key_hash',
         'provider_request_id_lookup',
         'provider_job_id_lookup',
         'callback_token_lookup',
     ];
 
     protected $fillable = [
-        'user_id',
         'status',
         'provider',
         'model',
@@ -96,9 +97,15 @@ final class ImageGenerationRequestRecord extends Model implements HasGenerationS
             'price_breakdown' => 'array',
             'usage' => 'array',
             'cost_usd' => 'decimal:8',
+            'billing_contribution_amount' => 'decimal:12',
             'duration_ms' => 'integer',
             'routing_score' => 'float',
         ];
+    }
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class, 'project_id');
     }
 
     public function attempts(): HasMany

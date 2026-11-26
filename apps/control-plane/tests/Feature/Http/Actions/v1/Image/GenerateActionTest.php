@@ -14,17 +14,69 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Tests\Support\InteractsWithMediaTenancy;
 
 function validPngBinary(): string
 {
     return pack('H*', '89504E470D0A1A0A0000000D4948445200000001000000010802000000907753DE0000000C4944415408D76360F8CF000000020141018B36892B0000000049454E44AE426082');
 }
 
+uses(InteractsWithMediaTenancy::class);
+
 beforeEach(function (): void {
     Http::fake();
     Storage::fake('local');
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
+});
+
+it('rejects missing and private webhook targets before dispatch', function (): void {
+    $this->postJson('/api/v1/images/generations', [
+        'model' => 'google/nano-banana-2',
+        'prompt' => 'A test prompt',
+    ])->assertUnprocessable();
+
+    $this->postJson('/api/v1/images/generations', [
+        'model' => 'google/nano-banana-2',
+        'prompt' => 'A test prompt',
+        'webhook_url' => 'http://localhost/hook',
+    ])->assertUnprocessable();
+
+    expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
+});
+
+it('rejects malformed image source shapes, URLs, upload IDs, and base64 MIME declarations', function (): void {
+    $response = $this->postJson('/api/v1/images/generations', [
+        'model' => 'google/nano-banana-2',
+        'prompt' => 'A test prompt',
+        'webhook_url' => 'https://example.com/hook',
+        'input_image' => ['type' => 'url', 'payload' => 'ftp://example.com/input.png'],
+        'input_images' => [
+            'invalid-shape',
+            ['type' => 'url', 'payload' => 'not-a-url'],
+            ['type' => 'url', 'payload' => 'ftp://example.com/input.png'],
+            ['type' => 'url', 'payload' => 'http://127.0.0.1/input.png'],
+            ['type' => 'upload_id', 'payload' => ''],
+            ['type' => 'base64', 'payload' => '***'],
+            ['type' => 'base64', 'payload' => base64_encode('not an image')],
+            ['type' => 'base64', 'payload' => validPngBase64(), 'mime_type' => 'image/jpeg'],
+            ['type' => 'base64', 'payload' => 'data:image/png;base64,'.validPngBase64()],
+        ],
+        'mask_image' => ['type' => 'url', 'payload' => 'ftp://example.com/mask.png'],
+        'objects_image' => ['type' => 'upload_id', 'payload' => ''],
+    ]);
+
+    $response->assertUnprocessable();
+    expect(ImageGenerationRequestRecord::query()->count())->toBe(0);
+});
+
+it('rejects a non-object singular image source', function (): void {
+    $this->postJson('/api/v1/images/generations', [
+        'model' => 'google/nano-banana-2',
+        'prompt' => 'A test prompt',
+        'webhook_url' => 'https://example.com/hook',
+        'input_image' => 'not-an-object',
+    ])->assertUnprocessable();
 });
 
 describe('Image Generate endpoint', function (): void {
@@ -62,7 +114,11 @@ describe('Image Generate endpoint', function (): void {
             ->assertJsonPath('data.model', 'google/nano-banana-2')
             ->assertJsonPath('data.provider', 'replicate')
             ->assertJsonPath('data.initial_provider', 'replicate')
-            ->assertJsonPath('data.routed', false);
+            ->assertJsonPath('data.routed', false)
+            ->assertJsonPath('data.billing.observation_unit', 'generation')
+            ->assertJsonPath('data.billing.provenance', 'unknown')
+            ->assertJsonPath('data.billing.currency', 'XXX')
+            ->assertJsonPath('data.billing.currency_kind', 'non_currency_unknown_bucket');
 
         $record = ImageGenerationRequestRecord::query()
             ->where('model', 'google/nano-banana-2')
@@ -332,8 +388,10 @@ describe('Image Generate endpoint', function (): void {
 
     it('accepts a request with upload_id input images', function (): void {
         Storage::disk('local')->put('uploads/test.png', validPngBinary());
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/test.png',
             'mime_type' => 'image/png',
@@ -411,8 +469,10 @@ describe('Image Generate endpoint', function (): void {
 
     it('returns 422 when upload_id record is expired', function (): void {
         Storage::disk('local')->put('uploads/expired.png', validPngBinary());
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/expired.png',
             'mime_type' => 'image/png',
@@ -463,8 +523,10 @@ describe('Image Generate endpoint', function (): void {
     });
 
     it('returns 422 when upload_id record file is missing from disk', function (): void {
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/nonexistent.png',
             'mime_type' => 'image/png',
@@ -497,8 +559,10 @@ describe('Image Generate endpoint', function (): void {
         $uploadIds = [];
         for ($i = 0; $i < 6; $i++) {
             Storage::disk('local')->put("uploads/big_{$i}.png", str_repeat('x', 1024));
-            $upload = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => "uploads/big_{$i}.png",
                 'mime_type' => 'image/png',
@@ -535,8 +599,10 @@ describe('Image Generate endpoint', function (): void {
 
         $uploads = [];
         foreach (['a', 'b'] as $letter) {
-            $upload = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => "uploads/small_{$letter}.png",
                 'mime_type' => 'image/png',
@@ -572,8 +638,10 @@ describe('Image Generate endpoint', function (): void {
 
     it('returns 422 when repeated upload_id exceeds aggregate budget', function (): void {
         Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
-        $upload = ImageUploadRecord::query()->create([
-            'user_id' => $this->user->getKey(),
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => (string) $this->mediaProject->getKey(),
+            'api_key_id' => (string) $this->mediaApiKey->getKey(),
+            'created_by_user_id' => (string) $this->user->getKey(),
             'disk' => 'local',
             'file_path' => 'uploads/near_limit.png',
             'mime_type' => 'image/png',
@@ -819,8 +887,10 @@ describe('Image Generate endpoint', function (): void {
         it('finalizes asynchronously for upload_id input with unsupported binary format (GIF)', function () use ($unsupportedBase64): void {
             $gifBinary = base64_decode($unsupportedBase64, true);
 
-            $upload = ImageUploadRecord::create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'test-gif.gif',
                 'original_filename' => 'test.gif',
@@ -1135,8 +1205,10 @@ describe('Image Generate endpoint', function (): void {
 
         it('accepts input_image with upload_id within aggregate budget', function (): void {
             Storage::disk('local')->put('uploads/test.png', validPngBinary());
-            $upload = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/test.png',
                 'mime_type' => 'image/png',
@@ -1188,8 +1260,10 @@ describe('Image Generate endpoint', function (): void {
 
         it('returns 422 when singular upload_id record is expired', function (): void {
             Storage::disk('local')->put('uploads/expired.png', validPngBinary());
-            $upload = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/expired.png',
                 'mime_type' => 'image/png',
@@ -1218,8 +1292,10 @@ describe('Image Generate endpoint', function (): void {
 
         it('includes singular upload_id in aggregate budget calculation', function (): void {
             Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));
-            $upload = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/near_limit.png',
                 'mime_type' => 'image/png',
@@ -1229,8 +1305,10 @@ describe('Image Generate endpoint', function (): void {
             ]);
 
             Storage::disk('local')->put('uploads/small.png', validPngBinary());
-            $upload2 = ImageUploadRecord::query()->create([
-                'user_id' => $this->user->getKey(),
+            $upload2 = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'created_by_user_id' => (string) $this->user->getKey(),
                 'disk' => 'local',
                 'file_path' => 'uploads/small.png',
                 'mime_type' => 'image/png',

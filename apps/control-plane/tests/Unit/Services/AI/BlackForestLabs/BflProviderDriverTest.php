@@ -5,8 +5,10 @@ declare(strict_types=1);
 use App\Actions\v1\Image\Generate;
 use App\Events\AI\ImageGenerationFinalized;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
 use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
@@ -15,6 +17,7 @@ use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\InputImageType;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Helpers\DtoRehydrationHelper;
@@ -33,6 +36,7 @@ use App\Services\AI\Providers\BlackForestLabs\Images\FluxEraseV1;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxOutpaintingV1;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxPro10Fill;
 use App\Services\AI\Providers\BlackForestLabs\Images\FluxVtoV1;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Request;
@@ -49,6 +53,18 @@ beforeEach(function (): void {
 function resolveBflDriver(): BlackForestLabsProviderDriver
 {
     return new BlackForestLabsProviderDriver(app(Factory::class));
+}
+
+function bflProjectContext(): ProjectContext
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+
+    return ProjectContext::forJob(
+        (string) $project->getKey(),
+        (string) $apiKey->getKey(),
+        null,
+    );
 }
 
 describe('BlackForestLabsProviderDriver registration', function (): void {
@@ -214,24 +230,10 @@ describe('BlackForestLabsProviderDriver submit', function (): void {
         Http::assertSentCount(1);
     });
 
-    it('does not send webhook_secret when not configured', function (): void {
+    it('rejects submission before any provider HTTP when webhook_secret is not configured', function (): void {
         config()->set('services.black_forest_labs.webhook_secret', null);
 
-        Http::fake([
-            'api.bfl.ai/*' => function (Illuminate\Http\Client\Request $request) {
-                $body = (string) $request->body();
-                $decoded = json_decode($body, true);
-                expect($decoded['webhook_url'] ?? null)->toContain('webhooks/providers/black-forest-labs');
-                expect($decoded['webhook_url'] ?? null)->not->toContain('callback_token');
-                expect(array_key_exists('webhook_secret', $decoded))->toBeFalse();
-
-                return Http::response([
-                    'id' => 'req-nosec',
-                    'polling_url' => 'https://api.bfl.ai/v1/get_result?id=req-nosec',
-                    'status' => 'Pending',
-                ], 200);
-            },
-        ]);
+        Http::fake();
 
         $driver = resolveBflDriver();
         $modelDriver = app(Flux2Max::class);
@@ -240,9 +242,10 @@ describe('BlackForestLabsProviderDriver submit', function (): void {
         $record->model = 'black-forest-labs/flux/flux-2-max';
         $record->callback_token = 'tok-nosec';
 
-        $driver->submit($record, $modelDriver, ['prompt' => 'test']);
+        expect(fn () => $driver->submit($record, $modelDriver, ['prompt' => 'test']))
+            ->toThrow(ProviderConfigurationException::class, 'Image generation is temporarily unavailable because its provider is not configured.');
 
-        Http::assertSentCount(1);
+        Http::assertNothingSent();
     });
 
     it('throws on non-2xx responses', function (): void {
@@ -1617,7 +1620,7 @@ describe('Ready without valid image URL does not finalize as success', function 
             'providers' => ['black-forest-labs'],
             'prompt' => 'A cat',
             'webhook_url' => 'https://example.com/webhook',
-        ]);
+        ], bflProjectContext());
 
         $record->refresh();
 
@@ -1644,7 +1647,12 @@ describe('fallback path nonterminal Ready guard', function (): void {
         Event::fake();
         Storage::fake('local');
 
+        $project = Project::factory()->create();
+        $apiKey = ApiKey::factory()->for($project)->create();
+
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $project->getKey();
+        $record->api_key_id = (string) $apiKey->getKey();
         $record->model = 'flux/flux-2-max';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'fallback-test-token';

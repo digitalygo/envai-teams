@@ -12,13 +12,43 @@ configured by `WIKI_DECISIONS_MODEL` and defaults to
 Managed wiki chat roles are configured separately via `WIKI_SUPERVISOR_MODEL`
 and `WIKI_SUBAGENT_MODEL` across both `inbox` and `outbox`, with legacy
 `WIKI_MAINTENANCE_MODEL` retained only as an independent fallback for each
-missing or blank chat role. Decisions requests still reuse the unchanged
-36-provider `provider.only` allowlist with `allow_fallbacks=false`, without
-Chat or alternate-model fallback, and still enforce complete choice probability
-distributions. The rest of this document is the historical
-`scaledown/classify-1` validation of 2026-10-14; its recorded results are
-preserved and it is not a corpus calibration or live provider validation of
-`openai/gpt-6-luna-decisions` or any configured override model.
+missing or blank chat role. Decisions requests reuse the shared
+37-provider `provider.only` allowlist (all 36 previously trusted providers plus
+canonical `scaledown`) with `allow_fallbacks=false`, without Chat or
+alternate-model fallback, while `openrouter.SummaryPolicy()` remains narrower
+(`provider.only: ["scaledown"]`, `allow_fallbacks: false` for
+`scaledown/summarize`), and Decisions validation still enforces complete choice
+probability distributions.
+
+On 2026-10-20 a one-time manual candidate trial of `scaledown/classify-1`
+(`67` POSTs: `66` completed typed responses with `text` selected after
+`canary-object` returned HTTP `400`) passed contract and local budget gates but
+did not pass the frozen semantic adoption gates (`42/60` reference agreement vs
+`54/60` required, `2/3` heldout-family novelty, and `3/4` `noul` relevance); see
+the [single-document Decisions classification operation record](../../../substrate/traces/operations/2026-10-19-single-document-decisions-classification.md).
+`WIKI_DECISIONS_MODEL` therefore remains `openai/gpt-6-luna-decisions` by
+default, with no prompt, summary-cap, or production deployment change. The rest
+of this document is the historical `scaledown/classify-1` validation of
+2026-10-14; its recorded results and scope are preserved and it is not a corpus
+calibration or live provider validation of `openai/gpt-6-luna-decisions` or any
+configured override model.
+
+## Current cardinality notice
+
+Current code in `internal/wiki/classifier.go` and `internal/wiki/worker.go`
+classifies and reclassifies one pending source at a time (`len(documents) > 1`
+rejected before any provider call), sending one full source and one
+`file_id`-keyed `choice` question alongside the shared category catalog per
+provider evaluation (`NewCategory: true` without a provider call when the
+catalog is empty; reclassification may evaluate a pending source again after
+categories change). Persisted `InboxBatchSize` (`batch_sizes.inbox`, default
+`25`) is only snapshot scheduling metadata (`batch_index`), not provider or
+operation cardinality. Category `Query` batching (up to 200 metadata
+questions), OCR conversion, and managed-agent `RunFile` calls are unchanged,
+and sources are never truncated so a single large source can still fail
+`WIKI_DECISIONS_MAX_INPUT_BYTES` (`input_too_large`) or provider context limits.
+The sections below preserve the 2026-10-14 validation baseline, dates, and
+results unchanged.
 
 ## Provider contract
 

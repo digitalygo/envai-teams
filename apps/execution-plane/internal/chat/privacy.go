@@ -5,264 +5,137 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"sort"
+	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
-var ErrPrivacyUnavailable = errors.New("chat: privacy service unavailable")
+var (
+	ErrPrivacyUnavailable      = errors.New("chat: privacy service unavailable")
+	ErrPrivacyNativeAttachment = errors.New("chat: native attachments are not supported with anonymization")
+)
 
-func (c *Chat) startAnonymizedTurn(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared) error {
-	input := message
-	displayInput := message
-	inputID := ""
-	turnID := orchestrator.NewCompletionID()
-	var manifest []attachments.Manifest
-	if prepared != nil {
-		input = prepared.Input
-		displayInput = prepared.Message
-		inputID = prepared.InputID
-		turnID = prepared.TurnID
-		manifest = prepared.Manifest
-	}
-	if strings.TrimSpace(input) == "" {
-		return ErrInvalidMessage
-	}
+func (c *Chat) preparePrivacyTurn(
+	turnCtx context.Context,
+	req *orchestrator.CompletionRequest,
+	history []orchestrator.Message,
+	displayInput string,
+	manifest []attachments.Manifest,
+	dictionary map[string]string,
+	identity auth.Identity,
+	claim *completions.Claim,
+	strict bool,
+	exactModel bool,
+	model string,
+) bool {
 	service := c.manager.cfg.PIIService
-	if service == nil {
-		return ErrPrivacyUnavailable
+	var privacyTurn *pii.Turn
+	var preflightErr error
+
+	switch {
+	case service == nil:
+		preflightErr = ErrPrivacyUnavailable
+	case claim == nil:
+		preflightErr = pii.ErrInvalidClaim
+	default:
+		privacyTurn, preflightErr = service.Begin(
+			turnCtx,
+			pii.Scope{ProjectID: c.projectID, WorkspaceID: c.workspaceID, ChatID: c.chatID},
+			pii.Claim{TurnID: req.CompletionID, APIKeyID: identity.KeyID, Token: claim.Token, Fence: claim.Fence},
+			dictionary,
+		)
+	}
+	if preflightErr == nil {
+		privacyTurn.SetObserver(c.privacyObserver(req.CompletionID))
 	}
 
-	c.mu.Lock()
-	if c.turnInProgress {
-		if prepared != nil && c.currentTurnID == prepared.TurnID {
-			c.mu.Unlock()
-			return nil
+	var protectedHistory []orchestrator.Message
+	var protectedDisplay string
+	var protectedManifest []attachments.Manifest
+	if preflightErr == nil {
+		preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
+	}
+	if preflightErr == nil {
+		protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
+	}
+	if preflightErr == nil {
+		protectedDisplay, preflightErr = protectText(turnCtx, privacyTurn, displayInput)
+	}
+	if preflightErr == nil {
+		protectedManifest, preflightErr = protectManifest(turnCtx, privacyTurn, manifest)
+	}
+	if preflightErr == nil && strict {
+		if exactModel {
+			preflightErr = c.manager.rt.ValidateSelectedModelAttachmentContext(turnCtx, c.projectID, c.workspaceID, c.chatID, model, protectedHistory)
+		} else {
+			preflightErr = c.manager.rt.ValidateAttachmentContext(turnCtx, c.projectID, c.workspaceID, c.chatID, model, protectedHistory)
 		}
-		c.mu.Unlock()
-		return ErrTurnInProgress
+		if preflightErr != nil {
+			preflightErr = fmt.Errorf("%w: %v", ErrAttachmentContext, preflightErr)
+		}
 	}
-	if c.manager.isDraining() {
-		c.mu.Unlock()
-		return ErrDraining
+	if preflightErr == nil {
+		if err := turnCtx.Err(); err != nil {
+			preflightErr = err
+		}
 	}
-	if err := ctx.Err(); err != nil {
+
+	var snap contextSnapshot
+	shouldPersist := false
+	c.mu.Lock()
+	if c.invalidated || c.currentTurnID != req.CompletionID || !c.turnInProgress {
 		c.mu.Unlock()
-		return err
+		return false
 	}
-	history := append(append([]orchestrator.Message(nil), c.history...), orchestrator.Message{Role: "user", Content: input, Attachment: len(manifest) > 0})
-	turnInstanceID := orchestrator.NewInstanceID()
-	turnCtx, turnCancel := context.WithCancel(context.Background())
-	c.turnInProgress = true
-	c.terminalDone = false
-	c.turnStarted = false
-	c.currentTurnID = turnID
-	c.turnStart = time.Now()
-	c.turnCancel = turnCancel
-	c.turnContext = turnCtx
-	c.privacyEnabled = true
-	c.privacyTurn = nil
-	c.privacyDelta = map[string]string{}
-	c.privacyRevision = 0
-	c.privacyInitialDeltaEmitted = false
-	c.broker = clienttools.NewBroker(c.signer, turnID)
-	c.lastActivity = time.Now()
-	broker := c.broker
+	c.privacyTurn = privacyTurn
+	if privacyTurn != nil {
+		c.privacyRevision = privacyTurn.Revision()
+	}
+	if preflightErr == nil {
+		c.history = protectedHistory
+		c.turnInput = protectedDisplay
+		snap = c.snapshotContextLocked()
+		shouldPersist = true
+	}
+	revision := c.privacyRevision
 	c.mu.Unlock()
 
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{
-		ProtocolVersion: 3,
-		UserID:          c.userID,
-		WorkspaceID:     c.workspaceID,
-		ChatID:          c.chatID,
-		TeamID:          c.teamID,
-		CompletionID:    turnID,
-		InputID:         inputID,
-		Anonymize:       true,
-	})
+	if shouldPersist {
+		c.persistContext(snap)
+	}
+
+	req.PrivacyTurn = privacyTurn
+	req.DictionaryRevision = revision
+	if preflightErr != nil {
+		req.PreflightError = preflightErr
+		req.Messages = nil
+		req.DisplayInput = ""
+		req.Attachments = nil
+		return true
+	}
+
+	snapshot, err := encodeContext(protectedHistory)
 	if err != nil {
-		c.releasePrivacyReservation(turnID, turnCancel, broker)
-		return err
+		req.PreflightError = err
+		req.Messages = nil
+		req.DisplayInput = ""
+		req.Attachments = nil
+		return true
 	}
-	if claim != nil && claim.Replayed {
-		c.releasePrivacyReservation(turnID, turnCancel, broker)
-		return nil
-	}
-
-	go func() {
-		leaseDone := make(chan struct{})
-		leaseStopped := make(chan struct{})
-		leaseLost := make(chan error, 1)
-		if claim != nil {
-			go func() {
-				defer close(leaseStopped)
-				ticker := time.NewTicker(20 * time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-leaseDone:
-						return
-					case <-turnCtx.Done():
-						return
-					case <-ticker.C:
-						renewCtx, renewCancel := context.WithTimeout(context.Background(), 10*time.Second)
-						err := c.manager.rt.RenewClaim(renewCtx, claim)
-						renewCancel()
-						if err != nil {
-							select {
-							case leaseLost <- err:
-							default:
-							}
-							turnCancel()
-							return
-						}
-					}
-				}
-			}()
-		} else {
-			close(leaseStopped)
-		}
-		defer func() {
-			close(leaseDone)
-			<-leaseStopped
-		}()
-		var privacyTurn *pii.Turn
-		preflightErr := error(nil)
-		if claim == nil {
-			preflightErr = pii.ErrInvalidClaim
-		} else {
-			privacyTurn, preflightErr = service.Begin(turnCtx, pii.Scope{UserID: c.userID, WorkspaceID: c.workspaceID, ChatID: c.chatID}, pii.Claim{TurnID: turnID, Token: claim.Token, Fence: claim.Fence}, dictionary)
-		}
-		if preflightErr == nil {
-			privacyTurn.SetObserver(c.privacyObserver(turnID))
-		}
-		protectedHistory := []orchestrator.Message(nil)
-		protectedDisplay := ""
-		protectedManifest := []attachments.Manifest(nil)
-		if preflightErr == nil {
-			preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
-		}
-		if preflightErr == nil {
-			protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
-		}
-		if preflightErr == nil {
-			protectedDisplay, preflightErr = protectText(turnCtx, privacyTurn, displayInput)
-		}
-		if preflightErr == nil {
-			protectedManifest, preflightErr = protectManifest(turnCtx, privacyTurn, manifest)
-		}
-		if preflightErr == nil {
-			strict := false
-			for _, entry := range protectedHistory {
-				strict = strict || entry.Attachment
-			}
-			if strict {
-				preflightErr = c.manager.rt.ValidateAttachmentContext(turnCtx, c.userID, c.workspaceID, c.chatID, c.model, protectedHistory)
-				if preflightErr != nil {
-					preflightErr = fmt.Errorf("%w: %v", ErrAttachmentContext, preflightErr)
-				}
-			}
-		}
-		if preflightErr == nil {
-			if err := turnCtx.Err(); err != nil {
-				preflightErr = err
-			}
-		}
-		select {
-		case leaseErr := <-leaseLost:
-			if preflightErr == nil {
-				preflightErr = leaseErr
-			}
-		default:
-		}
-
-		if preflightErr == nil {
-			c.mu.Lock()
-			if c.currentTurnID != turnID || !c.turnInProgress {
-				c.mu.Unlock()
-				turnCancel()
-				return
-			}
-			c.privacyTurn = privacyTurn
-			c.privacyRevision = privacyTurn.Revision()
-			c.history = protectedHistory
-			snapshot := c.snapshotContextLocked()
-			c.mu.Unlock()
-			c.persistContext(snapshot)
-		} else {
-			c.mu.Lock()
-			if c.currentTurnID == turnID {
-				c.privacyTurn = privacyTurn
-				if privacyTurn != nil {
-					c.privacyRevision = privacyTurn.Revision()
-				}
-			}
-			c.mu.Unlock()
-		}
-
-		request := orchestrator.CompletionRequest{
-			ProtocolVersion:    3,
-			PrepareTerminal:    c.prepareTerminal,
-			Claim:              claim,
-			UserID:             c.userID,
-			WorkspaceID:        c.workspaceID,
-			ChatID:             c.chatID,
-			TeamID:             c.teamID,
-			CompletionID:       turnID,
-			InstanceID:         turnInstanceID,
-			RequestedModel:     c.model,
-			Filesystem:         c.fs,
-			Messages:           protectedHistory,
-			PromptTokensHint:   c.lastTurnPromptTokens,
-			HintHistoryLen:     c.lastTurnHistoryLen,
-			ClientTools:        broker,
-			InputID:            inputID,
-			Anonymize:          true,
-			PrivacyTurn:        privacyTurn,
-			PreflightError:     preflightErr,
-			DictionaryRevision: c.privacyRevision,
-		}
-		if preflightErr == nil {
-			request.DisplayInput = protectedDisplay
-			request.Attachments = protectedManifest
-			request.ContextSnapshot, err = encodeContext(protectedHistory)
-			if err != nil {
-				request.PreflightError = err
-				request.Messages = nil
-				request.DisplayInput = ""
-				request.Attachments = nil
-			}
-		}
-		c.launchProtectedTurn(turnCtx, turnCancel, request, turnID, turnInstanceID)
-	}()
-	return nil
-}
-
-func (c *Chat) releasePrivacyReservation(turnID string, cancel context.CancelFunc, broker *clienttools.Broker) {
-	c.mu.Lock()
-	if c.currentTurnID == turnID && c.turnInProgress && !c.turnStarted {
-		c.turnInProgress = false
-		c.turnCancel = nil
-		c.turnContext = nil
-		c.turnStart = time.Time{}
-		c.privacyEnabled = false
-		c.privacyTurn = nil
-		c.privacyDelta = nil
-		c.privacyRevision = 0
-		c.privacyInitialDeltaEmitted = false
-		c.broker = nil
-	}
-	c.mu.Unlock()
-	if broker != nil {
-		cancelBroker(broker)
-	}
-	if cancel != nil {
-		cancel()
-	}
+	req.Messages = protectedHistory
+	req.DisplayInput = protectedDisplay
+	req.Attachments = protectedManifest
+	req.ContextSnapshot = snapshot
+	return true
 }
 
 func (c *Chat) privacyObserver(turnID string) pii.Observer {
@@ -300,6 +173,96 @@ func (c *Chat) appendPrivacyDelta(turnID string, delta map[string]string, revisi
 	return nil
 }
 
+func validateToolCallArgumentsReferences(raw string, dictionary map[string]string) error {
+	if err := pii.ValidatePlaceholderReferences(raw, dictionary); err != nil {
+		return err
+	}
+	var validationErr error
+	walkErr := walkDecodedJSONStringValues(raw, func(text string) bool {
+		if err := pii.ValidatePlaceholderReferences(text, dictionary); err != nil {
+			validationErr = err
+			return false
+		}
+		return true
+	})
+	if walkErr != nil {
+		return walkErr
+	}
+	return validationErr
+}
+
+func hasDecodedJSONReferences(raw string) (bool, error) {
+	found := false
+	err := walkDecodedJSONStringValues(raw, func(text string) bool {
+		if pii.HasPlaceholderReferences(text) {
+			found = true
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		return false, err
+	}
+	return found, nil
+}
+
+func walkDecodedJSONStringValues(raw string, visit func(string) bool) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	depth := 0
+	topLevelValues := 0
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", pii.ErrUnsupportedJSON, err)
+		}
+		if topLevelValues > 0 {
+			return fmt.Errorf("%w: extra JSON value", pii.ErrUnsupportedJSON)
+		}
+		switch typed := token.(type) {
+		case json.Delim:
+			switch typed {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth < 0 {
+					return fmt.Errorf("%w: %w", pii.ErrUnsupportedJSON, io.ErrUnexpectedEOF)
+				}
+				if depth == 0 {
+					topLevelValues++
+				}
+			default:
+				return fmt.Errorf("%w: unexpected JSON delimiter", pii.ErrUnsupportedJSON)
+			}
+		case string:
+			if depth == 0 {
+				topLevelValues++
+			}
+			if !visit(typed) {
+				return nil
+			}
+		default:
+			if depth == 0 {
+				topLevelValues++
+			}
+		}
+	}
+	if depth != 0 {
+		return fmt.Errorf("%w: %w", pii.ErrUnsupportedJSON, io.ErrUnexpectedEOF)
+	}
+	if topLevelValues != 1 {
+		return fmt.Errorf("%w: %w", pii.ErrUnsupportedJSON, io.ErrUnexpectedEOF)
+	}
+	return nil
+}
+
 func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Message, displayInput string, manifest []attachments.Manifest) error {
 	dictionary := turn.Dictionary()
 	validate := func(text string) error {
@@ -309,8 +272,17 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 		if err := validate(message.Content); err != nil {
 			return err
 		}
+		if err := validate(message.ToolCallID); err != nil {
+			return err
+		}
 		for _, call := range message.ToolCalls {
-			if err := validate(call.Arguments); err != nil {
+			if err := validateToolCallArgumentsReferences(call.Arguments, dictionary); err != nil {
+				return err
+			}
+			if err := validate(call.ID); err != nil {
+				return err
+			}
+			if err := validate(call.Name); err != nil {
 				return err
 			}
 		}
@@ -348,6 +320,9 @@ func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.
 }
 
 func protectText(ctx context.Context, turn *pii.Turn, text string) (string, error) {
+	if !utf8.ValidString(text) {
+		return "", pii.ErrInvalidText
+	}
 	if strings.TrimSpace(text) == "" {
 		return text, nil
 	}
@@ -367,25 +342,340 @@ func base64Payload(text string) bool {
 func protectManifest(ctx context.Context, turn *pii.Turn, manifest []attachments.Manifest) ([]attachments.Manifest, error) {
 	protected := append([]attachments.Manifest(nil), manifest...)
 	for index, item := range protected {
+		if strings.EqualFold(strings.TrimSpace(item.Mode), "native") {
+			return nil, ErrPrivacyNativeAttachment
+		}
 		name, err := protectText(ctx, turn, item.Name)
 		if err != nil {
 			return nil, err
 		}
 		item.Name = name
-		if item.Conversion != nil {
-			value, err := turn.AnonymizeJSON(ctx, item.Conversion)
+		if item.MIME != "" {
+			mime, err := protectText(ctx, turn, item.MIME)
 			if err != nil {
 				return nil, err
 			}
-			conversion, ok := value.(map[string]any)
-			if !ok {
-				return nil, pii.ErrUnsupportedJSON
+			item.MIME = mime
+		}
+		if item.Conversion != nil {
+			conversion, err := protectConversion(ctx, turn, item.Conversion)
+			if err != nil {
+				return nil, err
 			}
 			item.Conversion = conversion
 		}
 		protected[index] = item
 	}
 	return protected, nil
+}
+
+func protectConversion(ctx context.Context, turn *pii.Turn, conversion map[string]any) (map[string]any, error) {
+	if conversion == nil {
+		return nil, nil
+	}
+	protected := make(map[string]any, len(conversion))
+	keys := make([]string, 0, len(conversion))
+	for key := range conversion {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value, err := protectConversionField(ctx, turn, key, conversion[key])
+		if err != nil {
+			return nil, err
+		}
+		protected[key] = value
+	}
+	return protected, nil
+}
+
+func protectConversionField(ctx context.Context, turn *pii.Turn, key string, value any) (any, error) {
+	switch key {
+	case "converter", "status", "encoding", "newline_policy", "date_representation",
+		"delimiter", "delimiter_source", "requested_model", "image_policy",
+		"conversion_mode", "timeline_offset_seconds", "track_policy",
+		"duration_provenance", "normalization", "media_type", "duration_seconds",
+		"prepared_sha256", "speaker_scope", "extracted_text":
+		return protectConversionString(ctx, turn, value, false)
+	case "resolved_model", "language_code":
+		return protectConversionString(ctx, turn, value, true)
+	case "version":
+		if _, ok := value.(string); ok {
+			return protectConversionString(ctx, turn, value, false)
+		}
+		return protectConversionInt(ctx, turn, value)
+	case "complete", "formula_execution", "external_fetch", "visual_analysis", "ragged_rows", "text_empty":
+		typed, ok := value.(bool)
+		if !ok {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		return typed, nil
+	case "bom_removed_bytes", "sheet_count", "cell_count", "row_count", "pages",
+		"images_embedded", "first_page_index", "audio_track_count", "prepared_bytes", "word_count":
+		return protectConversionInt(ctx, turn, value)
+	case "language_probability":
+		if value == nil {
+			return nil, nil
+		}
+		return protectConversionNumber(ctx, turn, value)
+	case "column_counts":
+		return protectConversionIntSlice(ctx, turn, value, false)
+	case "source_audio_channels":
+		return protectConversionIntSlice(ctx, turn, value, true)
+	case "source_audio_codecs":
+		return protectConversionStringSlice(ctx, turn, value)
+	case "source_audio_start_times":
+		return protectConversionStartTimes(ctx, turn, value)
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+}
+
+func protectConversionString(ctx context.Context, turn *pii.Turn, value any, allowNil bool) (any, error) {
+	if value == nil && allowNil {
+		return nil, nil
+	}
+	text, ok := value.(string)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	return protectText(ctx, turn, text)
+}
+
+func protectConversionStringSlice(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		result := make([]string, len(typed))
+		for index, item := range typed {
+			protected, err := protectText(ctx, turn, item)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
+	case []any:
+		result := make([]any, len(typed))
+		for index, item := range typed {
+			text, ok := item.(string)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protected, err := protectText(ctx, turn, text)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+}
+
+func protectConversionIntSlice(ctx context.Context, turn *pii.Turn, value any, allowNilElements bool) (any, error) {
+	switch typed := value.(type) {
+	case nil:
+		if allowNilElements {
+			return nil, nil
+		}
+		return nil, pii.ErrUnsupportedJSON
+	case []int:
+		result := make([]int, len(typed))
+		for index, item := range typed {
+			if _, err := protectConversionInt(ctx, turn, item); err != nil {
+				return nil, err
+			}
+			result[index] = item
+		}
+		return result, nil
+	case []int64:
+		result := make([]int64, len(typed))
+		for index, item := range typed {
+			if _, err := protectConversionInt(ctx, turn, item); err != nil {
+				return nil, err
+			}
+			result[index] = item
+		}
+		return result, nil
+	case []any:
+		result := make([]any, len(typed))
+		for index, item := range typed {
+			if item == nil && allowNilElements {
+				result[index] = nil
+				continue
+			}
+			protected, err := protectConversionInt(ctx, turn, item)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+}
+
+func protectConversionStartTimes(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, nil
+	case []string:
+		return protectConversionStringSlice(ctx, turn, typed)
+	case []float64:
+		result := make([]float64, len(typed))
+		for index, item := range typed {
+			if _, err := protectConversionNumber(ctx, turn, item); err != nil {
+				return nil, err
+			}
+			result[index] = item
+		}
+		return result, nil
+	case []any:
+		result := make([]any, len(typed))
+		for index, item := range typed {
+			if text, ok := item.(string); ok {
+				protected, err := protectText(ctx, turn, text)
+				if err != nil {
+					return nil, err
+				}
+				result[index] = protected
+				continue
+			}
+			protected, err := protectConversionNumber(ctx, turn, item)
+			if err != nil {
+				return nil, err
+			}
+			result[index] = protected
+		}
+		return result, nil
+	default:
+		return nil, pii.ErrUnsupportedJSON
+	}
+}
+
+func protectConversionNumber(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	formatted, err := formatSafeJSONNumber(value, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := protectNumberText(ctx, turn, formatted); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func protectConversionInt(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	formatted, err := formatSafeJSONNumber(value, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := protectNumberText(ctx, turn, formatted); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func formatSafeJSONNumber(value any, integerOnly bool) (string, error) {
+	switch typed := value.(type) {
+	case int:
+		if integerOnly && typed < 0 {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.Itoa(typed), nil
+	case int8:
+		if integerOnly && typed < 0 {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatInt(int64(typed), 10), nil
+	case int16:
+		if integerOnly && typed < 0 {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatInt(int64(typed), 10), nil
+	case int32:
+		if integerOnly && typed < 0 {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatInt(int64(typed), 10), nil
+	case int64:
+		if integerOnly && typed < 0 {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatInt(typed, 10), nil
+	case uint:
+		return strconv.FormatUint(uint64(typed), 10), nil
+	case uint8:
+		return strconv.FormatUint(uint64(typed), 10), nil
+	case uint16:
+		return strconv.FormatUint(uint64(typed), 10), nil
+	case uint32:
+		return strconv.FormatUint(uint64(typed), 10), nil
+	case uint64:
+		return strconv.FormatUint(typed, 10), nil
+	case float32:
+		f := float64(typed)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		if integerOnly && (f < 0 || math.Trunc(f) != f) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatFloat(f, 'f', -1, 32), nil
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		if integerOnly && (typed < 0 || math.Trunc(typed) != typed) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64), nil
+	case json.Number:
+		f, err := typed.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		if integerOnly && (f < 0 || math.Trunc(f) != f) {
+			return "", pii.ErrUnsupportedJSON
+		}
+		return strconv.FormatFloat(f, 'f', -1, 64), nil
+	default:
+		return "", pii.ErrUnsupportedJSON
+	}
+}
+
+func protectNumberText(ctx context.Context, turn *pii.Turn, number string) error {
+	if longDigitSequence(number) {
+		return pii.ErrUnsupportedJSON
+	}
+	protected, err := protectText(ctx, turn, number)
+	if err != nil {
+		return err
+	}
+	if protected != number {
+		return pii.ErrUnsupportedJSON
+	}
+	return nil
+}
+
+func longDigitSequence(value string) bool {
+	digits := 0
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
+			digits++
+			if digits >= 7 {
+				return true
+			}
+			continue
+		}
+		if r != '.' && r != '-' && r != '+' && r != 'e' && r != 'E' {
+			return false
+		}
+	}
+	return false
 }
 
 func cloneStringMap(source map[string]string) map[string]string {
@@ -396,52 +686,10 @@ func cloneStringMap(source map[string]string) map[string]string {
 	return result
 }
 
-func (c *Chat) launchProtectedTurn(turnCtx context.Context, turnCancel context.CancelFunc, req orchestrator.CompletionRequest, turnID, turnInstanceID string) {
-	go func() {
-		var finalText string
-		sink := orchestrator.EventSinkFunc(func(_ context.Context, event orchestrator.Event) error {
-			switch event.Type {
-			case orchestrator.EventTurnCompleted:
-				c.appendTerminalTurn(event, finalText, true, turnID)
-			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
-				c.appendTerminalEvent(event, turnID)
-			case orchestrator.EventAgentContextCompacted:
-				protected, err := c.protectPrivacyEvent(event, turnID)
-				if err != nil {
-					return err
-				}
-				c.applyCompacted(protected, turnID)
-			default:
-				protected, err := c.protectPrivacyEvent(event, turnID)
-				if err != nil {
-					return err
-				}
-				if err = c.appendEventForTurn(protected, turnID); err != nil {
-					return err
-				}
-				event = protected
-			}
-			if event.Type == orchestrator.EventAgentTextDone && event.Agent != nil && event.Agent.InstanceID == turnInstanceID {
-				if text, _ := event.Payload["text"].(string); text != "" {
-					finalText = text
-				}
-			}
-			return nil
-		})
-		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
-		if c.manager.rt.HasJournal() {
-			c.recoverTerminal(req, finalText)
-		} else {
-			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
-		}
-		turnCancel()
-	}()
-}
-
 func (c *Chat) protectPrivacyEvent(event orchestrator.Event, turnID string) (orchestrator.Event, error) {
 	c.mu.Lock()
 	turn := c.privacyTurn
-	ctx := c.turnContext
+	ctx := c.turnCtx
 	enabled := c.currentTurnID == turnID && c.privacyEnabled
 	c.mu.Unlock()
 	if !enabled || turn == nil || event.Type == orchestrator.EventTurnStarted || event.Type == orchestrator.EventTurnDictionaryDelta {

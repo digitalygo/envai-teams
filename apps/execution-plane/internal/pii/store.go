@@ -38,6 +38,7 @@ type scopeState struct {
 type turnRow struct {
 	exists   bool
 	live     bool
+	apiKeyID string
 	token    string
 	fence    int64
 	revision int64
@@ -96,7 +97,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if !existingTurn.live {
 			return Snapshot{}, ErrExpired
 		}
-		if existingTurn.token != claim.Token || existingTurn.fence != claim.Fence {
+		if existingTurn.apiKeyID != claim.APIKeyID || existingTurn.token != claim.Token || existingTurn.fence != claim.Fence {
 			return Snapshot{}, ErrClaim
 		}
 		if existingTurn.state.Seed == nil || existingTurn.state.Delta == nil {
@@ -141,7 +142,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if sealErr != nil {
 			return Snapshot{}, sealErr
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,user_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, scope.ChatID, scope.UserID, scope.WorkspaceID, sealed, expires); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, scope.ChatID, scope.ProjectID, scope.WorkspaceID, sealed, expires); err != nil {
 			return Snapshot{}, fmt.Errorf("pii: insert scope: %w", err)
 		}
 		scopeRevision = 1
@@ -154,7 +155,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealed, expires); err != nil {
 			return Snapshot{}, err
 		}
-	} else if _, err = tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET expires_at=$2,updated_at=clock_timestamp() WHERE chat_id=$1 AND user_id=$3 AND workspace_id=$4 AND revision=$5`, scope.ChatID, expires, scope.UserID, scope.WorkspaceID, current.revision); err != nil {
+	} else if _, err = tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET expires_at=$2,updated_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$3 AND workspace_id=$4 AND revision=$5`, scope.ChatID, expires, scope.ProjectID, scope.WorkspaceID, current.revision); err != nil {
 		return Snapshot{}, fmt.Errorf("pii: refresh scope: %w", err)
 	}
 	turnPayload := turnState{Seed: copyMapping(effective), Delta: map[string]string{}}
@@ -162,7 +163,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,user_id,workspace_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,$7,$8,clock_timestamp(),clock_timestamp())`, claim.TurnID, scope.ChatID, scope.UserID, scope.WorkspaceID, claim.Token, claim.Fence, sealedTurn, expires); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_turns(turn_id,chat_id,project_id,workspace_id,api_key_id,claim_token,claim_fence,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,$8,$9,clock_timestamp(),clock_timestamp())`, claim.TurnID, scope.ChatID, scope.ProjectID, scope.WorkspaceID, claim.APIKeyID, claim.Token, claim.Fence, sealedTurn, expires); err != nil {
 		return Snapshot{}, fmt.Errorf("pii: insert turn: %w", err)
 	}
 	if err = updateJournalPrivacyMetadata(ctx, tx, scope, claim, scopeRevision); err != nil {
@@ -228,7 +229,7 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 	if !existingTurn.live {
 		return Snapshot{}, ErrExpired
 	}
-	if existingTurn.token != claim.Token || existingTurn.fence != claim.Fence {
+	if existingTurn.apiKeyID != claim.APIKeyID || existingTurn.token != claim.Token || existingTurn.fence != claim.Fence {
 		return Snapshot{}, ErrClaim
 	}
 	if existingTurn.revision != expected.TurnRevision || !maps.Equal(existingTurn.state.Seed, expected.Seed) || !maps.Equal(existingTurn.state.Delta, expected.Delta) {
@@ -262,7 +263,7 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 	if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealedScope, expires); err != nil {
 		return Snapshot{}, err
 	}
-	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_turns SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$5 AND user_id=$6 AND workspace_id=$7 AND claim_token=$8 AND claim_fence=$9 AND revision=$10`, claim.TurnID, turnRevision, sealedTurn, expires, scope.ChatID, scope.UserID, scope.WorkspaceID, claim.Token, claim.Fence, existingTurn.revision)
+	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_turns SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$5 AND project_id=$6 AND workspace_id=$7 AND api_key_id=$8 AND claim_token=$9 AND claim_fence=$10 AND revision=$11`, claim.TurnID, turnRevision, sealedTurn, expires, scope.ChatID, scope.ProjectID, scope.WorkspaceID, claim.APIKeyID, claim.Token, claim.Fence, existingTurn.revision)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("pii: update turn: %w", err)
 	}
@@ -357,7 +358,7 @@ func (s *PostgresStore) Fork(ctx context.Context, source, destination Scope) (Sn
 	if err := destination.validate(); err != nil {
 		return Snapshot{}, err
 	}
-	if source.UserID != destination.UserID || source.WorkspaceID != destination.WorkspaceID || source.ChatID == destination.ChatID {
+	if source.ProjectID != destination.ProjectID || source.WorkspaceID != destination.WorkspaceID || source.ChatID == destination.ChatID {
 		return Snapshot{}, ErrForkConflict
 	}
 	tx, err := s.db.Begin(ctx)
@@ -404,7 +405,7 @@ func (s *PostgresStore) Fork(ctx context.Context, source, destination Scope) (Sn
 		return Snapshot{}, err
 	}
 	expires := s.expiresAt()
-	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,user_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.UserID, destination.WorkspaceID, sealed, expires); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.ProjectID, destination.WorkspaceID, sealed, expires); err != nil {
 		var postgresError *pgconn.PgError
 		if errors.As(err, &postgresError) && postgresError.Code == "23505" {
 			return Snapshot{}, ErrForkConflict
@@ -427,13 +428,13 @@ func (s *PostgresStore) expiresAt() time.Time {
 }
 
 func (s *PostgresStore) loadScope(ctx context.Context, tx pgx.Tx, scope Scope, lock bool) (scopeState, error) {
-	query := `SELECT revision,envelope,expires_at>clock_timestamp() FROM pii_dictionary_scopes WHERE chat_id=$1 AND user_id=$2 AND workspace_id=$3`
+	query := `SELECT revision,envelope,expires_at>clock_timestamp() FROM pii_dictionary_scopes WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3`
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var state scopeState
 	var sealed string
-	if err := tx.QueryRow(ctx, query, scope.ChatID, scope.UserID, scope.WorkspaceID).Scan(&state.revision, &sealed, &state.live); err != nil {
+	if err := tx.QueryRow(ctx, query, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&state.revision, &sealed, &state.live); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return scopeState{exists: false}, nil
 		}
@@ -455,13 +456,13 @@ func (s *PostgresStore) loadScope(ctx context.Context, tx pgx.Tx, scope Scope, l
 }
 
 func (s *PostgresStore) loadTurn(ctx context.Context, tx pgx.Tx, scope Scope, turnID string, lock bool) (turnRow, error) {
-	query := `SELECT claim_token,claim_fence,revision,envelope,expires_at>clock_timestamp() FROM pii_dictionary_turns WHERE turn_id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4`
+	query := `SELECT api_key_id,claim_token,claim_fence,revision,envelope,expires_at>clock_timestamp() FROM pii_dictionary_turns WHERE turn_id=$1 AND chat_id=$2 AND project_id=$3 AND workspace_id=$4`
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var row turnRow
 	var sealed string
-	if err := tx.QueryRow(ctx, query, turnID, scope.ChatID, scope.UserID, scope.WorkspaceID).Scan(&row.token, &row.fence, &row.revision, &sealed, &row.live); err != nil {
+	if err := tx.QueryRow(ctx, query, turnID, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&row.apiKeyID, &row.token, &row.fence, &row.revision, &sealed, &row.live); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return turnRow{exists: false}, nil
 		}
@@ -493,7 +494,7 @@ func (s *PostgresStore) loadTurn(ctx context.Context, tx pgx.Tx, scope Scope, tu
 
 func lockChat(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	var id string
-	err := tx.QueryRow(ctx, `SELECT id FROM chats WHERE id=$1 AND user_id=$2 AND workspace_id=$3 FOR UPDATE`, scope.ChatID, scope.UserID, scope.WorkspaceID).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT c.id FROM chats c JOIN workspaces w ON w.id=c.workspace_id AND w.project_id=c.project_id JOIN projects p ON p.id=c.project_id JOIN companies co ON co.id=p.company_id WHERE c.id=$1 AND c.project_id=$2 AND c.workspace_id=$3 AND c.deleted_at IS NULL AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL FOR UPDATE OF c`, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrInvalidScope
 	}
@@ -515,24 +516,24 @@ func lockChatPair(ctx context.Context, tx pgx.Tx, first, second Scope) error {
 }
 
 func lockJournal(ctx context.Context, tx pgx.Tx, scope Scope, claim Claim) error {
-	var token, status string
+	var apiKeyID, token, status string
 	var fence int64
 	var live bool
-	err := tx.QueryRow(ctx, `SELECT claim_token,fence,status,lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 FOR UPDATE`, claim.TurnID, scope.UserID, scope.WorkspaceID, scope.ChatID).Scan(&token, &fence, &status, &live)
+	err := tx.QueryRow(ctx, `SELECT api_key_id,claim_token,fence,status,lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND workspace_id=$3 AND chat_id=$4 FOR UPDATE`, claim.TurnID, scope.ProjectID, scope.WorkspaceID, scope.ChatID).Scan(&apiKeyID, &token, &fence, &status, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrClaim
 	}
 	if err != nil {
 		return fmt.Errorf("pii: lock turn journal: %w", err)
 	}
-	if token != claim.Token || fence != claim.Fence || status != "running" || !live {
+	if apiKeyID != claim.APIKeyID || token != claim.Token || fence != claim.Fence || status != "running" || !live {
 		return ErrClaim
 	}
 	return nil
 }
 
 func updateJournalPrivacyMetadata(ctx context.Context, tx pgx.Tx, scope Scope, claim Claim, revision int64) error {
-	tag, err := tx.Exec(ctx, `UPDATE execution_turn_journal SET completion_payload=jsonb_set(jsonb_set(COALESCE(completion_payload,'{}'::jsonb),'{anonymize}','true'::jsonb,true),'{dictionary_revision}',to_jsonb($5::bigint),true),updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4 AND claim_token=$6 AND fence=$7 AND status='running' AND lease_expires_at>clock_timestamp()`, claim.TurnID, scope.ChatID, scope.UserID, scope.WorkspaceID, revision, claim.Token, claim.Fence)
+	tag, err := tx.Exec(ctx, `UPDATE execution_turn_journal SET completion_payload=jsonb_set(jsonb_set(COALESCE(completion_payload,'{}'::jsonb),'{anonymize}','true'::jsonb,true),'{dictionary_revision}',to_jsonb($5::bigint),true),updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$2 AND project_id=$3 AND workspace_id=$4 AND claim_token=$6 AND fence=$7 AND api_key_id=$8 AND status='running' AND lease_expires_at>clock_timestamp()`, claim.TurnID, scope.ChatID, scope.ProjectID, scope.WorkspaceID, revision, claim.Token, claim.Fence, claim.APIKeyID)
 	if err != nil {
 		return fmt.Errorf("pii: update turn privacy metadata: %w", err)
 	}
@@ -543,7 +544,7 @@ func updateJournalPrivacyMetadata(ctx context.Context, tx pgx.Tx, scope Scope, c
 }
 
 func updateScope(ctx context.Context, tx pgx.Tx, scope Scope, expectedRevision, nextRevision int64, sealed string, expires time.Time) error {
-	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE chat_id=$1 AND user_id=$5 AND workspace_id=$6 AND revision=$7`, scope.ChatID, nextRevision, sealed, expires, scope.UserID, scope.WorkspaceID, expectedRevision)
+	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$5 AND workspace_id=$6 AND revision=$7`, scope.ChatID, nextRevision, sealed, expires, scope.ProjectID, scope.WorkspaceID, expectedRevision)
 	if err != nil {
 		return fmt.Errorf("pii: update scope: %w", err)
 	}
@@ -555,7 +556,7 @@ func updateScope(ctx context.Context, tx pgx.Tx, scope Scope, expectedRevision, 
 
 func hasTurnHistory(ctx context.Context, tx pgx.Tx, scope Scope) (bool, error) {
 	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pii_dictionary_turns WHERE chat_id=$1 AND user_id=$2 AND workspace_id=$3)`, scope.ChatID, scope.UserID, scope.WorkspaceID).Scan(&exists); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pii_dictionary_turns WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3)`, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("pii: check turn history: %w", err)
 	}
 	return exists, nil

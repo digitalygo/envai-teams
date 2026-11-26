@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\Project;
 use App\Services\AI\Exceptions\UploadRehydrationException;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\MediaEncryptionService;
@@ -29,17 +31,29 @@ function readerPlainUpload(string $path = 'uploads/reader-plain.png'): ImageUplo
 {
     Storage::disk('local')->put($path, 'plain-bytes');
 
-    $upload = new ImageUploadRecord;
-    $upload->disk = 'local';
-    $upload->file_path = $path;
-    $upload->mime_type = 'image/png';
-    $upload->size = 11;
-    $upload->original_filename = 'reader.png';
-    $upload->status = ImageUploadRecord::STATUS_READY;
-    $upload->expires_at = now()->addHours(2);
-    $upload->save();
+    return ImageUploadRecord::factory()->create([
+        'disk' => 'local',
+        'file_path' => $path,
+        'mime_type' => 'image/png',
+        'size' => 11,
+        'original_filename' => 'reader.png',
+        'status' => ImageUploadRecord::STATUS_READY,
+        'expires_at' => now()->addHours(2),
+    ]);
+}
 
-    return $upload;
+function readerRequestForUpload(ImageUploadRecord $upload): ImageGenerationRequestRecord
+{
+    $project = Project::query()->findOrFail((string) $upload->project_id);
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $request = new ImageGenerationRequestRecord;
+    $request->project_id = (string) $project->getKey();
+    $request->api_key_id = (string) $apiKey->getKey();
+    $request->model = 'test/model';
+    $request->expires_at = now()->addHours(2);
+    $request->save();
+
+    return $request;
 }
 
 function readerEncryptedUpload(ImageUploadRecord $record, bool $bound, InMemoryMediaKeyStore $keys, StagedUploadService $stagedUploads, MediaEncryptionService $cipher): void
@@ -81,15 +95,15 @@ it('reports an expired unbound upload', function (): void {
 });
 
 it('fails when an encrypted record has no envelope', function (): void {
-    $upload = new ImageUploadRecord;
-    $upload->disk = 'local';
-    $upload->file_path = 'uploads/reader-missing.enc';
-    $upload->mime_type = 'image/png';
-    $upload->size = 1;
-    $upload->original_filename = 'reader.png';
-    $upload->status = ImageUploadRecord::STATUS_READY;
-    $upload->expires_at = now()->addHours(2);
-    $upload->save();
+    $upload = ImageUploadRecord::factory()->create([
+        'disk' => 'local',
+        'file_path' => 'uploads/reader-missing.enc',
+        'mime_type' => 'image/png',
+        'size' => 1,
+        'original_filename' => 'reader.png',
+        'status' => ImageUploadRecord::STATUS_READY,
+        'expires_at' => now()->addHours(2),
+    ]);
 
     expect(fn () => $this->reader->read($upload))
         ->toThrow(UploadRehydrationException::class);
@@ -101,10 +115,7 @@ it('fails when a bound upload is read without its generation key', function (): 
     $upload->save();
     readerEncryptedUpload($upload, true, $this->keys, $this->stagedUploads, $this->cipher);
 
-    $request = new ImageGenerationRequestRecord;
-    $request->model = 'test/model';
-    $request->expires_at = now()->addHours(2);
-    $request->save();
+    $request = readerRequestForUpload($upload);
     $upload->update(['request_id' => $request->getKey()]);
 
     expect(fn () => $this->reader->read($upload->refresh(), (string) $request->getKey()))
@@ -117,10 +128,7 @@ it('fails when a bound upload is read for another generation', function (): void
     $upload->save();
     readerEncryptedUpload($upload, true, $this->keys, $this->stagedUploads, $this->cipher);
 
-    $request = new ImageGenerationRequestRecord;
-    $request->model = 'test/model';
-    $request->expires_at = now()->addHours(2);
-    $request->save();
+    $request = readerRequestForUpload($upload);
     $upload->update(['request_id' => $request->getKey()]);
 
     expect(fn () => $this->reader->read($upload->refresh(), 'igr_other'))
@@ -133,10 +141,7 @@ it('reads an encrypted bound upload by unwrapping its data key', function (): vo
     $upload->save();
     readerEncryptedUpload($upload, true, $this->keys, $this->stagedUploads, $this->cipher);
 
-    $request = new ImageGenerationRequestRecord;
-    $request->model = 'test/model';
-    $request->expires_at = now()->addHours(2);
-    $request->save();
+    $request = readerRequestForUpload($upload);
 
     $generationKey = $this->cipher->generateKey();
     $this->keys->put('generation:'.$request->getKey(), $generationKey, now()->addHours(2));

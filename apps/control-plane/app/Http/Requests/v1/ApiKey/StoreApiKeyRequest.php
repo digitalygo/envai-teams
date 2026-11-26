@@ -24,7 +24,16 @@ final class StoreApiKeyRequest extends FormRequest
             'name' => ['required', 'string', 'max:255'],
             'scopes' => ['sometimes', 'array', 'min:1'],
             'scopes.*' => ['string', 'in:completions:write'],
-            'expires_at' => ['sometimes', 'string', 'in:30d,90d,1y,never'],
+            'expires_at' => ['sometimes', 'string', 'in:1h,30d,90d,1y,never'],
+            'spend_limit' => ['sometimes', 'array:amount,reset', 'required_array_keys:amount,reset'],
+            'spend_limit.amount' => ['nullable', 'string', 'max:40', 'regex:/^-?(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,12})?$/'],
+            'spend_limit.reset' => ['nullable', 'array:unit,every,anchor_at,timezone', 'required_array_keys:unit,every,anchor_at,timezone'],
+            'spend_limit.reset.unit' => ['string', 'in:hour,day,week,month'],
+            'spend_limit.reset.every' => ['integer', 'min:1'],
+            'spend_limit.reset.anchor_at' => ['date'],
+            'spend_limit.reset.timezone' => ['string', 'max:64', 'timezone'],
+            'project_id' => ['prohibited'],
+            'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

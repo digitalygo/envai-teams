@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 
@@ -39,11 +41,22 @@ function fqcnUniqueId(): string
     return 'fq_'.uniqid();
 }
 
+function fqcnRequest(): ImageGenerationRequestRecord
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+
+    return $record;
+}
+
 describe('ImageGenerationFqcnNamespacesMigration', function (): void {
     it('rewrites provider_driver on image_generation_requests', function (): void {
         $rid = fqcnUniqueId();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = $rid;
         $record->provider_driver = 'App\\Services\\AI\\Replicate\\ReplicateProviderDriver';
         $record->model_driver = 'App\\Services\\AI\\Replicate\\Images\\NanoBanana2';
@@ -63,7 +76,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
     it('rewrites model_driver on image_generation_requests', function (): void {
         $rid = fqcnUniqueId();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = $rid;
         $record->provider_driver = 'App\\Services\\AI\\Providers\\Fal\\FalProviderDriver';
         $record->model_driver = 'App\\Services\\AI\\Fal\\Images\\NanoBanana2';
@@ -84,7 +97,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
         $rid = fqcnUniqueId();
         $aid = fqcnUniqueId();
 
-        $req = new ImageGenerationRequestRecord;
+        $req = fqcnRequest();
         $req->id = $rid;
         $req->save();
 
@@ -126,7 +139,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
             $rid = fqcnUniqueId();
             $aid = fqcnUniqueId();
 
-            $record = new ImageGenerationRequestRecord;
+            $record = fqcnRequest();
             $record->id = $rid;
             $record->provider_driver = "App\\Services\\AI\\{$driverSuffix}";
             $record->model_driver = "App\\Services\\AI\\{$provider}\\Images\\TestModel";
@@ -169,7 +182,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
         $rid = fqcnUniqueId();
         $aid = fqcnUniqueId();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = $rid;
         $record->provider_driver = '';
         $record->model_driver = '';
@@ -202,7 +215,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
         $rid = fqcnUniqueId();
         $aid = fqcnUniqueId();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = $rid;
         $record->provider_driver = $unrelated;
         $record->model_driver = $unrelated;
@@ -233,7 +246,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
     it('preserves already-new namespace values unchanged by up', function (): void {
         $newVal = 'App\\Services\\AI\\Providers\\Fal\\Images\\NanoBanana2';
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = fqcnUniqueId();
         $record->provider_driver = 'App\\Services\\AI\\Providers\\Fal\\FalProviderDriver';
         $record->model_driver = $newVal;
@@ -280,7 +293,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
             $rid = fqcnUniqueId();
             $aid = fqcnUniqueId();
 
-            $record = new ImageGenerationRequestRecord;
+            $record = fqcnRequest();
             $record->id = $rid;
             $record->provider_driver = "App\\Services\\AI\\{$driverSuffix}";
             $record->model_driver = "App\\Services\\AI\\{$provider}\\Images\\TestModel";
@@ -336,7 +349,7 @@ describe('ImageGenerationFqcnNamespacesMigration', function (): void {
         $rid = fqcnUniqueId();
         $aid = fqcnUniqueId();
 
-        $record = new ImageGenerationRequestRecord;
+        $record = fqcnRequest();
         $record->id = $rid;
         $record->provider_driver = $unrelated;
         $record->model_driver = '';

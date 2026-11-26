@@ -16,10 +16,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/vfsguard"
 )
 
 // Sentinel errors returned by the chat package. The gateway maps them to
@@ -50,8 +53,10 @@ var (
 	ErrClientToolAlreadyResolved = errors.New("chat: client tool call already resolved")
 	// ErrClientToolTimedOut reports a tool-output arriving after the
 	// caller-side deadline: the gateway answers 409 tool_timed_out.
-	ErrClientToolTimedOut = errors.New("chat: client tool call timed out")
-	ErrDraining           = errors.New("chat: gateway draining")
+	ErrClientToolTimedOut    = errors.New("chat: client tool call timed out")
+	ErrDraining              = errors.New("chat: gateway draining")
+	ErrInvalidDeliverySource = errors.New("chat: invalid synthetic delivery source")
+	ErrCronAlreadyAdmitted   = errors.New("chat: cron occurrence already admitted")
 )
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
@@ -80,14 +85,22 @@ type Config struct {
 	// request of the chat (DRC client tools §signature). Optional: without
 	// it, client tool calls fail closed with a structured error at request
 	// time.
-	RequestSigner clienttools.RequestSigner
-	PIIService    *pii.Service
+	RequestSigner       clienttools.RequestSigner
+	PIIService          *pii.Service
+	ContentGuard        vfsguard.Locker
+	ParentLiveness      auth.ChatParentChecker
+	LifecycleContext    context.Context
+	ParentCheckInterval time.Duration
+	Billing             AdmissionChecker
 }
 
 // DefaultIdleEvictAfter is the idle eviction window: a chat whose last
 // buffered non-ping event is older than this is dropped from the manager map
 // (its persisted rows remain, the next access hydrates it again).
 const DefaultIdleEvictAfter = 24 * time.Hour
+
+const maxParentCheckInterval = 4 * time.Second
+const parentCheckTimeout = time.Second
 
 // DefaultConfig returns the production chat defaults.
 func DefaultConfig() Config {
@@ -119,6 +132,9 @@ func normalizeConfig(cfg Config) Config {
 	if cfg.IdleEvictAfter <= 0 {
 		cfg.IdleEvictAfter = 0 // explicitly disabled
 	}
+	if cfg.ParentCheckInterval <= 0 || cfg.ParentCheckInterval > maxParentCheckInterval {
+		cfg.ParentCheckInterval = maxParentCheckInterval
+	}
 	return cfg
 }
 
@@ -134,37 +150,61 @@ type Manager struct {
 	cfg      Config
 	trace    EventTracer
 	draining atomic.Bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	workers  sync.WaitGroup
+	close    sync.Once
 
-	mu     sync.Mutex
-	chats  map[string]*Chat
-	flight map[string]*sync.Mutex // per-chat creation lock, single-flight
+	mu                 sync.Mutex
+	chats              map[string]*Chat
+	flight             map[string]*sync.Mutex
+	flightRefs         map[string]int
+	invalidatedFlights map[string]struct{}
 }
 
 // NewManager returns a Manager driving rt on teams resolved by resolver,
 // under cfg (normalized to DefaultConfig where zero).
 func NewManager(rt *orchestrator.Runtime, resolver orchestrator.TeamResolver, cfg Config) *Manager {
 	cfg = normalizeConfig(cfg)
-	return &Manager{
-		rt:       rt,
-		resolver: resolver,
-		cfg:      cfg,
-		trace:    cfg.Trace,
-		chats:    make(map[string]*Chat),
-		flight:   make(map[string]*sync.Mutex),
+	parent := cfg.LifecycleContext
+	if parent == nil {
+		parent = context.Background()
 	}
+	ctx, cancel := context.WithCancel(parent)
+	manager := &Manager{
+		rt:                 rt,
+		resolver:           resolver,
+		cfg:                cfg,
+		trace:              cfg.Trace,
+		ctx:                ctx,
+		cancel:             cancel,
+		chats:              make(map[string]*Chat),
+		flight:             make(map[string]*sync.Mutex),
+		flightRefs:         make(map[string]int),
+		invalidatedFlights: make(map[string]struct{}),
+	}
+	if cfg.ParentLiveness != nil {
+		manager.workers.Add(1)
+		go manager.observeChatParents()
+	}
+	return manager
 }
 
 // Close stops the manager's background resources: the event trace writer is
 // flushed and closed. Idle chats are left in the map (the process is
 // shutting down).
 func (m *Manager) Close() {
-	m.draining.Store(true)
-	if m.cfg.OnClose != nil {
-		m.cfg.OnClose()
-	}
-	if m.trace != nil {
-		m.trace.Close()
-	}
+	m.close.Do(func() {
+		m.draining.Store(true)
+		m.cancel()
+		m.workers.Wait()
+		if m.cfg.OnClose != nil {
+			m.cfg.OnClose()
+		}
+		if m.trace != nil {
+			m.trace.Close()
+		}
+	})
 }
 
 func (m *Manager) BeginDrain() {
@@ -187,6 +227,10 @@ func (m *Manager) CloseStreams() {
 	}
 }
 
+func (m *Manager) ContentGuard() vfsguard.Locker {
+	return m.cfg.ContentGuard
+}
+
 // Get returns the live chat for chatID, if any.
 func (m *Manager) Get(chatID string) (*Chat, bool) {
 	m.mu.Lock()
@@ -201,15 +245,43 @@ func (m *Manager) Get(chatID string) (*Chat, bool) {
 // builds the Chat, the others return the same instance. A chat whose team is
 // not resolvable (missing or foreign) answers ErrChatNotFound via the
 // resolver. The workspace filesystem layout is provisioned best-effort.
-func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID string) (*Chat, error) {
+type chatLoadOptions struct {
+	strictHydration     bool
+	skipModelResolution bool
+}
+
+func (m *Manager) GetOrCreate(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{})
+}
+
+func (m *Manager) GetOrCreateForCron(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{strictHydration: true})
+}
+
+func (m *Manager) GetOrCreateForMessageAdmission(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{skipModelResolution: true})
+}
+
+func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatID string, options chatLoadOptions) (*Chat, error) {
+	if options.strictHydration && m.cfg.ContextStore == nil {
+		return nil, errors.New("chat: cron hydration failed: chat context store is not configured")
+	}
 	m.mu.Lock()
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
-		if c.userID != userID {
+		if c.projectID != projectID {
 			return nil, ErrChatNotFound
 		}
 		if c.workspaceID != workspaceID {
 			return nil, ErrWorkspaceMismatch
+		}
+		if options.strictHydration {
+			c.mu.Lock()
+			hydrationErr := c.hydrationErr
+			c.mu.Unlock()
+			if hydrationErr != nil {
+				return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+			}
 		}
 		return c, nil
 	}
@@ -218,62 +290,90 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 		lock = &sync.Mutex{}
 		m.flight[chatID] = lock
 	}
+	m.flightRefs[chatID]++
 	m.mu.Unlock()
 
 	lock.Lock()
-	defer lock.Unlock()
+	defer func() {
+		lock.Unlock()
+		m.mu.Lock()
+		m.flightRefs[chatID]--
+		if m.flightRefs[chatID] == 0 {
+			delete(m.flightRefs, chatID)
+			delete(m.invalidatedFlights, chatID)
+			delete(m.flight, chatID)
+		}
+		m.mu.Unlock()
+	}()
 
-	// Double-check under the creation lock: a concurrent creator may have
-	// finished while we waited.
 	m.mu.Lock()
+	if _, invalidated := m.invalidatedFlights[chatID]; invalidated {
+		m.mu.Unlock()
+		return nil, ErrChatNotFound
+	}
 	if c, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
-		if c.userID != userID {
+		if c.projectID != projectID {
 			return nil, ErrChatNotFound
 		}
 		if c.workspaceID != workspaceID {
 			return nil, ErrWorkspaceMismatch
 		}
+		if options.strictHydration {
+			c.mu.Lock()
+			hydrationErr := c.hydrationErr
+			c.mu.Unlock()
+			if hydrationErr != nil {
+				return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+			}
+		}
 		return c, nil
 	}
 	m.mu.Unlock()
 
-	team, err := m.resolver.ResolveTeam(ctx, userID, workspaceID, chatID)
+	if m.cfg.ParentLiveness != nil {
+		active, err := m.checkChatParent(ctx, projectID, workspaceID, chatID)
+		if err != nil {
+			return nil, err
+		}
+		if !active {
+			return nil, ErrChatNotFound
+		}
+	}
+	team, err := m.resolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("chat: resolve team: %w", err)
 	}
-	model, err := m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
-	if err != nil {
-		return nil, fmt.Errorf("chat: resolve orchestrator model: %w", err)
+	model := ""
+	if !options.skipModelResolution {
+		model, err = m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
+		if err != nil {
+			return nil, fmt.Errorf("chat: resolve orchestrator model: %w", err)
+		}
 	}
 
-	fs := m.newWorkspaceFS(workspaceID)
-	// Provision the canonical workspace layout (root, /wiki, /skills) on
-	// the fake filesystem adapter. The vfs api never creates workspace
-	// roots implicitly, so without this a fresh workspace fails list /,
-	// wiki_ls, skill_list and read /MEMORY.md with ENOENT. Best effort
-	// only: the vfs may be down at creation time and every Write lazily
-	// mkdir -p's its parents, so a provisioning error never fails chat
-	// creation.
+	fs := m.newWorkspaceFS(projectID, workspaceID)
 	if err := fs.EnsureWorkspace(ctx); err != nil {
 		_ = err
 	}
 
-	// Hydrate the orchestrator from the persisted conversation context: a
-	// chat_contexts row becomes the initial history of the new in-memory
-	// Chat, so the next turn sends the persisted context to the model. A
-	// missing row is a fresh chat; a load or decode failure degrades to a
-	// fresh chat (logged) and never fails creation.
 	var initialHistory []orchestrator.Message
 	var compactAtSeq int64
-	if m.cfg.ContextStore != nil {
-		row, err := m.cfg.ContextStore.Load(ctx, chatID)
-		if err != nil {
-			log.Printf("chat: hydrate %s: %v", chatID, err)
+	var hydrationErr error
+	if m.cfg.ContextStore == nil {
+		if options.strictHydration {
+			hydrationErr = errors.New("chat context store is not configured")
+		}
+	} else {
+		row, loadErr := m.cfg.ContextStore.Load(ctx, projectID, workspaceID, chatID)
+		if loadErr != nil {
+			hydrationErr = loadErr
+			log.Printf("chat: hydrate %s: %v", chatID, loadErr)
 		} else if row.Found {
-			msgs, derr := decodeContext(row.Context)
-			if derr != nil {
-				log.Printf("chat: hydrate %s: decode context: %v", chatID, derr)
+			msgs, decodeErr := decodeContext(row.Context)
+			if decodeErr != nil {
+				hydrationErr = decodeErr
+				log.Printf("chat: hydrate %s: decode context: %v", chatID, decodeErr)
 			} else {
 				initialHistory = msgs
 			}
@@ -282,11 +382,32 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 			}
 		}
 	}
-	c := newChat(m, m.cfg, userID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
+	if options.strictHydration && hydrationErr != nil {
+		return nil, fmt.Errorf("chat: cron hydration failed: %w", hydrationErr)
+	}
+	c := newChat(m, m.cfg, projectID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
+	c.hydrationErr = hydrationErr
+	if m.cfg.ParentLiveness != nil {
+		active, err := m.checkChatParent(ctx, projectID, workspaceID, chatID)
+		if err != nil {
+			c.cancelLifecycle()
+			return nil, err
+		}
+		if !active {
+			c.cancelLifecycle()
+			return nil, ErrChatNotFound
+		}
+	}
 
 	m.mu.Lock()
+	if _, invalidated := m.invalidatedFlights[chatID]; invalidated {
+		m.mu.Unlock()
+		c.cancelLifecycle()
+		return nil, ErrChatNotFound
+	}
 	if existing, ok := m.chats[chatID]; ok {
 		m.mu.Unlock()
+		c.cancelLifecycle()
 		return existing, nil
 	}
 	m.chats[chatID] = c
@@ -294,23 +415,155 @@ func (m *Manager) GetOrCreate(ctx context.Context, userID, workspaceID, chatID s
 	return c, nil
 }
 
-// Fork copies the conversation history of the source chat into the
-// destination chat. Both chats must already exist (GetOrCreate resolves them
-// against the control plane, so a missing or foreign destination fails
-// closed with ErrChatNotFound), belong to the same workspace and user, and
-// the destination must have no history, no active turn and not already be
-// fork-initialized; any violation returns ErrInvalidForkDestination (or
-// ErrWorkspaceMismatch for a cross-workspace destination). Only the
-// []orchestrator.Message history is copied, deep-copied, and the destination
-// is marked fork-initialized: events, sequence numbers, subscribers, usage
-// totals, filesystem adapters and agent ids are never copied. After a
-// successful fork the two chats evolve independently.
-func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, destinationChatID string) error {
-	src, err := m.GetOrCreate(ctx, userID, workspaceID, sourceChatID)
+func (m *Manager) resolveDefaultRootModel(ctx context.Context, projectID, workspaceID, chatID string) (string, error) {
+	team, err := m.resolver.ResolveTeam(ctx, projectID, workspaceID, chatID)
+	if err != nil {
+		return "", fmt.Errorf("chat: resolve team: %w", err)
+	}
+	model, err := m.resolver.ResolveOrchestratorModel(ctx, "", team.Orchestrator)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", orchestrator.ErrModelCatalogUnavailable, err)
+	}
+	return model, nil
+}
+
+func (m *Manager) checkChatParent(ctx context.Context, projectID, workspaceID, chatID string) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, parentCheckTimeout)
+	defer cancel()
+	status, err := m.cfg.ParentLiveness.CheckChatParents(checkCtx, []auth.ChatTarget{{ChatID: chatID, ProjectID: projectID, WorkspaceID: workspaceID}})
+	if err != nil {
+		return false, err
+	}
+	active, ok := status[chatID]
+	if !ok {
+		return false, fmt.Errorf("%w: incomplete parent liveness result", auth.ErrDatabase)
+	}
+	return active, nil
+}
+
+func (m *Manager) observeChatParents() {
+	defer m.workers.Done()
+	ticker := time.NewTicker(m.cfg.ParentCheckInterval)
+	defer ticker.Stop()
+	m.checkCachedChatParents()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+			m.checkCachedChatParents()
+		}
+	}
+}
+
+func (m *Manager) checkCachedChatParents() {
+	m.mu.Lock()
+	chats := make([]*Chat, 0, len(m.chats))
+	targets := make([]auth.ChatTarget, 0, len(m.chats))
+	for _, c := range m.chats {
+		chats = append(chats, c)
+		targets = append(targets, auth.ChatTarget{ChatID: c.chatID, ProjectID: c.projectID, WorkspaceID: c.workspaceID})
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, parentCheckTimeout)
+	status, err := m.cfg.ParentLiveness.CheckChatParents(ctx, targets)
+	cancel()
+	if err != nil {
+		for _, c := range chats {
+			c.cancelActiveTurn()
+		}
+		return
+	}
+	for _, c := range chats {
+		active, ok := status[c.chatID]
+		if !ok {
+			for _, cached := range chats {
+				cached.cancelActiveTurn()
+			}
+			return
+		}
+		if !active {
+			m.invalidateParent(c)
+		}
+	}
+}
+
+func (m *Manager) invalidateParent(c *Chat) {
+	m.mu.Lock()
+	if m.chats[c.chatID] != c {
+		m.mu.Unlock()
+		return
+	}
+	if m.flightRefs[c.chatID] > 0 {
+		m.invalidatedFlights[c.chatID] = struct{}{}
+	}
+	delete(m.chats, c.chatID)
+	c.mu.Lock()
+	c.invalidated = true
+	c.events = nil
+	c.history = nil
+	c.lastActivity = time.Time{}
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	subscribers := c.subscribers
+	c.subscribers = make(map[chan orchestrator.Event]struct{})
+	turnCancel := c.turnCancel
+	c.turnInProgress = false
+	c.terminalDone = true
+	c.turnCancel = nil
+	c.turnStart = time.Time{}
+	c.currentTurnAPIKeyID = ""
+	c.controlActorAPIKeyID = ""
+	c.pendingControlActorAPIKeyID = ""
+	broker := c.resetBrokerLocked()
+	c.mu.Unlock()
+	m.mu.Unlock()
+
+	c.cancelLifecycle()
+	cancelBroker(broker)
+	if turnCancel != nil {
+		turnCancel()
+	}
+	for subscriber := range subscribers {
+		close(subscriber)
+	}
+}
+
+func (c *Chat) cancelActiveTurn() {
+	c.deliveryMu.Lock()
+	c.mu.Lock()
+	cancel := c.turnCancel
+	ids := []string{}
+	for id, task := range c.tasks {
+		if task.Status == "running" {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range c.deliveryQueue {
+		c.deliveries[id].receipt.Status = "failed"
+		c.deliveries[id].receipt.Error = "chat parent verification unavailable"
+	}
+	c.deliveryQueue = nil
+	c.mu.Unlock()
+	c.deliveryMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	for _, id := range ids {
+		c.CancelTask(id, true)
+	}
+}
+
+func (m *Manager) Fork(ctx context.Context, projectID, workspaceID, sourceChatID, destinationChatID string) error {
+	src, err := m.GetOrCreate(ctx, projectID, workspaceID, sourceChatID)
 	if err != nil {
 		return err
 	}
-	dst, err := m.GetOrCreate(ctx, userID, workspaceID, destinationChatID)
+	dst, err := m.GetOrCreate(ctx, projectID, workspaceID, destinationChatID)
 	if err != nil {
 		return err
 	}
@@ -332,6 +585,9 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 		defer src.mu.Unlock()
 	}
 
+	if src.invalidated || dst.invalidated {
+		return ErrChatNotFound
+	}
 	if dst.forkInitialized {
 		return fmt.Errorf("%w: destination chat %s already initialized by a fork", ErrInvalidForkDestination, destinationChatID)
 	}
@@ -347,13 +603,13 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 		// lock, so a fork never runs while the source turn is active.
 		return ErrTurnInProgress
 	}
-	if dst.userID != userID || dst.workspaceID != workspaceID {
-		return fmt.Errorf("%w: destination chat %s belongs to another user or workspace", ErrWorkspaceMismatch, destinationChatID)
+	if dst.projectID != projectID || dst.workspaceID != workspaceID {
+		return fmt.Errorf("%w: destination chat %s belongs to another project or workspace", ErrWorkspaceMismatch, destinationChatID)
 	}
 	if m.cfg.PIIService != nil {
 		_, forkErr := m.cfg.PIIService.Fork(ctx,
-			pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: sourceChatID},
-			pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: destinationChatID},
+			pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: sourceChatID},
+			pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: destinationChatID},
 		)
 		if forkErr != nil && !errors.Is(forkErr, pii.ErrNotFound) {
 			if errors.Is(forkErr, pii.ErrForkConflict) || errors.Is(forkErr, pii.ErrCorrupt) || errors.Is(forkErr, pii.ErrExpired) {
@@ -362,7 +618,7 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 			return fmt.Errorf("chat: privacy dictionary fork failed")
 		}
 		if errors.Is(forkErr, pii.ErrNotFound) {
-			_, destinationErr := m.cfg.PIIService.Recover(ctx, pii.Scope{UserID: userID, WorkspaceID: workspaceID, ChatID: destinationChatID}, "")
+			_, destinationErr := m.cfg.PIIService.Recover(ctx, pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: destinationChatID}, "")
 			if destinationErr == nil || !errors.Is(destinationErr, pii.ErrNotFound) {
 				return fmt.Errorf("%w: privacy dictionary destination is not fresh", ErrInvalidForkDestination)
 			}
@@ -395,18 +651,29 @@ func (m *Manager) Fork(ctx context.Context, userID, workspaceID, sourceChatID, d
 
 // cloneMessages deep-copies a message slice.
 func cloneMessages(msgs []orchestrator.Message) []orchestrator.Message {
-	return append([]orchestrator.Message(nil), msgs...)
+	cloned := append([]orchestrator.Message(nil), msgs...)
+	for i := range cloned {
+		cloned[i].ToolCalls = append([]orchestrator.ToolCall(nil), msgs[i].ToolCalls...)
+		cloned[i].Files = append([]attachments.NativeFile(nil), msgs[i].Files...)
+	}
+	return cloned
 }
 
 // newWorkspaceFS returns the workspace-scoped fake filesystem adapter of one
 // chat: the fake filesystem api Remote when FSCfg.APIURL is configured,
 // otherwise an empty in-memory adapter. Every chat gets its own instance
 // scoped to its workspace id, so cross-workspace state is isolated.
-func (m *Manager) newWorkspaceFS(workspaceID string) fakesystem.Filesystem {
+func (m *Manager) newWorkspaceFS(projectID, workspaceID string) fakesystem.Filesystem {
+	var fs fakesystem.Filesystem
 	if m.cfg.FSCfg.APIURL != "" {
-		return fakesystem.NewRemote(workspaceID, m.cfg.FSCfg)
+		fs = fakesystem.NewRemote(workspaceID, m.cfg.FSCfg)
+	} else {
+		fs = fakesystem.NewMemory(workspaceID)
 	}
-	return fakesystem.NewMemory(workspaceID)
+	if m.cfg.ContentGuard == nil {
+		return fs
+	}
+	return vfsguard.NewFilesystem(fs, m.cfg.ContentGuard, projectID, workspaceID)
 }
 
 func (m *Manager) InterruptActiveTurns() {
@@ -422,6 +689,7 @@ func (m *Manager) InterruptActiveTurns() {
 		go func(c *Chat) {
 			defer wg.Done()
 			c.interruptActiveTurn()
+			c.interruptDetachedTasks()
 		}(c)
 	}
 	wg.Wait()
@@ -443,7 +711,7 @@ func (m *Manager) evictIdle(c *Chat) {
 		return
 	}
 	c.mu.Lock()
-	if c.turnInProgress || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
+	if c.turnInProgress || c.hasPendingWorkLocked() || time.Since(c.lastActivity) < m.cfg.IdleEvictAfter {
 		// Busy or active since the timer armed: postpone and re-arm.
 		if c.idleTimer != nil {
 			c.idleTimer.Reset(m.cfg.IdleEvictAfter)
@@ -457,6 +725,7 @@ func (m *Manager) evictIdle(c *Chat) {
 	c.subscribers = make(map[chan orchestrator.Event]struct{})
 	c.mu.Unlock()
 	m.mu.Unlock()
+	c.cancelLifecycle()
 	for ch := range subs {
 		close(ch)
 	}

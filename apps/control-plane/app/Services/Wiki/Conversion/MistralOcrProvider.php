@@ -11,7 +11,7 @@ final class MistralOcrProvider
 {
     public function assertConfigured(int $bytes): void
     {
-        if (! config('wiki_conversion.mistral.api_key') || ! config('wiki_conversion.mistral.account_id') || ! config('wiki_conversion.mistral.limits_verified', false)) {
+        if (! config('wiki_conversion.mistral.api_key') || ! config('wiki_conversion.mistral.account_id')) {
             throw new ConversionException('mistral_configuration_unverified', true);
         }
         if ($bytes > (int) config('wiki_conversion.mistral.max_document_bytes', 50000000)) {
@@ -29,7 +29,7 @@ final class MistralOcrProvider
             $response = Http::withToken((string) config('wiki_conversion.mistral.api_key'))
                 ->acceptJson()->connectTimeout(15)->timeout(300)->withOptions(['allow_redirects' => false, 'stream' => true])
                 ->post('https://api.mistral.ai/v1/ocr', [
-                    'model' => 'mistral-ocr-latest',
+                    'model' => 'mistral-ocr-4-1',
                     'document' => ['type' => 'document_url', 'document_url' => $documentUrl],
                     'include_image_base64' => true,
                     'extract_header' => false,

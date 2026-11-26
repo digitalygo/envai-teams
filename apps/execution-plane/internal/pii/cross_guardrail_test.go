@@ -207,7 +207,7 @@ func TestCrossRepoGuardrailHTTPContractWithSeedBeyond256(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(ctx, pii.Scope{UserID: "usr_cross", WorkspaceID: "wsp_cross", ChatID: "cht_cross"}, pii.Claim{TurnID: "cmpl_cross", Token: "claim_cross", Fence: 1}, merged)
+	turn, err := service.Begin(ctx, pii.Scope{ProjectID: "prj_cross", WorkspaceID: "wsp_cross", ChatID: "cht_cross"}, pii.Claim{TurnID: "cmpl_cross", APIKeyID: "key_cross", Token: "claim_cross", Fence: 1}, merged)
 	if err != nil {
 		t.Fatal(err)
 	}

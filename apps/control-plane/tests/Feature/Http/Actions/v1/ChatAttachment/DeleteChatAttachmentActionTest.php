@@ -1,8 +1,11 @@
 <?php
 
 declare(strict_types=1);
+
+use App\Models\Chat;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
+use App\Services\ChatAttachments\AttachmentService;
 use App\Services\ChatAttachments\MessagePreparation;
 use App\Services\Wiki\Conversion\ConversionClaims;
 use App\Services\Wiki\Conversion\ConversionException;
@@ -17,7 +20,7 @@ beforeEach(function (): void {
 });
 
 it('withdraws and cleans original and derivative objects idempotently', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     convertChatAttachment($source);
     $source->refresh();
     $key = $source->metadata['derived']['key'];
@@ -27,8 +30,22 @@ it('withdraws and cleans original and derivative objects idempotently', function
     $this->deleteJson($this->base.'/'.$source->id)->assertAccepted();
 });
 
+it('withdraws native originals and legacy derivatives idempotently', function (): void {
+    $native = uploadChatAttachment($this);
+    $this->deleteJson($this->base.'/'.$native->id)->assertAccepted()->assertJsonPath('data.lifecycle', 'deleted');
+    Storage::disk('attachment-test')->assertMissing($native->storage_key);
+    $this->deleteJson($this->base.'/'.$native->id)->assertAccepted();
+    $legacy = legacyChatAttachment($this);
+    convertChatAttachment($legacy);
+    $legacy->refresh();
+    $key = $legacy->metadata['derived']['key'];
+    $this->deleteJson($this->base.'/'.$legacy->id)->assertAccepted()->assertJsonPath('data.lifecycle', 'deleted');
+    Storage::disk('attachment-test')->assertMissing($legacy->storage_key);
+    Storage::disk('attachment-test')->assertMissing($key);
+});
+
 it('cleans expired drafts after live claims end and prunes expired input snapshots', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $job->update(['claim_token' => 'live-worker', 'lease_expires_at' => now()->addMinute()]);
     $source->update(['expires_at' => now()->subHour()]);
@@ -39,17 +56,39 @@ it('cleans expired drafts after live claims end and prunes expired input snapsho
     $this->artisan('chat-attachments:cleanup')->assertSuccessful();
     expect($source->fresh()->lifecycle)->toBe('deleted');
     Storage::disk('attachment-test')->assertMissing($source->storage_key);
-    $ready = uploadChatAttachment($this, 'another-upload');
+    $ready = legacyChatAttachment($this, 'another-upload');
     convertChatAttachment($ready);
     $service = app(MessagePreparation::class);
-    $input = $service->prepare(['user_id' => $this->workspace->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$ready->id], 'idempotency_key' => 'old-message']);
-    DB::table('chat_message_inputs')->where('id', $input['input_id'])->update(['updated_at' => now()->subDays(2)]);
+    $input = $service->prepare(['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$ready->id], 'idempotency_key' => 'old-message']);
+    DB::table('chat_message_inputs')->where('id', $input['input_id'])->update(['created_at' => now()->subHours(25), 'updated_at' => now()]);
     $this->artisan('chat-attachments:cleanup')->assertSuccessful();
     expect(DB::table('chat_message_inputs')->where('id', $input['input_id'])->exists())->toBeFalse();
 });
 
+it('cleans expired legacy drafts and private native input snapshots', function (): void {
+    $source = legacyChatAttachment($this);
+    $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
+    $job->update(['claim_token' => 'live-worker', 'lease_expires_at' => now()->addMinute()]);
+    $source->update(['expires_at' => now()->subHour()]);
+    $this->artisan('chat-attachments:cleanup')->assertSuccessful();
+    expect($source->fresh()->lifecycle)->toBe('deleting');
+    Storage::disk('attachment-test')->assertExists($source->storage_key);
+    $job->refresh()->update(['lease_expires_at' => now()->subSecond()]);
+    $this->artisan('chat-attachments:cleanup')->assertSuccessful();
+    expect($source->fresh()->lifecycle)->toBe('deleted');
+    Storage::disk('attachment-test')->assertMissing($source->storage_key);
+    $native = uploadChatAttachment($this, 'snapshot-upload');
+    $input = app(MessagePreparation::class)->prepare(['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read', 'attachment_ids' => [$native->id], 'idempotency_key' => 'native-old-message']);
+    $private = json_decode((string) DB::table('chat_message_inputs')->where('id', $input['input_id'])->value('private_files'), true, 64, JSON_THROW_ON_ERROR);
+    Storage::disk('attachment-test')->assertExists($private[0]['storage_key']);
+    DB::table('chat_message_inputs')->where('id', $input['input_id'])->update(['created_at' => now()->subHours(25)]);
+    $this->artisan('chat-attachments:cleanup')->assertSuccessful();
+    expect(DB::table('chat_message_inputs')->where('id', $input['input_id'])->exists())->toBeFalse();
+    Storage::disk('attachment-test')->assertMissing($private[0]['storage_key']);
+});
+
 it('removes private derived objects left before a database acknowledgment', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $prefix = dirname($source->storage_key);
     Storage::disk('attachment-test')->put($prefix.'/derived/orphan.md', 'synthetic orphan');
     Storage::disk('attachment-test')->put('conversion-prepared/'.$source->workspace_id.'/'.$source->id.'/orphan.pdf', 'synthetic prepared');
@@ -59,7 +98,7 @@ it('removes private derived objects left before a database acknowledgment', func
 });
 
 it('returns accepted for recognized cleanup failures and recovers physical deletion', function (string $failure): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $key = 'synthetic-spool';
     if ($failure === 'spool') {
@@ -99,7 +138,7 @@ it('returns accepted for recognized cleanup failures and recovers physical delet
 })->with(['original', 'spool', 'unexpected_wiki', 'unexpected_conversion']);
 
 it('uses database time to retain active conversion inputs despite application clock skew', function (): void {
-    $source = uploadChatAttachment($this);
+    $source = legacyChatAttachment($this);
     $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->firstOrFail();
     $databaseNow = app(ConversionClaims::class)->databaseNow();
     $job->update(['claim_token' => 'worker', 'lease_expires_at' => $databaseNow->addMinutes(10)]);
@@ -111,4 +150,18 @@ it('uses database time to retain active conversion inputs despite application cl
     $this->deleteJson($this->base.'/'.$source->id)->assertAccepted()->assertJsonPath('data.lifecycle', 'deleted');
     Storage::disk('attachment-test')->assertMissing($source->storage_key);
     $this->travelBack();
+});
+
+it('provides a parent deletion purge that removes content after the chat is gone', function (): void {
+    $source = legacyChatAttachment($this);
+    convertChatAttachment($source);
+    $source->refresh();
+    $key = $source->metadata['derived']['key'];
+    Chat::query()->whereKey($this->chat->id)->delete();
+
+    app(AttachmentService::class)->purge($source);
+
+    expect($source->fresh()->lifecycle)->toBe('deleted');
+    Storage::disk('attachment-test')->assertMissing($source->storage_key);
+    Storage::disk('attachment-test')->assertMissing($key);
 });
