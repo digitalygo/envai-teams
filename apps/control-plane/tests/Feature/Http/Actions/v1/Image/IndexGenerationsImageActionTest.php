@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Actions\v1\Image\Generate;
 use App\Enums\CompanyRole;
 use App\Http\Requests\v1\Image\IndexGenerationsImageRequest;
+use App\Models\ApiKey;
 use App\Models\Company;
 use App\Models\CompanyMembership;
 use App\Models\ImageGenerationAttemptRecord;
@@ -1132,28 +1133,46 @@ describe('Image Generations History List endpoint', function (): void {
         DB::purge('pgsql_guard');
         $secondary = DB::connection('pgsql_guard');
 
-        config()->set('envai.media.encryption_enabled', true);
-        app()->instance(MediaKeyStore::class, new InMemoryMediaKeyStore);
-
-        [$company, $project, $user] = summaryTestMember(verified: true);
-        [$apiKey] = $this->projectKey($project, $user);
-
-        $now = CarbonImmutable::now()->utc();
-        $recordId = (new ImageGenerationRequestRecord)->newUniqueId();
-        $stagedUploads = app(StagedUploadService::class);
-        $stagedUploads->putGenerationKey($recordId, $stagedUploads->newDataKey(), $now->addHours(2));
-        summaryTestRequest($project, (string) $apiKey->getKey(), [
-            'id' => $recordId,
-            'status' => GenerationStatus::Succeeded,
-            'created_at' => $now,
-            'expires_at' => $now->addHours(2),
-            'billing_contribution_amount' => '0.030000000000',
-            'billing_contribution_currency' => 'USD',
-            'billing_contribution_provenance' => 'priced',
-            'billing_contribution_category' => 'image',
-        ]);
+        $user = null;
+        $company = null;
+        $project = null;
 
         try {
+            config()->set('envai.media.encryption_enabled', true);
+            app()->instance(MediaKeyStore::class, new InMemoryMediaKeyStore);
+
+            $user = User::factory()->create([
+                'email_verified_at' => now(),
+            ]);
+            $company = Company::factory()->create([
+                'created_by_user_id' => $user->getKey(),
+            ]);
+            $project = Project::factory()->for($company)->create();
+            CompanyMembership::query()->create([
+                'company_id' => (string) $company->getKey(),
+                'user_id' => (string) $user->getKey(),
+                'role' => CompanyRole::Admin->value,
+            ]);
+            $apiKey = ApiKey::factory()->create([
+                'project_id' => $project->getKey(),
+                'created_by_user_id' => $user->getKey(),
+            ]);
+
+            $now = CarbonImmutable::now()->utc();
+            $recordId = (new ImageGenerationRequestRecord)->newUniqueId();
+            $stagedUploads = app(StagedUploadService::class);
+            $stagedUploads->putGenerationKey($recordId, $stagedUploads->newDataKey(), $now->addHours(2));
+            summaryTestRequest($project, (string) $apiKey->getKey(), [
+                'id' => $recordId,
+                'status' => GenerationStatus::Succeeded,
+                'created_at' => $now,
+                'expires_at' => $now->addHours(2),
+                'billing_contribution_amount' => '0.030000000000',
+                'billing_contribution_currency' => 'USD',
+                'billing_contribution_provenance' => 'priced',
+                'billing_contribution_category' => 'image',
+            ]);
+
             $timeline = [];
             Event::listen(TransactionBeginning::class, function () use (&$timeline): void {
                 $timeline[] = 'tx:begin';
@@ -1232,13 +1251,19 @@ describe('Image Generations History List endpoint', function (): void {
                 ])
                 ->assertStatus(404);
         } finally {
-            DB::table('image_generation_summaries')->where('project_id', $project->getKey())->delete();
-            DB::table('image_generation_requests')->where('project_id', $project->getKey())->delete();
-            DB::table('api_keys')->where('project_id', $project->getKey())->delete();
-            DB::table('projects')->where('id', $project->getKey())->delete();
-            DB::table('company_memberships')->where('company_id', $company->getKey())->delete();
-            DB::table('companies')->where('id', $company->getKey())->delete();
-            DB::table('users')->where('id', $user->getKey())->delete();
+            if ($project !== null) {
+                DB::table('image_generation_summaries')->where('project_id', $project->getKey())->delete();
+                DB::table('image_generation_requests')->where('project_id', $project->getKey())->delete();
+                DB::table('api_keys')->where('project_id', $project->getKey())->delete();
+                DB::table('projects')->where('id', $project->getKey())->delete();
+            }
+            if ($company !== null) {
+                DB::table('company_memberships')->where('company_id', $company->getKey())->delete();
+                DB::table('companies')->where('id', $company->getKey())->delete();
+            }
+            if ($user !== null) {
+                DB::table('users')->where('id', $user->getKey())->delete();
+            }
             DB::purge('pgsql_guard');
             $connection->beginTransaction();
         }
