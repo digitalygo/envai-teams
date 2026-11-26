@@ -343,9 +343,7 @@ test.describe('Immagini e generatore', () => {
     await page.goto(
       `/console/images/generate/?company=${demoCompany.id}&project=${demoProject.id}&model=unknown%2Fmissing`,
     );
-    await expect(
-      page.getByText(/Il modello «unknown\/missing» non è disponibile/),
-    ).toBeVisible();
+    await expect(page.getByText(/Il modello «unknown\/missing» non è disponibile/)).toBeVisible();
     await expect(page.getByLabel('Modello')).toHaveValue('');
     await page.getByLabel('Modello').click();
     await page.getByRole('option', { name: 'google/nano-banana-2' }).click();
