@@ -183,6 +183,12 @@ async function mockChatApi(page: Page) {
     messageDelay: 0,
     cancelDelay: 0,
     acceptedTurnId: turnId,
+    dictionaryStatus: 200,
+    dictionaryBody: {
+      chat_id: chatId,
+      dictionary: {},
+      dictionary_revision: 1,
+    } as Record<string, unknown>,
   };
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -255,6 +261,8 @@ async function mockChatApi(page: Page) {
     } else if (pathname.endsWith('/cancel')) {
       if (state.cancelDelay) await new Promise((resolve) => setTimeout(resolve, state.cancelDelay));
       await route.fulfill({ status: 202, headers, json: { turn_id: state.acceptedTurnId } });
+    } else if (pathname.endsWith('/dictionary')) {
+      await route.fulfill({ status: state.dictionaryStatus, headers, json: state.dictionaryBody });
     } else {
       state.unexpected.push(request.url());
       await route.abort('blockedbyclient');
@@ -883,4 +891,243 @@ test.describe('internal team test chat', () => {
       await screenshot(page, testInfo, `mobile-${viewport.width}-conversation`);
     });
   }
+
+  test('supports opt-in PII anonymization without rendering raw originals or dictionary deltas', async ({
+    page,
+  }) => {
+    const piiCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'pii_anonymization'],
+      event_types: [...capabilities.event_types, 'turn.dictionary.delta'],
+    };
+    const mock = await mockChatApi(page);
+    await page.route('**/api/v1/atp/v3/capabilities', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Envai-Contract-Version': '3',
+        },
+        body: JSON.stringify(piiCapabilities),
+      });
+    });
+    await page.route('**/api/v1/atp/v3/chats/*/messages', async (route) => {
+      const body = JSON.parse(route.request().postData() ?? '{}') as {
+        message?: string;
+        anonymize?: boolean;
+      };
+      const currentTurn = body.message?.includes('fail') ? secondTurnId : turnId;
+      await route.fulfill({
+        status: 202,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Envai-Contract-Version': '3',
+        },
+        body: JSON.stringify({
+          status: 'accepted',
+          turn_id: currentTurn,
+          ...(body.anonymize === true ? { anonymize: true } : {}),
+        }),
+      });
+    });
+    await openChat(page);
+    await connect(page);
+
+    const checkbox = page.getByRole('checkbox', { name: 'Anonimizza dati personali' });
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.check();
+    await expect(checkbox).toBeChecked();
+
+    await page.getByLabel('Messaggio al team', { exact: true }).fill('Scrivi a alice@example.test');
+    await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+
+    await expect(page.getByText('Scrivi a alice@example.test')).toHaveCount(0);
+
+    await emit(page, [
+      event(1, 'turn.started', { turn_id: turnId, input: 'Scrivi a [EMAIL_1]' }),
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+      event(3, 'agent.started', orchestrator, orchestrator),
+      event(4, 'agent.text.delta', { delta: 'Risposta per [EMAIL_1].' }, orchestrator),
+      event(5, 'turn.completed', {
+        ...terminal,
+        finish_reason: 'stop',
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    ]);
+
+    await expect(page.getByText('Scrivi a [EMAIL_1]')).toBeVisible();
+    await expect(
+      page.getByText("Anonimizzazione applicata prima dell'invio al modello"),
+    ).toBeVisible();
+    await expect(page.getByText('alice@example.test')).toHaveCount(0);
+
+    await page.getByLabel('Messaggio al team', { exact: true }).fill('fail bob@example.test');
+    await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+    await emit(page, [
+      event(6, 'turn.started', { turn_id: secondTurnId, input: '' }, null, secondTurnId),
+      event(
+        7,
+        'turn.dictionary.delta',
+        { turn_id: secondTurnId, dictionary_revision: 0, dictionary_delta: {} },
+        null,
+        secondTurnId,
+      ),
+      event(
+        8,
+        'turn.failed',
+        {
+          turn_id: secondTurnId,
+          usage,
+          cost: 0,
+          chat_usage: usage,
+          chat_cost: 0,
+          code: 'pii_preflight_failed',
+          message: 'privacy preflight failed',
+        },
+        null,
+        secondTurnId,
+      ),
+    ]);
+
+    await expect(
+      page.getByText('Anonimizzazione non riuscita · invio al modello bloccato'),
+    ).toBeVisible();
+    await expect(page.getByText('bob@example.test')).toHaveCount(0);
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('opt-in per-turn original data reveal fetches authoritative chat dictionary and renders inert plain text', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    await page.route('**/api/v1/atp/v3/capabilities', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'X-Envai-Contract-Version': '3' },
+        json: {
+          ...capabilities,
+          features: ['replay', 'pii_anonymization'],
+          event_types: [...capabilities.event_types, 'turn.dictionary.delta'],
+        },
+      });
+    });
+    mock.messageBody = { status: 'accepted', turn_id: turnId, anonymize: true };
+    mock.dictionaryBody = {
+      chat_id: chatId,
+      dictionary: {
+        '[EMAIL_1]': '[click](https://evil.test) <script>alert(1)</script> [FULLNAME_1]',
+        '[FULLNAME_1]': 'Mario Rossi',
+      },
+      dictionary_revision: 2,
+    };
+
+    await openChat(page);
+    await connect(page);
+    await page.getByLabel('Anonimizza dati personali', { exact: true }).check();
+    await page.getByLabel('Messaggio al team', { exact: true }).fill('Scrivi a alice@example.test');
+    await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+
+    await emit(page, [
+      event(1, 'turn.started', { turn_id: turnId, input: 'Scrivi a [EMAIL_1]' }),
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+      event(3, 'agent.started', orchestrator, orchestrator),
+      event(4, 'agent.text.delta', { delta: 'Risposta per [EMAIL_1] e [EMAIL_99].' }, orchestrator),
+      event(5, 'agent.text.done', { text: 'Risposta per [EMAIL_1] e [EMAIL_99].' }, orchestrator),
+      event(6, 'turn.completed', {
+        ...terminal,
+        finish_reason: 'stop',
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    ]);
+
+    expect(requestsEnding(mock, '/dictionary')).toHaveLength(0);
+    await expect(page.getByText('Scrivi a [EMAIL_1]')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mostra dati originali' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Mostra dati originali' }).click();
+
+    await expect(page.getByRole('button', { name: 'Nascondi dati originali' })).toBeVisible();
+    const dictRequests = requestsEnding(mock, '/dictionary');
+    expect(dictRequests).toHaveLength(1);
+    expect(new URL(dictRequests[0]!.url).searchParams.get('turn_id')).toBeNull();
+    expect(dictRequests[0]!.headers.authorization).toBe(`Bearer ${syntheticE2eToken}`);
+
+    await expect(
+      page.getByText('Scrivi a [click](https://evil.test) <script>alert(1)</script> [FULLNAME_1]'),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        'Risposta per [click](https://evil.test) <script>alert(1)</script> [FULLNAME_1] e [EMAIL_99].',
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'click' })).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('envai_api_key'))).toBeNull();
+
+    await page.getByRole('button', { name: 'Nascondi dati originali' }).click();
+    await expect(page.getByRole('button', { name: 'Mostra dati originali' })).toBeVisible();
+    await expect(page.getByText('Scrivi a [EMAIL_1]')).toBeVisible();
+    expect(mock.unexpected).toEqual([]);
+  });
+
+  test('does not reveal partial assistant text after turn.completed when agent.text.done is absent', async ({
+    page,
+  }) => {
+    const mock = await mockChatApi(page);
+    await page.route('**/api/v1/atp/v3/capabilities', async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'X-Envai-Contract-Version': '3' },
+        json: {
+          ...capabilities,
+          features: ['replay', 'pii_anonymization'],
+          event_types: [...capabilities.event_types, 'turn.dictionary.delta'],
+        },
+      });
+    });
+    mock.messageBody = { status: 'accepted', turn_id: turnId, anonymize: true };
+    mock.dictionaryBody = {
+      chat_id: chatId,
+      dictionary: {
+        '[EMAIL_1]': 'alice@example.test',
+        '[IBAN_1]': 'IT60X0542811101000000123456',
+      },
+      dictionary_revision: 1,
+    };
+
+    await openChat(page);
+    await connect(page);
+    await page.getByLabel('Anonimizza dati personali', { exact: true }).check();
+    await page.getByLabel('Messaggio al team', { exact: true }).fill('Scrivi a alice@example.test');
+    await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+
+    await emit(page, [
+      event(1, 'turn.started', { turn_id: turnId, input: 'Scrivi a [EMAIL_1]' }),
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+      event(3, 'agent.started', orchestrator, orchestrator),
+      event(4, 'agent.text.delta', { delta: 'Parziale [IBAN_1]' }, orchestrator),
+      event(5, 'turn.completed', {
+        ...terminal,
+        finish_reason: 'stop',
+      }),
+    ]);
+
+    await page.getByRole('button', { name: 'Mostra dati originali' }).click();
+    await expect(page.getByRole('button', { name: 'Nascondi dati originali' })).toBeVisible();
+    await expect(page.getByText('Scrivi a alice@example.test')).toBeVisible();
+    await expect(page.getByText('Parziale [IBAN_1]')).toBeVisible();
+    await expect(page.getByText('Parziale IT60X0542811101000000123456')).toHaveCount(0);
+    expect(mock.unexpected).toEqual([]);
+  });
 });

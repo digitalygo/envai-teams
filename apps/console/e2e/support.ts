@@ -287,7 +287,12 @@ export function createdApiKeyPayload(
     created_by_user_id: demoUser.id,
     name: typeof input.name === 'string' ? input.name : '',
     scopes: ['completions:write'],
-    expires_at: input.expires_at === 'never' ? null : '2026-11-22T09:00:00.000000Z',
+    expires_at:
+      input.expires_at === 'never'
+        ? null
+        : input.expires_at === '1h'
+          ? new Date(Date.now() + 3_600_000).toISOString()
+          : '2099-01-01T00:00:00.000000Z',
     revoked_at: null,
     created_at: '2026-10-23T08:00:00.000000Z',
     token: syntheticE2eToken,

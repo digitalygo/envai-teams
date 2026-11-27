@@ -6,10 +6,12 @@ import { ChatTransportError } from '@/lib/test-chat/errors';
 import { parseChatEvent } from '@/lib/test-chat/events';
 import type { ChatCapabilities, TestChat } from '@/lib/test-chat/schemas';
 import {
+  canRevealTurnOriginals,
   useTestChat,
   type TestChatTransport,
   type UseTestChatOptions,
 } from '@/lib/test-chat/use-test-chat';
+import { fakeCredentialProvider } from './test-chat-fixtures';
 
 const scope = {
   projectId: 'prj_test',
@@ -74,8 +76,8 @@ function event(
   });
 }
 
-function started(seq = 1, turn = turnId) {
-  return event(seq, 'turn.started', { turn_id: turn, input: 'Hello team' }, { turn });
+function started(seq = 1, turn = turnId, input = 'Hello team') {
+  return event(seq, 'turn.started', { turn_id: turn, input }, { turn });
 }
 
 function terminal(seq: number, kind = 'turn.completed', turn = turnId) {
@@ -109,6 +111,11 @@ function fakeTransport(autoOpen = true) {
       .fn<TestChatTransport['send']>()
       .mockResolvedValue({ status: 'accepted', turn_id: turnId }),
     cancel: vi.fn<TestChatTransport['cancel']>().mockResolvedValue({ turn_id: turnId }),
+    dictionary: vi.fn<NonNullable<TestChatTransport['dictionary']>>().mockResolvedValue({
+      chatId: chat.id,
+      dictionary: {},
+      revision: 1,
+    }),
     stream: vi.fn<TestChatTransport['stream']>().mockImplementation((args) => {
       const completion = deferred<void>();
       streams.push({ args, completion });
@@ -1183,5 +1190,1083 @@ describe('billing refusals and notices', () => {
       billingNotices: [],
       outcomeUnknown: false,
     });
+  });
+});
+
+describe('TestChatController opt-in PII anonymization', () => {
+  const piiCapabilities = {
+    ...capabilities,
+    features: [...capabilities.features, 'pii_anonymization'],
+    event_types: [...capabilities.event_types, 'turn.dictionary.delta'],
+  };
+
+  it('requires both pii_anonymization feature and turn.dictionary.delta event_type and guards send', async () => {
+    const missingEvent = fakeTransport();
+    missingEvent.transport.capabilities.mockResolvedValue({
+      ...capabilities,
+      features: ['replay', 'pii_anonymization'],
+    });
+    const view = renderChat(missingEvent);
+    await view.start();
+    expect(view.result.current.canAnonymize).toBe(false);
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(false);
+    });
+    expect(missingEvent.transport.send).not.toHaveBeenCalled();
+
+    missingEvent.transport.capabilities.mockResolvedValue(piiCapabilities);
+    await act(async () => {
+      missingEvent.streams[0]?.completion.reject(new ChatTransportError('network'));
+    });
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    expect(view.result.current.canAnonymize).toBe(true);
+  });
+
+  it('shows waiting without raw optimistic bubble, promotes sanitized input on delta, and preserves outcome if model fails', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('Scrivi a alice@example.test', { anonymize: true });
+    });
+    expect(view.result.current.pendingMessage).toBeNull();
+    expect(view.result.current.pendingProtectedTurn).toBe(true);
+
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(fake.transport.send).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Scrivi a alice@example.test', anonymize: true }),
+    );
+
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy).toEqual({
+      mode: 'protected',
+      status: 'pending',
+      revision: null,
+    });
+
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('Scrivi a [EMAIL_1]');
+    expect(view.result.current.transcript?.turns[0]?.privacy).toEqual({
+      mode: 'protected',
+      status: 'processed',
+      revision: 1,
+    });
+
+    view.emit(terminal(3, 'turn.failed', turnId));
+    expect(view.result.current.transcript?.turns[0]?.status).toBe('failed');
+    expect(view.result.current.transcript?.turns[0]?.privacy).toEqual({
+      mode: 'protected',
+      status: 'processed',
+      revision: 1,
+    });
+  });
+
+  it('handles pii_preflight_failed without restoring raw input', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(1, turnId, ''));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 0,
+        dictionary_delta: {},
+      }),
+    );
+    view.emit(
+      event(3, 'turn.failed', {
+        turn_id: turnId,
+        usage,
+        cost: null,
+        chat_usage: usage,
+        chat_cost: null,
+        code: 'pii_preflight_failed',
+        message: 'privacy preflight failed',
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy).toEqual({
+      mode: 'protected',
+      status: 'preflight_failed',
+      revision: 0,
+    });
+  });
+
+  it('gates events-before-ack and prevents raw leakage from older/incompatible backend without anonymize ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+
+    view.emit(started(1, turnId, 'alice@example.test'));
+    view.emit(terminal(2, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId });
+      expect(await pending).toBe(false);
+    });
+    expect(view.result.current.error).toMatchObject({ kind: 'protocol', outcomeUnknown: false });
+    expect(view.result.current.outcomeUnknown).toBe(false);
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('unconfirmed');
+
+    const secondSubmission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValueOnce(secondSubmission.promise);
+    let pendingSecond!: Promise<boolean>;
+    act(() => {
+      pendingSecond = view.result.current.send('bob@example.test', { anonymize: true });
+    });
+    view.emit(started(3, secondTurnId, 'bob@example.test'));
+    await act(async () => {
+      secondSubmission.resolve({ status: 'accepted', turn_id: secondTurnId });
+      expect(await pendingSecond).toBe(false);
+    });
+    expect(view.result.current.error).toMatchObject({ kind: 'protocol', outcomeUnknown: true });
+    expect(view.result.current.outcomeUnknown).toBe(true);
+    expect(view.result.current.transcript?.turns[1]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[1]?.privacy?.status).toBe('unconfirmed');
+  });
+
+  it('promotes events-before-ack only after both delta and anonymize ack arrive, and does not treat 202 alone as proof', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('[EMAIL_1]');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('processed');
+
+    fake.transport.send.mockResolvedValueOnce({
+      status: 'accepted',
+      turn_id: secondTurnId,
+      anonymize: true,
+    });
+    view.emit(terminal(3, 'turn.completed', turnId));
+    await act(async () => {
+      expect(await view.result.current.send('bob@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(4, secondTurnId, 'bob@example.test'));
+    view.emit(terminal(5, 'turn.completed', secondTurnId));
+    expect(view.result.current.transcript?.turns[1]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[1]?.privacy?.status).toBe('unconfirmed');
+  });
+
+  it('blocks protected send with no plain POST after reconnect capability loss until support returns', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const view = renderChat(fake);
+    await view.start();
+    expect(view.result.current.canAnonymize).toBe(true);
+
+    fake.transport.capabilities.mockResolvedValue(capabilities);
+    await act(async () => {
+      fake.streams[0]?.completion.reject(new ChatTransportError('network'));
+    });
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    expect(view.result.current.canAnonymize).toBe(false);
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(false);
+    });
+    expect(fake.transport.send).not.toHaveBeenCalled();
+
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    await act(async () => {
+      fake.streams[1]?.completion.reject(new ChatTransportError('network'));
+    });
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    expect(view.result.current.canAnonymize).toBe(true);
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    expect(fake.transport.send).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'alice@example.test', anonymize: true }),
+    );
+  });
+
+  it('requires immediate next seq for initial delta, never verifies from later delta, and suppresses reply/agents/tools/title on mismatched or unconfirmed turns', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(1, turnId, 'alice@example.test'));
+    view.emit(
+      event(
+        2,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.text.delta',
+        { delta: 'Hello alice@example.test' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.tool.start',
+        { call_id: 'tc_1', tool_name: 'search', kind: 'server', args: {} },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(event(5, 'chat.title.updated', { title: 'Chat with alice@example.test' }));
+    view.emit(
+      event(6, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(7, 'turn.completed', turnId));
+
+    const turn = view.result.current.transcript?.turns[0];
+    expect(view.result.current.transcript?.cursor).toBe(7);
+    expect(view.result.current.transcript?.title).toBeNull();
+    expect(turn?.status).toBe('completed');
+    expect(turn?.input).toBe('');
+    expect(turn?.assistant).toBe('');
+    expect(turn?.agents).toEqual([]);
+    expect(turn?.tools).toEqual([]);
+    expect(turn?.privacy).toEqual({
+      mode: 'protected',
+      status: 'unconfirmed',
+      revision: null,
+    });
+  });
+
+  it('clears hidden input on pii_preflight_failed even if previously promoted in an inconsistent stream', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('[EMAIL_1]');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('processed');
+
+    view.emit(
+      event(3, 'turn.failed', {
+        turn_id: turnId,
+        usage,
+        cost: null,
+        chat_usage: usage,
+        chat_cost: null,
+        code: 'pii_preflight_failed',
+        message: 'privacy preflight failed',
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy).toEqual({
+      mode: 'protected',
+      status: 'preflight_failed',
+      revision: 1,
+    });
+  });
+
+  it('does not unlock ambiguous protected send on arbitrary next input or unrelated terminal, while preserving legacy/cron/cancel', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockRejectedValueOnce(new ChatTransportError('conflict', 409, false));
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(false);
+    });
+    expect(view.result.current.outcomeUnknown).toBe(true);
+
+    view.emit(started(1, secondTurnId, 'unrelated input'));
+    view.emit(terminal(2, 'turn.completed', secondTurnId));
+    expect(view.result.current.outcomeUnknown).toBe(true);
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('unconfirmed');
+
+    const thirdTurnId = 'cmpl_00000000000000000000000003';
+    view.emit(
+      event(
+        3,
+        'turn.started',
+        { turn_id: thirdTurnId, input: 'cron job', source: 'cron' },
+        { turn: thirdTurnId },
+      ),
+    );
+    view.emit(terminal(4, 'turn.completed', thirdTurnId));
+    expect(view.result.current.outcomeUnknown).toBe(true);
+    expect(view.result.current.transcript?.turns[1]?.input).toBe('cron job');
+
+    act(() => {
+      view.result.current.close();
+    });
+    expect(view.result.current.outcomeUnknown).toBe(false);
+  });
+
+  it('never treats a stop() cancellation ack as a validated anonymize:true MESSAGE ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<{ status: 'accepted'; turn_id: string; anonymize?: boolean }>();
+    fake.transport.send.mockReturnValueOnce(submission.promise);
+    fake.transport.cancel.mockResolvedValueOnce({ turn_id: turnId });
+    const view = renderChat(fake);
+    await view.start();
+
+    let sendPromise!: Promise<boolean>;
+    act(() => {
+      sendPromise = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId });
+      expect(await sendPromise).toBe(false);
+    });
+    expect(view.result.current.outcomeUnknown).toBe(true);
+    expect(view.result.current.canStop).toBe(true);
+
+    await act(async () => {
+      expect(await view.result.current.stop()).toBe(true);
+    });
+    expect(fake.transport.cancel).toHaveBeenCalledTimes(1);
+
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.cancelled', turnId));
+
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('unconfirmed');
+  });
+
+  it('fetches authoritative full chat dictionary only for eligible processed terminal turns without mutating transcript', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    fake.transport.dictionary.mockResolvedValue({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 2,
+    });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 2,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'validation',
+    });
+    expect(fake.transport.dictionary).not.toHaveBeenCalled();
+
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(4, 'agent.text.done', { text: 'Contatto [EMAIL_1]' }, { turn: turnId, agent: true }),
+    );
+    view.emit(terminal(5, 'turn.completed', turnId));
+
+    const beforeTranscript = JSON.stringify(view.result.current.transcript);
+    const dict = await view.result.current.fetchTurnDictionary(turnId);
+    expect(dict).toEqual({ '[EMAIL_1]': 'alice@example.test' });
+    expect(fake.transport.dictionary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: 'test-only-credential-never-persisted',
+        projectId: scope.projectId,
+        chatId: chat.id,
+        minimumRevision: 2,
+      }),
+    );
+    expect(JSON.stringify(view.result.current.transcript)).toBe(beforeTranscript);
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+    expect(JSON.stringify(view.result.current)).not.toContain(
+      'test-only-credential-never-persisted',
+    );
+  });
+
+  it('aborts in-flight dictionary fetch on close, disconnect, 401 revocation, and scope change', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+
+    const pending1 = deferred<{
+      chatId: string;
+      dictionary: Record<string, string>;
+      revision: number;
+    }>();
+    let capturedSignal1: AbortSignal | undefined;
+    fake.transport.dictionary.mockImplementationOnce((args) => {
+      capturedSignal1 = args.signal;
+      return pending1.promise;
+    });
+    const req1 = view.result.current.fetchTurnDictionary(turnId);
+    await act(async () => {
+      fake.streams[0]?.completion.reject(new ChatTransportError('network'));
+    });
+    expect(capturedSignal1?.aborted).toBe(true);
+    pending1.resolve({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 1,
+    });
+    await expect(req1).rejects.toMatchObject({ kind: 'aborted' });
+
+    await act(async () => {
+      await view.result.current.reconnect();
+    });
+    const pending2 = deferred<{
+      chatId: string;
+      dictionary: Record<string, string>;
+      revision: number;
+    }>();
+    let capturedSignal2: AbortSignal | undefined;
+    fake.transport.dictionary.mockImplementationOnce((args) => {
+      capturedSignal2 = args.signal;
+      return pending2.promise;
+    });
+    const req2 = view.result.current.fetchTurnDictionary(turnId);
+    act(() => {
+      view.result.current.close();
+    });
+    expect(capturedSignal2?.aborted).toBe(true);
+    pending2.resolve({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 1,
+    });
+    await expect(req2).rejects.toMatchObject({ kind: 'aborted' });
+
+    await view.start();
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('unauthenticated', 401));
+    await expect(
+      act(async () => {
+        await view.result.current.fetchTurnDictionary(turnId);
+      }),
+    ).rejects.toMatchObject({ kind: 'unauthenticated' });
+    expect(view.result.current.hasCredential).toBe(false);
+    expect(view.result.current.phase).toBe('disconnected');
+  });
+
+  it('tracks issued credential expiry with fake clocks, gates synchronously including late fetch paths, and rejects expired/invalid metadata', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
+
+      const expiredProvider = fakeCredentialProvider({ manual: true });
+      const fakeExpired = fakeTransport();
+      const viewExpired = renderChat(fakeExpired, { credentials: expiredProvider.provider });
+      let startExpired!: Promise<boolean>;
+      act(() => {
+        startExpired = viewExpired.result.current.start();
+      });
+      await act(async () => {
+        expiredProvider.issued[0]!.resolve({ expiresAt: '2026-11-27T11:59:59Z' });
+        expect(await startExpired).toBe(false);
+      });
+      expect(viewExpired.result.current.hasCredential).toBe(false);
+      expect(viewExpired.result.current.phase).toBe('error');
+      expect(viewExpired.result.current.error?.kind).toBe('unauthenticated');
+      expect(expiredProvider.revokeCalls).toHaveLength(1);
+      viewExpired.unmount();
+
+      const invalidProvider = fakeCredentialProvider({ manual: true });
+      const fakeInvalid = fakeTransport();
+      const viewInvalid = renderChat(fakeInvalid, { credentials: invalidProvider.provider });
+      let startInvalid!: Promise<boolean>;
+      act(() => {
+        startInvalid = viewInvalid.result.current.start();
+      });
+      await act(async () => {
+        invalidProvider.issued[0]!.resolve({ expiresAt: 'not-a-date' });
+        expect(await startInvalid).toBe(false);
+      });
+      expect(viewInvalid.result.current.hasCredential).toBe(false);
+      expect(viewInvalid.result.current.error?.kind).toBe('server');
+      expect(invalidProvider.revokeCalls).toHaveLength(1);
+      viewInvalid.unmount();
+
+      const creds = fakeCredentialProvider({ manual: true });
+      const fake = fakeTransport();
+      fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+      fake.transport.send.mockResolvedValue({
+        status: 'accepted',
+        turn_id: turnId,
+        anonymize: true,
+      });
+      const view = renderChat(fake, { credentials: creds.provider });
+      let startPromise!: Promise<boolean>;
+      act(() => {
+        startPromise = view.result.current.start();
+      });
+      await act(async () => {
+        creds.issued[0]!.resolve({ expiresAt: '2026-11-27T12:05:00Z' });
+        expect(await startPromise).toBe(true);
+      });
+      expect(view.result.current.canReveal).toBe(true);
+
+      await act(async () => {
+        await view.result.current.send('alice@example.test', { anonymize: true });
+      });
+      view.emit(started(1, turnId, '[EMAIL_1]'));
+      view.emit(
+        event(2, 'turn.dictionary.delta', {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      view.emit(terminal(3, 'turn.completed', turnId));
+
+      const lateFetch = deferred<{
+        chatId: string;
+        dictionary: Record<string, string>;
+        revision: number;
+      }>();
+      fake.transport.dictionary.mockImplementationOnce(() => lateFetch.promise);
+      const inFlight = view.result.current.fetchTurnDictionary(turnId);
+
+      await act(async () => {
+        vi.advanceTimersByTime(5 * 60 * 1000);
+      });
+      expect(view.result.current.hasCredential).toBe(false);
+      expect(view.result.current.canReveal).toBe(false);
+      expect(view.result.current.phase).toBe('disconnected');
+      expect(view.result.current.error?.kind).toBe('unauthenticated');
+
+      lateFetch.resolve({
+        chatId: chat.id,
+        dictionary: { '[EMAIL_1]': 'alice@example.test' },
+        revision: 1,
+      });
+      await expect(inFlight).rejects.toMatchObject({ kind: 'unauthenticated' });
+
+      const creds2 = fakeCredentialProvider({ manual: true });
+      const fake2 = fakeTransport();
+      fake2.transport.capabilities.mockResolvedValue(piiCapabilities);
+      fake2.transport.send.mockResolvedValue({
+        status: 'accepted',
+        turn_id: turnId,
+        anonymize: true,
+      });
+      const view2 = renderChat(fake2, { credentials: creds2.provider });
+      let startPromise2!: Promise<boolean>;
+      act(() => {
+        startPromise2 = view2.result.current.start();
+      });
+      await act(async () => {
+        creds2.issued[0]!.resolve({ expiresAt: '2026-11-27T12:10:00Z' });
+        expect(await startPromise2).toBe(true);
+      });
+      await act(async () => {
+        await view2.result.current.send('alice@example.test', { anonymize: true });
+      });
+      view2.emit(started(1, turnId, '[EMAIL_1]'));
+      view2.emit(
+        event(2, 'turn.dictionary.delta', {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      view2.emit(terminal(3, 'turn.completed', turnId));
+
+      vi.setSystemTime(new Date('2026-11-27T12:10:00Z'));
+      await expect(
+        act(async () => {
+          await view2.result.current.fetchTurnDictionary(turnId);
+        }),
+      ).rejects.toMatchObject({ kind: 'unauthenticated' });
+      expect(fake2.transport.dictionary).not.toHaveBeenCalled();
+      expect(view2.result.current.canReveal).toBe(false);
+      expect(view2.result.current.hasCredential).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces current capability support at reveal boundary and UI across reconnect capability loss', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+    expect(view.result.current.canReveal).toBe(true);
+
+    await act(async () => {
+      fake.streams[0]?.completion.reject(new ChatTransportError('network'));
+    });
+    expect(view.result.current.canReveal).toBe(false);
+
+    fake.transport.capabilities.mockResolvedValueOnce(capabilities);
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    expect(view.result.current.canAnonymize).toBe(false);
+    expect(view.result.current.canReveal).toBe(false);
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'unavailable',
+    });
+    expect(fake.transport.dictionary).not.toHaveBeenCalled();
+  });
+
+  it('increments revealEpoch on authoritative 404/503 dictionary failures and preserves it on temporary errors', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+    expect(view.result.current.revealEpoch).toBe(0);
+
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('network'));
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'network',
+    });
+    expect(view.result.current.revealEpoch).toBe(0);
+
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('rateLimit', 429));
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'rateLimit',
+    });
+    expect(view.result.current.revealEpoch).toBe(0);
+
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('server', 500));
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'server',
+    });
+    expect(view.result.current.revealEpoch).toBe(0);
+
+    await expect(
+      act(async () => {
+        fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('unavailable', 503));
+        await view.result.current.fetchTurnDictionary(turnId);
+      }),
+    ).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(view.result.current.revealEpoch).toBe(1);
+
+    await expect(
+      act(async () => {
+        fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('notFound', 404));
+        await view.result.current.fetchTurnDictionary(turnId);
+      }),
+    ).rejects.toMatchObject({ kind: 'notFound' });
+    expect(view.result.current.revealEpoch).toBe(2);
+  });
+
+  it('minimizes retained dictionary to clicked turn used keys, enforces expansion limit, and ignores partial assistant text without agent.text.done', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(4, 'agent.text.delta', { delta: 'Parziale [IBAN_1]' }, { turn: turnId, agent: true }),
+    );
+    view.emit(terminal(5, 'turn.completed', turnId));
+
+    fake.transport.dictionary.mockResolvedValueOnce({
+      chatId: chat.id,
+      dictionary: {
+        '[EMAIL_1]': 'alice@example.test',
+        '[IBAN_1]': 'IT60X0542811101000000123456',
+        '[ORG_1]': 'Acme',
+      },
+      revision: 2,
+    });
+    const minimizedPartial = await view.result.current.fetchTurnDictionary(turnId);
+    expect(minimizedPartial).toEqual({ '[EMAIL_1]': 'alice@example.test' });
+
+    fake.transport.send.mockResolvedValueOnce({
+      status: 'accepted',
+      turn_id: secondTurnId,
+      anonymize: true,
+    });
+    await act(async () => {
+      await view.result.current.send('solo testo', { anonymize: true });
+    });
+    view.emit(started(6, secondTurnId, 'Richiesta senza segnaposti'));
+    view.emit(
+      event(
+        7,
+        'turn.dictionary.delta',
+        {
+          turn_id: secondTurnId,
+          dictionary_revision: 2,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        8,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: secondTurnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        9,
+        'agent.text.delta',
+        { delta: 'Parziale [EMAIL_1]' },
+        { turn: secondTurnId, agent: true },
+      ),
+    );
+    view.emit(terminal(10, 'turn.completed', secondTurnId));
+
+    const secondTurn = view.result.current.transcript?.turns[1];
+    expect(secondTurn).toBeDefined();
+    expect(canRevealTurnOriginals(secondTurn!)).toBe(false);
+    await expect(view.result.current.fetchTurnDictionary(secondTurnId)).rejects.toMatchObject({
+      kind: 'validation',
+    });
+
+    const thirdTurnId = 'cmpl_00000000000000000000000003';
+    fake.transport.send.mockResolvedValueOnce({
+      status: 'accepted',
+      turn_id: thirdTurnId,
+      anonymize: true,
+    });
+    await act(async () => {
+      await view.result.current.send('bomb', { anonymize: true });
+    });
+    view.emit(started(11, thirdTurnId, '[EMAIL_1]'.repeat(300)));
+    view.emit(
+      event(
+        12,
+        'turn.dictionary.delta',
+        {
+          turn_id: thirdTurnId,
+          dictionary_revision: 3,
+          dictionary_delta: { '[EMAIL_1]': 'a'.repeat(4000) },
+        },
+        { turn: thirdTurnId },
+      ),
+    );
+    view.emit(terminal(13, 'turn.completed', thirdTurnId));
+    fake.transport.dictionary.mockResolvedValueOnce({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'a'.repeat(4000) },
+      revision: 3,
+    });
+    await expect(view.result.current.fetchTurnDictionary(thirdTurnId)).rejects.toMatchObject({
+      kind: 'protocol',
+    });
+  });
+
+  it('invalidates pending dictionary fetches across turns on authoritative 404/503 and allows a fresh reveal', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send
+      .mockResolvedValueOnce({ status: 'accepted', turn_id: turnId, anonymize: true })
+      .mockResolvedValueOnce({ status: 'accepted', turn_id: secondTurnId, anonymize: true });
+    const view = renderChat(fake);
+    await view.start();
+
+    await act(async () => {
+      await view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+
+    await act(async () => {
+      await view.result.current.send('bob@example.test', { anonymize: true });
+    });
+    view.emit(started(4, secondTurnId, 'Scrivi a [EMAIL_2]'));
+    view.emit(
+      event(
+        5,
+        'turn.dictionary.delta',
+        {
+          turn_id: secondTurnId,
+          dictionary_revision: 2,
+          dictionary_delta: { '[EMAIL_2]': 'bob@example.test' },
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(terminal(6, 'turn.completed', secondTurnId));
+
+    let resolveFirst!: (value: {
+      chatId: string;
+      dictionary: Record<string, string>;
+      revision: number;
+    }) => void;
+    let firstSignal: AbortSignal | undefined;
+    fake.transport.dictionary.mockImplementationOnce(({ signal }) => {
+      firstSignal = signal;
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+
+    const firstPending = view.result.current.fetchTurnDictionary(turnId);
+    expect(firstSignal?.aborted).toBe(false);
+
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('notFound', 404));
+    await expect(
+      act(async () => {
+        await view.result.current.fetchTurnDictionary(secondTurnId);
+      }),
+    ).rejects.toMatchObject({ kind: 'notFound' });
+
+    expect(view.result.current.revealEpoch).toBe(1);
+    expect(firstSignal?.aborted).toBe(true);
+
+    resolveFirst({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 2,
+    });
+    await expect(firstPending).rejects.toMatchObject({ kind: 'aborted' });
+    expect(fake.transport.dictionary).toHaveBeenCalledTimes(2);
+
+    fake.transport.dictionary.mockResolvedValueOnce({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 2,
+    });
+    await expect(view.result.current.fetchTurnDictionary(turnId)).resolves.toEqual({
+      '[EMAIL_1]': 'alice@example.test',
+    });
+    expect(fake.transport.dictionary).toHaveBeenCalledTimes(3);
+
+    let resolveSecondPending!: (value: {
+      chatId: string;
+      dictionary: Record<string, string>;
+      revision: number;
+    }) => void;
+    let secondSignal: AbortSignal | undefined;
+    fake.transport.dictionary.mockImplementationOnce(({ signal }) => {
+      secondSignal = signal;
+      return new Promise((resolve) => {
+        resolveSecondPending = resolve;
+      });
+    });
+
+    const thirdPending = view.result.current.fetchTurnDictionary(turnId);
+    fake.transport.dictionary.mockRejectedValueOnce(new ChatTransportError('unavailable', 503));
+    await expect(
+      act(async () => {
+        await view.result.current.fetchTurnDictionary(secondTurnId);
+      }),
+    ).rejects.toMatchObject({ kind: 'unavailable', status: 503 });
+
+    expect(view.result.current.revealEpoch).toBe(2);
+    expect(secondSignal?.aborted).toBe(true);
+
+    resolveSecondPending({
+      chatId: chat.id,
+      dictionary: { '[EMAIL_1]': 'alice@example.test' },
+      revision: 2,
+    });
+    await expect(thirdPending).rejects.toMatchObject({ kind: 'aborted' });
+    expect(fake.transport.dictionary).toHaveBeenCalledTimes(5);
   });
 });
