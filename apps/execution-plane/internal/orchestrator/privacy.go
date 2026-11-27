@@ -107,7 +107,7 @@ func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message
 		}
 		protectedTools[index].Description = description
 		if tool.Parameters != nil {
-			parameters, err := protectSchema(ctx, p.turn, tool.Parameters)
+			parameters, err := protectToolParameters(ctx, p.turn, tool)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -441,6 +441,78 @@ func marshalJSONNumber(value any) (string, error) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	return string(encoded), nil
+}
+
+func protectToolParameters(ctx context.Context, turn *pii.Turn, tool Tool) (map[string]any, error) {
+	if isCanonicalSetChatTitleSchema(tool) {
+		return protectCanonicalSetChatTitleSchema(ctx, turn, tool.Parameters)
+	}
+	return protectSchema(ctx, turn, tool.Parameters)
+}
+
+func isCanonicalSetChatTitleSchema(tool Tool) bool {
+	if !tool.canonicalSetChatTitle || tool.Kind != ToolKindServer || tool.Name != setChatTitleToolName {
+		return false
+	}
+	if len(tool.Parameters) != 4 {
+		return false
+	}
+	if schemaType, ok := tool.Parameters["type"].(string); !ok || schemaType != "object" {
+		return false
+	}
+	if additional, ok := tool.Parameters["additionalProperties"].(bool); !ok || additional {
+		return false
+	}
+	required, ok := tool.Parameters["required"].([]string)
+	if !ok || len(required) != 1 || required[0] != "title" {
+		return false
+	}
+	props, ok := tool.Parameters["properties"].(map[string]any)
+	if !ok || len(props) != 1 {
+		return false
+	}
+	titleSchema, ok := props["title"].(map[string]any)
+	if !ok || len(titleSchema) != 4 {
+		return false
+	}
+	if titleType, ok := titleSchema["type"].(string); !ok || titleType != "string" {
+		return false
+	}
+	if minLen, ok := titleSchema["minLength"].(int); !ok || minLen != 1 {
+		return false
+	}
+	if maxLen, ok := titleSchema["maxLength"].(int); !ok || maxLen != maxChatTitleRunes {
+		return false
+	}
+	if desc, ok := titleSchema["description"].(string); !ok || desc != setChatTitleTitleDesc {
+		return false
+	}
+	return true
+}
+
+func protectCanonicalSetChatTitleSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {
+	if err := validateSchemaText(ctx, turn, "title"); err != nil {
+		return nil, err
+	}
+	props := schema["properties"].(map[string]any)
+	titleSchema := props["title"].(map[string]any)
+	protectedDesc, err := protectText(ctx, turn, titleSchema["description"].(string))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"type":                 "object",
+		"required":             []string{"title"},
+		"additionalProperties": false,
+		"properties": map[string]any{
+			"title": map[string]any{
+				"type":        "string",
+				"minLength":   1,
+				"maxLength":   maxChatTitleRunes,
+				"description": protectedDesc,
+			},
+		},
+	}, nil
 }
 
 func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {

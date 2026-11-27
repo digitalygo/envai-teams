@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	setChatTitleToolName = "set_chat_title"
+	setChatTitleToolName  = "set_chat_title"
+	setChatTitleTitleDesc = "New chat title, single line, 1-255 characters"
 
 	maxChatTitleRunes       = 255
 	preferredChatTitleRunes = 80
@@ -86,10 +87,11 @@ func SetChatTitleTool() Tool {
 					"type":        "string",
 					"minLength":   1,
 					"maxLength":   maxChatTitleRunes,
-					"description": "New chat title, single line, 1-255 characters",
+					"description": setChatTitleTitleDesc,
 				},
 			},
 		},
+		canonicalSetChatTitle: true,
 	}
 }
 

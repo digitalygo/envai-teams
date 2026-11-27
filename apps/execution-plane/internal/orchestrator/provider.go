@@ -46,7 +46,8 @@ type Tool struct {
 	Parameters  map[string]any
 	// Kind discriminates the ATP tool family (server, client, knowledge,
 	// code). It is a runtime-only field and is never serialized.
-	Kind string `json:"-"`
+	Kind                  string `json:"-"`
+	canonicalSetChatTitle bool
 }
 
 // ProviderResponse is the parsed non-streaming chat completion result. Model

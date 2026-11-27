@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
@@ -171,5 +174,227 @@ func TestProtectSchemaNumericConstraintsUseJSONSerialization(t *testing.T) {
 		if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}}); !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
 			t.Fatalf("privacyProvider transmitted numeric constraint %v: err=%v calls=%d", invalid, err, capture.calls)
 		}
+	}
+}
+
+type verdaBuildingNumAnalyzer struct{}
+
+func (verdaBuildingNumAnalyzer) Analyze(_ context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	if text == "255" {
+		if existing, ok := dictionary["[BUILDINGNUM_1]"]; ok && existing != "255" {
+			return "", nil, pii.ErrDictionaryConflict
+		}
+		delta := map[string]string{}
+		if _, ok := dictionary["[BUILDINGNUM_1]"]; !ok {
+			delta["[BUILDINGNUM_1]"] = "255"
+		}
+		return "[BUILDINGNUM_1]", delta, nil
+	}
+	if strings.Contains(text, "alice@example.test") {
+		if existing, ok := dictionary["[EMAIL_1]"]; ok && existing != "alice@example.test" {
+			return "", nil, pii.ErrDictionaryConflict
+		}
+		delta := map[string]string{}
+		if _, ok := dictionary["[EMAIL_1]"]; !ok {
+			delta["[EMAIL_1]"] = "alice@example.test"
+		}
+		return strings.ReplaceAll(text, "alice@example.test", "[EMAIL_1]"), delta, nil
+	}
+	return text, map[string]string{}, nil
+}
+
+type privacyToolStreamCapture struct {
+	calls    int
+	messages []Message
+	tools    []Tool
+}
+
+func (p *privacyToolStreamCapture) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	return p.ChatStream(ctx, model, messages, tools, func(string) error { return nil })
+}
+
+func (p *privacyToolStreamCapture) ChatStream(_ context.Context, _ string, messages []Message, tools []Tool, onDelta func(string) error) (ProviderResponse, error) {
+	p.calls++
+	p.messages = cloneMessages(messages)
+	p.tools = append([]Tool(nil), tools...)
+	if err := onDelta("Acknowledged "); err != nil {
+		return ProviderResponse{}, err
+	}
+	if err := onDelta("[EMAIL_1]"); err != nil {
+		return ProviderResponse{}, err
+	}
+	return ProviderResponse{
+		Message:          AssistantMessage{Role: "assistant", Content: "Acknowledged [EMAIL_1]"},
+		PromptTokens:     12,
+		CompletionTokens: 6,
+	}, nil
+}
+
+func TestSetChatTitleToolCanonicalSchemaSurvivesBuildingNumAnalyzerOnEmptyTeamRootTurn(t *testing.T) {
+	_, turn := newPrivacyRuntimeTurn(t, verdaBuildingNumAnalyzer{}, "cht_title_canon", "cmpl_title_canon")
+	sanitizedInput, err := turn.Text(context.Background(), "Please contact alice@example.test")
+	if err != nil {
+		t.Fatalf("turn.Text() error = %v", err)
+	}
+	provider := &privacyToolStreamCapture{}
+	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, provider)
+	request := testRequest("cht_title_canon", testUser(sanitizedInput))
+	request.CompletionID = "cmpl_title_canon"
+	request.Anonymize = true
+	request.PrivacyTurn = turn
+
+	var events EventBuffer
+	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
+	if err != nil {
+		t.Fatalf("ExecuteTurn() error = %v", err)
+	}
+	if completion.Status != StatusSucceeded {
+		t.Fatalf("completion.Status = %q, want %q", completion.Status, StatusSucceeded)
+	}
+	if provider.calls != 1 {
+		t.Fatalf("provider.calls = %d, want 1", provider.calls)
+	}
+	var sawSanitizedUser bool
+	for _, msg := range provider.messages {
+		if strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatalf("provider received raw PII in message: %+v", msg)
+		}
+		if msg.Role == "user" && strings.Contains(msg.Content, "[EMAIL_1]") {
+			sawSanitizedUser = true
+		}
+	}
+	if !sawSanitizedUser {
+		t.Fatalf("provider messages missing sanitized user input: %+v", provider.messages)
+	}
+	var foundTitleTool bool
+	for _, tool := range provider.tools {
+		if tool.Name == setChatTitleToolName {
+			foundTitleTool = true
+			props := tool.Parameters["properties"].(map[string]any)
+			title := props["title"].(map[string]any)
+			if title["minLength"] != 1 || title["maxLength"] != maxChatTitleRunes {
+				t.Fatalf("title bounds = (%v, %v), want (1, %d)", title["minLength"], title["maxLength"], maxChatTitleRunes)
+			}
+		}
+	}
+	if !foundTitleTool {
+		t.Fatalf("provider tools missing %q: %+v", setChatTitleToolName, provider.tools)
+	}
+	wantDict := map[string]string{"[EMAIL_1]": "alice@example.test"}
+	if gotDict := turn.Dictionary(); !maps.Equal(gotDict, wantDict) {
+		t.Fatalf("turn.Dictionary() = %v, want %v", gotDict, wantDict)
+	}
+	turnStarted := firstPayload(events.Events(), EventTurnStarted)
+	if turnStarted["input"] != "Please contact [EMAIL_1]" {
+		t.Fatalf("turn.started input = %v, want sanitized input", turnStarted["input"])
+	}
+	if len(eventsOfType(events.Events(), EventAgentTextDelta)) != 2 {
+		t.Fatalf("expected 2 streamed text deltas, got %d", len(eventsOfType(events.Events(), EventAgentTextDelta)))
+	}
+	if last := events.Events()[len(events.Events())-1]; last.Type != EventTurnCompleted {
+		t.Fatalf("last event = %q, want %q", last.Type, EventTurnCompleted)
+	}
+}
+
+func TestSetChatTitleToolExternalOrModifiedSchemasStillFailClosed(t *testing.T) {
+	canonical := SetChatTitleTool()
+	plainSameSchema := Tool{
+		Kind:        ToolKindServer,
+		Name:        setChatTitleToolName,
+		Description: setChatTitleToolDescription,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"required":             []string{"title"},
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"title": map[string]any{
+					"type":        "string",
+					"minLength":   1,
+					"maxLength":   maxChatTitleRunes,
+					"description": setChatTitleTitleDesc,
+				},
+			},
+		},
+	}
+	canonicalJSON, err := json.Marshal(canonical)
+	if err != nil {
+		t.Fatalf("json.Marshal(canonical) error = %v", err)
+	}
+	plainJSON, err := json.Marshal(plainSameSchema)
+	if err != nil {
+		t.Fatalf("json.Marshal(plainSameSchema) error = %v", err)
+	}
+	if string(canonicalJSON) != string(plainJSON) {
+		t.Fatalf("canonical tool JSON = %s, want byte-equivalent %s", canonicalJSON, plainJSON)
+	}
+
+	var decodedJSON Tool
+	if err := json.Unmarshal(canonicalJSON, &decodedJSON); err != nil {
+		t.Fatalf("json.Unmarshal error = %v", err)
+	}
+	decodedJSON.Kind = ToolKindServer
+
+	modifiedMin := SetChatTitleTool()
+	modifiedMin.Parameters["properties"].(map[string]any)["title"].(map[string]any)["minLength"] = 2
+
+	modifiedAdditional := SetChatTitleTool()
+	modifiedAdditional.Parameters["additionalProperties"] = true
+
+	modifiedDesc := SetChatTitleTool()
+	modifiedDesc.Parameters["properties"].(map[string]any)["title"].(map[string]any)["description"] = "Custom title"
+
+	extraProp := SetChatTitleTool()
+	extraProp.Parameters["properties"].(map[string]any)["extra"] = map[string]any{"type": "string", "maxLength": 255}
+
+	modifiedName := SetChatTitleTool()
+	modifiedName.Name = "custom_title"
+
+	modifiedKind := SetChatTitleTool()
+	modifiedKind.Kind = ToolKindClient
+
+	modifiedMax := SetChatTitleTool()
+	modifiedMax.Parameters["properties"].(map[string]any)["title"].(map[string]any)["maxLength"] = json.Number("255")
+
+	modifiedTopType := SetChatTitleTool()
+	modifiedTopType.Parameters["type"] = "array"
+
+	modifiedRequired := SetChatTitleTool()
+	modifiedRequired.Parameters["required"] = []string{"other"}
+
+	modifiedTitleType := SetChatTitleTool()
+	modifiedTitleType.Parameters["properties"].(map[string]any)["title"].(map[string]any)["type"] = "integer"
+
+	extraTopKey := SetChatTitleTool()
+	extraTopKey.Parameters["x-extra"] = true
+
+	cases := []struct {
+		name string
+		tool Tool
+	}{
+		{name: "external same name and schema", tool: plainSameSchema},
+		{name: "json unmarshaled same name and schema", tool: decodedJSON},
+		{name: "modified minLength", tool: modifiedMin},
+		{name: "modified maxLength", tool: modifiedMax},
+		{name: "modified additionalProperties", tool: modifiedAdditional},
+		{name: "modified title description", tool: modifiedDesc},
+		{name: "extra property with 255", tool: extraProp},
+		{name: "modified tool name", tool: modifiedName},
+		{name: "modified tool kind", tool: modifiedKind},
+		{name: "modified top-level type", tool: modifiedTopType},
+		{name: "modified required", tool: modifiedRequired},
+		{name: "modified title type", tool: modifiedTitleType},
+		{name: "extra top-level key", tool: extraTopKey},
+	}
+
+	for index, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, turn := newPrivacyRuntimeTurn(t, verdaBuildingNumAnalyzer{}, fmt.Sprintf("cht_ext_%d", index), fmt.Sprintf("cmpl_ext_%d", index))
+			ctx := pii.WithTurn(context.Background(), turn)
+			capture := &privacyCaptureProvider{}
+			_, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{tc.tool})
+			if !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
+				t.Fatalf("%s: err=%v calls=%d, want ErrPrivacyBoundary with 0 provider calls", tc.name, err, capture.calls)
+			}
+		})
 	}
 }
