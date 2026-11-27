@@ -88,7 +88,7 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 			return err
 		}
 		code, _ := event.Payload["code"].(string)
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.lifecycle.ctx), 10*time.Second)
 		defer cancel()
 		return rt.journal.Finish(ctx, completions.Terminal{Claim: *claim, Record: RecordFromCompletion(*parent), EventType: event.Type, Payload: payload, ErrorCode: code})
 	}
@@ -104,6 +104,11 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 			case <-st.lifecycle.done():
 				return
 			case <-ticker.C:
+				select {
+				case <-st.lifecycle.done():
+					return
+				default:
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				err := rt.journal.Renew(ctx, *claim)
 				cancel()

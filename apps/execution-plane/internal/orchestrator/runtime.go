@@ -116,6 +116,7 @@ type CompletionRequest struct {
 	PrivacyTurn        *pii.Turn
 	PreflightError     error
 	DictionaryRevision int64
+	PrepareTurn        func(context.Context, *CompletionRequest) error
 	// ClientTools is the per-turn broker of pending client tool calls: it is
 	// created by the chat at StartTurn (DRC client tools §timeout and
 	// §idempotency) and handed to the runtime so the parent and every
@@ -377,14 +378,14 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		st.provider = wrapPrivacyProvider(rt.provider, req.PrivacyTurn)
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.lifecycle.setPrivacyState(req.PrivacyTurn, req.DictionaryRevision)
 	st.lifecycle.deliveryInbox = req.DeliveryInbox
 	st.ctx = usage.WithCostObserver(st.ctx, &st.lifecycle.costs)
 	st.lifecycle.prepareTerminal = req.PrepareTerminal
 	if rt.usageReporter != nil {
 		st.lifecycle.beforeTerminal = func(completion *Completion) {
-			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
+			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
 			defer recordCancel()
-			scope, _ := usage.FromContext(st.ctx)
 			_ = rt.usageReporter.CloseScope(recordCtx, scope)
 			summary, err := rt.usageReporter.Summary(recordCtx, scope)
 			if err != nil {
@@ -416,11 +417,6 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 			beforeTerminal(completion)
 		}
 		completion.Anonymize = req.Anonymize
-		if req.PrivacyTurn != nil {
-			completion.DictionaryRevision = req.PrivacyTurn.Revision()
-		} else {
-			completion.DictionaryRevision = req.DictionaryRevision
-		}
 	}
 	if rt.finalizationGrace > 0 {
 		st.lifecycle.grace = rt.finalizationGrace
@@ -434,7 +430,20 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		rt.writeCompletion(st, &frozen)
 	}
 	st.cancel = cancel
+	defer cancel()
 	rt.journalLifecycle(st, req.Claim)
+	if st.req.PrepareTurn != nil {
+		prepare := st.req.PrepareTurn
+		st.req.PrepareTurn = nil
+		if err := prepare(st.ctx, &st.req); err != nil && st.req.PreflightError == nil {
+			st.req.PreflightError = err
+		}
+		st.lifecycle.setPrivacyState(st.req.PrivacyTurn, st.req.DictionaryRevision)
+		if st.req.PrivacyTurn != nil {
+			st.ctx = pii.WithTurn(st.ctx, st.req.PrivacyTurn)
+			st.provider = wrapPrivacyProvider(rt.provider, st.req.PrivacyTurn)
+		}
+	}
 	at := &activeTurn{
 		cancel:    cancel,
 		fg:        make(chan struct{}, maxForegroundConcurrency),
@@ -445,7 +454,6 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	rt.active[req.ChatID] = at
 	rt.mu.Unlock()
 	defer func() {
-		cancel()
 		rt.mu.Lock()
 		if cur, ok := rt.active[req.ChatID]; ok && cur == at {
 			delete(rt.active, req.ChatID)
@@ -784,7 +792,7 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	if w == nil || rt.journal != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.lifecycle.ctx), 5*time.Second)
 	defer cancel()
 	_ = w.Write(ctx, RecordFromCompletion(*c))
 }
@@ -864,6 +872,14 @@ func (rt *Runtime) SetPIIService(service *pii.Service) {
 	rt.mu.Lock()
 	rt.piiService = service
 	rt.mu.Unlock()
+}
+
+func (rt *Runtime) SetJournalInterval(interval time.Duration) {
+	rt.journalInterval = interval
+}
+
+func (rt *Runtime) SetFinalizationGrace(grace time.Duration) {
+	rt.finalizationGrace = grace
 }
 func legacyCost(completion *Completion) any {
 	if completion.CostUnknown {

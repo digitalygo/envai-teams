@@ -94,6 +94,16 @@ func (c *Chat) preparePrivacyTurn(
 	c.mu.Lock()
 	if c.invalidated || c.currentTurnID != req.CompletionID || !c.turnInProgress {
 		c.mu.Unlock()
+		req.PrivacyTurn = privacyTurn
+		if privacyTurn != nil {
+			req.DictionaryRevision = privacyTurn.Revision()
+		}
+		req.Messages = nil
+		req.DisplayInput = ""
+		req.Attachments = nil
+		if preflightErr != nil {
+			req.PreflightError = preflightErr
+		}
 		return false
 	}
 	c.privacyTurn = privacyTurn
@@ -141,7 +151,7 @@ func (c *Chat) preparePrivacyTurn(
 func (c *Chat) privacyObserver(turnID string) pii.Observer {
 	return func(delta map[string]string, revision int64) error {
 		c.mu.Lock()
-		if c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone {
+		if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone {
 			c.mu.Unlock()
 			return pii.ErrClaim
 		}
@@ -161,7 +171,7 @@ func (c *Chat) privacyObserver(turnID string) pii.Observer {
 func (c *Chat) appendPrivacyDelta(turnID string, delta map[string]string, revision int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone || !c.privacyEnabled {
+	if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone || !c.privacyEnabled {
 		return pii.ErrClaim
 	}
 	c.privacyRevision = revision

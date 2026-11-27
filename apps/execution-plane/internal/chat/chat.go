@@ -567,6 +567,12 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		req.Messages = nil
 		req.DisplayInput = ""
 		req.Attachments = nil
+		req.PrepareTurn = func(prepCtx context.Context, prepReq *orchestrator.CompletionRequest) error {
+			if !c.preparePrivacyTurn(prepCtx, prepReq, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model) {
+				return pii.ErrClaim
+			}
+			return nil
+		}
 	}
 	c.mu.Unlock()
 	if !options.anonymize {
@@ -576,16 +582,6 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	go func() {
 		var finalText string
 		var terminalType string
-		if options.anonymize {
-			if !c.preparePrivacyTurn(turnCtx, &req, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model) {
-				turnCancel()
-				if options.finish != nil {
-					options.finish(turnID, finalText, terminalType)
-				}
-				c.scheduleDeliveries()
-				return
-			}
-		}
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
 			var appendErr error
 			switch e.Type {
