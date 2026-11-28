@@ -1,8 +1,10 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-11-28
+updated_at: 2026-11-29
 files_edited:
+  - apps/console/bun.lock
+  - apps/control-plane/bun.lock
   - .github/ci-spec.md
   - Dockerfile.console
   - docs/contributing/console.md
@@ -617,3 +619,23 @@ The changes are local and uncommitted. No release, push, or registry publish occ
 - Python compilation, all 306 release automation tests, `actionlint`, and `git diff --check` passed. All three changed executable Python lines were covered. The actual release-validation and KChat shell steps were tested locally with temporary fixtures.
 - `make test-console-make`, isolated `make test-edge`, and `make console-image` passed. Inspecting the local console runtime confirmed the prerelease version in `DIGITALYGO_CONTAINER_VERSION` and UID/GID `65534:65534`. Docker was used for the isolated build and integration test after the Podman attempt was incompatible. Temporary containers and networks were removed.
 - Independent quality and security reviews passed. Remote build, Trivy image scans, tag promotion, and delivery were not run. The local dependency scan remains a prerequisite before publishing.
+
+## Update 2026-11-29: Release dependency preflight
+
+### Summary of changes
+
+The console lockfile resolves `follow-redirects` to `1.16.2` for CVE-2026-116689. The control-plane asset lockfile resolves patched Axios, Concurrently, Vite, and their dependencies within the existing manifest ranges. The application source, Dockerfiles, deployment manifests, and workflows are unchanged by the dependency fixes.
+
+### Technical reasoning
+
+The initial Trivy filesystem scan found a fixable high-severity finding in the console lockfile. Including development dependencies also revealed one critical and 17 high findings in the control-plane lockfile, which is installed in the production asset build stage. Updating the locked dependency graph keeps the existing scan enabled and the build reproducible.
+
+### Impact assessment
+
+The full filesystem scan reports no remaining fixable high or critical findings across the inventoried roots. Lower-severity findings still present in the console, PHP, and Go inventories are not remediated by this dependency update. No registry image scan or rollout is implied. The existing release workflow can dispatch Renovate to Swarm after a successful promotion, and this integration remains unchanged.
+
+### Validation steps
+
+- Trivy 0.75.0 with `--include-dev-deps --scanners vuln --ignore-unfixed` detected six dependency inventories and no findings in the updated control-plane JavaScript lockfile. The vulnerability database was updated at 2026-11-28 19:00 UTC. The report digest is `f18a08137bfef6bd7f2c30c77293738310e660ae46a5130538685f29a19ba644`.
+- The isolated control-plane image assets stage passed the Bun 1.4.2 frozen install and Vite 8.4.0 build. The manifest points to both generated CSS and JavaScript assets. All 306 release automation tests passed. The console frozen install, typecheck, export, and 93 targeted API and authentication tests passed.
+- Quality and security review passed for the lockfile changes. Changed executable line coverage does not apply to the lockfiles.
