@@ -1,8 +1,12 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-11-09
+updated_at: 2026-11-28
 files_edited:
+  - .github/ci-spec.md
+  - Dockerfile.console
+  - docs/contributing/console.md
+  - docs/self-hosting/upgrades.md
   - .github/CODEOWNERS
   - .github/renovate.json
   - .github/scripts/docker-publish.py
@@ -190,6 +194,8 @@ files_edited:
   - apps/control-plane/public/js/filament/tables/tables.js
 rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests; follow-up work on 2026-11-09 adds and verifies a least-privilege manual probe of the dedicated non-root self-hosted runner without moving existing hosted CI jobs
 supporting_docs:
+  - .github/ci-spec.md
+  - docs/contributing/console.md
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
   - AGENTS.md
@@ -591,3 +597,23 @@ The push also invoked the unchanged [ordinary CI workflow](https://github.com/di
 - Independent quality judgment is PASS, with non-blocking suggestions for future exact-label and failure-suppression mutation assertions. The current workflow has exactly the approved labels and no failure-suppressing configuration. Focused read-only security judgment is PASS with no blocking finding.
 - GitHub job 129113506478 confirms runner ID 138, group ID 3, all four expected labels, successful setup, successful probe, and successful completion against the published SHA. Logs confirm `github-runner`, UID 999, Linux x86_64, Git 2.47.3, Python 3.13.5, and the final success marker.
 - No provider calls, package installation, source checkout, build, deployment, host configuration change, or secret dump was performed by the smoke workflow. Temporary local command fixtures were cleaned up; small coverage evidence remains under `/tmp/envai-teams-runner-smoke-nlMDth9O/`.
+
+## Update 2026-11-28: Console release image
+
+### Summary of changes
+
+The local `alpha` change adds `Dockerfile.console` target `console-runtime` to the release pipeline as `ghcr.io/digitalygo/envai-teams-console`. The [CI specification](../../../.github/ci-spec.md) records the user's approval to keep GitHub-hosted runners for the five jobs in `docker-publish.yml` only.
+
+### Technical reasoning
+
+The edge already expects the console as a separate static upstream. The release workflow now builds and pushes four images by digest, scans each remote digest for vulnerabilities and secrets, and requires all four evidence files before tagging. It checks that the release event commit and the fully qualified release tag match before any build. Each image retains the normalized version in its runtime environment; the console browser build does not receive it.
+
+### Impact assessment
+
+The changes are local and uncommitted. No release, push, or registry publish occurred. The Swarm repository, manifests, runtime, and existing dispatch payload were not changed. Image availability after a future release will not itself fix a deployment that lacks the console service.
+
+### Validation steps
+
+- Python compilation, all 306 release automation tests, `actionlint`, and `git diff --check` passed. All three changed executable Python lines were covered. The actual release-validation and KChat shell steps were tested locally with temporary fixtures.
+- `make test-console-make`, isolated `make test-edge`, and `make console-image` passed. Inspecting the local console runtime confirmed the prerelease version in `DIGITALYGO_CONTAINER_VERSION` and UID/GID `65534:65534`. Docker was used for the isolated build and integration test after the Podman attempt was incompatible. Temporary containers and networks were removed.
+- Independent quality and security reviews passed. Remote build, Trivy image scans, tag promotion, and delivery were not run. The local dependency scan remains a prerequisite before publishing.
