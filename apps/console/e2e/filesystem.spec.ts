@@ -244,6 +244,9 @@ test.describe('workspace files', () => {
     await page.getByLabel('Nome della skill').fill('Review guide');
     await page.getByRole('button', { name: 'Crea skill' }).last().click();
     await expect(page).toHaveURL(/path=%2Fskills%2Freview-guide%2FSKILL.md/);
+    await expect(page.getByRole('textbox', { name: 'Contenuto del file' })).toHaveValue(
+      '# Review guide\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n',
+    );
 
     const createRequest = requests.find((request) => request.method === 'POST');
     expect(createRequest?.headers['x-envai-project-id']).toBe(demoProject.id);

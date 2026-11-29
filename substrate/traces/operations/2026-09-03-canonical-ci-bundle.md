@@ -663,3 +663,7 @@ The console still serves the static export as `65534:65534` on port `8080`. The 
 
 - The actual console release target built locally. Its binary reports Go 1.26.10, Caddy 2.11.9, `x/net` 0.62.0 and `go-jose/v4` 4.1.6. Trivy 0.75.0 found no fixable high or critical vulnerabilities and no secrets in the local image archive using the release scan policy. Remote digest scanning remains unverified for this update.
 - All 308 release automation tests, seven ResendBox tests, `make test-console-make`, and the isolated `make test-edge` passed. The Caddy entry point ran in HTTP integration tests; statement coverage was not instrumented. Quality and security reviews passed.
+
+### Follow-up: Workspace browser test synchronization
+
+The [release run for the Caddy correction](https://github.com/digitalygo/envai-teams/actions/runs/46295160695) stopped before publication. One of 226 browser tests counted a legitimate asynchronous workspace skill read as an extra request during a later invalid navigation. The test now waits for the saved file content in the editor before capturing the request count. The strict no-request assertion remains unchanged. The four filesystem tests passed five consecutive repetitions locally with retries disabled. No application code or deployment configuration changed in this follow-up.
