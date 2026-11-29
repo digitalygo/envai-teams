@@ -42,7 +42,13 @@ RUN bun run build \
 
 FROM caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f AS console-runtime-base
 
+ARG VERSION=dev
+ARG REVISION=local
+ARG DIGITALYGO_CONTAINER_VERSION=${VERSION}
+
 LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams" \
+    org.opencontainers.image.revision="${REVISION}" \
+    org.opencontainers.image.version="${VERSION}" \
     org.opencontainers.image.title="Envai Teams console" \
     org.opencontainers.image.description="Static Next.js console served by Caddy"
 
@@ -77,7 +83,8 @@ RUN apk add --no-cache libcap-utils \
 
 ENV HOME=/tmp \
     XDG_CONFIG_HOME=/tmp/config \
-    XDG_DATA_HOME=/tmp/data
+    XDG_DATA_HOME=/tmp/data \
+    DIGITALYGO_CONTAINER_VERSION="${DIGITALYGO_CONTAINER_VERSION}"
 
 EXPOSE 8080
 

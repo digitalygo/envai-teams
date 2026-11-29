@@ -51,10 +51,10 @@ jobs:
             echo "version=${version}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check out release tag
+      - name: Check out release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -62,8 +62,24 @@ jobs:
         id: verify
         env:
           BRANCH: ${{ steps.resolve.outputs.branch }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: |
-          sha="$(git rev-parse HEAD)"
+          if [ -z "${RELEASE_TAG}" ]; then
+            echo "::error::Validated release tag is empty"
+            exit 1
+          fi
+          if ! sha="$(git rev-parse --verify --quiet "HEAD^{commit}")"; then
+            echo "::error::Checked-out HEAD does not resolve to a commit"
+            exit 1
+          fi
+          if ! tag_sha="$(git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}")"; then
+            echo "::error::Release tag 'refs/tags/${RELEASE_TAG}' was not found or does not resolve to a commit"
+            exit 1
+          fi
+          if [ "${sha}" != "${tag_sha}" ]; then
+            echo "::error::Checked-out commit ${sha} does not match refs/tags/${RELEASE_TAG} (${tag_sha})"
+            exit 1
+          fi
           if ! git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
             echo "::error::Release branch '${BRANCH}' was not found in the repository"
             exit 1
@@ -91,6 +107,10 @@ jobs:
             echo "::error::Required production Dockerfile not found at repository root: ./Dockerfile.edge"
             exit 1
           fi
+          if [ ! -f ./Dockerfile.console ]; then
+            echo "::error::Required production Dockerfile not found at repository root: ./Dockerfile.console"
+            exit 1
+          fi
 
   build-scan:
     name: Build and scan (${{ matrix.component }})
@@ -113,6 +133,10 @@ jobs:
           - component: edge
             context: ./infra/edge
             file: ./Dockerfile.edge
+          - component: console
+            context: ./apps/console
+            file: ./Dockerfile.console
+            target: console-runtime
     env:
       COMPONENT: ${{ matrix.component }}
       IMAGE: ${{ needs.validate.outputs.image_base }}-${{ matrix.component }}
@@ -155,12 +179,14 @@ jobs:
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
+          target: ${{ matrix.target }}
           platforms: linux/amd64
           provenance: false
           sbom: false
           build-args: |
             VERSION=${{ env.VERSION }}
             REVISION=${{ env.COMMIT_SHA }}
+            DIGITALYGO_CONTAINER_VERSION=${{ env.VERSION }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-publish-${{ matrix.component }}
           cache-to: type=gha,scope=docker-publish-${{ matrix.component }},mode=max
@@ -272,9 +298,11 @@ jobs:
       control_plane_reference: ${{ steps.promote.outputs.control_plane_reference }}
       execution_plane_reference: ${{ steps.promote.outputs.execution_plane_reference }}
       edge_reference: ${{ steps.promote.outputs.edge_reference }}
+      console_reference: ${{ steps.promote.outputs.console_reference }}
       control_plane_digest: ${{ steps.promote.outputs.control_plane_digest }}
       execution_plane_digest: ${{ steps.promote.outputs.execution_plane_digest }}
       edge_digest: ${{ steps.promote.outputs.edge_digest }}
+      console_digest: ${{ steps.promote.outputs.console_digest }}
       release_tag: ${{ steps.promote.outputs.release_tag }}
       sha: ${{ steps.promote.outputs.sha }}
       promoted: ${{ steps.promote.outputs.promoted }}
@@ -309,6 +337,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: evidence-edge
+          path: evidence
+
+      - name: Download console evidence
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: evidence-console
           path: evidence
 
       - name: Log in to GHCR
@@ -373,7 +407,7 @@ jobs:
             alias_flag="--no-alias-eligible"
           fi
           python3 .github/scripts/docker-publish.py promote \
-            --evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json evidence/evidence-edge.json \
+            --evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json evidence/evidence-edge.json evidence/evidence-console.json \
             --expected-image-base "${IMAGE_BASE}" \
             --release-tag "${RELEASE_TAG}" \
             --channel "${CHANNEL}" \
@@ -475,6 +509,13 @@ jobs:
           name: status-edge
           path: status
 
+      - name: Download console status
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        continue-on-error: true
+        with:
+          name: status-console
+          path: status
+
       - name: Send KChat notification
         env:
           KCHAT_WEBHOOK_URL: ${{ secrets.KCHAT_WEBHOOK_URL }}
@@ -488,6 +529,7 @@ jobs:
           CONTROL_PLANE_REF: ${{ needs.promote.outputs.control_plane_reference }}
           EXECUTION_PLANE_REF: ${{ needs.promote.outputs.execution_plane_reference }}
           EDGE_REF: ${{ needs.promote.outputs.edge_reference }}
+          CONSOLE_REF: ${{ needs.promote.outputs.console_reference }}
         run: |
           if [ -z "${KCHAT_WEBHOOK_URL}" ]; then
             echo "KChat notification skipped: KCHAT_WEBHOOK_URL is not configured"
@@ -495,15 +537,18 @@ jobs:
           fi
           echo "::add-mask::${KCHAT_WEBHOOK_URL}"
           outcome="failed"
+          emoji="❌"
           if [ "${VALIDATE_RESULT}" = "success" ] && [ "${BUILD_SCAN_RESULT}" = "success" ] && [ "${PROMOTE_RESULT}" = "success" ] && [ "${DISPATCH_RESULT}" = "success" ]; then
             outcome="success"
+            emoji="✅"
           fi
           status_text=""
-          for component in control-plane execution-plane edge; do
+          for component in control-plane execution-plane edge console; do
             case "${component}" in
               control-plane) component_ref="${CONTROL_PLANE_REF}" ;;
               execution-plane) component_ref="${EXECUTION_PLANE_REF}" ;;
               edge) component_ref="${EDGE_REF}" ;;
+              console) component_ref="${CONSOLE_REF}" ;;
             esac
             component_status="not run"
             if [ -f "status/status-${component}.json" ]; then
@@ -522,7 +567,7 @@ jobs:
             status_text="${status_text}${status_text:+; }${component}: ${component_status}"
           done
 
-          text="Docker publish ${outcome} for ${GITHUB_REPOSITORY} ${RELEASE_TAG} (${BRANCH}) at ${COMMIT_SHA}: validate=${VALIDATE_RESULT} build-scan=${BUILD_SCAN_RESULT} promote=${PROMOTE_RESULT} dispatch=${DISPATCH_RESULT}; ${status_text}"
+          text="${emoji} Docker publish ${outcome} for ${GITHUB_REPOSITORY} ${RELEASE_TAG} (${BRANCH}) at ${COMMIT_SHA}: validate=${VALIDATE_RESULT} build-scan=${BUILD_SCAN_RESULT} promote=${PROMOTE_RESULT} dispatch=${DISPATCH_RESULT}; ${status_text}"
           payload="$(jq -n --arg text "${text}" '{text: $text}')"
           code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
             -H "Content-Type: application/json" \
