@@ -3,6 +3,11 @@ status: completed
 created_at: 2026-09-03
 updated_at: 2026-11-29
 files_edited:
+  - apps/console/.dockerignore
+  - apps/console/caddy/go.mod
+  - apps/console/caddy/go.sum
+  - apps/console/caddy/main.go
+  - infra/resendbox/resendbox.test.mjs
   - apps/console/bun.lock
   - apps/control-plane/bun.lock
   - .github/ci-spec.md
@@ -639,3 +644,22 @@ The full filesystem scan reports no remaining fixable high or critical findings 
 - Trivy 0.75.0 with `--include-dev-deps --scanners vuln --ignore-unfixed` detected six dependency inventories and no findings in the updated control-plane JavaScript lockfile. The vulnerability database was updated at 2026-11-28 19:00 UTC. The report digest is `f18a08137bfef6bd7f2c30c77293738310e660ae46a5130538685f29a19ba644`.
 - The isolated control-plane image assets stage passed the Bun 1.4.2 frozen install and Vite 8.4.0 build. The manifest points to both generated CSS and JavaScript assets. All 306 release automation tests passed. The console frozen install, typecheck, export, and 93 targeted API and authentication tests passed.
 - Quality and security review passed for the lockfile changes. Changed executable line coverage does not apply to the lockfiles.
+
+## Update 2026-11-29: Console runtime scan remediation
+
+### Summary of changes
+
+The [alpha release image workflow](https://github.com/digitalygo/envai-teams/actions/runs/46289477768) built the console, but Trivy rejected the Alpine packages and dependencies embedded in the upstream Caddy binary. Promotion and Swarm dispatch were skipped. The console now compiles upstream Caddy 2.11.9 from source with the pinned Go 1.26.10 toolchain and uses a digest-pinned Alpine runtime with package updates.
+
+### Technical reasoning
+
+Updating the official Caddy image and its Alpine packages still left CVE-2026-78661 in `golang.org/x/net` 0.60.0. The console's dedicated Go module resolves `x/net` to 0.62.0 and `go-jose/v4` to 4.1.6, following the edge's source-build approach without coupling their contexts. The Dockerfile verifies module checksums and builds without modifying the module graph. The resulting binary has no file capabilities.
+
+### Impact assessment
+
+The console still serves the static export as `65534:65534` on port `8080`. The prebuilt and ResendBox variants continue to use the same base stage. Routing, release gates, and Swarm integration are unchanged. No commit, push, release, or deployment was performed for this update.
+
+### Validation steps
+
+- The actual console release target built locally. Its binary reports Go 1.26.10, Caddy 2.11.9, `x/net` 0.62.0 and `go-jose/v4` 4.1.6. Trivy 0.75.0 found no fixable high or critical vulnerabilities and no secrets in the local image archive using the release scan policy. Remote digest scanning remains unverified for this update.
+- All 308 release automation tests, seven ResendBox tests, `make test-console-make`, and the isolated `make test-edge` passed. The Caddy entry point ran in HTTP integration tests; statement coverage was not instrumented. Quality and security reviews passed.

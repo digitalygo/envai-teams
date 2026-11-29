@@ -11,6 +11,11 @@ from pathlib import Path
 
 WORKFLOW_PATH = Path(__file__).resolve().parent.parent.parent / "workflows" / "docker-publish.yml"
 CONTROL_PLANE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.control-plane"
+CONSOLE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.console"
+CONSOLE_CADDY_GO_MOD_PATH = Path(__file__).resolve().parent.parent.parent.parent / "apps/console/caddy/go.mod"
+CONSOLE_CADDY_MAIN_GO_PATH = Path(__file__).resolve().parent.parent.parent.parent / "apps/console/caddy/main.go"
+CONSOLE_DOCKERIGNORE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "apps/console/.dockerignore"
+EDGE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.edge"
 
 APT_STEPS = (
     r"apt-get update\b",
@@ -367,9 +372,63 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
 
         console_text = (repo_root / "Dockerfile.console").read_text(encoding="utf-8")
         console_build_stage = console_text.split("FROM console-tooling AS console-build", 1)[1].split(
-            "FROM caddy:", 1
+            "FROM golang:", 1
         )[0]
         self.assertNotIn("DIGITALYGO_CONTAINER_VERSION", console_build_stage)
+
+    def test_console_caddy_is_built_from_source_with_patched_dependencies(self):
+        edge_text = EDGE_DOCKERFILE_PATH.read_text(encoding="utf-8")
+        builder_pin = re.search(r"^FROM (golang:[^ ]+) AS builder", edge_text, flags=re.MULTILINE)
+        self.assertIsNotNone(builder_pin)
+        alpine_pin = re.search(r"^FROM (alpine:\S+)$", edge_text, flags=re.MULTILINE)
+        self.assertIsNotNone(alpine_pin)
+        console_text = CONSOLE_DOCKERFILE_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("FROM caddy:", console_text)
+        self.assertIn(f"FROM {builder_pin.group(1)} AS console-caddy-builder", console_text)
+        builder_stage = console_text.split("AS console-caddy-builder", 1)[1].split(
+            "FROM alpine:", 1
+        )[0]
+        self.assertIn("GOTOOLCHAIN=local", builder_stage)
+        self.assertIn("COPY caddy/go.mod caddy/go.sum ./", builder_stage)
+        self.assertIn("go mod download", builder_stage)
+        self.assertIn("go mod verify", builder_stage)
+        self.assertIn("COPY caddy/main.go ./", builder_stage)
+        self.assertIn("go build -mod=readonly", builder_stage)
+        self.assertIn("CGO_ENABLED=0", builder_stage)
+        self.assertIn("-o /out/caddy", builder_stage)
+        runtime_stage = console_text.split(f"FROM {alpine_pin.group(1)} AS console-runtime-base", 1)[1].split(
+            "FROM console-runtime-base AS", 1
+        )[0]
+        self.assertIn("COPY --from=console-caddy-builder /out/caddy /usr/bin/caddy", runtime_stage)
+        self.assertIn("apk upgrade --no-cache", runtime_stage)
+        self.assertIn("ca-certificates", runtime_stage)
+        self.assertIn('test -z "$(getcap /usr/bin/caddy)"', runtime_stage)
+        self.assertNotIn("setcap cap_", runtime_stage)
+        self.assertIn("mkdir -p /etc/caddy /srv", runtime_stage)
+        self.assertIn("EXPOSE 8080", runtime_stage)
+        self.assertIn('HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD wget', runtime_stage)
+        self.assertIn('ENTRYPOINT ["caddy"]', runtime_stage)
+        self.assertIn('CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]', runtime_stage)
+        self.assertIn("USER 0:0", runtime_stage)
+        final_stage = console_text.split("FROM console-runtime-base AS console-runtime", 1)[1]
+        self.assertIn("USER 65534:65534", final_stage)
+        self.assertIn("COPY --from=console-build", final_stage)
+
+    def test_console_caddy_module_pins_patched_versions_and_standard_modules(self):
+        go_mod = CONSOLE_CADDY_GO_MOD_PATH.read_text(encoding="utf-8")
+        self.assertIn("module github.com/digitalygo/envai-teams/apps/console/caddy", go_mod)
+        self.assertIn("go 1.26.10", go_mod)
+        self.assertIn("require github.com/caddyserver/caddy/v2 v2.11.9", go_mod)
+        self.assertIn("golang.org/x/net v0.62.0", go_mod)
+        self.assertNotIn("golang.org/x/net v0.60.0", go_mod)
+        main_go = CONSOLE_CADDY_MAIN_GO_PATH.read_text(encoding="utf-8")
+        self.assertIn('caddycmd "github.com/caddyserver/caddy/v2/cmd"', main_go)
+        self.assertIn('_ "github.com/caddyserver/caddy/v2/modules/standard"', main_go)
+        self.assertIn("caddycmd.Main()", main_go)
+        dockerignore = CONSOLE_DOCKERIGNORE_PATH.read_text(encoding="utf-8")
+        self.assertIn("!caddy", dockerignore)
+        self.assertIn("!caddy/**", dockerignore)
+        self.assertTrue((CONSOLE_CADDY_GO_MOD_PATH.parent / "go.sum").is_file())
 
     def test_ci_spec_documents_scoped_docker_publish_exception(self):
         ci_spec_path = WORKFLOW_PATH.parent.parent / "ci-spec.md"
