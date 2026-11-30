@@ -22,6 +22,10 @@ When edits touch the codebase, run the tests that cover the changed files before
 - If code seems to need a comment, simplify it or split it into smaller files instead.
 - Use descriptive names for variables, functions, and files in place of annotation.
 
+## Document only implemented behavior
+
+Outside explicitly designated plans, do not mention behavior or features that are not implemented in the current code, even if labeled as planned or coming soon. This applies to documentation, directives, expectations, examples, and code comments. Document only what the code actually does, including any limits or conditions that apply.
+
 ## Repository map and governance authorities
 
 Envai Teams is a two-plane monorepo backed by a single PostgreSQL database. See the [documentation index](docs/index.md) ([hosted quickstart](docs/getting-started/hosted.md), [self-hosted overview](docs/getting-started/self-hosted.md), and [architecture overview](docs/concepts/architecture.md)) for full system context:
