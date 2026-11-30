@@ -509,6 +509,7 @@ services:
             CONSOLE_UPSTREAM: "console:8080"
             CONTROL_UPSTREAM: "control-plane:80"
             EDGE_ADDRESS: ":80"
+            EDGE_TRUSTED_PROXIES: "${EDGE_TRUSTED_PROXIES:-}"
             EXECUTION_UPSTREAM: "gateway:8081"
         ports:
             - "${EDGE_PORT:-8111}:80"

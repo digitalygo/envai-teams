@@ -23,7 +23,7 @@ WWWGROUP ?= $(shell id -g)
 export WWWUSER WWWGROUP CONSOLE_USERNS_MODE
 
 .PHONY: help up down restart ps logs
-.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-debug-ui test-resendbox test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
+.PHONY: php artisan tinker migrate migrate-fresh fresh test test-edge test-edge-laravel test-debug-ui test-resendbox test-laravel test-php test-go test-go-live test-go-live-compile test-go-live-m7 test-all pint install
 .PHONY: go gateway gateway-logs subagent-lab subagent-lab-load
 .PHONY: console-prepare console-install console-lint console-formatcheck console-typecheck console-test console-build console-dev console-e2e console-image test-console-make
 .PHONY: build rebuild clean
@@ -127,6 +127,9 @@ wiki-smoke: ## Opt-in cross-runtime wiki smoke (requires H, FFS_REPO and WIKI_SM
 
 test-edge: console-build ## Run edge and console image integration tests
 	./infra/edge/edge-integration-test.sh
+
+test-edge-laravel: ## Run isolated Edge + Laravel trusted-proxy integration (requires Docker or Podman)
+	COMPOSE="$(COMPOSE)" bash scripts/edge-laravel-integration/run.sh
 
 test-debug-ui: ## Run debug UI Node tests (node --test)
 	node --test debug-ui/*.test.mjs

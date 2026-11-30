@@ -11,6 +11,8 @@ MOCK_IMAGE="envai-edge-test-mock:${SUFFIX}"
 NET="envai-edge-test-${SUFFIX}"
 EDGE_DEFAULT="envai-edge-test-default-${SUFFIX}"
 EDGE_SWARM="envai-edge-test-swarm-${SUFFIX}"
+EDGE_TRUSTED="envai-edge-test-trusted-${SUFFIX}"
+EDGE_UNTRUSTED="envai-edge-test-untrusted-${SUFFIX}"
 CONSOLE_CONTAINER="envai-console-test-runtime-${SUFFIX}"
 CONTROL_MOCK="envai-edge-test-control-${SUFFIX}"
 EXECUTION_MOCK="envai-edge-test-execution-${SUFFIX}"
@@ -73,7 +75,7 @@ WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/envai-edge-test-${SUFFIX}.XXXXXX")"
 
 cleanup() {
     local status=$?
-    docker rm -f "${EDGE_DEFAULT}" "${EDGE_SWARM}" "${CONTROL_MOCK}" "${EXECUTION_MOCK}" "${CONSOLE_CONTAINER}" >/dev/null 2>&1 || true
+    docker rm -f "${EDGE_DEFAULT}" "${EDGE_SWARM}" "${EDGE_TRUSTED}" "${EDGE_UNTRUSTED}" "${CONTROL_MOCK}" "${EXECUTION_MOCK}" "${CONSOLE_CONTAINER}" >/dev/null 2>&1 || true
     docker network rm "${NET}" >/dev/null 2>&1 || true
     docker image rm -f "${MOCK_IMAGE}" "${IMAGE}" "${CONSOLE_IMAGE}" >/dev/null 2>&1 || true
     rm -rf "${WORKDIR}"
@@ -102,6 +104,13 @@ require_contains() {
     case "$1" in
         *"$2"*) pass "$3" ;;
         *) fail "$3 (missing '$2')" ;;
+    esac
+}
+
+require_not_contains() {
+    case "$1" in
+        *"$2"*) fail "$3 (unexpected '$2')" ;;
+        *) pass "$3" ;;
     esac
 }
 
@@ -138,6 +147,12 @@ gomod_entry() {
 edge_body() {
     local port="$1" method="$2" path="$3"
     curl -s --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" || true
+}
+
+edge_body_with_headers() {
+    local port="$1"
+    shift
+    curl -s --max-time 15 "$@" "http://127.0.0.1:${port}/api/v1/models" || true
 }
 
 edge_status() {
@@ -268,6 +283,13 @@ docker run --rm \
     -e EXECUTION_UPSTREAM=execution-plane:8081 \
     --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
 pass "caddy validates with default and swarm settings"
+docker run --rm \
+    -e EDGE_TRUSTED_PROXIES= \
+    --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker run --rm \
+    -e EDGE_TRUSTED_PROXIES="10.0.0.0/8 192.168.0.0/16 203.0.113.10" \
+    --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+pass "caddy validates with empty and explicit trusted proxy lists"
 
 log "first-party caddy build provenance"
 expected_go="$(gomod_entry "${CONTEXT_DIR}/go.mod" go go)" || fail "cannot derive expected go toolchain from infra/edge/go.mod"
@@ -317,6 +339,12 @@ cat > "${WORKDIR}/mock/control-handler.sh" <<'MOCK'
 read -r request_line || true
 csrf_header=""
 xsrf_header=""
+host_header="<absent>"
+xfproto_header="<absent>"
+xfport_header="<absent>"
+xff_header="<absent>"
+xfhost_header="<absent>"
+forwarded_header="<absent>"
 while IFS= read -r line; do
 	line="$(printf '%s' "${line}" | tr -d '\r')"
 	[ -z "${line}" ] && break
@@ -330,10 +358,34 @@ while IFS= read -r line; do
 			xsrf_header="${line#*:}"
 			xsrf_header="${xsrf_header# }"
 			;;
+		host:*)
+			host_header="${line#*:}"
+			host_header="${host_header# }"
+			;;
+		x-forwarded-proto:*)
+			xfproto_header="${line#*:}"
+			xfproto_header="${xfproto_header# }"
+			;;
+		x-forwarded-port:*)
+			xfport_header="${line#*:}"
+			xfport_header="${xfport_header# }"
+			;;
+		x-forwarded-for:*)
+			xff_header="${line#*:}"
+			xff_header="${xff_header# }"
+			;;
+		x-forwarded-host:*)
+			xfhost_header="${line#*:}"
+			xfhost_header="${xfhost_header# }"
+			;;
+		forwarded:*)
+			forwarded_header="${line#*:}"
+			forwarded_header="${forwarded_header# }"
+			;;
 	esac
 done
 request_line="$(printf '%s' "${request_line}" | tr -d '\r')"
-body="control ${request_line} x-csrf-token=${csrf_header} x-xsrf-token=${xsrf_header}"
+body="control ${request_line} x-csrf-token=${csrf_header} x-xsrf-token=${xsrf_header} host=${host_header} xfp=${xfproto_header} xfport=${xfport_header} xff=${xff_header} xfh=${xfhost_header} forwarded=${forwarded_header}"
 case "${request_line}" in
 	*" /api/v1/auth/csrf "*)
 		printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
@@ -523,6 +575,102 @@ assert_status "${SWARM_PORT}" "/internal/v1/crons/tool" "404" "POST"
 assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/resolve" "404" "POST"
 assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/admit" "404" "POST"
 assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/deliver" "404" "POST"
+
+log "trusted proxy forwarded headers"
+PEER_IP="$(docker logs "${EDGE_DEFAULT}" 2>&1 | grep -o '"remote_ip":"[^"]*"' | tail -n 1 | cut -d'"' -f4)"
+[ -n "${PEER_IP}" ] || fail "could not discover immediate tcp peer from edge access logs"
+pass "discovered immediate tcp peer ${PEER_IP}"
+docker run -d --name "${EDGE_TRUSTED}" \
+    --network "${NET}" \
+    --user 65534:65534 \
+    --read-only \
+    --cap-drop ALL \
+    --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+    --publish 127.0.0.1::80 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
+    -e "EDGE_TRUSTED_PROXIES=${PEER_IP} 203.0.113.10" \
+    "${IMAGE}" >/dev/null
+TRUSTED_PORT="$(docker port "${EDGE_TRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+wait_for_health "${EDGE_TRUSTED}" "${TRUSTED_PORT}"
+assert_routed "${TRUSTED_PORT}" "/api/v1/models" "control"
+trusted_body="$(edge_body_with_headers "${TRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example; proto=https")"
+require_contains "${trusted_body}" "xfp=https" "trusted peer forwarded proto https reaches upstream"
+require_contains "${trusted_body}" "xfport=443" "trusted peer forwarded port 443 reaches upstream"
+require_contains "${trusted_body}" "xff=${PEER_IP} " "trusted peer forwarded for is synthesized from the immediate peer"
+require_not_contains "${trusted_body}" "203.0.113.9" "trusted peer cannot supply forwarded for"
+require_contains "${trusted_body}" "xfh=example.com " "trusted peer forwarded host is synthesized from the host header"
+require_not_contains "${trusted_body}" "public.example" "trusted peer cannot supply forwarded host"
+require_contains "${trusted_body}" "forwarded=<absent>" "trusted peer cannot supply forwarded header"
+require_contains "${trusted_body}" "host=example.com " "trusted peer leaves the request host unchanged"
+trusted_port_body="$(edge_body_with_headers "${TRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 8443")"
+require_contains "${trusted_port_body}" "xfport=8443" "trusted peer nonstandard forwarded port reaches upstream"
+
+docker run -d --name "${EDGE_UNTRUSTED}" \
+    --network "${NET}" \
+    --user 65534:65534 \
+    --read-only \
+    --cap-drop ALL \
+    --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+    --publish 127.0.0.1::80 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
+    -e "EDGE_TRUSTED_PROXIES=203.0.113.10" \
+    "${IMAGE}" >/dev/null
+UNTRUSTED_PORT="$(docker port "${EDGE_UNTRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+wait_for_health "${EDGE_UNTRUSTED}" "${UNTRUSTED_PORT}"
+assert_routed "${UNTRUSTED_PORT}" "/api/v1/models" "control"
+default_body="$(edge_body_with_headers "${DEFAULT_PORT}" \
+    -H "Host: example.com:8443" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example")"
+require_contains "${default_body}" "xfp=http" "default closed edge ignores forwarded proto claims"
+require_contains "${default_body}" "xfport=<absent>" "default closed edge drops forwarded port claims so the host port fallback applies"
+require_contains "${default_body}" "xff=${PEER_IP} " "default closed edge ignores forwarded for claims"
+require_contains "${default_body}" "host=example.com:8443 " "default closed edge leaves the nonstandard host port unchanged"
+require_contains "${default_body}" "xfh=example.com:8443" "default closed edge synthesizes forwarded host from the host header"
+require_not_contains "${default_body}" "xfh=public.example" "default closed edge ignores forwarded host claims"
+require_contains "${default_body}" "forwarded=<absent>" "default closed edge drops forwarded header claims"
+untrusted_body="$(edge_body_with_headers "${UNTRUSTED_PORT}" \
+    -H "Host: example.com:8443" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9")"
+require_contains "${untrusted_body}" "xfp=http" "untrusted peer forwarded proto claims are ignored"
+require_contains "${untrusted_body}" "xfport=<absent>" "untrusted peer forwarded port claims are ignored"
+require_contains "${untrusted_body}" "xff=${PEER_IP} " "untrusted peer forwarded for claims are ignored"
+require_contains "${untrusted_body}" "host=example.com:8443 " "untrusted peer leaves the nonstandard host port unchanged"
+spoof_body="$(edge_body_with_headers "${UNTRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.10" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example")"
+require_contains "${spoof_body}" "xfp=http" "forwarded for spoofing the whitelisted peer grants no proto trust"
+require_contains "${spoof_body}" "xfport=<absent>" "forwarded for spoofing the whitelisted peer grants no port trust"
+require_contains "${spoof_body}" "xff=${PEER_IP} " "forwarded for spoofing the whitelisted peer is not appended"
+require_contains "${spoof_body}" "xfh=example.com " "forwarded for spoofing the whitelisted peer synthesizes forwarded host from the host header"
+require_not_contains "${spoof_body}" "public.example" "forwarded for spoofing the whitelisted peer cannot supply forwarded host"
+require_contains "${spoof_body}" "forwarded=<absent>" "forwarded for spoofing the whitelisted peer cannot supply forwarded header"
 
 log "query and CSRF header redaction with upstream forwarding"
 QUERY_SUFFIX="$(date +%s)-$$"
