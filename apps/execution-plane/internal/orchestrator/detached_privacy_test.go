@@ -39,12 +39,6 @@ func (a *detachedToggleAnalyzer) Analyze(_ context.Context, text string, diction
 	return out, delta, nil
 }
 
-func (a *detachedToggleAnalyzer) setFail(fail bool) {
-	a.mu.Lock()
-	a.fail = fail
-	a.mu.Unlock()
-}
-
 func TestDetachedPrivacyFailureSetsTaskCancelAndIsContained(t *testing.T) {
 	t.Parallel()
 
@@ -120,9 +114,10 @@ func TestDetachedPrivacyFailureSetsTaskCancelAndIsContained(t *testing.T) {
 		select {
 		case res := <-results:
 			resCopy := res
-			if res.Completion.Status == StatusFailed {
+			switch res.Completion.Status {
+			case StatusFailed:
 				failedResult = &resCopy
-			} else if res.Completion.Status == StatusSucceeded {
+			case StatusSucceeded:
 				succeededResult = &resCopy
 			}
 		case <-time.After(3 * time.Second):

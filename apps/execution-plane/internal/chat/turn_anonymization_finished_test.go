@@ -469,7 +469,9 @@ func TestCapturePrivacyAnonymizationOutcomeGuards(t *testing.T) {
 	turnID := orchestrator.NewCompletionID()
 	otherID := orchestrator.NewCompletionID()
 	active := context.Background()
-	c.capturePrivacyAnonymizationOutcome(turnID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, nil); gotOutcome != "" || !errors.Is(gotErr, pii.ErrClaim) {
+		t.Fatalf("capture without active turn = %q, %v; want empty outcome and ErrClaim", gotOutcome, gotErr)
+	}
 	if c.mu.TryLock() {
 		c.mu.Unlock()
 	}
@@ -487,15 +489,21 @@ func TestCapturePrivacyAnonymizationOutcomeGuards(t *testing.T) {
 	c.privacyAnonymizationOutcome = ""
 	c.privacyAnonymizationOutcomeCaptured = false
 	c.mu.Unlock()
-	c.capturePrivacyAnonymizationOutcome(otherID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(otherID, active, nil); gotOutcome != "" || !errors.Is(gotErr, pii.ErrClaim) {
+		t.Fatalf("stale turn capture = %q, %v; want empty outcome and ErrClaim", gotOutcome, gotErr)
+	}
 	c.mu.Lock()
 	captured = c.privacyAnonymizationOutcomeCaptured
 	c.mu.Unlock()
 	if captured {
 		t.Fatal("stale turn capture captured outcome")
 	}
-	c.capturePrivacyAnonymizationOutcome(turnID, active, pii.ErrInvalidResponse)
-	c.capturePrivacyAnonymizationOutcome(turnID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, pii.ErrInvalidResponse); gotOutcome != "failed" || gotErr != nil {
+		t.Fatalf("preflight failure capture = %q, %v; want failed outcome and nil error", gotOutcome, gotErr)
+	}
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, nil); gotOutcome != "failed" || gotErr != nil {
+		t.Fatalf("duplicate capture = %q, %v; want failed outcome and nil error", gotOutcome, gotErr)
+	}
 	c.mu.Lock()
 	outcome := c.privacyAnonymizationOutcome
 	c.mu.Unlock()
@@ -507,7 +515,9 @@ func TestCapturePrivacyAnonymizationOutcomeGuards(t *testing.T) {
 	c.privacyAnonymizationOutcome = ""
 	c.privacyAnonymizationOutcomeCaptured = false
 	c.mu.Unlock()
-	c.capturePrivacyAnonymizationOutcome(turnID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, nil); gotOutcome != "" || !errors.Is(gotErr, pii.ErrClaim) {
+		t.Fatalf("terminal capture = %q, %v; want empty outcome and ErrClaim", gotOutcome, gotErr)
+	}
 	c.mu.Lock()
 	captured = c.privacyAnonymizationOutcomeCaptured
 	c.mu.Unlock()
@@ -520,7 +530,9 @@ func TestCapturePrivacyAnonymizationOutcomeGuards(t *testing.T) {
 	c.privacyAnonymizationOutcome = ""
 	c.privacyAnonymizationOutcomeCaptured = false
 	c.mu.Unlock()
-	c.capturePrivacyAnonymizationOutcome(turnID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, nil); gotOutcome != "" || !errors.Is(gotErr, pii.ErrClaim) {
+		t.Fatalf("opt-out capture = %q, %v; want empty outcome and ErrClaim", gotOutcome, gotErr)
+	}
 	c.mu.Lock()
 	captured = c.privacyAnonymizationOutcomeCaptured
 	c.mu.Unlock()
@@ -532,7 +544,9 @@ func TestCapturePrivacyAnonymizationOutcomeGuards(t *testing.T) {
 	c.invalidated = true
 	c.privacyAnonymizationOutcomeCaptured = false
 	c.mu.Unlock()
-	c.capturePrivacyAnonymizationOutcome(turnID, active, nil)
+	if gotOutcome, gotErr := c.capturePrivacyAnonymizationOutcome(turnID, active, nil); gotOutcome != "" || !errors.Is(gotErr, pii.ErrClaim) {
+		t.Fatalf("invalidated capture = %q, %v; want empty outcome and ErrClaim", gotOutcome, gotErr)
+	}
 	c.mu.Lock()
 	captured = c.privacyAnonymizationOutcomeCaptured
 	c.mu.Unlock()

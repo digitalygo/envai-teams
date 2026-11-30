@@ -37,6 +37,12 @@ files_edited:
   - apps/execution-plane/internal/chat/persist.go
   - apps/execution-plane/internal/chat/privacy_lease_test.go
   - apps/execution-plane/internal/chat/turn_anonymization_finished_test.go
+  - apps/control-plane/tests/Support/TenancyPiiMigration.php
+  - apps/control-plane/tests/Unit/Migrations/CompanyProjectTenancyMigrationRollbackTest.php
+  - apps/control-plane/tests/Unit/Migrations/FinalProjectTighteningSchemaTest.php
+  - apps/execution-plane/internal/orchestrator/detached_privacy_test.go
+  - apps/execution-plane/internal/orchestrator/loop.go
+  - apps/execution-plane/internal/orchestrator/loop_privacy_test.go
   - apps/execution-plane/internal/gateway/capabilities_privacy_test.go
   - apps/execution-plane/internal/orchestrator/events.go
   - docs/agent-team-protocol.md
@@ -158,3 +164,13 @@ The developer approved `turn.anonymization.finished` with only `turn_id` and `st
 The status is available over the live stream and resident replay. The trace projection keeps the envelope without the status, and historical terminal recovery does not regenerate the event. ATP v2, opt-out, and Console behavior remain unchanged.
 
 The full Go suite with race detection, scoped Make tests, vet, build, 170 debug UI tests, contract validation, and Markdown lint passed. Executable delta line coverage was 74/77 (96.1%). Independent quality and defensive security reviews passed after the trace regression was added. The source dependency inventory remains unchanged from the same-day Trivy scan above. The shared local preview was left on its previous healthy image because no authorized test key was available for a live capability check. No remote publish or production deploy was performed.
+
+## Update 2026-11-30: Correct the rollback fixtures and Go lint in PR 50
+
+Two older tenancy rollback tests attempted to remove parent keys while the later PII dictionary migration still referenced them. A shared test helper now rolls back the dictionary tenancy migration before the cron migration and restores both after the older schemas are reapplied. The fixtures assert that the composite dictionary keys are temporarily absent and restored afterward. Production migrations and constraints are unchanged.
+
+The Go fixes check outcome-capture returns in tests and propagate the existing privacy error from the initial delivery drain. The regression proves that the turn fails with `pii_protection_failed` before any provider call. No lint rule or test was disabled.
+
+Independent verification passed: PostgreSQL migration suite (187 tests, 1436 assertions), scoped Pint, Go 1.26.10 race suite, vet, build, golangci-lint 2.13.2 with zero issues, and 170 debug UI tests. Both branches of the new production error check were executed. Quality and defensive security reviews passed. The same-day Trivy source scan found no fixable high or critical findings; the dependency inventory is unchanged.
+
+The database tests used only disposable PostgreSQL and Redis containers. An initial Compose invocation recreated the local default project's PostgreSQL, Redis, and Mailpit containers without deleting their volumes or using them for the tests. The separate Verda preview was not refreshed, and no production operation was performed.

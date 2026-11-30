@@ -95,7 +95,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.ctx.Err(); err != nil {
 			return errTurnCancelled
 		}
-		st.drainDeliveryInputs()
+		if _, err := st.drainDeliveryInputs(); err != nil {
+			return err
+		}
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}

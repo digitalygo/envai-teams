@@ -558,7 +558,7 @@ func TestAnonymizedTurnRenewsLeaseDuringBlockedPreflightAndPreservesOrder(t *tes
 	if startedIdx == -1 || deltaIdx == -1 || agentIdx == -1 || terminalIdx == -1 {
 		t.Fatalf("missing expected events: started=%d delta=%d agent=%d terminal=%d", startedIdx, deltaIdx, agentIdx, terminalIdx)
 	}
-	if !(startedIdx < deltaIdx && deltaIdx < agentIdx && agentIdx < terminalIdx) {
+	if startedIdx >= deltaIdx || deltaIdx >= agentIdx || agentIdx >= terminalIdx {
 		t.Fatalf("unexpected event order: started=%d delta=%d agent=%d terminal=%d", startedIdx, deltaIdx, agentIdx, terminalIdx)
 	}
 
