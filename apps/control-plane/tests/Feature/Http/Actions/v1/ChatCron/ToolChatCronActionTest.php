@@ -12,6 +12,7 @@ use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\ChatCron\CronServiceSignature;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -113,6 +114,55 @@ describe('Tool Chat Cron endpoint', function (): void {
             ->and($cron->turn_id)->toBe('turn-1')
             ->and($cron->call_id)->toBe('tc_call_1')
             ->and(ChatCronGuard::query()->where('cron_id', $cron->getKey())->where('protected_chat_id', $actor[3]->getKey())->exists())->toBeTrue();
+    });
+
+    it('keeps the schedule anchor when the clock moves between construction and persistence', function (): void {
+        $this->freezeTime();
+        $anchor = now();
+        config(['envai.crons.max_duration_days' => 7]);
+
+        $user = User::factory()->create();
+        $actor = toolCronActor($user);
+        $shifted = false;
+
+        $originalDispatcher = ChatCron::getEventDispatcher();
+        $scopedDispatcher = clone $originalDispatcher;
+        ChatCron::setEventDispatcher($scopedDispatcher);
+
+        ChatCron::saving(function () use (&$shifted, $anchor): void {
+            if (! $shifted) {
+                $shifted = true;
+                Carbon::setTestNow($anchor->copy()->addSeconds(2));
+            }
+        });
+
+        try {
+            CronServiceRequest::controlPlane($this, '/internal/v1/crons/tool', toolCronPayload($actor, [
+                'action' => 'create',
+                'prompt' => 'Anchor prompt',
+                'interval_minutes' => 60,
+                'repeat_count' => 5,
+            ]))->assertOk();
+
+            $cron = ChatCron::query()->firstOrFail();
+
+            expect($cron->created_at->toIso8601String())->toBe($anchor->toIso8601String())
+                ->and($cron->max_until->toIso8601String())->toBe($anchor->copy()->addDays(7)->toIso8601String())
+                ->and($cron->next_due_at->toIso8601String())->toBe($anchor->copy()->addHour()->toIso8601String());
+
+            $workspace = $actor[2];
+
+            $this->actingAs($user)->patchJson(
+                "/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}",
+                ['prompt' => 'Updated anchor prompt'],
+            )
+                ->assertOk()
+                ->assertJsonPath('data.prompt', 'Updated anchor prompt');
+
+            expect($cron->fresh()->prompt)->toBe('Updated anchor prompt');
+        } finally {
+            ChatCron::setEventDispatcher($originalDispatcher);
+        }
     });
 
     it('creates a cron with an unchanged multiline Unicode prompt', function (): void {
