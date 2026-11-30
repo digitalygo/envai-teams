@@ -134,6 +134,7 @@ final class ToolChatCronAction
                 'call_id' => $data['call_id'],
             ]);
             $cron->forceFill([
+                'created_at' => $schedule->createdAt(),
                 'project_id' => $data['project_id'],
                 'api_key_id' => $data['api_key_id'],
                 'workspace_id' => $workspace->getKey(),

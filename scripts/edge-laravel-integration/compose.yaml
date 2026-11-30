@@ -1,0 +1,115 @@
+services:
+    pgsql:
+        image: postgres:18-alpine
+        environment:
+            POSTGRES_DB: testing
+            POSTGRES_PASSWORD: ${DB_PASSWORD}
+            POSTGRES_USER: sail
+        volumes:
+            - pgsql-data:/var/lib/postgresql
+        networks:
+            - harness
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U sail -d testing"]
+            interval: 5s
+            timeout: 5s
+            retries: 20
+            start_period: 5s
+        restart: "no"
+        deploy:
+            resources:
+                limits:
+                    cpus: "1.00"
+                    memory: 512M
+
+    control-plane:
+        build:
+            context: ../../apps/control-plane/docker/8.5
+            dockerfile: Dockerfile
+            args:
+                WWWGROUP: "${WWWGROUP:-1000}"
+        image: sail-8.5/app
+        environment:
+            APP_DEBUG: "false"
+            APP_ENV: testing
+            APP_KEY: ${APP_KEY}
+            APP_LOCALE: en
+            APP_NAME: EnvaiEdgeLaravelHarness
+            APP_URL: "https://edge-laravel.test"
+            BROADCAST_CONNECTION: log
+            CACHE_STORE: array
+            DB_CONNECTION: pgsql
+            DB_DATABASE: testing
+            DB_HOST: pgsql
+            DB_PASSWORD: ${DB_PASSWORD}
+            DB_PORT: "5432"
+            DB_URL: ""
+            DB_USERNAME: sail
+            FILESYSTEM_DISK: local
+            LARAVEL_SAIL: "1"
+            LOG_CHANNEL: stack
+            MAIL_MAILER: array
+            QUEUE_CONNECTION: sync
+            SESSION_DRIVER: array
+            WWWUSER: "${WWWUSER:-1000}"
+        volumes:
+            - ${RUN_DIR}/app:/var/www/html
+        networks:
+            - harness
+        depends_on:
+            pgsql:
+                condition: service_healthy
+        restart: "no"
+        deploy:
+            resources:
+                limits:
+                    cpus: "2.00"
+                    memory: 2G
+
+    edge:
+        build:
+            context: ../../infra/edge
+            dockerfile: ../../Dockerfile.edge
+        image: ${EDGE_IMAGE}
+        environment:
+            CONTROL_UPSTREAM: "control-plane:80"
+            EDGE_ADDRESS: ":80"
+            EDGE_TRUSTED_PROXIES: ${REQUESTER_IP:-}
+            EXECUTION_UPSTREAM: "control-plane:80"
+            HOME: /tmp
+            XDG_CONFIG_HOME: /tmp/config
+            XDG_DATA_HOME: /tmp/data
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=8m
+        networks:
+            - harness
+        depends_on:
+            control-plane:
+                condition: service_started
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/healthz"]
+            interval: 5s
+            timeout: 5s
+            start_period: 5s
+            retries: 20
+        restart: "no"
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 256M
+        security_opt:
+            - no-new-privileges:true
+        cap_add:
+            - NET_BIND_SERVICE
+        cap_drop:
+            - ALL
+        read_only: true
+
+networks:
+    harness:
+        driver: bridge
+
+volumes:
+    pgsql-data:
+        driver: local

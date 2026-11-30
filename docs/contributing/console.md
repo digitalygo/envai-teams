@@ -219,9 +219,9 @@ Read the account email and password from the seeder source. This guide does not 
 
 The workflow `.github/workflows/console-ci.yml` runs install, lint, format check, typecheck, tests with coverage, build, `console-e2e`, and a `console-runtime` image build. `.github/workflows/release.yml` calls it as the `Console CI` job, and the release publish job depends on it.
 
-Two limits matter:
+Two points matter for release publication and CI:
 
-- The console image is built by CI and by `make console-image`, but it is not published. `.github/workflows/docker-publish.yml` builds and scans exactly three existing components (control-plane, execution-plane, and edge), and no registry publish exists for the console.
+- `Dockerfile.console` target `console-runtime` (build context `apps/console`, serving static files via Caddy on internal port `8080` as `65534:65534`) is the fourth release artifact alongside `control-plane`, `execution-plane`, and `edge`. Do not publish `console`'s internal port `8080`; `edge` and `console` share a private network (`CONSOLE_UPSTREAM`, default `console:8080`) while Laravel routes stay same-origin. Publishing from an exact release in `.github/workflows/docker-publish.yml` builds and pushes each image by digest (`@sha256:...`), runs vulnerability and secret scans on those digests, and only tags scanned images as `ghcr.io/digitalygo/envai-teams-console` (derived from `github.repository`, `digitalygo/envai-teams`), without deploying automatically.
 - Having the workflow in the repository does not mean it has passed on GitHub. Local verification does not replace a GitHub run, and the workflow only counts as green after it runs on a pushed branch.
 
 ## Change checklist

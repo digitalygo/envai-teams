@@ -10,6 +10,7 @@ use App\Models\ChatCron;
 use App\Models\Workspace;
 use App\Services\ChatCron\Enums\ChatCronMode;
 use App\Services\ChatCron\Enums\ChatCronStatus;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 class ChatCronFactory extends Factory
@@ -18,6 +19,8 @@ class ChatCronFactory extends Factory
 
     public function definition(): array
     {
+        $anchor = now();
+
         return [
             'workspace_id' => Workspace::factory(),
             'project_id' => fn (array $attributes): string => Workspace::query()
@@ -44,8 +47,9 @@ class ChatCronFactory extends Factory
             'status' => ChatCronStatus::Active->value,
             'scheduled_count' => 0,
             'delivery_count' => 0,
-            'next_due_at' => now(),
-            'max_until' => now()->addDays(30),
+            'created_at' => $anchor,
+            'next_due_at' => fn (array $attributes): CarbonImmutable => CarbonImmutable::parse($attributes['created_at'])->utc(),
+            'max_until' => fn (array $attributes): CarbonImmutable => CarbonImmutable::parse($attributes['created_at'])->utc()->addDays((int) config('envai.crons.max_duration_days')),
             'turn_id' => null,
             'call_id' => null,
         ];

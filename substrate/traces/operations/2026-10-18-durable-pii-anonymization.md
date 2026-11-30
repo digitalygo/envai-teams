@@ -1,8 +1,9 @@
 ---
 status: completed
 created_at: 2026-10-18
-updated_at: 2026-11-26
+updated_at: 2026-11-30
 files_edited:
+  - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - apps/execution-plane/internal/pii/service.go
   - apps/execution-plane/internal/pii/client.go
   - apps/execution-plane/internal/pii/client_test.go
@@ -113,3 +114,13 @@ The full Go suite with race detection and isolated PostgreSQL and `go vet` passe
 The final quality and privacy reviews passed on tree `937dbf457d8da69196b79a7152bcf1ce58f484ee`, before adding this record. Trivy 0.76.2 found a fixable high-severity console dependency inherited from alpha. The repository's existing `follow-redirects` 1.16.2 correction was reused and the rescan found no fixable high or critical findings. The frozen console install and type check passed; the console test command timed out locally. The scan covered source dependency manifests, not built images. Existing medium, low and unclassified dependency advisories remain separate from the PII integration.
 
 No application data, production configuration, or PII service activation was changed by this merge. The temporary database and containers were removed; the original console artifacts were left in place.
+
+## Update 2026-11-30: Resolve the latest alpha conflict in PR 50
+
+Integrated `origin/alpha` at `fa70652` into `feature/pii-anonymization` at `38a0fa9`. The infrastructure directive was the only conflict. The resolution preserves the conditional PII dictionary key backup and post-migration grants, alongside alpha's exact-release image digests, scan-before-tag requirement, and optional console on the private edge network without a published console port. The executable merge result matches Git's automatic merge; no application behavior was edited to resolve the conflict.
+
+Markdown lint, `git diff --check`, Docker Compose validation, release workflow `actionlint`, 328 Python checks, 170 debug UI tests, seven ResendBox checks and the Console Makefile checks passed. Coverage is not applicable to the Markdown resolution. The focused quality and defensive security reviews passed.
+
+Trivy 0.75.0 scanned the staged source tree with a database updated on 2026-11-30. It reported no fixable high or critical findings, and 38 inherited package/advisory matches at other severities. The scanned dependency versions match alpha. Development-only dependencies were excluded by the scanner; this was not a scan of the built images or their OS packages. No dependency changes were made to resolve the conflict.
+
+The merge updates only the feature branch for [PR 50](https://github.com/digitalygo/envai-teams/pull/50). It does not merge the PR into alpha, run migrations, redeploy the local stack, or change production.
