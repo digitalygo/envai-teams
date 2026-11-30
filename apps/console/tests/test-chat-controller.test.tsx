@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api/errors';
 import { ChatTransportError } from '@/lib/test-chat/errors';
 import { parseChatEvent } from '@/lib/test-chat/events';
+import { createChatEventParser } from '@/lib/test-chat/sse';
 import type { ChatCapabilities, TestChat } from '@/lib/test-chat/schemas';
 import {
   canRevealTurnOriginals,
@@ -1556,7 +1557,7 @@ describe('TestChatController opt-in PII anonymization', () => {
     });
   });
 
-  it('does not unlock ambiguous protected send on arbitrary next input or unrelated terminal, while preserving legacy/cron/cancel', async () => {
+  it('does not unlock ambiguous protected send on arbitrary next input, unrelated terminal, or cron-labelled turn while ACK is unknown', async () => {
     const fake = fakeTransport();
     fake.transport.capabilities.mockResolvedValue(piiCapabilities);
     fake.transport.send.mockRejectedValueOnce(new ChatTransportError('conflict', 409, false));
@@ -1578,14 +1579,37 @@ describe('TestChatController opt-in PII anonymization', () => {
     view.emit(
       event(
         3,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000003',
+          occurrence_id: 'occ_00000000000000000000000003',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Scheduled prompt',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: thirdTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        4,
         'turn.started',
         { turn_id: thirdTurnId, input: 'cron job', source: 'cron' },
         { turn: thirdTurnId },
       ),
     );
-    view.emit(terminal(4, 'turn.completed', thirdTurnId));
+    view.emit(terminal(5, 'turn.completed', thirdTurnId));
     expect(view.result.current.outcomeUnknown).toBe(true);
-    expect(view.result.current.transcript?.turns[1]?.input).toBe('cron job');
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      source: 'cron',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Scheduled prompt');
+    expect(JSON.stringify(view.result.current)).not.toContain('cron job');
 
     act(() => {
       view.result.current.close();
@@ -2268,5 +2292,1577 @@ describe('TestChatController opt-in PII anonymization', () => {
     });
     await expect(thirdPending).rejects.toMatchObject({ kind: 'aborted' });
     expect(fake.transport.dictionary).toHaveBeenCalledTimes(5);
+  });
+
+  it('preserves an early whole turn in private quarantine until the validated anonymize ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('Scrivi a alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.tool.start',
+        { call_id: 'tc_1', tool_name: 'search', kind: 'server', args: {} },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        5,
+        'agent.text.delta',
+        { delta: 'Risposta per [EMAIL_1].' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        6,
+        'agent.text.done',
+        { text: 'Risposta per [EMAIL_1].' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        7,
+        'agent.tool.complete',
+        { call_id: 'tc_1', result: { ok: true }, is_error: false, usage },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        8,
+        'agent.done',
+        { status: 'completed', summary: 'done', usage, duration_ms: 42 },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(event(9, 'chat.title.updated', { title: 'Titolo [EMAIL_1]' }));
+    view.emit(terminal(10, 'turn.completed', turnId));
+    const earlyTurn = view.result.current.transcript?.turns[0];
+    expect(view.result.current.transcript?.cursor).toBe(10);
+    expect(view.result.current.transcript?.title).toBeNull();
+    expect(earlyTurn).toMatchObject({
+      id: turnId,
+      input: '',
+      assistant: '',
+      assistantFinal: false,
+      agents: [],
+      tools: [],
+      status: 'completed',
+      privacy: { mode: 'protected', status: 'pending', revision: 1 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Risposta per');
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+    expect(JSON.stringify(view.result.current)).not.toContain('Titolo');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(fake.transport.send).toHaveBeenCalledTimes(1);
+    const promoted = view.result.current.transcript?.turns[0];
+    expect(promoted).toMatchObject({
+      input: 'Scrivi a [EMAIL_1]',
+      assistant: 'Risposta per [EMAIL_1].',
+      assistantFinal: true,
+      status: 'completed',
+      privacy: { mode: 'protected', status: 'processed', revision: 1 },
+    });
+    expect(promoted?.agents).toHaveLength(1);
+    expect(promoted?.agents[0]).toMatchObject({ name: 'Planner', status: 'done' });
+    expect(promoted?.tools).toEqual([
+      { id: 'tc_1', agentId, name: 'search', kind: 'server', status: 'completed' },
+    ]);
+    expect(view.result.current.transcript?.title).toBeNull();
+    expect(canRevealTurnOriginals(promoted!)).toBe(true);
+    expect(view.result.current).toMatchObject({ phase: 'ready', isActive: false });
+  });
+
+  it('merges quarantined running text on ack and continues streaming without duplication', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('Scrivi a alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, 'Scrivi a [EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(event(4, 'agent.text.delta', { delta: 'Hel' }, { turn: turnId, agent: true }));
+    expect(view.result.current.transcript?.turns[0]?.assistant).toBe('');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]?.assistant).toBe('Hel');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('processed');
+    view.emit(event(5, 'agent.text.delta', { delta: 'lo' }, { turn: turnId, agent: true }));
+    view.emit(
+      event(6, 'agent.text.done', { text: 'Hello [EMAIL_1]' }, { turn: turnId, agent: true }),
+    );
+    view.emit(terminal(7, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      assistant: 'Hello [EMAIL_1]',
+      assistantFinal: true,
+      status: 'completed',
+    });
+    expect(view.result.current.transcript?.turns[0]?.agents).toHaveLength(1);
+  });
+
+  it('discards quarantined early content on missing or mismatched anonymize ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.text.done',
+        { text: 'Secret reply [EMAIL_1]' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(terminal(5, 'turn.completed', turnId));
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId });
+      expect(await pending).toBe(false);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      assistantFinal: false,
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed', revision: 1 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Secret reply');
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+    const secondSubmission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValueOnce(secondSubmission.promise);
+    let pendingSecond!: Promise<boolean>;
+    act(() => {
+      pendingSecond = view.result.current.send('bob@example.test', { anonymize: true });
+    });
+    view.emit(started(6, secondTurnId, '[EMAIL_2]'));
+    view.emit(
+      event(
+        7,
+        'turn.dictionary.delta',
+        {
+          turn_id: secondTurnId,
+          dictionary_revision: 2,
+          dictionary_delta: { '[EMAIL_2]': 'bob@example.test' },
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        8,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: secondTurnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(9, 'agent.text.done', { text: 'Bob secret' }, { turn: secondTurnId, agent: true }),
+    );
+    view.emit(terminal(10, 'turn.completed', secondTurnId));
+    await act(async () => {
+      secondSubmission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pendingSecond).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed', revision: 2 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Bob secret');
+  });
+
+  it('discards quarantined early content when the bounded quarantine overflows', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    for (let seq = 4; seq <= 520; seq += 1) {
+      view.emit(event(seq, 'agent.text.delta', { delta: 'x' }, { turn: turnId, agent: true }));
+    }
+    view.emit(
+      event(521, 'agent.text.done', { text: 'Overflow reply' }, { turn: turnId, agent: true }),
+    );
+    view.emit(terminal(522, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      assistantFinal: false,
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Overflow reply');
+    expect(view.result.current.transcript?.cursor).toBe(522);
+  });
+
+  it('discards quarantined early content on gap, disconnect and cancellation boundaries', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(event(4, 'agent.text.delta', { delta: 'Gap secret' }, { turn: turnId, agent: true }));
+    view.emit(terminal(6, 'turn.completed', turnId));
+    expect(view.result.current.phase).toBe('disconnected');
+    expect(JSON.stringify(view.result.current)).not.toContain('Gap secret');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      await pending;
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Gap secret');
+    expect(view.result.current.transcript?.turns[0]?.assistant).toBe('');
+  });
+
+  it('reassembles split SSE frames into the same private quarantine before ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    const wireEvents = [
+      {
+        v: 3,
+        id: `evt_${String(1).padStart(26, '0')}`,
+        seq: 1,
+        ts: '2026-10-24T06:00:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: null,
+        type: 'turn.started',
+        data: { turn_id: turnId, input: 'Scrivi a [EMAIL_1]' },
+      },
+      {
+        v: 3,
+        id: `evt_${String(2).padStart(26, '0')}`,
+        seq: 2,
+        ts: '2026-10-24T06:00:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: null,
+        type: 'turn.dictionary.delta',
+        data: {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        },
+      },
+      {
+        v: 3,
+        id: `evt_${String(3).padStart(26, '0')}`,
+        seq: 3,
+        ts: '2026-10-24T06:00:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: { instance_id: agentId, name: 'Guide', role: 'orchestrator', parent_id: null },
+        type: 'agent.started',
+        data: { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+      },
+      {
+        v: 3,
+        id: `evt_${String(4).padStart(26, '0')}`,
+        seq: 4,
+        ts: '2026-10-24T06:00:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: { instance_id: agentId, name: 'Guide', role: 'orchestrator', parent_id: null },
+        type: 'agent.text.done',
+        data: { text: 'Split reply [EMAIL_1]' },
+      },
+      {
+        v: 3,
+        id: `evt_${String(5).padStart(26, '0')}`,
+        seq: 5,
+        ts: '2026-10-24T06:00:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: null,
+        type: 'turn.completed',
+        data: {
+          turn_id: turnId,
+          usage,
+          cost: null,
+          chat_usage: usage,
+          chat_cost: null,
+          finish_reason: 'stop',
+        },
+      },
+    ];
+    const frame = wireEvents.map((item) => `data: ${JSON.stringify(item)}\r\n\r\n`).join('');
+    const parsed: ReturnType<typeof parseChatEvent>[] = [];
+    const parser = createChatEventParser((item) => parsed.push(item));
+    for (let offset = 0; offset < frame.length; offset += 3) {
+      parser.push(frame.slice(offset, offset + 3));
+    }
+    parser.finish();
+    expect(parsed).toHaveLength(5);
+    for (const item of parsed) {
+      view.emit(item);
+    }
+    expect(view.result.current.transcript?.turns[0]?.assistant).toBe('');
+    expect(JSON.stringify(view.result.current)).not.toContain('Split reply');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      assistant: 'Split reply [EMAIL_1]',
+      assistantFinal: true,
+      status: 'completed',
+    });
+  });
+
+  it('preserves explicit cancellation after an early running turn is promoted', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    fake.transport.cancel.mockResolvedValue({ turn_id: turnId });
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(4, 'agent.text.delta', { delta: 'Partial [EMAIL_1]' }, { turn: turnId, agent: true }),
+    );
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]?.assistant).toBe('Partial [EMAIL_1]');
+    await act(async () => {
+      expect(await view.result.current.stop()).toBe(true);
+    });
+    expect(fake.transport.cancel).toHaveBeenCalledTimes(1);
+    view.emit(terminal(5, 'turn.cancelled', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      status: 'cancelled',
+      assistant: 'Partial [EMAIL_1]',
+      privacy: { mode: 'protected', status: 'processed', revision: 1 },
+    });
+    expect(view.result.current).toMatchObject({ phase: 'ready', isActive: false });
+  });
+
+  it('bounds tentative input before retention and discards an oversized candidate', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    const oversizedInput = 'x'.repeat(1_100_000);
+    view.emit(started(1, turnId, oversizedInput));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(terminal(3, 'turn.completed', turnId));
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+  });
+
+  it('bounds non-text shadow fields including agent model and tool identity', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    const oversizedModel = 'm'.repeat(1_100_000);
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: oversizedModel, parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+  });
+
+  it('discards the early quarantine on stream disconnect before ack without publishing the late ack', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.text.done',
+        { text: 'Disconnect secret [EMAIL_1]' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(terminal(5, 'turn.completed', turnId));
+    await act(async () => view.streams[0]!.completion.resolve());
+    expect(view.result.current.phase).toBe('disconnected');
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Disconnect secret');
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+    expect(view.result.current.phase).toBe('disconnected');
+  });
+
+  it('promotes ack-first protected turn on delayed SSE after ninety seconds when credential is still valid', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
+      const creds = fakeCredentialProvider({ manual: true });
+      const fake = fakeTransport();
+      fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+      fake.transport.send.mockResolvedValue({
+        status: 'accepted',
+        turn_id: turnId,
+        anonymize: true,
+      });
+      const view = renderChat(fake, { credentials: creds.provider });
+      let startPromise!: Promise<boolean>;
+      act(() => {
+        startPromise = view.result.current.start();
+      });
+      await act(async () => {
+        creds.issued[0]!.resolve({ expiresAt: '2026-11-27T13:00:00Z' });
+        expect(await startPromise).toBe(true);
+      });
+      await act(async () => {
+        expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(
+          true,
+        );
+      });
+      vi.setSystemTime(new Date('2026-11-27T12:03:34Z'));
+      view.emit(started(1, turnId, '[EMAIL_1]'));
+      view.emit(
+        event(2, 'turn.dictionary.delta', {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      view.emit(
+        event(
+          3,
+          'agent.started',
+          { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+          { turn: turnId, agent: true },
+        ),
+      );
+      view.emit(
+        event(
+          4,
+          'agent.text.done',
+          { text: 'Delayed reply [EMAIL_1]' },
+          { turn: turnId, agent: true },
+        ),
+      );
+      view.emit(terminal(5, 'turn.completed', turnId));
+      expect(view.result.current.transcript?.turns[0]).toMatchObject({
+        input: '[EMAIL_1]',
+        assistant: 'Delayed reply [EMAIL_1]',
+        privacy: { mode: 'protected', status: 'processed' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('blocks ack-first promotion on direct credential expiry without timer firing', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
+      const creds = fakeCredentialProvider({ manual: true });
+      const fake = fakeTransport();
+      fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+      fake.transport.send.mockResolvedValue({
+        status: 'accepted',
+        turn_id: turnId,
+        anonymize: true,
+      });
+      const view = renderChat(fake, { credentials: creds.provider });
+      let startPromise!: Promise<boolean>;
+      act(() => {
+        startPromise = view.result.current.start();
+      });
+      await act(async () => {
+        creds.issued[0]!.resolve({ expiresAt: '2026-11-27T12:01:00Z' });
+        expect(await startPromise).toBe(true);
+      });
+      await act(async () => {
+        expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(
+          true,
+        );
+      });
+      vi.setSystemTime(new Date('2026-11-27T12:02:00Z'));
+      view.emit(started(1, turnId, '[EMAIL_1]'));
+      view.emit(
+        event(2, 'turn.dictionary.delta', {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      expect(view.result.current.transcript?.turns[0]).toMatchObject({
+        input: '',
+        assistant: '',
+        privacy: { mode: 'protected', status: 'unconfirmed' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('blocks late ACK on direct credential expiry without timer firing and discards quarantine', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-27T12:00:00Z'));
+      const creds = fakeCredentialProvider({ manual: true });
+      const fake = fakeTransport();
+      fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+      const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+      fake.transport.send.mockReturnValue(submission.promise);
+      const view = renderChat(fake, { credentials: creds.provider });
+      let startPromise!: Promise<boolean>;
+      act(() => {
+        startPromise = view.result.current.start();
+      });
+      await act(async () => {
+        creds.issued[0]!.resolve({ expiresAt: '2026-11-27T12:01:00Z' });
+        expect(await startPromise).toBe(true);
+      });
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = view.result.current.send('alice@example.test', { anonymize: true });
+      });
+      view.emit(started(1, turnId, '[EMAIL_1]'));
+      view.emit(
+        event(2, 'turn.dictionary.delta', {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      view.emit(
+        event(
+          3,
+          'agent.text.done',
+          { text: 'Expired secret [EMAIL_1]' },
+          { turn: turnId, agent: true },
+        ),
+      );
+      vi.setSystemTime(new Date('2026-11-27T12:02:00Z'));
+      await act(async () => {
+        submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+        expect(await pending).toBe(true);
+      });
+      expect(view.result.current.transcript?.turns[0]).toMatchObject({
+        input: '',
+        assistant: '',
+        privacy: { mode: 'protected', status: 'unconfirmed' },
+      });
+      expect(JSON.stringify(view.result.current)).not.toContain('Expired secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards quarantine on incoming pre-ack turn.cancelled and does not publish on late ACK', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.text.done',
+        { text: 'Cancelled secret [EMAIL_1]' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(terminal(5, 'turn.cancelled', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Cancelled secret');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Cancelled secret');
+  });
+
+  it('keeps untrusted failure codes out of public pending state and requires wakeup provenance for scheduled bypass', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    const spoofTurnId = secondTurnId;
+    view.emit(started(1, spoofTurnId, 'spoofed user input'));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'pending' },
+    });
+    view.emit(terminal(2, 'turn.failed', spoofTurnId));
+    const failedTurn = view.result.current.transcript?.turns[0];
+    expect(failedTurn?.failureCode).toBe('protected_unconfirmed');
+    expect(JSON.stringify(view.result.current)).not.toContain('provider_failure');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    const afterAckFailure = view.result.current.transcript?.turns[0]?.failureCode;
+    expect(afterAckFailure).toBe('protected_unconfirmed');
+  });
+
+  it('gates cron-labelled turns while ACK is unknown and preserves standalone cron outside the window', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(
+      event(
+        1,
+        'turn.started',
+        { turn_id: turnId, input: 'spoofed cron input', source: 'cron' },
+        { turn: turnId },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[0]?.input).toBe('');
+    expect(view.result.current.transcript?.turns[0]?.privacy?.status).toBe('pending');
+    view.emit(terminal(2, 'turn.completed', turnId));
+    const scheduledTurnId = secondTurnId;
+    view.emit(
+      event(
+        3,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000002',
+          occurrence_id: 'occ_00000000000000000000000002',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Scheduled prompt',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: scheduledTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'turn.started',
+        { turn_id: scheduledTurnId, input: 'cron job', source: 'cron' },
+        { turn: scheduledTurnId },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      source: 'cron',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'pending' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Scheduled prompt');
+    expect(JSON.stringify(view.result.current)).not.toContain('cron job');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('cron job');
+    view.emit(terminal(5, 'turn.completed', scheduledTurnId));
+    const standaloneTurnId = 'cmpl_00000000000000000000000003';
+    view.emit(
+      event(
+        6,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000003',
+          occurrence_id: 'occ_00000000000000000000000003',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Standalone prompt',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: standaloneTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        7,
+        'turn.started',
+        { turn_id: standaloneTurnId, input: 'standalone cron job', source: 'cron' },
+        { turn: standaloneTurnId },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[2]).toMatchObject({
+      input: 'standalone cron job',
+      source: 'cron',
+    });
+    expect(view.result.current.transcript?.turns[2]?.privacy).toBeUndefined();
+    expect(view.result.current.transcript?.turns[2]?.cronWakeups).toHaveLength(1);
+  });
+
+  it('lets a matching ACK override cron labels for ack-first SSE with a wakeup', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(
+      event(
+        1,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000001',
+          occurrence_id: 'occ_00000000000000000000000001',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Cron prompt must stay hidden',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: turnId },
+      ),
+    );
+    view.emit(
+      event(
+        2,
+        'turn.started',
+        { turn_id: turnId, input: '[EMAIL_1]', source: 'cron' },
+        { turn: turnId },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      source: 'cron',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'pending' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Cron prompt must stay hidden');
+    expect(JSON.stringify(view.result.current)).not.toContain('[EMAIL_1]');
+    view.emit(
+      event(3, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '[EMAIL_1]',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'processed', revision: 1 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Cron prompt must stay hidden');
+  });
+
+  it('quarantines cron-labelled SSE before ACK until the matching ACK and delta arrive', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(
+      event(
+        1,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000001',
+          occurrence_id: 'occ_00000000000000000000000001',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Early cron prompt must stay hidden',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: turnId },
+      ),
+    );
+    view.emit(
+      event(
+        2,
+        'turn.started',
+        { turn_id: turnId, input: 'Scrivi a [EMAIL_1]', source: 'cron' },
+        { turn: turnId },
+      ),
+    );
+    view.emit(
+      event(3, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(5, 'agent.text.done', { text: 'Early reply [EMAIL_1]' }, { turn: turnId, agent: true }),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'pending' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Early cron prompt');
+    expect(JSON.stringify(view.result.current)).not.toContain('Early reply');
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: 'Scrivi a [EMAIL_1]',
+      assistant: 'Early reply [EMAIL_1]',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'processed', revision: 1 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Early cron prompt');
+  });
+
+  it('does not reclassify or promote a cron-labelled turn on ACK mismatch', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(
+      event(
+        1,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000002',
+          occurrence_id: 'occ_00000000000000000000000002',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Mismatch cron prompt',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        2,
+        'turn.started',
+        { turn_id: secondTurnId, input: 'mismatch input [EMAIL_1]', source: 'cron' },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        3,
+        'turn.dictionary.delta',
+        {
+          turn_id: secondTurnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(4, 'agent.text.done', { text: 'mismatch secret' }, { turn: secondTurnId, agent: true }),
+    );
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns).toHaveLength(1);
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      id: secondTurnId,
+      input: '',
+      assistant: '',
+      source: 'cron',
+      cronWakeups: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('mismatch input');
+    expect(JSON.stringify(view.result.current)).not.toContain('mismatch secret');
+    expect(JSON.stringify(view.result.current)).not.toContain('Mismatch cron prompt');
+  });
+
+  it('preserves an independent cron turn after ACK proves a different turn', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      expect(await view.result.current.send('alice@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(
+      event(
+        1,
+        'chat.cron.wakeup',
+        {
+          cron_id: 'cron_00000000000000000000000002',
+          occurrence_id: 'occ_00000000000000000000000002',
+          scheduled_at: '2026-10-24T06:00:00Z',
+          delivered_at: '2026-10-24T06:00:01Z',
+          prompt: 'Independent prompt',
+          target_mode: 'same_chat',
+          dispatch_mode: 'turn_started',
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        2,
+        'turn.started',
+        { turn_id: secondTurnId, input: 'independent cron job', source: 'cron' },
+        { turn: secondTurnId },
+      ),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: 'independent cron job',
+      source: 'cron',
+    });
+    expect(view.result.current.transcript?.turns[0]?.privacy).toBeUndefined();
+    expect(view.result.current.transcript?.turns[0]?.cronWakeups).toHaveLength(1);
+    view.emit(terminal(3, 'turn.completed', secondTurnId));
+    view.emit(started(4, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(5, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '[EMAIL_1]',
+      privacy: { mode: 'protected', status: 'processed' },
+    });
+  });
+
+  it('rejects a blank candidate input without promoting it on matching ACK', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '   '));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'pending' },
+    });
+    view.emit(terminal(3, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+  });
+
+  it('clears pending on zero dictionary revision without altering fail-closed terminal labels', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 0,
+        dictionary_delta: {},
+      }),
+    );
+    view.emit(terminal(3, 'turn.failed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      status: 'failed',
+      failureCode: 'protected_unconfirmed',
+    });
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      status: 'failed',
+      input: '',
+      failureCode: 'protected_unconfirmed',
+      privacy: { mode: 'protected', status: 'unconfirmed', revision: 0 },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('provider_failure');
+    expect(JSON.stringify(view.result.current)).not.toContain('[EMAIL_1]');
+  });
+
+  it('does not retain candidate input on a stale stream generation or closed stream', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    await act(async () => {
+      fake.streams[0]!.completion.reject(new ChatTransportError('network'));
+    });
+    expect(view.result.current.phase).toBe('disconnected');
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'), 1);
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+  });
+
+  it('masks the replayed protected turn when the matching ACK arrives while disconnected before any turn event', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    await act(async () => {
+      fake.streams[0]!.completion.reject(new ChatTransportError('network'));
+    });
+    expect(view.result.current.phase).toBe('disconnected');
+    expect(view.result.current.transcript?.turns).toHaveLength(0);
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.phase).toBe('disconnected');
+    expect(view.result.current.transcript?.turns).toHaveLength(0);
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+    await act(async () => {
+      expect(await view.result.current.reconnect()).toBe(true);
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.text.done',
+        { text: 'Replay secret [EMAIL_1]' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(terminal(5, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      status: 'completed',
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('alice@example.test');
+    expect(JSON.stringify(view.result.current)).not.toContain('[EMAIL_1]');
+    expect(JSON.stringify(view.result.current)).not.toContain('Replay secret');
+    expect(JSON.stringify(view.result.current)).not.toContain('Planner');
+    await expect(view.result.current.fetchTurnDictionary(turnId)).rejects.toMatchObject({
+      kind: 'validation',
+    });
+    expect(fake.transport.dictionary).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a repeated start for an existing turn as a fresh candidate', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    const submission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValue(submission.promise);
+    const view = renderChat(fake);
+    await view.start();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = view.result.current.send('alice@example.test', { anonymize: true });
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(
+        4,
+        'agent.text.done',
+        { text: 'Original reply [EMAIL_1]' },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(started(5, turnId, 'duplicate input'));
+    expect(view.result.current.transcript?.turns).toHaveLength(1);
+    view.emit(terminal(6, 'turn.completed', turnId));
+    await act(async () => {
+      submission.resolve({ status: 'accepted', turn_id: turnId, anonymize: true });
+      expect(await pending).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '[EMAIL_1]',
+      assistant: 'Original reply [EMAIL_1]',
+      privacy: { mode: 'protected', status: 'processed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('duplicate input');
+  });
+
+  it('clears quarantine on pre-ack cancellation with zero publish on late ack while preserving confirmed turns', async () => {
+    const fake = fakeTransport();
+    fake.transport.capabilities.mockResolvedValue(piiCapabilities);
+    fake.transport.send.mockResolvedValue({
+      status: 'accepted',
+      turn_id: turnId,
+      anonymize: true,
+    });
+    const view = renderChat(fake);
+    await view.start();
+    await act(async () => {
+      expect(await view.result.current.send('first@example.test', { anonymize: true })).toBe(true);
+    });
+    view.emit(started(1, turnId, '[EMAIL_1]'));
+    view.emit(
+      event(2, 'turn.dictionary.delta', {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'first@example.test' },
+      }),
+    );
+    view.emit(
+      event(
+        3,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: turnId, agent: true },
+      ),
+    );
+    view.emit(event(4, 'agent.text.done', { text: 'First reply' }, { turn: turnId, agent: true }));
+    view.emit(terminal(5, 'turn.completed', turnId));
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '[EMAIL_1]',
+      assistant: 'First reply',
+      privacy: { mode: 'protected', status: 'processed' },
+    });
+    const secondSubmission = deferred<Awaited<ReturnType<TestChatTransport['send']>>>();
+    fake.transport.send.mockReturnValueOnce(secondSubmission.promise);
+    fake.transport.cancel.mockResolvedValue({ turn_id: secondTurnId });
+    let pendingSecond!: Promise<boolean>;
+    act(() => {
+      pendingSecond = view.result.current.send('second@example.test', { anonymize: true });
+    });
+    view.emit(started(6, secondTurnId, '[EMAIL_2]'));
+    view.emit(
+      event(
+        7,
+        'turn.dictionary.delta',
+        {
+          turn_id: secondTurnId,
+          dictionary_revision: 2,
+          dictionary_delta: { '[EMAIL_2]': 'second@example.test' },
+        },
+        { turn: secondTurnId },
+      ),
+    );
+    view.emit(
+      event(
+        8,
+        'agent.started',
+        { name: 'Planner', role: 'orchestrator', model: 'gpt-4o', parent_id: null },
+        { turn: secondTurnId, agent: true },
+      ),
+    );
+    view.emit(
+      event(9, 'agent.text.done', { text: 'Second secret' }, { turn: secondTurnId, agent: true }),
+    );
+    expect(view.result.current.canStop).toBe(true);
+    await act(async () => {
+      expect(await view.result.current.stop()).toBe(true);
+    });
+    expect(fake.transport.cancel).toHaveBeenCalledTimes(1);
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    await act(async () => {
+      secondSubmission.resolve({ status: 'accepted', turn_id: secondTurnId, anonymize: true });
+      expect(await pendingSecond).toBe(true);
+    });
+    expect(view.result.current.transcript?.turns[1]).toMatchObject({
+      input: '',
+      assistant: '',
+      agents: [],
+      privacy: { mode: 'protected', status: 'unconfirmed' },
+    });
+    expect(JSON.stringify(view.result.current)).not.toContain('Second secret');
+    expect(view.result.current.transcript?.turns[0]).toMatchObject({
+      input: '[EMAIL_1]',
+      assistant: 'First reply',
+      privacy: { mode: 'protected', status: 'processed' },
+    });
   });
 });

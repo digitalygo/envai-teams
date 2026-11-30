@@ -65,6 +65,8 @@ export type ChatState = {
 
 const maximumRecentEvents = 512;
 
+export const protectedUnconfirmedFailureCode = 'protected_unconfirmed';
+
 export function createChatState(chatId: string): ChatState {
   return {
     chatId,
@@ -131,9 +133,7 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
             assistantFinal: false,
             agents: [],
             tools: [],
-            cronWakeups: turn.cronWakeups.filter(
-              (wakeup) => wakeup.dispatchMode !== 'turn_injected',
-            ),
+            cronWakeups: [],
           }
         : {}),
       status:
@@ -144,7 +144,12 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
             : 'failed',
       usage: event.data.usage,
       cost: event.data.cost,
-      failureCode: event.kind === 'turn.failed' ? event.data.code : null,
+      failureCode:
+        event.kind === 'turn.failed'
+          ? turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed'
+            ? protectedUnconfirmedFailureCode
+            : event.data.code
+          : null,
       ...(privacy === undefined ? {} : { privacy }),
     };
   }
@@ -246,6 +251,10 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
   }
 }
 
+export function applyQuarantinedTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
+  return applyTurnEvent(turn, event);
+}
+
 export function resolveProtectedTurn(
   state: ChatState,
   turnId: string,
@@ -280,9 +289,9 @@ export function markProtectedTurnUnconfirmed(state: ChatState, turnId: string): 
             assistantFinal: false,
             agents: [],
             tools: [],
-            cronWakeups: turn.cronWakeups.filter(
-              (wakeup) => wakeup.dispatchMode !== 'turn_injected',
-            ),
+            cronWakeups: [],
+            failureCode:
+              turn.status === 'failed' ? protectedUnconfirmedFailureCode : turn.failureCode,
             privacy: { ...turn.privacy, status: 'unconfirmed' },
           }
         : turn,
@@ -376,11 +385,7 @@ function applyChatEvent(state: ChatState, event: ChatEvent, protectUserTurn: boo
     };
     const turn = next.turns.find((item) => item.id === turnId);
     if (turn !== undefined) {
-      if (
-        event.data.dispatch_mode === 'turn_injected' &&
-        turn.privacy?.mode === 'protected' &&
-        turn.privacy.status !== 'processed'
-      ) {
+      if (turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed') {
         return next;
       }
       return {
@@ -394,6 +399,9 @@ function applyChatEvent(state: ChatState, event: ChatEvent, protectUserTurn: boo
             : item,
         ),
       };
+    }
+    if (protectUserTurn) {
+      return next;
     }
     return {
       ...next,
@@ -412,7 +420,7 @@ function applyChatEvent(state: ChatState, event: ChatEvent, protectUserTurn: boo
     const pendingCronWakeups = next.pendingCronWakeups.filter(
       (wakeup) => wakeup.turnId === event.data.turn_id,
     );
-    const protectTurn = protectUserTurn && event.data.source !== 'cron';
+    const protectTurn = protectUserTurn;
     return {
       ...next,
       pendingCronWakeups: next.pendingCronWakeups.filter(
@@ -424,13 +432,13 @@ function applyChatEvent(state: ChatState, event: ChatEvent, protectUserTurn: boo
           id: event.data.turn_id,
           input: protectTurn ? '' : event.data.input,
           source: event.data.source ?? 'user',
-          cronWakeups: pendingCronWakeups
-            .filter((wakeup) => !(protectTurn && wakeup.dispatchMode === 'turn_injected'))
-            .map(({ occurrenceId, prompt, dispatchMode }) => ({
-              occurrenceId,
-              prompt,
-              dispatchMode,
-            })),
+          cronWakeups: protectTurn
+            ? []
+            : pendingCronWakeups.map(({ occurrenceId, prompt, dispatchMode }) => ({
+                occurrenceId,
+                prompt,
+                dispatchMode,
+              })),
           status: 'running',
           assistant: '',
           assistantFinal: false,

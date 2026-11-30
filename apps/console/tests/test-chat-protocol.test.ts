@@ -1510,7 +1510,7 @@ describe('PII anonymization protocol contract and delta stripping', () => {
     }
   });
 
-  it('suppresses injected cron wakeups on unconfirmed/non-processed protected turns and clears them if status is revoked, without changing standalone/legacy cron', () => {
+  it('suppresses all cron wakeups on unconfirmed/non-processed protected turns and clears them if status is revoked, without changing standalone/legacy cron', () => {
     let preTurnState = createChatState(chatId);
     preTurnState = reduceProtectedChatEvent(
       preTurnState,
@@ -1519,13 +1519,35 @@ describe('PII anonymization protocol contract and delta stripping', () => {
     preTurnState = reduceProtectedChatEvent(preTurnState, start(2, turnId));
     expect(preTurnState.turns[0]?.privacy?.status).toBe('pending');
     expect(preTurnState.turns[0]?.cronWakeups).toEqual([]);
+    expect(preTurnState.pendingCronWakeups).toEqual([]);
+    expect(JSON.stringify(preTurnState)).not.toContain('Review the scheduled update');
 
     let postTurnState = reduceProtectedChatEvent(createChatState(chatId), start(1, turnId));
     postTurnState = reduceProtectedChatEvent(
       postTurnState,
       cronWakeup(2, turnId, id('occ', 2), 'turn_injected'),
     );
+    postTurnState = reduceProtectedChatEvent(
+      postTurnState,
+      cronWakeup(3, turnId, id('occ', 11), 'turn_started'),
+    );
     expect(postTurnState.turns[0]?.cronWakeups).toEqual([]);
+    expect(JSON.stringify(postTurnState)).not.toContain('Review the scheduled update');
+
+    let precedenceState = reduceChatEvent(
+      createChatState(chatId),
+      cronWakeup(1, turnId, id('occ', 12), 'turn_started'),
+    );
+    expect(precedenceState.pendingCronWakeups).toHaveLength(1);
+    precedenceState = reduceProtectedChatEvent(precedenceState, start(2, turnId, 'cron'));
+    expect(precedenceState.turns[0]).toMatchObject({
+      input: '',
+      source: 'cron',
+      privacy: { mode: 'protected', status: 'pending' },
+      cronWakeups: [],
+    });
+    expect(precedenceState.pendingCronWakeups).toEqual([]);
+    expect(JSON.stringify(precedenceState)).not.toContain('Review the scheduled update');
 
     let processedState = reduceProtectedChatEvent(createChatState(chatId), start(1, turnId));
     processedState = resolveProtectedTurn(processedState, turnId, '[EMAIL_1]', 1);
@@ -1555,14 +1577,11 @@ describe('PII anonymization protocol contract and delta stripping', () => {
     expect(preflightFailedState.turns[0]?.cronWakeups).toEqual([]);
 
     const standaloneTurnId = id('cmpl', 9);
-    let standaloneState = reduceProtectedChatEvent(
+    let standaloneState = reduceChatEvent(
       createChatState(chatId),
-      start(1, standaloneTurnId, 'cron'),
+      cronWakeup(1, standaloneTurnId, id('occ', 4), 'turn_started'),
     );
-    standaloneState = reduceProtectedChatEvent(
-      standaloneState,
-      cronWakeup(2, standaloneTurnId, id('occ', 4), 'turn_started'),
-    );
+    standaloneState = reduceChatEvent(standaloneState, start(2, standaloneTurnId, 'cron'));
     expect(standaloneState.turns[0]?.source).toBe('cron');
     expect(standaloneState.turns[0]?.privacy).toBeUndefined();
     expect(standaloneState.turns[0]?.cronWakeups).toHaveLength(1);

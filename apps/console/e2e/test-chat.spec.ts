@@ -181,6 +181,8 @@ async function mockChatApi(page: Page) {
     messageStatus: 202,
     messageBody: { status: 'accepted', turn_id: turnId } as Record<string, unknown>,
     messageDelay: 0,
+    messageGate: null as Promise<void> | null,
+    releaseMessageGate: null as (() => void) | null,
     cancelDelay: 0,
     acceptedTurnId: turnId,
     dictionaryStatus: 200,
@@ -251,6 +253,7 @@ async function mockChatApi(page: Page) {
     if (pathname.endsWith('/capabilities')) {
       await route.fulfill({ status: state.capabilityStatus, headers, json: capabilities });
     } else if (pathname.endsWith('/messages')) {
+      if (state.messageGate) await state.messageGate;
       if (state.messageDelay)
         await new Promise((resolve) => setTimeout(resolve, state.messageDelay));
       await route.fulfill({
@@ -1016,6 +1019,9 @@ test.describe('internal team test chat', () => {
       });
     });
     mock.messageBody = { status: 'accepted', turn_id: turnId, anonymize: true };
+    mock.messageGate = new Promise<void>((resolve) => {
+      mock.releaseMessageGate = resolve;
+    });
     mock.dictionaryBody = {
       chat_id: chatId,
       dictionary: {
@@ -1030,6 +1036,7 @@ test.describe('internal team test chat', () => {
     await page.getByLabel('Anonimizza dati personali', { exact: true }).check();
     await page.getByLabel('Messaggio al team', { exact: true }).fill('Scrivi a alice@example.test');
     await page.getByRole('button', { name: 'Invia messaggio', exact: true }).click();
+    await expect.poll(() => requestsEnding(mock, '/messages').length).toBe(1);
 
     await emit(page, [
       event(1, 'turn.started', { turn_id: turnId, input: 'Scrivi a [EMAIL_1]' }),
@@ -1047,9 +1054,18 @@ test.describe('internal team test chat', () => {
         dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
       }),
     ]);
+    await expect(page.getByText('Anonimizzazione in corso', { exact: true })).toBeVisible();
+    await expect(page.getByText('Scrivi a [EMAIL_1]')).toHaveCount(0);
+    await expect(page.getByText('Risposta per [EMAIL_1] e [EMAIL_99].')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Mostra dati originali' })).toHaveCount(0);
+    expect(requestsEnding(mock, '/dictionary')).toHaveLength(0);
+    mock.releaseMessageGate?.();
+    mock.messageGate = null;
+    mock.releaseMessageGate = null;
 
     expect(requestsEnding(mock, '/dictionary')).toHaveLength(0);
     await expect(page.getByText('Scrivi a [EMAIL_1]')).toBeVisible();
+    await expect(page.getByText('Risposta per [EMAIL_1] e [EMAIL_99].')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Mostra dati originali' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Mostra dati originali' }).click();
