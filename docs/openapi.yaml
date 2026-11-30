@@ -11369,6 +11369,9 @@ components:
             type: string
           example:
           - ping
+          - turn.anonymization.started
+          - turn.anonymization.finished
+          - turn.dictionary.delta
           - turn.started
           - chat.title.updated
           - turn.completed

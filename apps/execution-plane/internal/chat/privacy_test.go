@@ -365,10 +365,10 @@ func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
 	}
 	terminal := waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
 	events := currentChat.Replay(0)
-	if len(events) < 4 || events[0].Type != orchestrator.EventTurnStarted || events[1].Type != orchestrator.EventTurnDictionaryDelta || events[1].Payload["dictionary_delta"].(map[string]string)["[EMAIL_1]"] != "alice@example.test" {
+	if len(events) < 4 || events[0].Type != orchestrator.EventTurnAnonymizationStarted || events[1].Type != orchestrator.EventTurnStarted || events[2].Type != orchestrator.EventTurnDictionaryDelta || events[2].Payload["dictionary_delta"].(map[string]string)["[EMAIL_1]"] != "alice@example.test" {
 		t.Fatalf("initial protected event order/payload: %+v", events)
 	}
-	if input := events[0].Payload["input"].(string); strings.Contains(input, "alice@example.test") || !strings.Contains(input, "[EMAIL_1]") {
+	if input := events[1].Payload["input"].(string); strings.Contains(input, "alice@example.test") || !strings.Contains(input, "[EMAIL_1]") {
 		t.Fatalf("turn.started input = %q", input)
 	}
 	if capture == nil || capture.calls == 0 {
@@ -1236,7 +1236,7 @@ func TestStartAnonymizedTurnWithModelSelectionRejectsNativeAttachments(t *testin
 		t.Fatalf("provider calls=%d models=%v, want vendor/pinned", calls, models)
 	}
 	events := currentChat.Replay(0)
-	if len(events) < 3 || events[0].Type != orchestrator.EventTurnStarted || events[1].Type != orchestrator.EventTurnDictionaryDelta {
+	if len(events) < 3 || events[0].Type != orchestrator.EventTurnAnonymizationStarted || events[1].Type != orchestrator.EventTurnStarted || events[2].Type != orchestrator.EventTurnDictionaryDelta {
 		t.Fatalf("unexpected event order: %+v", events)
 	}
 	_ = manager

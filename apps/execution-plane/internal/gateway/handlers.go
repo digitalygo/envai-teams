@@ -705,7 +705,7 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	nativeTasks := protocol.NativeTasksRequested(r, version)
 	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
 	if version == 3 && a.piiService != nil {
-		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta)
+		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
 		capabilities.Features = append(capabilities.Features, "pii_anonymization")
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)

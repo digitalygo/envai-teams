@@ -60,23 +60,27 @@ type Chat struct {
 
 	mu sync.Mutex
 	// nextSeq starts at 1 and is monotonic per chat across turns.
-	nextSeq                    int64
-	events                     []orchestrator.Event
-	subscribers                map[chan orchestrator.Event]struct{}
-	history                    []orchestrator.Message
-	currentTurnID              string
-	turnStart                  time.Time
-	turnCancel                 context.CancelFunc
-	turnCtx                    context.Context
-	turnDone                   chan struct{}
-	deliveryInbox              *orchestrator.DeliveryInbox
-	pendingDeliveryEvents      []orchestrator.Event
-	turnInProgress             bool
-	privacyEnabled             bool
-	privacyTurn                *pii.Turn
-	privacyDelta               map[string]string
-	privacyRevision            int64
-	privacyInitialDeltaEmitted bool
+	nextSeq                             int64
+	events                              []orchestrator.Event
+	subscribers                         map[chan orchestrator.Event]struct{}
+	history                             []orchestrator.Message
+	currentTurnID                       string
+	turnStart                           time.Time
+	turnCancel                          context.CancelFunc
+	turnCtx                             context.Context
+	turnDone                            chan struct{}
+	deliveryInbox                       *orchestrator.DeliveryInbox
+	pendingDeliveryEvents               []orchestrator.Event
+	turnInProgress                      bool
+	privacyEnabled                      bool
+	privacyTurn                         *pii.Turn
+	privacyDelta                        map[string]string
+	privacyRevision                     int64
+	privacyInitialDeltaEmitted          bool
+	privacyAnonymizationStartedEmitted  bool
+	privacyAnonymizationOutcome         string
+	privacyAnonymizationOutcomeCaptured bool
+	privacyAnonymizationFinishedEmitted bool
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
@@ -516,6 +520,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.privacyDelta = map[string]string{}
 		c.privacyRevision = 0
 		c.privacyInitialDeltaEmitted = false
+		c.privacyAnonymizationStartedEmitted = false
+		c.privacyAnonymizationOutcome = ""
+		c.privacyAnonymizationOutcomeCaptured = false
+		c.privacyAnonymizationFinishedEmitted = false
 	} else {
 		c.turnInput = displayInput
 		c.history = history
@@ -524,6 +532,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.privacyDelta = nil
 		c.privacyRevision = 0
 		c.privacyInitialDeltaEmitted = false
+		c.privacyAnonymizationStartedEmitted = false
+		c.privacyAnonymizationOutcome = ""
+		c.privacyAnonymizationOutcomeCaptured = false
+		c.privacyAnonymizationFinishedEmitted = false
 		snap = c.snapshotContextLocked()
 	}
 	req := orchestrator.CompletionRequest{
@@ -698,33 +710,59 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 }
 
 func (c *Chat) ensureTurnStartedLocked(turnID string) {
-	if c.turnStarted {
+	if !c.turnStarted {
+		payload := map[string]any{
+			"turn_id": turnID,
+			"input":   c.turnInput,
+		}
+		if c.turnSource != "" {
+			payload["source"] = c.turnSource
+		}
+		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, payload), turnID)
+	}
+	c.appendInitialPrivacyDeltaLocked(turnID)
+	c.appendAnonymizationFinishedLocked(turnID)
+	c.flushPendingDeliveryEventsLocked(turnID)
+}
+
+func (c *Chat) appendAnonymizationFinishedLocked(turnID string) {
+	if !c.privacyEnabled || !c.privacyAnonymizationOutcomeCaptured || c.privacyAnonymizationFinishedEmitted {
 		return
 	}
-	payload := map[string]any{
+	if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone {
+		return
+	}
+	if !c.privacyInitialDeltaEmitted {
+		return
+	}
+	status := c.privacyAnonymizationOutcome
+	if status != "succeeded" && status != "failed" && status != "cancelled" {
+		return
+	}
+	c.privacyAnonymizationFinishedEmitted = true
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnAnonymizationFinished, nil, map[string]any{
 		"turn_id": turnID,
-		"input":   c.turnInput,
+		"status":  status,
+	}), turnID)
+}
+
+func (c *Chat) appendInitialPrivacyDeltaLocked(turnID string) {
+	if !c.privacyEnabled || c.privacyInitialDeltaEmitted {
+		return
 	}
-	if c.turnSource != "" {
-		payload["source"] = c.turnSource
+	delta := cloneStringMap(c.privacyDelta)
+	revision := c.privacyRevision
+	if c.privacyTurn != nil {
+		snapshot := c.privacyTurn.Snapshot()
+		delta = snapshot.Delta
+		revision = snapshot.Revision
 	}
-	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, payload), turnID)
-	if c.privacyEnabled && !c.privacyInitialDeltaEmitted {
-		delta := cloneStringMap(c.privacyDelta)
-		revision := c.privacyRevision
-		if c.privacyTurn != nil {
-			snapshot := c.privacyTurn.Snapshot()
-			delta = snapshot.Delta
-			revision = snapshot.Revision
-		}
-		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnDictionaryDelta, nil, map[string]any{
-			"turn_id":             turnID,
-			"dictionary_delta":    delta,
-			"dictionary_revision": revision,
-		}), turnID)
-		c.privacyInitialDeltaEmitted = true
-	}
-	c.flushPendingDeliveryEventsLocked(turnID)
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnDictionaryDelta, nil, map[string]any{
+		"turn_id":             turnID,
+		"dictionary_delta":    delta,
+		"dictionary_revision": revision,
+	}), turnID)
+	c.privacyInitialDeltaEmitted = true
 }
 
 func (c *Chat) endTurnLocked() {
@@ -773,6 +811,14 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return
+	}
+	if c.privacyEnabled && !c.privacyAnonymizationOutcomeCaptured && !c.privacyAnonymizationFinishedEmitted {
+		outcome := "failed"
+		if c.turnCtx != nil && errors.Is(c.turnCtx.Err(), context.Canceled) {
+			outcome = "cancelled"
+		}
+		c.privacyAnonymizationOutcome = outcome
+		c.privacyAnonymizationOutcomeCaptured = true
 	}
 	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
@@ -1096,21 +1142,13 @@ func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) error {
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
 		return nil
 	}
-	if e.Type == orchestrator.EventTurnDictionaryDelta && c.privacyEnabled && !c.privacyInitialDeltaEmitted {
-		delta := cloneStringMap(c.privacyDelta)
-		revision := c.privacyRevision
-		if c.privacyTurn != nil {
-			snapshot := c.privacyTurn.Snapshot()
-			delta = snapshot.Delta
-			revision = snapshot.Revision
-		}
-		e.Payload["turn_id"] = turnID
-		e.Payload["dictionary_delta"] = delta
-		e.Payload["dictionary_revision"] = revision
-		c.privacyInitialDeltaEmitted = true
+	if (e.Type == orchestrator.EventTurnDictionaryDelta || e.Type == orchestrator.EventTurnAnonymizationFinished || e.Type == orchestrator.EventTurnAnonymizationStarted) && c.privacyEnabled {
+		return nil
 	}
 	c.appendEventLocked(e, turnID)
 	if e.Type == orchestrator.EventTurnStarted {
+		c.appendInitialPrivacyDeltaLocked(turnID)
+		c.appendAnonymizationFinishedLocked(turnID)
 		c.flushPendingDeliveryEventsLocked(turnID)
 	}
 	return nil

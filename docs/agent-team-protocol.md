@@ -188,15 +188,37 @@ POST /api/v1/atp/v3/chats/{chat_id}/messages
 
 The server responds `202 Accepted` with `status`, `turn_id`, `attachment_ids`
 (defaulting to `[]` when omitted), and `"anonymize": true` when opt-in PII
-anonymization is enabled for the turn. It emits `turn.started` as the first
-event of the turn with the user message (sanitized with `[LABEL_N]`
-placeholders when `anonymize: true`) as `input`. When `anonymize: true`, the
-gateway commits any newly allocated mappings before `turn.started` and emits an
-initial `turn.dictionary.delta` event immediately after `turn.started` (even
-when `dictionary_delta` is `{}`) and before any model inference or agent
-events. Subsequent `turn.dictionary.delta` events are emitted immediately after
-durable commit and before dependent new content uses the newly allocated
-placeholders.
+anonymization is enabled for the turn. On opt-out turns (`anonymize: false` or
+omitted), `turn.started` is the first event of the turn and neither
+`turn.anonymization.started` nor `turn.anonymization.finished` is ever emitted.
+On `anonymize: true` turns, under a narrow stream-ordering exception, the
+gateway emits exactly one metadata-only `turn.anonymization.started` event
+(`agent: null`, payload `{ "turn_id": "..." }`) as the admitted turn enters
+initial anonymization before the first analyzer call (after setup and local
+validation, so it is not promised if the turn is already cancelled or setup
+fails, and it is not proof of processing or success). It is normally sequenced
+and resident-replayable, never regenerated from terminal recovery, and carries
+no input, attachments, dictionary, revision, originals, or status details. After
+it, the gateway commits any newly allocated initial mappings before emitting
+sanitized `turn.started` (carrying the sanitized `input`, or empty `input` on
+failed privacy preflight per existing behavior) and the initial
+`turn.dictionary.delta` (even when `dictionary_delta` is `{}`), keeping both
+adjacent. Immediately after that atomic `turn.started` and initial
+`turn.dictionary.delta` pair (and before any model calls or a terminal event),
+the gateway emits exactly one metadata-only `turn.anonymization.finished` event
+(`agent: null`, payload `{ "turn_id": "...", "status": "succeeded" | "failed" |
+"cancelled" }`, positive `seq`, resident-replayable, never reconstructed across
+restarts from journal-only historical recovery) for the admitted opt-in initial
+privacy preflight outcome. Admitted preparation failures before
+`turn.anonymization.started` could be emitted still emit
+`turn.anonymization.finished` (`failed` or `cancelled`) once before the terminal
+event, whereas rejected requests, opt-out turns, and journal-only historical
+recovery emit no `turn.anonymization.finished`. Successful initial preflight
+(`succeeded`) is distinct from overall turn success, so a later turn failure or
+cancellation does not change or re-emit `turn.anonymization.finished`. Subsequent
+`turn.dictionary.delta` events are emitted immediately after durable commit and
+before dependent new content uses the newly allocated placeholders. Cancellation
+and failure stay fail-closed and existing terminal events remain unchanged.
 
 `anonymize` is opt-in only and defaults to `false`; non-boolean or duplicated
 values fail with `422 invalid_anonymize`, and a malformed `dictionary`, or a
@@ -415,8 +437,9 @@ Returns protocol metadata and positive feature discovery. The current Envai
 `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`,
 `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`,
 `agent.context.compacted`, `agent.done`, and `agent.artifact` (under contract
-version 3), plus `turn.dictionary.delta` when opt-in PII anonymization is
-configured on the gateway, and `task.started`, `task.event`, `task.completed`,
+version 3), plus `turn.anonymization.started`, `turn.anonymization.finished`,
+and `turn.dictionary.delta` when opt-in PII anonymization is configured on the
+gateway, and `task.started`, `task.event`, `task.completed`,
 `task.failed`, `task.cancelled`, `chat.delivery.queued`, and
 `chat.delivery.delivered` when native detached tasks are enabled. `families`
 contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
@@ -433,23 +456,50 @@ never infer approval support from event names alone.
 
 `events.json` declares the full set of ATP v3 event types. The current gateway
 emits and advertises the base turn, agent, chat, cron, billing, and artifact
-types (plus `turn.dictionary.delta` when `pii_anonymization` is configured and
-`task.*` / `chat.delivery.*` when native detached tasks are enabled); the other
-declared types are reserved and schema-valid but not emitted. The sections
-below describe the full taxonomy.
+types (plus `turn.anonymization.started`, `turn.anonymization.finished`, and
+`turn.dictionary.delta` when `pii_anonymization` is configured and `task.*` /
+`chat.delivery.*` when native detached tasks are enabled); the other declared
+types are reserved and schema-valid but not emitted. The sections below describe
+the full taxonomy.
 
 ### Chat and turn
 
+- `turn.anonymization.started`: `{ turn_id }`. Emitted exactly once per
+  admitted `anonymize: true` turn as it enters initial anonymization before the
+  first analyzer call (after setup and local validation, so it is not promised
+  if already cancelled or if setup fails). Envelope binds the real `chat_id` and
+  `turn_id` with `agent: null`; normally sequenced and resident-replayable,
+  never regenerated from terminal recovery, and advertised only when PII
+  anonymization is configured. Metadata-only (not proof of processing or
+  success, and no input, attachments, dictionary, revision, originals, or status
+  details). Opt-out turns never emit it; after it, sanitized `turn.started`
+  (empty on failed privacy preflight per existing behavior) and initial
+  `turn.dictionary.delta` stay adjacent before inference.
 - `turn.started`: `{ turn_id, input, source?, attachments? }`. The message that
   triggered the turn is the `input` (sanitized with `[LABEL_N]` placeholders
-  when `anonymize: true`). `source` is `cron` only when a scheduled wakeup
-  opened the turn; absence means a user message, and the public messages API
-  cannot set the field. An injected wakeup emits no second `turn.started`.
+  when `anonymize: true`, or empty on failed privacy preflight). `source` is
+  `cron` only when a scheduled wakeup opened the turn; absence means a user
+  message, and the public messages API cannot set the field. An injected wakeup
+  emits no second `turn.started`.
 - `turn.dictionary.delta`: `{ turn_id, dictionary_delta, dictionary_revision }`.
-  Emitted on `anonymize: true` turns immediately after `turn.started` (even
-  when `dictionary_delta` is `{}`) and before any model inference or agent
-  events, and again after each durable commit that allocates new post-seed
-  placeholders before dependent content uses them.
+  Emitted on `anonymize: true` turns adjacent to and immediately after
+  `turn.started` (even when `dictionary_delta` is `{}`) and before any model
+  inference or agent events, and again after each durable commit that allocates
+  new post-seed placeholders before dependent content uses them.
+- `turn.anonymization.finished`: `{ turn_id, status }` where `status` is
+  `succeeded`, `failed`, or `cancelled`. Emitted exactly once per admitted
+  `anonymize: true` turn for the initial privacy preflight outcome, immediately
+  after the atomic `turn.started` and initial `turn.dictionary.delta` pair (when
+  emitted) and before any model calls or a terminal event, including admitted
+  preparation failures before `turn.anonymization.started` could be emitted.
+  Envelope uses the same project/chat/turn binding with `agent: null`, positive
+  `seq`, and normal resident replay, and is never reconstructed across restarts
+  from journal-only historical recovery. Metadata-only (no input, attachments,
+  dictionary, revision, originals, or extra details), advertised only when PII
+  anonymization is configured, and never emitted for rejected requests or
+  opt-out turns. Successful initial preflight (`succeeded`) is distinct from
+  overall turn success and is not changed or re-emitted by later turn failure or
+  cancellation.
 - `turn.completed`: `{ turn_id, usage, cost, chat_usage, chat_cost, finish_reason, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
 - `turn.cancelled`: `{ turn_id, reason, usage, cost, chat_usage, chat_cost, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
 - `turn.failed`: `{ turn_id, code, message, usage, cost, chat_usage, chat_cost, anonymize?, dictionary_revision?, dictionary_delta?, billing?, usage_cost? }`
@@ -792,8 +842,11 @@ Three rules keep the protocol evolvable.
 emits, so it adapts without guessing. The base response lists the current turn,
 agent, chat, cron, billing, and artifact events, and features `replay`, `fork`,
 `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `cron`,
-and `agent_artifacts`. Opt-in PII anonymization adds `turn.dictionary.delta` and
-`pii_anonymization`. Native task opt-in adds the task and delivery events and
+and `agent_artifacts`. Opt-in PII anonymization adds `turn.anonymization.started`,
+`turn.anonymization.finished`, `turn.dictionary.delta`, and `pii_anonymization`
+(SDK consumers should check capabilities optionally and ignore additive event
+types they do not recognize; ATP v2 is unchanged). Native task opt-in adds the
+task and delivery events and
 features listed below. When the corresponding pipelines are enabled it also lists
 `chat_attachments`, `chat_attachment_originals` and `wiki_original_sources`;
 declaration-only types in `events.json` are valid but not advertised.
@@ -802,6 +855,7 @@ declaration-only types in `events.json` are valid but not advertised.
 
 The sequences below are normative protocol examples. The current gateway emits
 only the runtime-advertised types listed in section 7 (plus
+`turn.anonymization.started`, `turn.anonymization.finished`, and
 `turn.dictionary.delta` when PII anonymization is configured and `task.*` /
 `chat.delivery.*` when native detached tasks are enabled); for example it does
 not emit
@@ -874,8 +928,10 @@ agent.tool.result { call_id: "...", output: "..." }   // echoed from tool-output
 POST /api/v1/atp/v3/chats/cht_01.../messages { "message": "Email mario@example.com", "anonymize": true }
 → 202 Accepted { "status": "accepted", "turn_id": "cmpl_01...", "attachment_ids": [], "anonymize": true }
 
+turn.anonymization.started { turn_id: "cmpl_01..." }
 turn.started { input: "Email [EMAIL_1]" }
 turn.dictionary.delta { dictionary_delta: { "[EMAIL_1]": "mario@example.com" }, dictionary_revision: 1 }
+turn.anonymization.finished { turn_id: "cmpl_01...", status: "succeeded" }
 agent.started { role: "orchestrator" }
 agent.text.delta { delta: "...[EMAIL_1]..." }
 turn.completed { anonymize: true, dictionary_revision: 1, dictionary_delta: { "[EMAIL_1]": "mario@example.com" }, ... }

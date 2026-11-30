@@ -35,7 +35,7 @@ Each sequence below shows the Server-Sent Events wire format (`data: <json>`) se
 
 Unless a heading says it is a complete simple turn, the sequences below are excerpts with partial lifecycles: they do not show every `agent.done` or terminal event and are not fixed expected sequences. Signatures, hashes, and identifiers in them are synthetic, and the `sig` values are inert 64-byte base64url strings that do not verify against any live JWKS key.
 
-The current gateway runtime emits and advertises the base turn, agent, chat, cron, and billing event types (plus `agent.artifact` under contract version 3, `turn.dictionary.delta` when opt-in PII anonymization is configured, and `task.*` and `chat.delivery.*` when native detached tasks are enabled). Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
+The current gateway runtime emits and advertises the base turn, agent, chat, cron, and billing event types (plus `agent.artifact` under contract version 3, `turn.anonymization.started`, `turn.anonymization.finished`, and `turn.dictionary.delta` when opt-in PII anonymization is configured, and `task.*` and `chat.delivery.*` when native detached tasks are enabled). Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
 
 ### Complete simple turn (emitted runtime events)
 
@@ -481,10 +481,12 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 
 ## 6. Event type index
 
-The `Emitted` column shows which types in `events.json` are emitted and advertised by the current gateway runtime (`turn.dictionary.delta` is emitted only when opt-in PII anonymization is configured).
+The `Emitted` column shows which types in `events.json` are emitted and advertised by the current gateway runtime (`turn.anonymization.started`, `turn.anonymization.finished`, and `turn.dictionary.delta` are emitted only when opt-in PII anonymization is configured).
 
 | Family | Type | Key data fields | Emitted |
 | --- | --- | --- | --- |
+| Turn | `turn.anonymization.started` | `turn_id` | only when PII is configured |
+| Turn | `turn.anonymization.finished` | `turn_id`, `status` (`succeeded`, `failed`, `cancelled`) | only when PII is configured |
 | Turn | `turn.started` | `turn_id`, `input`, `source?` | yes |
 | Turn | `turn.completed` | `turn_id`, `usage`, `cost`, `chat_usage`, `chat_cost`, `finish_reason`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |

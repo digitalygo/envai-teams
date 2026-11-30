@@ -446,6 +446,43 @@
         }
       }
     },
+    "turn.anonymization.started": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pre-turn.started phase of an admitted anonymize:true turn entering initial anonymization. Not a success signal: emitted ahead of blocking analysis and before initial history or input anonymization, null agent, positive chat seq, bound envelope turn id.",
+      "required": [
+        "turn_id"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        }
+      }
+    },
+    "turn.anonymization.finished": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Outcome of the initial privacy preflight for an admitted anonymize:true turn, emitted once immediately after turn.started and the initial turn.dictionary.delta. Status is succeeded only after local validation, analyzer work, encrypted commits and preflight finish successfully; failed for setup, analyzer, storage or preparation errors; cancelled for user or parent cancellation during preflight. Snapshot at phase completion; later provider or tool failure or cancellation does not change it. Null agent, positive chat seq, bound envelope turn id.",
+      "required": [
+        "turn_id",
+        "status"
+      ],
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "pattern": "^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        }
+      }
+    },
     "turn.dictionary.delta": {
       "type": "object",
       "additionalProperties": false,
@@ -1140,6 +1177,8 @@
                   "turn.failed",
                   "turn.steered",
                   "turn.dictionary.delta",
+                  "turn.anonymization.started",
+                  "turn.anonymization.finished",
                   "chat.title.updated",
                   "chat.cron.wakeup",
                   "agent.started",
@@ -1334,6 +1373,46 @@
                 },
                 "data": {
                   "$ref": "#/$defs/turn.dictionary.delta"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.anonymization.started"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.anonymization.started"
+                },
+                "agent": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/$defs/Envelope"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "turn.anonymization.finished"
+                },
+                "data": {
+                  "$ref": "#/$defs/turn.anonymization.finished"
                 },
                 "agent": {
                   "type": "null"
@@ -2017,6 +2096,8 @@
                       "turn.failed",
                       "turn.steered",
                       "turn.dictionary.delta",
+                      "turn.anonymization.started",
+                      "turn.anonymization.finished",
                       "chat.title.updated",
                       "agent.started",
                       "agent.plan",

@@ -50,7 +50,7 @@ type DeliveryOptions struct {
 
 func isReservedDeliveryEvent(eventType string) bool {
 	switch eventType {
-	case orchestrator.EventTurnStarted, orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed, orchestrator.EventPing:
+	case orchestrator.EventTurnStarted, orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished, orchestrator.EventPing:
 		return true
 	default:
 		return false

@@ -65,6 +65,9 @@ func (c *Chat) preparePrivacyTurn(
 		preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
 	}
 	if preflightErr == nil {
+		c.emitTurnAnonymizationStarted(turnCtx, req.CompletionID)
+	}
+	if preflightErr == nil {
 		protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
 	}
 	if preflightErr == nil {
@@ -101,6 +104,7 @@ func (c *Chat) preparePrivacyTurn(
 		req.Messages = nil
 		req.DisplayInput = ""
 		req.Attachments = nil
+		req.ContextSnapshot = nil
 		if preflightErr != nil {
 			req.PreflightError = preflightErr
 		}
@@ -109,6 +113,13 @@ func (c *Chat) preparePrivacyTurn(
 	c.privacyTurn = privacyTurn
 	if privacyTurn != nil {
 		c.privacyRevision = privacyTurn.Revision()
+	}
+	if preflightErr == nil {
+		if c.turnCtx != nil && c.turnCtx.Err() != nil {
+			preflightErr = c.turnCtx.Err()
+		} else if turnCtx != nil && turnCtx.Err() != nil {
+			preflightErr = turnCtx.Err()
+		}
 	}
 	if preflightErr == nil {
 		c.history = protectedHistory
@@ -123,22 +134,30 @@ func (c *Chat) preparePrivacyTurn(
 		c.persistContext(snap)
 	}
 
+	var snapshot json.RawMessage
+	if preflightErr == nil {
+		var err error
+		snapshot, err = encodeContext(protectedHistory)
+		if err != nil {
+			preflightErr = err
+		}
+	}
+
+	outcome, outcomeErr := c.capturePrivacyAnonymizationOutcome(req.CompletionID, turnCtx, preflightErr)
 	req.PrivacyTurn = privacyTurn
 	req.DictionaryRevision = revision
-	if preflightErr != nil {
+	if outcome != "succeeded" {
+		if preflightErr == nil {
+			preflightErr = outcomeErr
+		}
+		if preflightErr == nil {
+			preflightErr = pii.ErrClaim
+		}
 		req.PreflightError = preflightErr
 		req.Messages = nil
 		req.DisplayInput = ""
 		req.Attachments = nil
-		return true
-	}
-
-	snapshot, err := encodeContext(protectedHistory)
-	if err != nil {
-		req.PreflightError = err
-		req.Messages = nil
-		req.DisplayInput = ""
-		req.Attachments = nil
+		req.ContextSnapshot = nil
 		return true
 	}
 	req.Messages = protectedHistory
@@ -146,6 +165,65 @@ func (c *Chat) preparePrivacyTurn(
 	req.Attachments = protectedManifest
 	req.ContextSnapshot = snapshot
 	return true
+}
+
+func privacyPreflightOutcome(parentCtx, childCtx context.Context, preflightErr error) string {
+	if parentCtx != nil && errors.Is(parentCtx.Err(), context.Canceled) {
+		return "cancelled"
+	}
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return "failed"
+	}
+	if childCtx != nil && childCtx.Err() != nil {
+		return "failed"
+	}
+	if preflightErr != nil {
+		return "failed"
+	}
+	return "succeeded"
+}
+
+func (c *Chat) capturePrivacyAnonymizationOutcome(turnID string, childCtx context.Context, preflightErr error) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone || !c.privacyEnabled {
+		return "", pii.ErrClaim
+	}
+	if c.privacyAnonymizationOutcomeCaptured {
+		return c.privacyAnonymizationOutcome, nil
+	}
+	outcome := privacyPreflightOutcome(c.turnCtx, childCtx, preflightErr)
+	c.privacyAnonymizationOutcome = outcome
+	c.privacyAnonymizationOutcomeCaptured = true
+	if outcome != "succeeded" && !c.turnStarted {
+		c.turnInput = ""
+	}
+	var ctxErr error
+	if c.turnCtx != nil && c.turnCtx.Err() != nil {
+		ctxErr = c.turnCtx.Err()
+	} else if childCtx != nil && childCtx.Err() != nil {
+		ctxErr = childCtx.Err()
+	}
+	return outcome, ctxErr
+}
+
+func (c *Chat) emitTurnAnonymizationStarted(turnCtx context.Context, turnID string) {
+	if turnCtx == nil || turnCtx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if turnCtx.Err() != nil {
+		return
+	}
+	if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone || !c.privacyEnabled || c.privacyAnonymizationStartedEmitted {
+		return
+	}
+	if c.turnCtx != nil && c.turnCtx.Err() != nil {
+		return
+	}
+	c.privacyAnonymizationStartedEmitted = true
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnAnonymizationStarted, nil, map[string]any{"turn_id": turnID}), turnID)
 }
 
 func (c *Chat) privacyObserver(turnID string) pii.Observer {
@@ -702,7 +780,7 @@ func (c *Chat) protectPrivacyEvent(event orchestrator.Event, turnID string) (orc
 	ctx := c.turnCtx
 	enabled := c.currentTurnID == turnID && c.privacyEnabled
 	c.mu.Unlock()
-	if !enabled || turn == nil || event.Type == orchestrator.EventTurnStarted || event.Type == orchestrator.EventTurnDictionaryDelta {
+	if !enabled || turn == nil || event.Type == orchestrator.EventTurnStarted || event.Type == orchestrator.EventTurnDictionaryDelta || event.Type == orchestrator.EventTurnAnonymizationStarted || event.Type == orchestrator.EventTurnAnonymizationFinished {
 		return event, nil
 	}
 	if ctx == nil {
@@ -733,4 +811,8 @@ func (c *Chat) resetPrivacyLocked() {
 	c.privacyDelta = nil
 	c.privacyRevision = 0
 	c.privacyInitialDeltaEmitted = false
+	c.privacyAnonymizationStartedEmitted = false
+	c.privacyAnonymizationOutcome = ""
+	c.privacyAnonymizationOutcomeCaptured = false
+	c.privacyAnonymizationFinishedEmitted = false
 }

@@ -638,6 +638,18 @@ func TestAnonymizedTurnLeaseLossDuringBlockedPreflightFailsClosed(t *testing.T) 
 	provider.mu.Unlock()
 
 	events := c.Replay(0)
+	if len(events) != 5 ||
+		events[0].Type != orchestrator.EventTurnAnonymizationStarted ||
+		events[1].Type != orchestrator.EventTurnStarted ||
+		events[2].Type != orchestrator.EventTurnDictionaryDelta ||
+		events[3].Type != orchestrator.EventTurnAnonymizationFinished ||
+		events[4].Type != orchestrator.EventTurnFailed {
+		t.Fatalf("unexpected event order on lease loss: %+v", events)
+	}
+	if input, _ := events[1].Payload["input"].(string); input != "" {
+		t.Fatalf("turn.started input = %q, want empty", input)
+	}
+	assertAnonymizationFinishedEnvelope(t, events[3], "failed")
 	terminalCount := 0
 	for _, ev := range events {
 		raw, _ := json.Marshal(ev.Payload)

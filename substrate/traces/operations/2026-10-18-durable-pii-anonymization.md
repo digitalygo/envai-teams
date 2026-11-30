@@ -29,12 +29,28 @@ files_edited:
   - compose.yaml
   - .env.example
   - docs/guides/pii-anonymization.md
+  - apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md
+  - apps/execution-plane/internal/atp/schema_test.go
+  - apps/execution-plane/internal/chat/privacy_test.go
+  - apps/execution-plane/internal/chat/synthetic_delivery.go
+  - apps/execution-plane/internal/chat/turn_anonymization_started_test.go
+  - apps/execution-plane/internal/chat/persist.go
+  - apps/execution-plane/internal/chat/privacy_lease_test.go
+  - apps/execution-plane/internal/chat/turn_anonymization_finished_test.go
+  - apps/execution-plane/internal/gateway/capabilities_privacy_test.go
+  - apps/execution-plane/internal/orchestrator/events.go
+  - docs/agent-team-protocol.md
+  - docs/openapi.yaml
+  - packages/contracts/EXAMPLES.md
+  - packages/contracts/README.md
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
   - Reuse the alpha attachment intake, standard-library authenticated encryption and existing pgx instead of adding dependencies.
+  - Let ATP v3 clients distinguish the start of privacy preflight from sanitized turn execution without sending content.
 supporting_docs:
   - ../plans/2026-10-17-durable-pii-anonymization.md
+  - 2026-11-27-pii-preflight-turn-lease.md
   - ../../../docs/guides/pii-anonymization.md
   - ../../../docs/agent-team-protocol.md
   - ../../../apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md
@@ -124,3 +140,21 @@ Markdown lint, `git diff --check`, Docker Compose validation, release workflow `
 Trivy 0.75.0 scanned the staged source tree with a database updated on 2026-11-30. It reported no fixable high or critical findings, and 38 inherited package/advisory matches at other severities. The scanned dependency versions match alpha. Development-only dependencies were excluded by the scanner; this was not a scan of the built images or their OS packages. No dependency changes were made to resolve the conflict.
 
 The merge updates only the feature branch for [PR 50](https://github.com/digitalygo/envai-teams/pull/50). It does not merge the PR into alpha, run migrations, redeploy the local stack, or change production.
+
+## Update 2026-11-30: Signal anonymization start in ATP v3
+
+The developer approved `turn.anonymization.started` as the sole privacy preflight event before `turn.started`. An admitted, opted-in turn emits it once after setup and local validation, before analyzer work. Its data contains only `turn_id`. The gateway advertises it only when ATP v3 privacy is configured. It participates in resident stream replay but is not reconstructed during terminal recovery. It does not imply successful anonymization.
+
+The chat publishes sanitized `turn.started` and the initial `turn.dictionary.delta` together under the chat lock so that concurrent events cannot split them. Preflight cancellation, including lease loss while waiting for the lock, suppresses stale progress. Existing terminal behavior, opt-out, ATP v2, and Console presentation are unchanged.
+
+The complete Go race suite, vet, build, 170 debug UI tests, contract checks, and Markdown lint passed. The changed progress, start and delta, and capability functions each reached 100% statement coverage. Independent quality and defensive security reviews passed after the cancellation regression was added. Trivy scanned the unchanged source dependency manifests with the 2026-11-30 database: no fixable high or critical findings and 38 inherited findings at other severities. This was not a built-image scan.
+
+The local candidate gateway image was built and health-checked. The preview was restored to the prior healthy gateway image and simulator configuration because authenticated capability verification was not possible without issuing a key. No live analyzer or model request, migrations, Git publication, or production changes were performed.
+
+## Update 2026-11-30: Report the initial anonymization outcome
+
+The developer approved `turn.anonymization.finished` with only `turn_id` and `status` (`succeeded`, `failed`, or `cancelled`). The gateway emits it immediately after the initial dictionary delta, before inference or the terminal. It describes the initial privacy phase, not the turn result: later provider errors and cancellation cannot change or repeat an earlier outcome. A lease loss during preflight is reported as a failure, distinct from user cancellation.
+
+The status is available over the live stream and resident replay. The trace projection keeps the envelope without the status, and historical terminal recovery does not regenerate the event. ATP v2, opt-out, and Console behavior remain unchanged.
+
+The full Go suite with race detection, scoped Make tests, vet, build, 170 debug UI tests, contract validation, and Markdown lint passed. Executable delta line coverage was 74/77 (96.1%). Independent quality and defensive security reviews passed after the trace regression was added. The source dependency inventory remains unchanged from the same-day Trivy scan above. The shared local preview was left on its previous healthy image because no authorized test key was available for a live capability check. No remote publish or production deploy was performed.

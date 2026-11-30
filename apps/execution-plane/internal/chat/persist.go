@@ -159,6 +159,9 @@ func (c *Chat) traceRecord(e orchestrator.Event) trace.Record {
 	if e.Type == orchestrator.EventChatTitleUpdated {
 		delete(data, "title")
 	}
+	if e.Type == orchestrator.EventTurnAnonymizationFinished {
+		delete(data, "status")
+	}
 	rec := trace.Record{
 		ID:            e.ID,
 		ProjectID:     e.ProjectID,
