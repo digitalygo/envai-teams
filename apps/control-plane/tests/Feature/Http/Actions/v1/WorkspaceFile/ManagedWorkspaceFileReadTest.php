@@ -406,6 +406,94 @@ it('counts inbox and outbox documents across inventory pages without making them
     Http::assertNothingSent();
 });
 
+it('lists mixed raw, pending inbox and unindexed failed conversion sources while keeping published raw readable', function (): void {
+    [$user, $workspace] = WikiFixtures::humanTenant();
+    $raw = managedWikiSource($workspace, $this->filesystem, 'raw', '# Healthy Raw');
+    $inbox = managedWikiSource($workspace, $this->filesystem, 'inbox', '# Pending Inbox', physicalFolder: 'inbox');
+    $failed = WikiFixtures::source($workspace, [
+        'original_name' => 'broken.pdf',
+        'mime_type' => 'application/pdf',
+        'lifecycle' => 'uploaded',
+        'conversion_status' => 'failed',
+        'indexing_status' => 'failed',
+        'ffs_handle' => null,
+        'ffs_revision' => null,
+        'ffs_checksum' => null,
+    ]);
+    FileConversionJob::query()->create([
+        'file_id' => $failed->id,
+        'status' => 'failed',
+        'converter' => 'mistral_ocr',
+        'converter_version' => '1',
+        'mutation_id' => 'conversion-failed',
+        'error_code' => 'conversion_failed',
+        'next_retry_at' => null,
+        'metadata' => ['technical_retry_exhausted' => true],
+    ]);
+    managedWikiInventoryPage($this->filesystem, 'raw', '', [$inbox->document, $raw->document]);
+
+    $response = managedWikiGet($this, $user, $workspace, '/wiki/raw')
+        ->assertOk()
+        ->assertJsonCount(1, 'data.entries')
+        ->assertJsonPath('data.entries.0.path', $raw->canonical_raw_path)
+        ->assertJsonPath('data.entries.0.wiki.id', $raw->id)
+        ->assertJsonPath('data.entries.0.wiki.status', 'raw')
+        ->assertJsonCount(3, 'data.wiki_sources');
+
+    $sources = collect($response->json('data.wiki_sources'))->keyBy('file_id');
+    expect($sources->keys()->all())->toContain($raw->id, $inbox->id, $failed->id);
+    expect($sources[$raw->id])->toMatchArray([
+        'lifecycle' => 'raw',
+        'path' => $raw->canonical_raw_path,
+        'canonical_raw_path' => $raw->canonical_raw_path,
+        'conversion' => [
+            'status' => 'completed',
+            'error_code' => null,
+            'recoverable' => false,
+            'next_retry_at' => null,
+        ],
+        'indexing' => ['status' => 'processed'],
+    ]);
+    expect($sources[$inbox->id])->toMatchArray([
+        'lifecycle' => 'inbox',
+        'path' => null,
+        'canonical_raw_path' => null,
+        'conversion' => [
+            'status' => 'completed',
+            'error_code' => null,
+            'recoverable' => false,
+            'next_retry_at' => null,
+        ],
+        'indexing' => ['status' => 'pending'],
+    ]);
+    expect($sources[$failed->id])->toMatchArray([
+        'lifecycle' => 'uploaded',
+        'path' => null,
+        'canonical_raw_path' => null,
+        'conversion' => [
+            'status' => 'failed',
+            'error_code' => 'conversion_failed',
+            'recoverable' => false,
+            'next_retry_at' => null,
+        ],
+        'indexing' => ['status' => 'failed'],
+    ]);
+
+    managedWikiGet($this, $user, $workspace, '/wiki/'.$raw->canonical_raw_path)
+        ->assertOk()
+        ->assertJsonPath('data.content', '# Healthy Raw')
+        ->assertJsonPath('data.wiki.id', $raw->id)
+        ->assertJsonPath('data.wiki.status', 'raw');
+
+    foreach ([$inbox->document['path'], $inbox->canonical_raw_path, $failed->canonical_raw_path] as $unreadablePath) {
+        managedWikiGet($this, $user, $workspace, '/wiki/'.$unreadablePath)
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'source_unavailable');
+    }
+
+    Http::assertNothingSent();
+});
+
 it('enforces completeness, uniqueness, validity and entry budgets for hidden inventory rows', function (string $scenario, int $status, string $error): void {
     [$user, $workspace] = WikiFixtures::humanTenant();
     $inbox = managedWikiSource($workspace, $this->filesystem, 'inbox', physicalFolder: 'inbox');

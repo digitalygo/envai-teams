@@ -376,6 +376,102 @@ func TestEnvelopeMissingColumn(t *testing.T) {
 	}
 }
 
+func TestLoadDBErrorNotMaskedAsNotProvisioned(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		dbErr     error
+		forbidden []string
+	}{
+		{
+			name:      "connection refused",
+			dbErr:     errors.New("dial tcp 10.0.0.5:6432: connect: connection refused"),
+			forbidden: []string{"10.0.0.5", "6432", "connection refused"},
+		},
+		{
+			name:      "dsn and permission error",
+			dbErr:     errors.New("failed to connect to `host=db.internal user=envai_ro database=prod`: FATAL: permission denied for table signing_keys"),
+			forbidden: []string{"db.internal", "envai_ro", "permission denied", "signing_keys"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock, err := pgxmock.NewPool()
+			if err != nil {
+				t.Fatalf("pgxmock.NewPool() error = %v", err)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(signingKeySQL)).WillReturnError(tc.dbErr)
+
+			src, err := NewDBKeySource(mock, base64.StdEncoding.EncodeToString(randomKEK(t)))
+			if err != nil {
+				t.Fatalf("NewDBKeySource() error = %v", err)
+			}
+			_, _, err = src.ActiveSigningKey(context.Background())
+			if err == nil {
+				t.Fatal("ActiveSigningKey() error = nil, want non-nil")
+			}
+			if errors.Is(err, ErrKeyNotProvisioned) {
+				t.Fatalf("ActiveSigningKey() error = %v, must not be ErrKeyNotProvisioned", err)
+			}
+			if !errors.Is(err, ErrKeyLoadFailed) {
+				t.Fatalf("ActiveSigningKey() error = %v, want ErrKeyLoadFailed", err)
+			}
+			if errors.Is(err, tc.dbErr) {
+				t.Fatalf("ActiveSigningKey() error = %v, must not wrap underlying %v", err, tc.dbErr)
+			}
+			for _, bad := range tc.forbidden {
+				if strings.Contains(err.Error(), bad) {
+					t.Fatalf("ActiveSigningKey() error %q leaked %q", err.Error(), bad)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadDBContextErrorsReturnStaticSentinels(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		want error
+	}{
+		{name: "deadline exceeded", want: context.DeadlineExceeded},
+		{name: "canceled", want: context.Canceled},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			mock, err := pgxmock.NewPool()
+			if err != nil {
+				t.Fatalf("pgxmock.NewPool() error = %v", err)
+			}
+			wrapped := fmt.Errorf("pgx query on host=db.internal port=6432: %w", tc.want)
+			mock.ExpectQuery(regexp.QuoteMeta(signingKeySQL)).WillReturnError(wrapped)
+
+			src, err := NewDBKeySource(mock, base64.StdEncoding.EncodeToString(randomKEK(t)))
+			if err != nil {
+				t.Fatalf("NewDBKeySource() error = %v", err)
+			}
+			_, _, err = src.ActiveSigningKey(context.Background())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("ActiveSigningKey() error = %v, want %v", err, tc.want)
+			}
+			if errors.Is(err, ErrKeyLoadFailed) || errors.Is(err, ErrKeyNotProvisioned) {
+				t.Fatalf("ActiveSigningKey() error = %v, must not be key load/provisioned sentinel", err)
+			}
+			if strings.Contains(err.Error(), "db.internal") || strings.Contains(err.Error(), "6432") {
+				t.Fatalf("ActiveSigningKey() error %q leaked pgx details", err.Error())
+			}
+		})
+	}
+}
+
 // TestEnvelopeWrongKEK verifies decryption fails closed when the KEK does
 // not match the one used to wrap the envelope.
 func TestEnvelopeWrongKEK(t *testing.T) {

@@ -27,6 +27,8 @@ var (
 	// the frozen envelope format. Fail-closed: no envelope, no signature.
 	ErrKeyNotProvisioned = errors.New("execution signing key envelope not provisioned")
 
+	ErrKeyLoadFailed = errors.New("clienttools: failed to load active signing key")
+
 	// ErrKeyMismatch reports a decrypted private key whose derived public
 	// key differs from the public_key stored on the row.
 	ErrKeyMismatch = errors.New("execution signing key public key mismatch")
@@ -236,11 +238,20 @@ func (s *dbKeySource) load(ctx context.Context) (string, ed25519.PrivateKey, err
 		envelope  string
 	)
 	err := s.pool.QueryRow(ctx, signingKeySQL).Scan(&kid, &publicPEM, &envelope)
-	if errors.Is(err, pgx.ErrNoRows) || envelope == "" {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, ErrKeyNotProvisioned
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "", nil, context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		return "", nil, context.Canceled
+	}
 	if err != nil {
-		return "", nil, fmt.Errorf("clienttools: load active signing key: %w", err)
+		return "", nil, ErrKeyLoadFailed
+	}
+	if envelope == "" {
+		return "", nil, ErrKeyNotProvisioned
 	}
 
 	priv, err := decryptSigningKeyEnvelope(s.kek, kid, envelope)
