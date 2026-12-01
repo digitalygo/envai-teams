@@ -210,10 +210,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				if tc.Name == "generate_image" || tc.Name == "register_artifact" || isArtifactWriteCall(tc) {
 					var output string
 					var err error
-					switch {
-					case tc.Name == "generate_image":
+					switch tc.Name {
+					case "generate_image":
 						output, _, err = rt.executeChildImageTool(ctx, child, tc)
-					case tc.Name == "register_artifact":
+					case "register_artifact":
 						output, _, err = rt.executeChildRegisterArtifactTool(ctx, child, tc)
 					default:
 						output, _, err = rt.executeChildArtifactWriteTool(ctx, child, tc)

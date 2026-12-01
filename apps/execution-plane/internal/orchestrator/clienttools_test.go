@@ -688,7 +688,7 @@ func (r failingRow) Scan(...any) error { return r.err }
 type failingRowQueryer struct{ err error }
 
 func (q failingRowQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
-	return failingRow{err: q.err}
+	return failingRow(q)
 }
 
 func TestClientToolsDBErrorRedactedInToolError(t *testing.T) {
