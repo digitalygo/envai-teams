@@ -51,10 +51,9 @@ Run the fixture setup yourself against a disposable test project using simulated
 3. Confirm the gateway advertises `smidja_client_inference_simulation` on ATP v3 capabilities for the configured disposable project (and omits it for other projects):
 
    ```bash
-   curl -sS \
-     -H "Authorization: Bearer $ENVAI_API_KEY" \
-     -H "X-Envai-Contract-Version: 3" \
-     "$BASE_URL/api/v1/atp/v3/capabilities" | jq '.features'
+   printf 'Authorization: Bearer %s\nX-Envai-Contract-Version: 3\n' "$ENVAI_API_KEY" |
+     curl -fsS --header @- "$BASE_URL/api/v1/atp/v3/capabilities" |
+     jq '.features'
    ```
 
 4. For a simulated project-provider check without billable external inference, use a local simulated provider fixture with `POST /api/v1/atp/v3/chats/{chat_id}/messages-with-model` and an exact `model` from `GET /api/v1/models`.
