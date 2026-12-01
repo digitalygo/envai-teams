@@ -30,12 +30,11 @@ type clientInferenceStarterCall struct {
 }
 
 type clientInferenceFakeStarter struct {
-	mu         sync.Mutex
-	calls      []clientInferenceStarterCall
-	turnID     string
-	err        error
-	run        func(ctx context.Context, provider orchestrator.StreamingProvider)
-	streamCall int
+	mu     sync.Mutex
+	calls  []clientInferenceStarterCall
+	turnID string
+	err    error
+	run    func(ctx context.Context, provider orchestrator.StreamingProvider)
 }
 
 func (f *clientInferenceFakeStarter) start(ctx context.Context, _ *chat.Chat, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error) {
