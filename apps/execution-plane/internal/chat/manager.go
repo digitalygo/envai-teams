@@ -52,10 +52,11 @@ var (
 	ErrClientToolAlreadyResolved = errors.New("chat: client tool call already resolved")
 	// ErrClientToolTimedOut reports a tool-output arriving after the
 	// caller-side deadline: the gateway answers 409 tool_timed_out.
-	ErrClientToolTimedOut    = errors.New("chat: client tool call timed out")
-	ErrDraining              = errors.New("chat: gateway draining")
-	ErrInvalidDeliverySource = errors.New("chat: invalid synthetic delivery source")
-	ErrCronAlreadyAdmitted   = errors.New("chat: cron occurrence already admitted")
+	ErrClientToolTimedOut         = errors.New("chat: client tool call timed out")
+	ErrDraining                   = errors.New("chat: gateway draining")
+	ErrInvalidDeliverySource      = errors.New("chat: invalid synthetic delivery source")
+	ErrCronAlreadyAdmitted        = errors.New("chat: cron occurrence already admitted")
+	ErrClientInferenceUnavailable = orchestrator.ErrClientInferenceUnavailable
 )
 
 // Config tunes the chat manager. The zero value is normalized by NewManager

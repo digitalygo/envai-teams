@@ -162,15 +162,17 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ## 6. Endpoints
 
 ```text
-POST /api/v1/atp/v3/chats/{chat_id}/messages        send a message (starts a turn)
-GET  /api/v1/atp/v3/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
-POST /api/v1/atp/v3/chats/{chat_id}/cancel          stop the active turn
-POST /api/v1/atp/v3/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
-POST /api/v1/atp/v3/chats/{chat_id}/tool-output     resolve a client tool call
-POST /api/v1/atp/v3/chats/{chat_id}/approval        resolve an approval
-POST /api/v1/atp/v3/chats/{chat_id}/steer           record guidance for the active turn
-POST /api/v1/atp/v3/chats/{chat_id}/fork            branch conversation into a destination chat
-GET  /api/v1/atp/v3/capabilities                    advertised protocol metadata
+POST /api/v1/atp/v3/chats/{chat_id}/messages             send a message (starts a turn)
+POST /api/v1/atp/v3/chats/{chat_id}/messages-with-model  send a message with required exact model
+GET  /api/v1/atp/v3/chats/{chat_id}/client-inference     bound WebSocket for Smidja simulation (optional)
+GET  /api/v1/atp/v3/chats/{chat_id}/events               SSE stream; ?after=<seq> for replay
+POST /api/v1/atp/v3/chats/{chat_id}/cancel               stop the active turn
+POST /api/v1/atp/v3/chats/{chat_id}/restore              rehydrate from client-held context (after eviction)
+POST /api/v1/atp/v3/chats/{chat_id}/tool-output          resolve a client tool call
+POST /api/v1/atp/v3/chats/{chat_id}/approval             resolve an approval
+POST /api/v1/atp/v3/chats/{chat_id}/steer                record guidance for the active turn
+POST /api/v1/atp/v3/chats/{chat_id}/fork                 branch conversation into a destination chat
+GET  /api/v1/atp/v3/capabilities                         advertised protocol metadata
 ```
 
 ### Send a message
@@ -358,7 +360,13 @@ Returns protocol metadata and positive feature discovery. The current Envai
 `agent.context.compacted` and `agent.done`. `families` contains `turn`, `agent`
 and `chat`, and `features` lists `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools`, `chat_title` and `cron`, plus the
-enabled attachment and original-source features; `steer` and `approval`
+`turn_model_override` feature on every v3 response, independent of
+`native-tasks-v1` and never advertised on legacy v2, plus
+`smidja_client_inference_simulation` when the simulator fence is configured
+(`SMIDJA_PLAN_SIMULATION_ENABLED=true`, valid `SMIDJA_PLAN_SIMULATION_PROJECT_ID`,
+and `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256`) and the authenticated project matches
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped capability, not real auth),
+plus the enabled attachment and original-source features; `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -702,11 +710,13 @@ Three rules keep the protocol evolvable.
 emits, so it adapts without guessing. The base response lists the current turn,
 agent, chat and billing events, including cron wakeups, and features `replay`,
 `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`
-and `cron`. Native task opt-in adds the task and delivery events and features
-listed below. When the corresponding
+and `cron`, plus `turn_model_override` on every v3 response independent of
+`native-tasks-v1` and never on legacy v2. Native task opt-in adds the task
+and delivery events and features listed below. When the corresponding
 pipelines are enabled it also lists `chat_attachments`,
-`chat_attachment_originals` and `wiki_original_sources`; declaration-only types
-in `events.json` are valid but not advertised.
+`chat_attachment_originals`, `wiki_original_sources`, and (for the configured
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID` only) `smidja_client_inference_simulation`;
+declaration-only types in `events.json` are valid but not advertised.
 
 ## 17. Sequence examples
 
@@ -950,9 +960,21 @@ deduplication likewise treats a changed strict-model flag as conflicting input.
 
 ### Per-message model selection
 
-`POST /chats/{chat_id}/messages` accepts an optional `model`: an exact,
-case-sensitive, nonempty string copied from the `id` of an llm entry of
-`GET /api/v1/models`. It is independent of `strict_model`. With `strict_model: true`
+`POST /chats/{chat_id}/messages-with-model` enforces the same exact-model
+contract while requiring `model` (`422 invalid_model` when omitted), leaving
+`POST /chats/{chat_id}/messages` intact for callers where `model` is optional.
+
+`POST /chats/{chat_id}/messages` accepts an optional `model`:
+an exact, case-sensitive, nonempty string copied from the `id` of an llm
+entry of `GET /api/v1/models`. `turn_model_override` is advertised on every v3
+response of `GET /api/v1/atp/v3/capabilities` independent of `native-tasks-v1`
+and is never advertised on legacy v2. It is an additive discovery marker for
+clients meeting both old and new server deployments, not a mandatory negotiation
+switch for existing callers of the exact `model` field and not a precondition
+enforced by the server. Deploy homogeneous gateway fleets before new clients
+rely on `GET /api/v1/atp/v3/capabilities`, because old gateway builds ignore
+unknown `model` fields and a different replica receiving `POST` can disagree.
+It is independent of `strict_model`. With `strict_model: true`
 and no `model`, the configured root is pinned. With `model`, that model is pinned
 whether `strict_model` is omitted, false or true, and the configured root is not also
 required. The field exists only on messages, not on cross-team delegation or delivery
@@ -1031,3 +1053,53 @@ uncooperative task is recovered as failed with an uncertain outcome. Recovery ne
 repeats provider calls. Task journal snapshots contain metadata only and remain
 separate from chat turn terminal snapshots. Rollback requires all overlapping task
 and turn executions to finish before restoring the original unique index.
+
+### Smidja device-originated client inference simulator
+
+When all three simulator environment variables are configured on the Go gateway
+(`SMIDJA_PLAN_SIMULATION_ENABLED=true`, an exact disposable canonical project ID in
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and comma-separated lowercase 64-hex SHA-256
+digests of the ASCII base64url-encoded device secret in
+`SMIDJA_PLAN_SIMULATION_DEVICE_SHA256`), v3 `GET /api/v1/atp/v3/capabilities`
+advertises `smidja_client_inference_simulation` only to the matching
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID` (a project-scoped capability, not real auth)
+and `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` accepts a WebSocket
+upgrade with `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`,
+and a single separate `X-Envai-Simulator-Device` header carrying an unpadded
+base64url-encoded 32-byte random secret (43 ASCII characters). When disabled or
+incompletely configured, the route returns `404 not_found`. Missing, duplicate,
+comma-joined, malformed, or mismatched `X-Envai-Simulator-Device` values return
+`401 unauthenticated`. Any project other than `SMIDJA_PLAN_SIMULATION_PROJECT_ID`
+is rejected with `403 forbidden`. Browser `Origin` headers are rejected with `403`,
+and URL query credentials (`token`, `access_token`, `api_key`, `bearer`) are
+rejected with `401`. Neither a shared nor a personal project key authorizes any
+OpenAI account. Test only over TLS or loopback via a non-browser client; never
+expose the device secret in logs, browsers, or inline command arguments.
+
+- **Separate bound socket**: the `client-inference` WebSocket is distinct from
+  `GET /api/v1/atp/v3/chats/{chat_id}/events` SSE streams. Turn lifecycle events
+  still flow to observers over SSE, while inference relay frames flow over the
+  bound WebSocket.
+- **Explicit start and wire frames**: the client starts the turn explicitly by
+  sending a JSON `begin` frame (`type: "begin"`, `mode: "simulation"`,
+  `message`, `root_source: "project" | "chatgpt_plan"`, optional `root_model`).
+  After admission, the gateway replies with `{"type":"accepted","turn_id":"cmpl_..."}`
+  and opens the inference relay (`infer` -> `delta` / `result` / `error`, plus
+  `cancel` on turn cancellation and client `stop`).
+- **Single orchestrator, local-only simulator, and ledger behavior**: there is no
+  second orchestrator. The simulator runs locally with synthetic/no real tokens.
+  Device inference over the bound WebSocket incurs no provider credit holds and is
+  not charged as provider inference in the ledger (`root_source: "chatgpt_plan"`
+  requires `root_model` and skips `Billing.AdmissionCheck` and provider charges).
+  Other normal platform and project costs still apply as usual (`root_source:
+  "project"` uses normal project billing; foreground subagents without
+  `config.smidja_plan_model` use the ordinary server-side provider and project
+  billing; normal tool/sandbox execution such as Sprites remains metered).
+  Foreground subagents with `config.smidja_plan_model` route over the same bound
+  WebSocket with no charged device inference in the ledger.
+- **Exclusions**: external client tools, `steer`, queued or synthetic deliveries,
+  background or detached plan calls, and native file attachments are not
+  included and fail closed with `client_inference_unavailable`. Disconnecting the
+  bound WebSocket cancels the turn. Cross-repo tests (pending user review),
+  microservices, staging, and production rollout or enabling are not verified,
+  and no OpenAI credentials, real device auth, or product completion are claimed.

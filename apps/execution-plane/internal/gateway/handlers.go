@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
@@ -18,14 +19,16 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	classifier    *phaseClassifier
-	mgr           *chat.Manager
-	authDB        chatTargetResolver
-	modelCatalog  modelCatalogValidator
-	cronClient    *cron.Client
-	cronAuth      *cron.Authenticator
-	attachments   attachments.Resolver
-	messageInputs attachments.Resolver
+	classifier                  *phaseClassifier
+	mgr                         *chat.Manager
+	authDB                      chatTargetResolver
+	modelCatalog                modelCatalogValidator
+	cronClient                  *cron.Client
+	cronAuth                    *cron.Authenticator
+	attachments                 attachments.Resolver
+	messageInputs               attachments.Resolver
+	startClientInference        clientInferenceStarter
+	clientInferencePingInterval time.Duration
 }
 
 type chatTargetResolver interface {
@@ -131,6 +134,14 @@ func parseAfter(r *http.Request) (int64, bool) {
 }
 
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, false)
+}
+
+func (a *api) messagesWithModelChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, true)
+}
+
+func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, requireModel bool) {
 	version, ok := negotiate(w, r, true)
 	if !ok {
 		return
@@ -151,6 +162,10 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+		return
+	}
+	if requireModel && !req.ModelSet {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is required")
 		return
 	}
 	if req.Attachments == nil {
@@ -347,11 +362,14 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 
 	identity, _ := auth.IdentityFromContext(r.Context())
 	if err := c.SteerTurn(req.Text, targetAgentID, identity.KeyID); err != nil {
-		if errors.Is(err, chat.ErrNoTurnInProgress) {
+		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "steering is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrNoTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
-			return
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -405,6 +423,8 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	identity, _ := auth.IdentityFromContext(r.Context())
 	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
 		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "client tool output is not allowed on a bound client inference turn")
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
 		case errors.Is(err, chat.ErrClientToolAlreadyResolved):
@@ -538,5 +558,13 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	nativeTasks := protocol.NativeTasksRequested(r, version)
-	_ = json.NewEncoder(w).Encode(CapabilitiesWithExtensions(version, nativeTasks))
+	response := CapabilitiesWithExtensions(version, nativeTasks)
+	if version == 3 {
+		if identity, ok := auth.IdentityFromContext(r.Context()); ok {
+			if config, configured := clientInferenceSimulatorConfig(); configured && identity.ProjectID == config.projectID {
+				response.Features = append(response.Features, "smidja_client_inference_simulation")
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }

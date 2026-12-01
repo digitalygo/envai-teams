@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"strings"
 
@@ -56,6 +57,8 @@ type turnOptions struct {
 	role             string
 	turnID           string
 	finish           func(string, string, string)
+	clientInference  *orchestrator.ClientInference
+	connectionCtx    context.Context
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {
@@ -99,6 +102,10 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 	if c.invalidated {
 		c.mu.Unlock()
 		return DeliveryReceipt{}, ErrChatNotFound
+	}
+	if c.turnInProgress && c.turnHasLiveRelay {
+		c.mu.Unlock()
+		return DeliveryReceipt{}, fmt.Errorf("%w: delivery is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
 	}
 	if job != nil && job.terminal {
 		c.mu.Unlock()

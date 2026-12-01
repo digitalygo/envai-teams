@@ -746,6 +746,124 @@ paths:
                       message: model catalog unavailable
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/messages-with-model:
+    post:
+      operationId: sendChatMessageWithModel
+      summary: Send a message with a required exact model override
+      description: 'Dedicated turn-admission route matching `POST /atp/v3/chats/{chat_id}/messages` while requiring an
+        explicit non-empty `model` field (`422 validation_error` / `invalid_model` when omitted). Leaves the plain
+        legacy `POST /atp/v3/chats/{chat_id}/messages` route intact for callers where `model` is optional.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: ^[!-~]+$
+        description: Required with attachment_ids; reuse on deliberate retry to recover the same accepted turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageWithModelRequest'
+      responses:
+        '202':
+          description: Message accepted, turn started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageAccepted'
+        '400':
+          description: Malformed JSON body or unsupported contract selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Missing or invalid model, validation failure, or policy error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or Teams model catalog unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/client-inference:
+    get:
+      operationId: connectClientInferenceSimulator
+      summary: Bound WebSocket for Smidja local-only client inference simulation
+      description: 'Optional WebSocket upgrade endpoint gated by the full simulator fence
+        (`SMIDJA_PLAN_SIMULATION_ENABLED=true`, exact disposable canonical `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and
+        comma-separated lowercase 64-hex `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` digests of the ASCII base64url-encoded
+        device secret; returns `404` when disabled or incomplete). When configured, v3 capabilities advertise
+        `smidja_client_inference_simulation` only to the matching `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped
+        capability, not real auth). Requires `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`, and
+        a single separate `X-Envai-Simulator-Device` header carrying an unpadded base64url-encoded 32-byte random secret
+        (43 ASCII characters). Rejects missing, duplicate, comma-joined, malformed, or mismatched
+        `X-Envai-Simulator-Device` (`401`), URL query credentials (`401`), project mismatch against
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (`403`), and browser `Origin` headers (`403`). Intended only for TLS or
+        loopback non-browser client testing; never log, expose to browsers, or pass the secret in inline command
+        arguments. Neither a shared nor a personal project key authorizes any OpenAI account. Distinct from
+        `GET /atp/v3/chats/{chat_id}/events` SSE streams.
+
+        The client starts a turn explicitly by sending a `begin` JSON frame (`mode: "simulation"`, `message`,
+        `root_source: "project" | "chatgpt_plan"`, optional `root_model`). Device inference over the bound socket
+        incurs no provider credit holds and is not charged as provider inference in the ledger (`root_source:
+        "chatgpt_plan"` skips `Billing.AdmissionCheck` and provider charges). Other normal platform and project costs
+        still apply as usual (`root_source: "project"` uses normal project billing, and non-plan server-side subagents
+        or normal tool/sandbox execution remain metered). External client tools, `steer`, queued/synthetic deliveries,
+        background/detached plan calls, and native file attachments are not supported on a bound turn.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: X-Envai-Simulator-Device
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]{43}$
+        description: Single separate header carrying an unpadded base64url-encoded 32-byte random device secret for
+          local TLS or loopback simulation testing (project-scoped fence, not real auth).
+      responses:
+        '101':
+          description: Switching Protocols to the bound client-inference WebSocket
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header not allowed or simulator project mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat not found or simulation feature disabled/incompletely configured (`SMIDJA_PLAN_SIMULATION_*`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
   /atp/v3/chats/{chat_id}/events:
     get:
       operationId: streamChatEvents
@@ -1152,6 +1270,15 @@ paths:
         cohort synthesis and final task output semantics. Workflows relying on these semantics must require that feature
         in addition to cross_team_delegation. The delegation_notify_origin feature allows optional notification
         suppression without changing final-job results. These additive features do not change contract version 3.
+        The turn_model_override feature is an additive discovery marker advertised on every v3 response, independent of
+        native-tasks-v1 (legacy v2 never advertises it), for clients meeting both old and new server deployments. It is
+        not a mandatory negotiation switch for existing callers of the exact model field and is not a precondition
+        enforced by the server. Because old gateway builds ignore unknown model fields and a different replica
+        receiving POST can disagree, deploy homogeneous gateway fleets before new clients rely on GET capabilities.
+        When `SMIDJA_PLAN_SIMULATION_ENABLED=true`, valid `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and valid
+        `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` are configured, v3 capabilities also advertise
+        `smidja_client_inference_simulation` only when the authenticated project matches
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped capability, not real auth).
 
         '
       tags:
@@ -10958,7 +11085,7 @@ components:
           minLength: 1
           not:
             pattern: "^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$"
-          description: Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
+          description: Optional per-turn model override (advertised by the additive turn_model_override capability for clients meeting both old and new deployments, not a server-enforced precondition or mandatory negotiation switch for existing callers). Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
           example: vendor/not-in-client-list
         strict_model:
           type: boolean
@@ -10968,6 +11095,12 @@ components:
             model is exact with strict_model omitted, false or true, does not require the configured root and pins the root without fallback.
             Children keep their existing cascade. The effective flag participates in idempotency; omitted and false are equivalent, and
             a changed policy returns 409.
+    ChatMessageWithModelRequest:
+      allOf:
+      - $ref: '#/components/schemas/ChatMessageRequest'
+      - type: object
+        required:
+        - model
     ChatMessageAccepted:
       type: object
       description: 'Acknowledgment for an accepted message. The message opened a turn identified by `turn_id` (the
@@ -11258,6 +11391,10 @@ components:
           type: array
           description: Optional protocol features implemented by the server. Require delegated_job_lifecycle before
             enabling workflows that use complete delegated-job outcomes; cross_team_delegation alone is insufficient.
+            The turn_model_override feature is an additive discovery marker advertised on every v3 response independent
+            of native-tasks-v1 (legacy v2 never advertises it) for clients meeting both old and new deployments; it
+            does not gate the optional model field as a server-enforced precondition or require existing callers to
+            negotiate capabilities first. Roll out homogeneous gateway fleets before new clients rely on GET capabilities.
           items:
             type: string
         contract_version:

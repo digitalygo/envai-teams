@@ -286,6 +286,16 @@ Letti da PHP (`config/chat_attachments.php`) e, per le voci indicate, dal gatewa
 | `CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS` | No | `24` | Ore di retention delle bozze |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Giorni di retention |
 
+## Simulazione client inference Smidja
+
+Disabilitata di default; solo per test locali su TLS o loopback con progetto usa-e-getta e senza token OpenAI reali. `compose.yaml` non dichiara queste variabili su `gateway` o `gateway-dev`, quindi l'`export` sulla shell host non le passa nei container senza dichiarazione o iniezione esplicita.
+
+| Variabile | Segreta | Default | Descrizione |
+| --- | --- | --- | --- |
+| `SMIDJA_PLAN_SIMULATION_ENABLED` | No | `false` | Abilita `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` e la capability scoped al progetto quando impostata letteralmente a `true` insieme a project ID e digest SHA-256 validi |
+| `SMIDJA_PLAN_SIMULATION_PROJECT_ID` | No | `""` | ID canonico del progetto usa-e-getta (`prj_<26-char ULID>`) autorizzato per `smidja_client_inference_simulation` e `client-inference` |
+| `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` | No (digest) | `""` | Digest SHA-256 esadecimali lowercase a 64 caratteri separati da virgola del segreto ASCII base64url (32 byte non paddati) inviato in `X-Envai-Simulator-Device` |
+
 ## Billing e crediti
 
 Spento di default. L'attivazione reale non è dichiarata dalla documentazione. Le tariffe sono configurazione versionata, non variabili.

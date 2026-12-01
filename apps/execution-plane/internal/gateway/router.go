@@ -127,7 +127,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// broker fail-closed with clienttools.ErrSignerNotConfigured.
 	mgrCfg.RequestSigner = ctw.signer
 
-	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing)}
+	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing), startClientInference: defaultClientInferenceStarter}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
@@ -185,6 +185,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages-with-model", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesWithModelChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference", authMW.Wrap(http.HandlerFunc(api.clientInferenceChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)

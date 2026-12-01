@@ -234,6 +234,8 @@ Execution-plane endpoints require `Authorization: Bearer envai_sk_...` (web sess
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages` | `sendChatMessage` | Execution | Bearer | Send a user message and start a turn (`202 Accepted`). |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages-with-model` | `sendChatMessageWithModel` | Execution | Bearer | Send a user message with a required exact `model` (`422 invalid_model` when omitted). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/client-inference` | `connectClientInferenceSimulator` | Execution | Bearer + `X-Envai-Simulator-Device` | Optional bound WebSocket for Smidja local-only simulation (`SMIDJA_PLAN_SIMULATION_*` fence; single `X-Envai-Simulator-Device` header, exact disposable project, TLS/loopback only, no URL query credentials, no `Origin`). |
 | `GET` | `/api/v1/atp/v3/chats/{chat_id}/events` | `streamChatEvents` | Execution | Bearer | Stream or replay (`?after=<seq>`) ATP events over SSE (`text/event-stream`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/cancel` | `cancelChatTurn` | Execution | Bearer | Cancel the active turn (`202 Accepted`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/steer` | `steerChatTurn` | Execution | Bearer | Record guidance (`turn.steered`) for the active turn; does not inject into the running LLM loop (`steer` is not in `capabilities.features`). |

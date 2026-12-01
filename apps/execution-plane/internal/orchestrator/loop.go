@@ -126,14 +126,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			tools = append(tools, CronTool())
 		}
 		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
-		// Client tools authorized for the orchestrator follow the delegate
-		// tool, in external_tools_enabled order (DRC client tools §runtime
-		// resolution step 3).
-		for _, def := range st.parentClientTools {
-			tools = append(tools, clientToolToTool(def))
+		if !st.hasLiveRelay() {
+			for _, def := range st.parentClientTools {
+				tools = append(tools, clientToolToTool(def))
+			}
 		}
 
-		if hasAttachmentContext(st.history) {
+		if hasAttachmentContext(st.history) && !st.isPlanTurn() {
 			if err := rt.checkAttachmentProviderInput(st.ctx, st.model, msgs, tools); err != nil {
 				return err
 			}
@@ -141,14 +140,15 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var res ProviderResponse
 		var err error
 		var streamed string
+		provider := st.rootProvider()
 		finishCost := usage.BeginCost(st.ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
+		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
 				return st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
+			res, err = provider.Chat(st.ctx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		if res.Model != "" {

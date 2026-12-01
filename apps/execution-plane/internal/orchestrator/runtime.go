@@ -115,8 +115,9 @@ type CompletionRequest struct {
 	// subagent share one pending map for the turn. Nil disables client tool
 	// execution (the tools are still offered when the registry resolves
 	// them, but the call answers a structured "not configured" error).
-	ClientTools   *clienttools.Broker
-	DeliveryInbox *DeliveryInbox
+	ClientTools     *clienttools.Broker
+	DeliveryInbox   *DeliveryInbox
+	ClientInference *ClientInference
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -505,13 +506,32 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 
+	if err := validateClientInference(st.req.ClientInference); err != nil {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: err})
+	}
+	if st.req.ClientInference == nil {
+		if _, present, _ := planModelSignal(team.Orchestrator); present {
+			return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: orchestrator requires a live client inference channel", ErrClientInferenceUnavailable)})
+		}
+	}
+	if st.isPlanTurn() && hasAttachmentContext(st.req.Messages) {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
+	if len(st.req.Attachments) > 0 && st.isPlanTurn() {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
+	if st.hasLiveRelay() && !st.isPlanTurn() && hasPlanDescendant(team) && (hasAttachmentContext(st.req.Messages) || len(st.req.Attachments) > 0) {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
 	model, err := rt.resolveRootModel(st, team.Orchestrator)
 	if err != nil {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
 	st.compaction = rt.compactionConfig()
-	if st.compaction.Enabled() {
+	if st.isPlanTurn() {
+		st.compaction = CompactionConfig{}
+	} else if st.compaction.Enabled() {
 		window, err := rt.attachmentWindow(st.ctx, model)
 		if err != nil {
 			return rt.finish(st, &codedError{code: "model_context_window_unavailable", err: err})

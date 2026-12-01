@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -117,6 +118,10 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		}
 
 		c.mu.Lock()
+		if c.turnInProgress && c.turnHasLiveRelay {
+			c.mu.Unlock()
+			return "", false, fmt.Errorf("%w: synthetic delivery is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+		}
 		if !c.turnInProgress {
 			if err := ctx.Err(); err != nil {
 				c.mu.Unlock()
@@ -139,6 +144,10 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		inbox := c.deliveryInbox
 		turnCtx := c.turnCtx
 		done := c.turnDone
+		if c.turnHasLiveRelay {
+			c.mu.Unlock()
+			return "", false, fmt.Errorf("%w: synthetic delivery is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+		}
 		c.mu.Unlock()
 
 		if c.manager.isDraining() {

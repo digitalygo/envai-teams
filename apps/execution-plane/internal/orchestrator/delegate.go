@@ -130,6 +130,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			// tool call stays the message binding: the loop pairs each
 			// result with the matching ToolCall.ID.
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				if st.hasLiveRelay() {
+					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+					continue
+				}
 				results[i] = rt.executeParentClientTool(st, tc, def)
 				st.lifecycle.addRootToolCall()
 				continue
@@ -192,11 +196,31 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 		return toolResult{content: ForegroundErrorToolResult("", "failed", UnknownAgentError(a.SubagentType)), isError: true}
 	}
 	derived := st.derivePermissions(member)
-	childModel, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, st.model)
-	if err != nil {
-		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
+	planModel, hasPlan, malformed := planModelSignal(member.Agent)
+	if malformed {
+		return toolResult{content: StructuredToolError("client_inference_unavailable", fmt.Sprintf("%s: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)), isError: true}
+	}
+	var clientProvider StreamingProvider
+	var childModel string
+	if hasPlan {
+		clientProvider = st.planChildProvider()
+		if clientProvider == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = planModel
+	} else {
+		parentEffective := st.model
+		if st.isPlanTurn() {
+			parentEffective = ""
+		}
+		resolved, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, parentEffective)
+		if err != nil {
+			return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
+		}
+		childModel = resolved
 	}
 	child := rt.newChildTask(st, member, derived, a, childModel)
+	child.clientProvider = clientProvider
 	childCtx, cancel := context.WithCancel(st.ctx)
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {
@@ -261,8 +285,18 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
 	}
+	if _, present, malformed := planModelSignal(member.Agent); present {
+		if malformed {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", fmt.Sprintf("%s: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)), isError: true}
+		}
+		return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+	}
 	derived := st.derivePermissions(member)
-	childModel, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, st.model)
+	parentEffective := st.model
+	if st.isPlanTurn() {
+		parentEffective = ""
+	}
+	childModel, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, parentEffective)
 	if err != nil {
 		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
@@ -320,19 +354,20 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 }
 
 type childTask struct {
-	detached    *DetachedTask
-	costs       providerCostState
-	id          string
-	description string
-	role        string
-	agent       *AgentRef
-	completion  *Completion
-	member      Member
-	derived     subagent.PermissionSet
-	prompt      string
-	st          *turnState
-	ctx         context.Context
-	cancel      context.CancelFunc
+	clientProvider StreamingProvider
+	detached       *DetachedTask
+	costs          providerCostState
+	id             string
+	description    string
+	role           string
+	agent          *AgentRef
+	completion     *Completion
+	member         Member
+	derived        subagent.PermissionSet
+	prompt         string
+	st             *turnState
+	ctx            context.Context
+	cancel         context.CancelFunc
 
 	mu      sync.Mutex
 	sealed  bool
