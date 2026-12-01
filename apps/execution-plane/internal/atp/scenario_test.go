@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -198,6 +199,10 @@ type harness struct {
 }
 
 func newHarness(t *testing.T, provider orchestrator.Provider, configure func(*orchestrator.Runtime)) *harness {
+	return newHarnessWithFSConfig(t, provider, fakesystem.Config{}, configure)
+}
+
+func newHarnessWithFSConfig(t *testing.T, provider orchestrator.Provider, fsCfg fakesystem.Config, configure func(*orchestrator.Runtime)) *harness {
 	t.Helper()
 	resolver := &testResolver{team: scenarioTeam(), model: scenarioModel}
 	rt := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
@@ -226,6 +231,7 @@ func newHarness(t *testing.T, provider orchestrator.Provider, configure func(*or
 	mgr := chat.NewManager(rt, resolver, chat.Config{
 		HeartbeatInterval: 5 * time.Millisecond,
 		RequestSigner:     testSigner{},
+		FSCfg:             fsCfg,
 	})
 	t.Cleanup(mgr.Close)
 	c, err := mgr.GetOrCreate(context.Background(), scenarioProjectID, scenarioWorkspaceID, scenarioChatID)
@@ -359,12 +365,20 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		if len(call.tools) == 0 {
 			return respondText("compact summary")(call)
 		}
+		toolMessages := 0
 		for _, m := range call.messages {
 			if m.Role == "tool" {
-				return respondText("child result")(call)
+				toolMessages++
 			}
 		}
-		return respondToolCalls(orchestrator.ToolCall{ID: "read_1", Name: "read", Arguments: `{"path":"/MEMORY.md"}`})(call)
+		switch toolMessages {
+		case 0:
+			return respondToolCalls(orchestrator.ToolCall{ID: "write_1", Name: "write", Arguments: `{"path":"/artifact/scenario.md","content":"scenario"}`})(call)
+		case 1:
+			return respondToolCalls(orchestrator.ToolCall{ID: "read_1", Name: "read", Arguments: `{"path":"/MEMORY.md"}`})(call)
+		default:
+			return respondText("child result")(call)
+		}
 	}
 
 	parentHandler := func(call providerCall) (orchestrator.ProviderResponse, error) {
@@ -396,14 +410,53 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 		)(call)
 	}
 
+	files := map[string]string{"/workspaces/" + scenarioWorkspaceID + "/MEMORY.md": "memory content"}
+	var filesMu sync.Mutex
+	ffsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		filesMu.Lock()
+		defer filesMu.Unlock()
+		var body map[string]any
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		target, _ := body["path"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		switch path.Base(r.URL.Path) {
+		case "mkdir":
+			_ = json.NewEncoder(w).Encode(map[string]any{"response": "", "truncated": false})
+		case "write_file":
+			content, _ := body["content_text"].(string)
+			files[target] = content
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"response":  "",
+				"truncated": false,
+				"mutation":  map[string]any{"kind": "created", "path": target, "file_id": strings.Repeat("a", 64)},
+			})
+		case "read_file":
+			if content, ok := files[target]; ok {
+				_ = json.NewEncoder(w).Encode(map[string]any{"response": content})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"response": "read_file: " + target + ": No such file or directory"})
+			}
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer ffsSrv.Close()
+
 	provider := &testProvider{parent: parentHandler, child: childHandler}
-	h := newHarness(t, &streamingTestProvider{provider}, func(rt *orchestrator.Runtime) {
+	fsCfg := fakesystem.Config{APIURL: ffsSrv.URL, HTTPTimeout: 5 * time.Second}
+	h := newHarnessWithFSConfig(t, &streamingTestProvider{provider}, fsCfg, func(rt *orchestrator.Runtime) {
 		rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 60, Threshold: 0.5})
 		rt.SetChatTitleStore(&scenarioTitleStore{})
 		rt.SetImageGenerator(scenarioImageGenerator{})
 	})
 
 	h.resolver.team.Orchestrator.ToolsEnabled = []orchestrator.ToolSpec{{Name: "generate_image"}}
+	h.resolver.team.Orchestrator.Permissions["write"] = true
+	for i := range h.resolver.team.Members {
+		h.resolver.team.Members[i].Agent.Permissions["write"] = true
+	}
 	h.resolver.contextWindow = 60
 	h.start(t, "Prima richiesta")
 	wakeup := orchestrator.NewEvent(orchestrator.EventChatCronWakeup, nil, map[string]any{
@@ -481,8 +534,8 @@ func TestScenarioUnionMatchesCapabilities(t *testing.T) {
 			t.Errorf("capabilities advertises %q which the scenario never emitted", typ)
 		}
 	}
-	if len(emitted) != 29 {
-		t.Errorf("scenario union size = %d, want 29", len(emitted))
+	if len(emitted) != 30 {
+		t.Errorf("scenario union size = %d, want 30", len(emitted))
 	}
 }
 
