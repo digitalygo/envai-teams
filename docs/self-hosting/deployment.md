@@ -214,8 +214,9 @@ After deploying the stack, verify each boundary before handing the service origi
    - `GET /v1/models` on the edge proxy returns `404 Not Found` (confirming legacy `/v1/*` rejection).
    - When `console` is deployed, `GET /console/` through the edge proxy returns `200 OK`, and `console`'s internal port `8080` is not published.
    - Forwarded headers: from the configured ingress peer, `X-Forwarded-Proto: https` and `X-Forwarded-Port: 443` over plain HTTP reach the control plane (verify signed URLs and `/admin` links use the public scheme and port), while `X-Forwarded-For` arrives as the immediate peer address, `X-Forwarded-Host` arrives as the unchanged `Host` header, and `Forwarded` is ignored for origin; from any other peer, the same proto and port claims are ignored, the scheme stays the direct one, and the `Host` header including any nonstandard port is unchanged. Sending `X-Forwarded-For` that claims a whitelisted address grants no proto or port trust. With `EDGE_TRUSTED_PROXIES` unset, all such proto and port claims are ignored.
-2. **Public key publication**:
+2. **Public key publication and client-tool signing**:
    - `GET /.well-known/jwks.json` returns `200` with a non-empty `keys` array (`Ed25519` public keys).
+   - Run `/usr/local/bin/gateway check-client-tool-signing` inside the `gateway` container/environment after provisioning, key rotation, or database restore. It fails closed and verifies `EXECUTION_SIGNING_KEK`, active envelope decryption, Ed25519 signing, and JWKS key matching, though it does not prove end-to-end client-tool delivery.
 3. **Contract negotiation and authentication**:
    - `GET /api/v1/atp/v3/capabilities` with `Authorization: Bearer <token>` and `X-Envai-Contract-Version: 3` returns `200`, echoes `X-Envai-Contract-Version: 3` in the response headers, and returns `"contract_version": 3`.
    - Calling `GET /api/v1/atp/v3/capabilities` without `X-Envai-Contract-Version: 3` returns `426 Upgrade Required` (`contract_upgrade_required`).

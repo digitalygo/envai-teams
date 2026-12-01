@@ -155,7 +155,15 @@ Defined in `apps/control-plane/config/services.php` and `apps/execution-plane/in
 | --- | --- | --- | --- |
 | `EXECUTION_SIGNING_KEK` | Yes | Empty | Base64-encoded 32-byte key-encryption key used to wrap and unwrap Ed25519 signing keys in `signing_keys`; when unset or invalid, the gateway starts with client-tool signing disabled and fails closed (`ErrSignerNotConfigured`) if a turn invokes a client tool |
 
-Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="envai:rewrap-signing-keys"` (or `php artisan envai:rewrap-signing-keys` inside the `control-plane` container; add `--force` to recreate existing envelopes). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
+Set `EXECUTION_SIGNING_KEK` before the control plane creates signing keys, or wrap keys that already exist by running `make COMPOSE="podman compose" DC="podman compose exec" artisan ARGS="envai:rewrap-signing-keys"` (or `php artisan envai:rewrap-signing-keys` inside the `control-plane` container; add `--force` only to recreate existing envelopes, not for normal provisioning). After the control plane has the value, recreate the `gateway` container so it reads the same KEK. Provide the value through your secret manager or root `.env`, never as a literal in a command line.
+
+After provisioning, key rotation, or a database restore, verify the gateway signing configuration inside the `gateway` container or environment:
+
+```bash
+podman compose exec gateway /usr/local/bin/gateway check-client-tool-signing
+```
+
+This command runs offline from any LLM, fails closed (exiting nonzero on a missing or invalid `EXECUTION_SIGNING_KEK`, a missing or corrupt active envelope in `signing_keys`, or an unavailable or mismatched JWKS key), and outputs stage-only diagnostics without exposing keys, signatures, or connection strings. It checks gateway configuration, envelope decryption, Ed25519 signing, and JWKS public-key verification, but it does not prove end-to-end client-tool delivery during a turn.
 
 ### Web search, image generation, media custody, and S3 storage
 
