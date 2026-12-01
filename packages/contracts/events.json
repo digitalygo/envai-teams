@@ -809,9 +809,34 @@
             "sig": {
               "type": "string",
               "description": "Unpadded base64url Ed25519 signature over the canonical payload `call_id + \"\\n\" + tool_name + \"\\n\" + canonical_json(args)` per RFC 8785."
+            },
+            "scoped": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "version",
+                "kid",
+                "sig"
+              ],
+              "properties": {
+                "version": {
+                  "type": "integer",
+                  "const": 1,
+                  "description": "Scoped proof version, always 1 for this binding scheme."
+                },
+                "kid": {
+                  "type": "string",
+                  "description": "Key id for the scoped proof, matching a public key in `/.well-known/jwks.json`. Resolved independently from the legacy kid so a key rotation between the two proofs is represented faithfully."
+                },
+                "sig": {
+                  "type": "string",
+                  "description": "Unpadded base64url Ed25519 signature over the scoped canonical payload: the line envai-teams:client-tool:scope:v1, then chat_id, turn_id, call_id, tool_name and canonical_json(args) per RFC 8785, each on its own line in that order."
+                }
+              },
+              "description": "Scoped chat and turn binding proof for foreground ATP v3 client tool requests. The preimage binds the envelope chat_id and turn_id with call_id, tool_name and the canonical args. Detached task events and legacy replayed events carry no scoped proof."
             }
           },
-          "description": "EdDSA signature covering the canonical request payload, so the client can verify the request originated from the execution plane before executing."
+          "description": "EdDSA signature covering the canonical request payload, so the client can verify the request originated from the execution plane before executing. The legacy alg, kid and sig triple does not bind chat_id or turn_id and is not evidence for scope binding. Foreground ATP v3 requests with the advertised capability add the scoped proof under signature.scoped."
         }
       }
     },

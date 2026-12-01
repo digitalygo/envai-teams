@@ -167,8 +167,11 @@ data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyj","seq":17,"ts":"2026-10-15T14:
 
 ```text
 data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyq","seq":23,"ts":"2026-10-15T14:08:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","tool_name":"lookup_order","kind":"client","args":{"order_id":"ord_123"},"signature":{"alg":"EdDSA","kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw"}}}
-data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","tool_name":"lookup_order","kind":"client","args":{"order_id":"ord_123"},"signature":{"alg":"EdDSA","kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw","scoped":{"version":1,"kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw"}}}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxys","seq":25,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}}
 ```
+
+The first `agent.tool.request` shows the legacy `signature` shape retained by historical events and `task.event` detached task wrappers (`turn_id: null`). The second shows the additive `signature.scoped` (`{ version: 1, kid, sig }`) block emitted on new signing-enabled foreground ATP v3 turns (including `anonymize: true` turns) when `client_tool_scope_signature_v1` is configured.
 
 If no output is submitted to `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` before the tool's `timeout_seconds` deadline (default 120 seconds, maximum 600), the gateway emits an error `agent.tool.result` and resumes the branch:
 
@@ -388,7 +391,7 @@ Response (`200 OK` with `X-Envai-Contract-Version: 3`):
 }
 ```
 
-The base feature list is exactly the eight values above. When the corresponding pipelines are enabled, the response also lists `chat_attachments`, `chat_attachment_originals`, and `wiki_original_sources`. `steer` and `approval` are never advertised.
+The base feature list is exactly the eight values above. When the corresponding pipelines are enabled, the response also lists `chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and `client_tool_scope_signature_v1`. `steer` and `approval` are never advertised.
 
 ## 4. Control-plane client tools, agent authorization, and chat crons
 

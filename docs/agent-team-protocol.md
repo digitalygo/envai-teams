@@ -338,11 +338,17 @@ This is not transparent HTTP idempotency and does not reveal the original
 outcome after an ambiguous response.
 
 Every `agent.tool.request` carries an EdDSA signature so the client can verify
-the request originated from the execution plane before executing. The signature
-covers the exact UTF-8 bytes `call_id + "\n" + tool_name + "\n" +
+the request originated from the execution plane before executing. The legacy
+signature covers the exact UTF-8 bytes `call_id + "\n" + tool_name + "\n" +
 canonical_json(args)`, where only `args` is canonicalized per RFC 8785. It is
 signed with the same Ed25519 key family that signs API key JWTs and verified
-with the public key from `/.well-known/jwks.json`.
+with the public key from `/.well-known/jwks.json`. When
+`client_tool_scope_signature_v1` is configured, new signing-enabled foreground
+ATP v3 `agent.tool.request` events (including `anonymize: true` turns) also
+carry an optional additive `signature.scoped` block (`{ version: 1, kid, sig }`)
+binding the request to the authoritative envelope `chat_id` and `turn_id`, while
+detached task wrappers, historical events, and frozen ATP v2 retain legacy
+signatures unchanged (see section 10).
 
 ### Resolve an approval
 
@@ -446,7 +452,7 @@ contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools`, `chat_title`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
-and `pii_anonymization` features; `steer` and `approval`
+`pii_anonymization`, and `client_tool_scope_signature_v1` features; `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -663,7 +669,12 @@ Server, knowledge, and code tools use `agent.tool.start`, optional
 
 ### Client tool signature
 
-Every `agent.tool.request` with `kind: "client"` carries a `signature` block:
+Every `agent.tool.request` with `kind: "client"` carries a `signature` block.
+Legacy `signature` (`alg`, `kid`, `sig`) is always preserved for additive
+compatibility. When `client_tool_scope_signature_v1` is configured, new
+signing-enabled foreground ATP v3 `agent.tool.request` events (including
+privacy-protected `anonymize: true` turns) also carry an optional nested
+`signature.scoped` block:
 
 ```json
 {
@@ -674,20 +685,41 @@ Every `agent.tool.request` with `kind: "client"` carries a `signature` block:
   "signature": {
     "alg": "EdDSA",
     "kid": "sig_01j5...",
-    "sig": "base64url_no_padding..."
+    "sig": "base64url_no_padding...",
+    "scoped": {
+      "version": 1,
+      "kid": "sig_01j5...",
+      "sig": "base64url_no_padding..."
+    }
   }
 }
 ```
 
-The canonical payload for verification is:
+The legacy canonical payload for verification is:
 
 ```text
 call_id + "\n" + tool_name + "\n" + canonical_json(args)
 ```
 
-Where `canonical_json` follows RFC 8785 (sorted keys, no whitespace outside
-strings). The client verifies with the public key from
-`/.well-known/jwks.json`, matching `signature.kid`.
+The scoped preimage for `signature.scoped` is:
+
+```text
+"envai-teams:client-tool:scope:v1\n" + chat_id + "\n" + turn_id + "\n" + call_id + "\n" + tool_name + "\n" + canonical_json(args)
+```
+
+Where `chat_id` and `turn_id` are the authoritative envelope values and
+`canonical_json` follows RFC 8785 (sorted keys, no whitespace outside strings,
+no trailing newline). The client verifies with the public key from
+`/.well-known/jwks.json`, matching `signature.kid` (or `signature.scoped.kid`).
+
+Strict recipients must require `signature.scoped`, validate `version == 1`,
+verify the Ed25519 cryptographic signature, and match both envelope `chat_id`
+and `turn_id` to the expected local context before resolving or executing, with
+no fallback to the legacy signature when scoped proof is missing or invalid.
+Verification errors and diagnostics must not disclose raw `args` or signing
+keys. Detached task wrappers (`task.event` wrapping `agent.tool.request`, where
+envelope `turn_id` is `null`), historical events, and frozen ATP v2 are outside
+the scope of `signature.scoped` and retain legacy signature behavior unchanged.
 
 ### Client tool registration and permissions
 
@@ -848,8 +880,9 @@ and `agent_artifacts`. Opt-in PII anonymization adds `turn.anonymization.started
 types they do not recognize; ATP v2 is unchanged). Native task opt-in adds the
 task and delivery events and
 features listed below. When the corresponding pipelines are enabled it also lists
-`chat_attachments`, `chat_attachment_originals` and `wiki_original_sources`;
-declaration-only types in `events.json` are valid but not advertised.
+`chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and
+`client_tool_scope_signature_v1`; declaration-only types in `events.json` are
+valid but not advertised.
 
 ## 17. Sequence examples
 
@@ -984,9 +1017,11 @@ the parent. Cancellation is best effort for external effects.
 
 Detached activity has a null envelope `turn_id`. `task.started` identifies
 `task_id` and `origin_turn_id`; `task.event` wraps child events in `event_type` and
-`event_payload`. For a wrapped `agent.tool.request`, verify its signature and submit
-its output to that execution chat’s `tool-output` endpoint. Its broker remains
-available after the parent terminal. A final `task.completed`, `task.failed` or
+`event_payload`. For a wrapped `agent.tool.request`, envelope `turn_id` is
+`null`, so `signature.scoped` is not present; verify its legacy `signature` and
+submit its output to that execution chat’s `tool-output` endpoint. Its broker
+remains available after the parent terminal. A final `task.completed`,
+`task.failed` or
 `task.cancelled` contains the task status and integral output. No child event is
 appended to the old terminal turn, and task usage is accounted separately.
 

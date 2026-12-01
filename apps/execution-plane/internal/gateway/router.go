@@ -135,13 +135,14 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	mgrCfg.RequestSigner = ctw.signer
 
 	api := &api{
-		authDB:           db,
-		modelCatalog:     store,
-		cronClient:       cronClient,
-		cronAuth:         cron.NewAuthenticator(cronConfig.ServiceSecret),
-		classifier:       newPhaseClassifier(pool, usageRecorder, billing),
-		piiService:       piiService,
-		messageBodyLimit: cfg.CompletionBodyLimit,
+		authDB:                     db,
+		modelCatalog:               store,
+		cronClient:                 cronClient,
+		cronAuth:                   cron.NewAuthenticator(cronConfig.ServiceSecret),
+		classifier:                 newPhaseClassifier(pool, usageRecorder, billing),
+		piiService:                 piiService,
+		clientToolSignerConfigured: ctw.signer != nil,
+		messageBodyLimit:           cfg.CompletionBodyLimit,
 	}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")

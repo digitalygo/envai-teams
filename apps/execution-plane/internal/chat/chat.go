@@ -499,7 +499,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.turnSource = options.source
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
-	c.broker = clienttools.NewBroker(c.signer, turnID)
+	c.broker = clienttools.NewForegroundBroker(c.signer, c.chatID, turnID)
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(executionCtx)
 	c.turnCtx = turnCtx

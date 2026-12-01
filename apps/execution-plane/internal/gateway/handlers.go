@@ -21,16 +21,17 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	classifier       *phaseClassifier
-	mgr              *chat.Manager
-	authDB           chatTargetResolver
-	modelCatalog     modelCatalogValidator
-	cronClient       *cron.Client
-	cronAuth         *cron.Authenticator
-	attachments      attachments.Resolver
-	messageInputs    attachments.Resolver
-	piiService       *pii.Service
-	messageBodyLimit int64
+	classifier                 *phaseClassifier
+	mgr                        *chat.Manager
+	authDB                     chatTargetResolver
+	modelCatalog               modelCatalogValidator
+	cronClient                 *cron.Client
+	cronAuth                   *cron.Authenticator
+	attachments                attachments.Resolver
+	messageInputs              attachments.Resolver
+	piiService                 *pii.Service
+	clientToolSignerConfigured bool
+	messageBodyLimit           int64
 }
 
 type chatTargetResolver interface {
@@ -707,6 +708,9 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	if version == 3 && a.piiService != nil {
 		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
 		capabilities.Features = append(capabilities.Features, "pii_anonymization")
+	}
+	if version == 3 && a.clientToolSignerConfigured {
+		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }

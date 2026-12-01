@@ -198,9 +198,41 @@ Before executing the requested tool locally, your client must perform these veri
 > [!warning]
 > Never use plain `JSON.stringify(args)` or an uncanonicalized JSON encoder to build the signing input when `args` can contain multiple keys, nested objects, or floating-point numbers. Key-order or number-formatting differences alter the signed byte sequence and cause valid signatures to fail verification. Use a tested RFC 8785 (JCS) library in your client language.
 
+### Scoped signature verification (`signature.scoped`)
+
+When `GET /api/v1/atp/v3/capabilities` advertises `client_tool_scope_signature_v1` in `features`, new signing-enabled foreground ATP v3 `agent.tool.request` events (including privacy-protected `anonymize: true` turns) preserve the legacy `signature` (`{ alg, kid, sig }`) and add an optional nested `signature.scoped` object:
+
+```json
+"signature": {
+  "alg": "EdDSA",
+  "kid": "sig_01j5abcdefghjkmnpqrstvwxyz",
+  "sig": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw",
+  "scoped": {
+    "version": 1,
+    "kid": "sig_01j5abcdefghjkmnpqrstvwxyz",
+    "sig": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw"
+  }
+}
+```
+
+The scoped preimage binds the call to the authoritative envelope `chat_id` and `turn_id` with no trailing newline:
+
+```text
+envai-teams:client-tool:scope:v1\n<chat_id>\n<turn_id>\n<call_id>\n<tool_name>\n<rfc8785_canonical_json_of_args>
+```
+
+Strict recipients requiring scoped proof must:
+
+1. Require `signature.scoped` to be present and validate `signature.scoped.version === 1`.
+2. Verify `signature.scoped.sig` over the scoped preimage using the Ed25519 public key for `signature.scoped.kid` from `/.well-known/jwks.json`.
+3. Match both the authoritative envelope `chat_id` and `turn_id` against the expected local chat and turn context before resolving or executing the tool.
+4. Reject the request immediately without executing or falling back to the legacy `signature` if `signature.scoped` is missing, malformed, or fails verification.
+
+Verification errors and logs must never expose raw `args` or signing keys. Detached task wrappers (`task.event` wrapping `agent.tool.request`, where envelope `turn_id` is `null`), historical events, and frozen ATP v2 events do not carry `signature.scoped` and continue to use legacy signature behavior. Consumers that only read additive fields continue to verify `signature` unchanged; this guide describes the additive ATP v3 design and does not claim that SDK verifiers are released across all repositories.
+
 ### Run local code safely
 
-A valid signature proves the request came from the execution plane. It does not make every replayed event safe to execute, because the signature covers only `call_id`, `tool_name`, and the canonical `args`, not the rest of the event envelope such as the chat or `seq`. Before running local side effects, your client should:
+A valid legacy signature proves the request came from the execution plane, while `signature.scoped` additionally binds the request to `chat_id` and `turn_id`. Neither signature covers `seq` or replay state, so before running local side effects, your client should:
 
 - Keep an exact local allowlist of tool names and validate `args` against your own schema for each tool.
 - Associate the event with the authenticated chat and a pending call you expect.
