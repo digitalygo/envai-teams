@@ -164,6 +164,35 @@ func TestRunHappyPath(t *testing.T) {
 	}
 }
 
+func TestRunWithoutSubagentsOmitsDelegateTask(t *testing.T) {
+	t.Parallel()
+	team := testTeam(nil)
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+	provider := newFakeProvider([]providerHandler{respond("Direct answer")}, nil)
+	rt := newTestRuntime(resolver, provider)
+	buf := &EventBuffer{}
+	completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+	if err != nil {
+		t.Fatalf("ExecuteTurn() error = %v", err)
+	}
+	if completion.Status != StatusSucceeded {
+		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
+	}
+	calls := provider.ParentCalls()
+	if len(calls) != 1 {
+		t.Fatalf("parent call count = %d, want 1", len(calls))
+	}
+	if len(calls[0].tools) != 1 || calls[0].tools[0].Name != "set_chat_title" {
+		t.Errorf("parent tools = %+v, want only [set_chat_title]", calls[0].tools)
+	}
+	if system := firstSystem(calls[0]); strings.Contains(system, "delegate_task") {
+		t.Errorf("parent system prompt mentions delegate_task without subagents: %q", system)
+	}
+	if len(provider.ChildCalls()) != 0 {
+		t.Error("unexpected child calls")
+	}
+}
+
 // TestRunInvalidInput verifies the validation contract: invalid input returns
 // an error BEFORE any event is emitted.
 func TestRunInvalidInput(t *testing.T) {

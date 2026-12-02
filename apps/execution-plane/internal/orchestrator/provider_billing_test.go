@@ -984,10 +984,10 @@ func TestOpenRouterLargeCompactionInputOmitsLegacyCapAndPreservesHistory(t *test
 		t.Fatalf("parent final message = %v", parentMessages[2])
 	}
 	parentTools, ok := parent.body["tools"].([]any)
-	if !ok || len(parentTools) < 2 {
-		t.Fatalf("parent tools = %v, want delegate_task and set_chat_title retained", parent.body["tools"])
+	if !ok || len(parentTools) != 1 {
+		t.Fatalf("parent tools = %v, want only set_chat_title retained for a team with no members", parent.body["tools"])
 	}
-	for index, name := range []string{"delegate_task", "set_chat_title"} {
+	for index, name := range []string{"set_chat_title"} {
 		tool, ok := parentTools[index].(map[string]any)
 		if !ok {
 			t.Fatalf("parent tool %d = %v", index, parentTools[index])

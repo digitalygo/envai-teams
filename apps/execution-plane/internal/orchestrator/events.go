@@ -32,6 +32,7 @@ const (
 	EventAgentEscalate          = "agent.escalate"
 	EventAgentEscalationResult  = "agent.escalation.result"
 	EventAgentArtifact          = "agent.artifact"
+	EventAgentArtifactMutation  = "agent.artifact.mutation"
 	EventAgentContextCompacting = "agent.context.compacting"
 	EventAgentContextCompacted  = "agent.context.compacted"
 	EventAgentDone              = "agent.done"

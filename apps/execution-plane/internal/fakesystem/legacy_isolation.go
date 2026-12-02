@@ -38,6 +38,37 @@ func (f *legacyIsolation) Stat(ctx context.Context, p string) (FileInfo, error) 
 	}
 	return f.base.Stat(ctx, clean)
 }
+func (f *legacyIsolation) WriteWithReceipt(ctx context.Context, p string, data []byte) (MutationReceipt, bool, error) {
+	clean, err := normalizePath(p)
+	if err != nil {
+		return MutationReceipt{}, false, err
+	}
+	if IsManagedNamespace(clean) {
+		return MutationReceipt{}, false, ErrReadOnly
+	}
+	mutating, ok := f.base.(MutationFilesystem)
+	if !ok {
+		if err := f.base.Write(ctx, clean, data); err != nil {
+			return MutationReceipt{}, false, err
+		}
+		return MutationReceipt{}, false, nil
+	}
+	return mutating.WriteWithReceipt(ctx, clean, data)
+}
+func (f *legacyIsolation) DeleteFile(ctx context.Context, p string) (MutationReceipt, error) {
+	clean, err := normalizePath(p)
+	if err != nil {
+		return MutationReceipt{}, err
+	}
+	if IsManagedNamespace(clean) {
+		return MutationReceipt{}, ErrReadOnly
+	}
+	mutating, ok := f.base.(MutationFilesystem)
+	if !ok {
+		return MutationReceipt{}, ErrMutationUnsupported
+	}
+	return mutating.DeleteFile(ctx, clean)
+}
 func (f *legacyIsolation) List(ctx context.Context, p string) ([]Entry, error) {
 	clean, err := normalizePath(p)
 	if err != nil {

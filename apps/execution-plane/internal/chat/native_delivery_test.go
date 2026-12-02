@@ -227,7 +227,7 @@ type nativeBackgroundProvider struct {
 func (p *nativeBackgroundProvider) Chat(ctx context.Context, model string, messages []orchestrator.Message, tools []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
 	parent := false
 	for _, tool := range tools {
-		if tool.Name == "delegate_task" {
+		if tool.Name == "set_chat_title" {
 			parent = true
 		}
 	}

@@ -66,6 +66,37 @@ func (f *Filesystem) Write(ctx context.Context, p string, data []byte) error {
 	}
 	return f.Legacy.Write(ctx, clean, data)
 }
+func (f *Filesystem) WriteWithReceipt(ctx context.Context, p string, data []byte) (fakesystem.MutationReceipt, bool, error) {
+	clean, err := checkedPath(p)
+	if err != nil {
+		return fakesystem.MutationReceipt{}, false, err
+	}
+	if managedWikiPath(clean) || clean == "/" {
+		return fakesystem.MutationReceipt{}, false, fakesystem.ErrReadOnly
+	}
+	mutating, ok := f.Legacy.(fakesystem.MutationFilesystem)
+	if !ok {
+		if err := f.Legacy.Write(ctx, clean, data); err != nil {
+			return fakesystem.MutationReceipt{}, false, err
+		}
+		return fakesystem.MutationReceipt{}, false, nil
+	}
+	return mutating.WriteWithReceipt(ctx, clean, data)
+}
+func (f *Filesystem) DeleteFile(ctx context.Context, p string) (fakesystem.MutationReceipt, error) {
+	clean, err := checkedPath(p)
+	if err != nil {
+		return fakesystem.MutationReceipt{}, err
+	}
+	if managedWikiPath(clean) || clean == "/" {
+		return fakesystem.MutationReceipt{}, fakesystem.ErrReadOnly
+	}
+	mutating, ok := f.Legacy.(fakesystem.MutationFilesystem)
+	if !ok {
+		return fakesystem.MutationReceipt{}, fakesystem.ErrMutationUnsupported
+	}
+	return mutating.DeleteFile(ctx, clean)
+}
 func (f *Filesystem) List(ctx context.Context, p string) ([]fakesystem.Entry, error) {
 	clean, err := checkedPath(p)
 	if err != nil {

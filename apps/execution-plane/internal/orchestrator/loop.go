@@ -113,9 +113,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			return errTurnCancelled
 		}
 
-		delegateTool := DelegateTaskTool(invocableNames(st.team), strings.Join(invocableDescriptions(st.team), ", "))
 		msgs := rt.buildParentMessages(st)
-		tools := []Tool{delegateTool, SetChatTitleTool()}
+		tools := make([]Tool, 0, 2)
+		if names := invocableNames(st.team); len(names) > 0 {
+			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
+		}
+		tools = append(tools, SetChatTitleTool())
 		if st.perms["generate_image"] {
 			tools = append(tools, generateImageTool())
 		}

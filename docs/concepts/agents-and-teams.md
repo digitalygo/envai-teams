@@ -17,7 +17,7 @@ Every agent definition requires a `mode` field (`"primary"` or `"subagent"`):
 
 | Mode | Purpose | Built-in server tools |
 | --- | --- | --- |
-| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` and `set_chat_title` |
+| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (only when the resolved team has an eligible subagent) and `set_chat_title` |
 | `subagent` | Specialist member on a team (`members[]`). Executes a focused task delegated by the orchestrator and returns its final output to the parent loop. | Never receives `delegate_task` (at default depth `1`) or `set_chat_title` |
 
 Agent definitions never expose a `MAX_TOKENS` setting. Context compaction thresholds and loop iteration limits are enforced per turn by the execution plane, not per agent definition.
@@ -41,7 +41,7 @@ A `team` pairs exactly one `primary` agent (`orchestrator_id`) with zero or more
 
 Keep two rules in mind when assembling teams and writing orchestrator prompts:
 
-- Only team members whose agent definition has `mode: "subagent"` are exposed to the orchestrator's `delegate_task` tool. The orchestrator itself cannot appear in `members`.
+- Only team members whose agent definition has `mode: "subagent"` are exposed to the orchestrator's `delegate_task` tool. The orchestrator itself cannot appear in `members`. When the resolved team has no eligible subagent, the orchestrator is not offered `delegate_task` at all and answers directly.
 - When the orchestrator calls `delegate_task(description, prompt, subagent_type, task_id?, background?)`, the gateway resolves `subagent_type` against the member agent definition's exact `name` (for example `starter-writer`), not the member entry's `role` label (`writer`). Use `role` as a human-readable membership label, and reference the member's `name` whenever a prompt instructs the orchestrator which `subagent_type` to call.
 
 ### Foreground and background delegation

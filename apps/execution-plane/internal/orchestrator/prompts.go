@@ -55,7 +55,11 @@ func DelegateTaskTool(availableTypes []string, memberDescriptions string) Tool {
 func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 	tmpl := def.SystemPrompt
 	if tmpl == "" {
-		tmpl = orchestratorSystemPrompt
+		if len(memberNames) == 0 {
+			tmpl = orchestratorSystemPromptNoSubagents
+		} else {
+			tmpl = orchestratorSystemPrompt
+		}
 	}
 	return replacePlaceholders(tmpl, map[string]string{
 		"{{member_names}}": strings.Join(memberNames, ", "),
