@@ -712,5 +712,8 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	if version == 3 && a.clientToolSignerConfigured {
 		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")
 	}
+	if version == 3 && a.messageInputs != nil {
+		capabilities.Features = append(capabilities.Features, "message_idempotency")
+	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }
