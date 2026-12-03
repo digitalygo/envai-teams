@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-18
-updated_at: 2026-11-30
+updated_at: 2026-12-03
 files_edited:
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - apps/execution-plane/internal/pii/service.go
@@ -49,6 +49,15 @@ files_edited:
   - docs/openapi.yaml
   - packages/contracts/EXAMPLES.md
   - packages/contracts/README.md
+  - apps/control-plane/app/Services/ChatAttachments/AttachmentService.php
+  - apps/control-plane/app/Services/ChatAttachments/AcceptedInputStore.php
+  - apps/control-plane/app/Services/ChatAttachments/ProtectedPdfInspector.php
+  - apps/control-plane/database/migrations/2026_11_07_000001_add_protected_text_attachment_mode.php
+  - apps/control-plane/database/migrations/2026_11_07_000002_add_pin_required_to_pii_dictionary_scopes.php
+  - apps/execution-plane/internal/attachments/client.go
+  - apps/execution-plane/internal/pii/file_client.go
+  - apps/execution-plane/internal/orchestrator/chattitle.go
+  - docs/guides/chat-attachments.md
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
@@ -174,3 +183,11 @@ The Go fixes check outcome-capture returns in tests and propagate the existing p
 Independent verification passed: PostgreSQL migration suite (187 tests, 1436 assertions), scoped Pint, Go 1.26.10 race suite, vet, build, golangci-lint 2.13.2 with zero issues, and 170 debug UI tests. Both branches of the new production error check were executed. Quality and defensive security reviews passed. The same-day Trivy source scan found no fixable high or critical findings; the dependency inventory is unchanged.
 
 The database tests used only disposable PostgreSQL and Redis containers. An initial Compose invocation recreated the local default project's PostgreSQL, Redis, and Mailpit containers without deleting their volumes or using them for the tests. The separate Verda preview was not refreshed, and no production operation was performed.
+
+## Update 2026-12-03: Protected text attachments for digital PDFs
+
+The developer approved local changes on `feature/pii-anonymization` and an SDK companion branch, with BudgetMind integration deferred until the SDK is released. The additive `protected_text` upload mode validates digital PDFs locally and uses the existing `envai-pii` multipart endpoint on `alpha` during protected-turn preparation. Native uploads remain the default. Scans and raster-bearing PDFs are rejected in this mode rather than passed to external OCR.
+
+The gateway reads the authorized private attachment snapshot using the active turn identity and lease, sends the PDF only to the pinned private analyzer, and adds only its pseudonymized text to model context. The sanitized question remains the title source. The chat dictionary records the pinned-transport requirement, including empty-delta PDF analyses and derived chats. Laravel seals new opted-in prepared text, checks retention before returning it, and does not backfill older records. Both additive migrations refuse reversal while dependent records remain. The new capability is off by default; the [attachment guide](../../../docs/guides/chat-attachments.md) documents migration, fleet compatibility and rollback constraints.
+
+Verification in isolated environments: the existing `envai-pii` `alpha` suite passed 1,246 tests. A cross-repository multipart HTTP test verified one shared email placeholder across a synthetic PDF and question with real extraction and the standard email detector, but not the neural detector. In Teams, all 162 mapped Pest cases passed with 2,732 assertions on PostgreSQL, including both migrations and their rollback guards. The five affected Go packages passed race, coverage and vet checks with Go 1.26.10. Quality and defensive security reviews passed for the local changes. Broader suites were not certified green: a gateway timing failure also occurred on the unchanged baseline, and an earlier broad Laravel run reported provider-configuration and fixture-mount failures outside the protected-attachment tests. No provider inference, deployment, commit or push was performed for this follow-up.

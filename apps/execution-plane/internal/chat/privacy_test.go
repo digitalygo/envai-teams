@@ -26,6 +26,7 @@ type chatPrivacyStore struct {
 	scopes       map[string]map[string]string
 	turns        map[string]pii.Snapshot
 	rev          map[string]int64
+	pinned       map[string]bool
 	saveCalls    int
 	recoverCalls int
 	recoverErr   error
@@ -33,7 +34,7 @@ type chatPrivacyStore struct {
 }
 
 func newChatPrivacyStore() *chatPrivacyStore {
-	return &chatPrivacyStore{scopes: map[string]map[string]string{}, turns: map[string]pii.Snapshot{}, rev: map[string]int64{}}
+	return &chatPrivacyStore{scopes: map[string]map[string]string{}, turns: map[string]pii.Snapshot{}, rev: map[string]int64{}, pinned: map[string]bool{}}
 }
 
 func (s *chatPrivacyStore) Begin(ctx context.Context, scope pii.Scope, claim pii.Claim, seed map[string]string) (pii.Snapshot, error) {
@@ -58,12 +59,20 @@ func (s *chatPrivacyStore) Begin(ctx context.Context, scope pii.Scope, claim pii
 		dictionary[key] = value
 	}
 	seedCopy := copyMap(dictionary)
-	snapshot := pii.Snapshot{TurnID: claim.TurnID, Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: seedCopy, Revision: s.rev[scope.ChatID], TurnRevision: 1}
+	snapshot := pii.Snapshot{TurnID: claim.TurnID, Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: seedCopy, Revision: s.rev[scope.ChatID], TurnRevision: 1, PinRequired: s.pinned[scope.ChatID]}
 	s.turns[claim.TurnID] = snapshot
 	return snapshot, nil
 }
 
 func (s *chatPrivacyStore) Save(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	return s.saveFiles(ctx, scope, claim, expected, dictionary, delta, false)
+}
+
+func (s *chatPrivacyStore) SaveFiles(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	return s.saveFiles(ctx, scope, claim, expected, dictionary, delta, true)
+}
+
+func (s *chatPrivacyStore) saveFiles(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary map[string]string, delta map[string]string, setPinRequired bool) (pii.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return pii.Snapshot{}, err
 	}
@@ -86,6 +95,10 @@ func (s *chatPrivacyStore) Save(ctx context.Context, scope pii.Scope, claim pii.
 	current.Delta = copyMap(current.Delta)
 	current.Revision = s.rev[scope.ChatID]
 	current.TurnRevision++
+	if setPinRequired {
+		s.pinned[scope.ChatID] = true
+	}
+	current.PinRequired = s.pinned[scope.ChatID]
 	s.turns[claim.TurnID] = current
 	return current, nil
 }
@@ -105,7 +118,7 @@ func (s *chatPrivacyStore) Recover(ctx context.Context, scope pii.Scope, turnID 
 		if !ok {
 			return pii.Snapshot{}, pii.ErrNotFound
 		}
-		return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: s.rev[scope.ChatID]}, nil
+		return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: s.rev[scope.ChatID], PinRequired: s.pinned[scope.ChatID]}, nil
 	}
 	snapshot, ok := s.turns[turnID]
 	if !ok {
@@ -132,7 +145,8 @@ func (s *chatPrivacyStore) Fork(ctx context.Context, source, destination pii.Sco
 	}
 	s.scopes[destination.ChatID] = copyMap(dictionary)
 	s.rev[destination.ChatID] = 1
-	return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1}, nil
+	s.pinned[destination.ChatID] = s.pinned[source.ChatID]
+	return pii.Snapshot{Dictionary: copyMap(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1, PinRequired: s.pinned[source.ChatID]}, nil
 }
 
 func copyMap(source map[string]string) map[string]string {

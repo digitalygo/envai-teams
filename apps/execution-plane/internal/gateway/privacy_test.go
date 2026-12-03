@@ -37,6 +37,10 @@ func (s privacyRecoveryStore) Save(context.Context, pii.Scope, pii.Claim, pii.Sn
 	return pii.Snapshot{}, pii.ErrRevision
 }
 
+func (s privacyRecoveryStore) SaveFiles(context.Context, pii.Scope, pii.Claim, pii.Snapshot, map[string]string, map[string]string) (pii.Snapshot, error) {
+	return pii.Snapshot{}, pii.ErrRevision
+}
+
 func (s privacyRecoveryStore) Recover(_ context.Context, _ pii.Scope, turnID string) (pii.Snapshot, error) {
 	if s.recoverErr != nil {
 		return pii.Snapshot{}, s.recoverErr
@@ -442,6 +446,10 @@ func (s *privacyAdmissionStore) Begin(_ context.Context, _ pii.Scope, claim pii.
 }
 
 func (s *privacyAdmissionStore) Save(context.Context, pii.Scope, pii.Claim, pii.Snapshot, map[string]string, map[string]string) (pii.Snapshot, error) {
+	return pii.Snapshot{}, pii.ErrRevision
+}
+
+func (s *privacyAdmissionStore) SaveFiles(context.Context, pii.Scope, pii.Claim, pii.Snapshot, map[string]string, map[string]string) (pii.Snapshot, error) {
 	return pii.Snapshot{}, pii.ErrRevision
 }
 

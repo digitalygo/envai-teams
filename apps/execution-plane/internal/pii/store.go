@@ -29,10 +29,11 @@ type turnState struct {
 }
 
 type scopeState struct {
-	exists     bool
-	live       bool
-	revision   int64
-	dictionary map[string]string
+	exists      bool
+	live        bool
+	revision    int64
+	dictionary  map[string]string
+	pinRequired bool
 }
 
 type turnRow struct {
@@ -122,6 +123,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 			Seed:         copyMapping(existingTurn.state.Seed),
 			Revision:     current.revision,
 			TurnRevision: existingTurn.revision,
+			PinRequired:  current.pinRequired,
 		}, nil
 	}
 	effective, err := mergeMappings(current.dictionary, seed)
@@ -152,7 +154,7 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if sealErr != nil {
 			return Snapshot{}, sealErr
 		}
-		if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealed, expires); err != nil {
+		if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealed, expires, current.pinRequired); err != nil {
 			return Snapshot{}, err
 		}
 	} else if _, err = tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET expires_at=$2,updated_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$3 AND workspace_id=$4 AND revision=$5`, scope.ChatID, expires, scope.ProjectID, scope.WorkspaceID, current.revision); err != nil {
@@ -179,10 +181,19 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		Seed:         copyMapping(effective),
 		Revision:     scopeRevision,
 		TurnRevision: 1,
+		PinRequired:  current.pinRequired,
 	}, nil
 }
 
 func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string) (Snapshot, error) {
+	return s.save(ctx, scope, claim, expected, dictionary, delta, false)
+}
+
+func (s *PostgresStore) SaveFiles(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string) (Snapshot, error) {
+	return s.save(ctx, scope, claim, expected, dictionary, delta, true)
+}
+
+func (s *PostgresStore) save(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string, setPinRequired bool) (Snapshot, error) {
 	if err := scope.validate(); err != nil {
 		return Snapshot{}, err
 	}
@@ -238,6 +249,9 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 	if err = validateDelta(current.dictionary, delta); err != nil {
 		return Snapshot{}, err
 	}
+	if err = validateAdvancingDelta(current.dictionary, delta); err != nil {
+		return Snapshot{}, err
+	}
 	nextDictionary, err := mergeMappings(current.dictionary, delta)
 	if err != nil {
 		return Snapshot{}, err
@@ -260,7 +274,7 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 		return Snapshot{}, err
 	}
 	expires := s.expiresAt()
-	if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealedScope, expires); err != nil {
+	if err = updateScope(ctx, tx, scope, current.revision, scopeRevision, sealedScope, expires, current.pinRequired || setPinRequired); err != nil {
 		return Snapshot{}, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_turns SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE turn_id=$1 AND chat_id=$5 AND project_id=$6 AND workspace_id=$7 AND api_key_id=$8 AND claim_token=$9 AND claim_fence=$10 AND revision=$11`, claim.TurnID, turnRevision, sealedTurn, expires, scope.ChatID, scope.ProjectID, scope.WorkspaceID, claim.APIKeyID, claim.Token, claim.Fence, existingTurn.revision)
@@ -283,6 +297,7 @@ func (s *PostgresStore) Save(ctx context.Context, scope Scope, claim Claim, expe
 		Seed:         copyMapping(existingTurn.state.Seed),
 		Revision:     scopeRevision,
 		TurnRevision: turnRevision,
+		PinRequired:  current.pinRequired || setPinRequired,
 	}, nil
 }
 
@@ -316,10 +331,11 @@ func (s *PostgresStore) Recover(ctx context.Context, scope Scope, turnID string)
 			return Snapshot{}, fmt.Errorf("pii: commit recover: %w", err)
 		}
 		return Snapshot{
-			Dictionary: copyMapping(current.dictionary),
-			Delta:      map[string]string{},
-			Seed:       map[string]string{},
-			Revision:   current.revision,
+			Dictionary:  copyMapping(current.dictionary),
+			Delta:       map[string]string{},
+			Seed:        map[string]string{},
+			Revision:    current.revision,
+			PinRequired: current.pinRequired,
 		}, nil
 	}
 	existingTurn, err := s.loadTurn(ctx, tx, scope, turnID, true)
@@ -348,6 +364,7 @@ func (s *PostgresStore) Recover(ctx context.Context, scope Scope, turnID string)
 		Seed:         copyMapping(existingTurn.state.Seed),
 		Revision:     current.revision,
 		TurnRevision: existingTurn.revision,
+		PinRequired:  current.pinRequired,
 	}, nil
 }
 
@@ -405,7 +422,7 @@ func (s *PostgresStore) Fork(ctx context.Context, source, destination Scope) (Sn
 		return Snapshot{}, err
 	}
 	expires := s.expiresAt()
-	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.ProjectID, destination.WorkspaceID, sealed, expires); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,pin_required,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,$6,clock_timestamp(),clock_timestamp())`, destination.ChatID, destination.ProjectID, destination.WorkspaceID, sourceState.pinRequired, sealed, expires); err != nil {
 		var postgresError *pgconn.PgError
 		if errors.As(err, &postgresError) && postgresError.Code == "23505" {
 			return Snapshot{}, ErrForkConflict
@@ -416,10 +433,11 @@ func (s *PostgresStore) Fork(ctx context.Context, source, destination Scope) (Sn
 		return Snapshot{}, fmt.Errorf("pii: commit fork: %w", err)
 	}
 	return Snapshot{
-		Dictionary: copyMapping(sourceState.dictionary),
-		Delta:      map[string]string{},
-		Seed:       map[string]string{},
-		Revision:   1,
+		Dictionary:  copyMapping(sourceState.dictionary),
+		Delta:       map[string]string{},
+		Seed:        map[string]string{},
+		Revision:    1,
+		PinRequired: sourceState.pinRequired,
 	}, nil
 }
 
@@ -428,13 +446,13 @@ func (s *PostgresStore) expiresAt() time.Time {
 }
 
 func (s *PostgresStore) loadScope(ctx context.Context, tx pgx.Tx, scope Scope, lock bool) (scopeState, error) {
-	query := `SELECT revision,envelope,expires_at>clock_timestamp() FROM pii_dictionary_scopes WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3`
+	query := `SELECT revision,pin_required,envelope,expires_at>clock_timestamp() FROM pii_dictionary_scopes WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3`
 	if lock {
 		query += " FOR UPDATE"
 	}
 	var state scopeState
 	var sealed string
-	if err := tx.QueryRow(ctx, query, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&state.revision, &sealed, &state.live); err != nil {
+	if err := tx.QueryRow(ctx, query, scope.ChatID, scope.ProjectID, scope.WorkspaceID).Scan(&state.revision, &state.pinRequired, &sealed, &state.live); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return scopeState{exists: false}, nil
 		}
@@ -543,8 +561,8 @@ func updateJournalPrivacyMetadata(ctx context.Context, tx pgx.Tx, scope Scope, c
 	return nil
 }
 
-func updateScope(ctx context.Context, tx pgx.Tx, scope Scope, expectedRevision, nextRevision int64, sealed string, expires time.Time) error {
-	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET revision=$2,envelope=$3,expires_at=$4,updated_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$5 AND workspace_id=$6 AND revision=$7`, scope.ChatID, nextRevision, sealed, expires, scope.ProjectID, scope.WorkspaceID, expectedRevision)
+func updateScope(ctx context.Context, tx pgx.Tx, scope Scope, expectedRevision, nextRevision int64, sealed string, expires time.Time, pinRequired bool) error {
+	tag, err := tx.Exec(ctx, `UPDATE pii_dictionary_scopes SET revision=$2,pin_required=$3,envelope=$4,expires_at=$5,updated_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$6 AND workspace_id=$7 AND revision=$8`, scope.ChatID, nextRevision, pinRequired, sealed, expires, scope.ProjectID, scope.WorkspaceID, expectedRevision)
 	if err != nil {
 		return fmt.Errorf("pii: update scope: %w", err)
 	}

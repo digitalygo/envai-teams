@@ -114,13 +114,26 @@ final class AcceptedInputStore
                 break;
             }
         }
-        if ($entry === null || $object === null || ($entry['mode'] ?? null) !== 'native' || (int) ($entry['revision'] ?? 0) !== (int) $content['revision']) {
+        $purpose = $content['purpose'] ?? null;
+        if ($purpose === null) {
+            $expectedMode = 'native';
+            if (array_key_exists('turn_id', $content) || array_key_exists('claim_token', $content) || array_key_exists('fence', $content)) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+        } elseif ($purpose === 'protected_text') {
+            $expectedMode = 'protected_text';
+            $this->assertProtectedTurnBinding($projectId, $apiKeyId, $workspaceId, $chatId, $row, $content);
+        } else {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
+        if ($entry === null || $object === null || ($entry['mode'] ?? null) !== $expectedMode || (int) ($entry['revision'] ?? 0) !== (int) $content['revision']) {
             throw new WikiException('attachment_input_unavailable', 404);
         }
         if (! hash_equals((string) ($entry['sha256'] ?? ''), (string) $content['sha256']) || (int) ($entry['bytes'] ?? -1) !== (int) $content['bytes'] || ! hash_equals((string) ($object['sha256'] ?? ''), (string) $entry['sha256']) || (int) ($object['bytes'] ?? -1) !== (int) $entry['bytes']) {
             throw new WikiException('attachment_checksum_mismatch', 409);
         }
-        if ((int) $entry['bytes'] > (int) config('chat_attachments.max_original_bytes')) {
+        $byteLimit = $expectedMode === 'protected_text' ? min((int) config('chat_attachments.max_original_bytes'), (int) config('chat_attachments.max_protected_bytes')) : (int) config('chat_attachments.max_original_bytes');
+        if ((int) $entry['bytes'] > $byteLimit) {
             throw new WikiException('attachment_original_resource_limit', 422);
         }
         $this->objects->verify($object['storage_disk'], $object['storage_key'], $object['storage_version_id'], $object['sha256'], (int) $object['bytes']);
@@ -143,7 +156,50 @@ final class AcceptedInputStore
             throw new WikiException('attachment_checksum_mismatch', 503);
         }
 
-        return ['input_id' => $row->id, 'attachment_id' => $object['attachment_id'], 'original_name' => $object['original_name'], 'mime_type' => $object['mime_type'], 'revision' => (int) $entry['revision'], 'sha256' => $object['sha256'], 'bytes' => (int) $object['bytes'], 'data_base64' => base64_encode($data)];
+        $result = ['input_id' => $row->id, 'attachment_id' => $object['attachment_id'], 'original_name' => $expectedMode === 'protected_text' ? 'protected.pdf' : $object['original_name'], 'mime_type' => $object['mime_type'], 'revision' => (int) $entry['revision'], 'sha256' => $object['sha256'], 'bytes' => (int) $object['bytes'], 'data_base64' => base64_encode($data)];
+        if ($expectedMode === 'protected_text') {
+            $result['mode'] = 'protected_text';
+        }
+
+        return $result;
+    }
+
+    private function assertProtectedTurnBinding(string $projectId, string $apiKeyId, string $workspaceId, string $chatId, object $row, array $content): void
+    {
+        $turnId = $content['turn_id'] ?? null;
+        $claimToken = $content['claim_token'] ?? null;
+        $fence = $content['fence'] ?? null;
+        if (! is_string($turnId) || $turnId === '' || ! is_string($claimToken) || $claimToken === '' || ! is_int($fence) && ! (is_string($fence) && ctype_digit($fence)) || (int) $fence < 1) {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
+        $fence = (int) $fence;
+        if (! hash_equals((string) ($row->turn_id ?? ''), $turnId)) {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
+        $journal = DB::table('execution_turn_journal')
+            ->where('turn_id', $turnId)
+            ->where('project_id', $projectId)
+            ->where('workspace_id', $workspaceId)
+            ->where('chat_id', $chatId)
+            ->where('api_key_id', $apiKeyId)
+            ->where('status', 'running')
+            ->where('claim_token', $claimToken)
+            ->where('fence', $fence)
+            ->first();
+        if ($journal === null || $journal->lease_expires_at === null || CarbonImmutable::parse($journal->lease_expires_at)->lessThanOrEqualTo($this->databaseNow())) {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
+        $payload = $journal->completion_payload ?? null;
+        if (is_string($payload)) {
+            try {
+                $payload = json_decode($payload, true, 64, JSON_THROW_ON_ERROR);
+            } catch (\Throwable) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+        }
+        if (! is_array($payload) || ($payload['anonymize'] ?? null) !== true) {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
     }
 
     public function prune(string $inputId): bool

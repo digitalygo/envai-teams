@@ -63,7 +63,18 @@ func piiServiceFromEnv(pool *pgxpool.Pool) (*pii.Service, error) {
 	if err != nil {
 		return nil, pii.ErrInvalidConfig
 	}
-	service, err := pii.NewService(analyzer, store)
+	var fileAnalyzer pii.FileAnalyzer
+	if pin := strings.TrimSpace(os.Getenv("PII_PROTECTED_FILE_IP")); pin != "" {
+		if strictAnalyzer, strictErr := pii.NewClient(pii.ClientConfig{BaseURL: baseURL, Token: token, Timeout: timeout, PinnedIP: pin}); strictErr == nil {
+			analyzer = strictAnalyzer
+			if os.Getenv("CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED") == "true" {
+				if candidate, candidateErr := pii.NewFileClient(pii.ClientConfig{BaseURL: baseURL, Token: token, Timeout: timeout, PinnedIP: pin}); candidateErr == nil {
+					fileAnalyzer = candidate
+				}
+			}
+		}
+	}
+	service, err := pii.NewServiceWithFileAnalyzer(analyzer, fileAnalyzer, store)
 	if err != nil {
 		return nil, pii.ErrInvalidConfig
 	}

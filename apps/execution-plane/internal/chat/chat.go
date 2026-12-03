@@ -361,6 +361,20 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		role = "user"
 	}
 	history := append(cloneMessages(c.history), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	if options.prepared != nil && attachments.HasProtectedText(options.prepared.Manifest) {
+		if !options.anonymize {
+			c.mu.Unlock()
+			return ErrProtectedTextRequiresAnonymize
+		}
+		if !attachments.ProtectedTextEnabled() {
+			c.mu.Unlock()
+			return ErrProtectedTextUnavailable
+		}
+		if c.manager.cfg.ProtectedText == nil || c.manager.cfg.PIIService == nil || !c.manager.cfg.PIIService.HasFileAnalyzer() {
+			c.mu.Unlock()
+			return ErrProtectedTextUnavailable
+		}
+	}
 	if options.anonymize {
 		if len(files) > 0 {
 			c.mu.Unlock()

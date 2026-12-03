@@ -38,12 +38,16 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'anonymize' => $content ? ['prohibited'] : ['sometimes', 'boolean:strict'],
             'dictionary' => $content ? ['prohibited'] : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
             'dictionary.*' => $content ? ['prohibited'] : ['required', 'string', 'max:'.max(1, (int) config('pii.dictionary.max_value_length', 4096))],
-            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes'],
+            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
             'content.input_id' => ['required_with:content', 'string', 'max:40'],
             'content.attachment_id' => ['required_with:content', 'string', 'max:40'],
             'content.revision' => ['required_with:content', 'integer', 'min:1'],
             'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'content.bytes' => ['required_with:content', 'integer', 'min:0'],
+            'content.purpose' => ['sometimes', 'in:protected_text'],
+            'content.turn_id' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'string', 'max:80'],
+            'content.claim_token' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'string', 'max:80'],
+            'content.fence' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'integer', 'min:1'],
         ];
     }
 

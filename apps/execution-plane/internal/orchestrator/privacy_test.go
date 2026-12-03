@@ -61,6 +61,10 @@ func (s *privacyTestStore) Begin(ctx context.Context, scope pii.Scope, claim pii
 	return snapshot, nil
 }
 
+func (s *privacyTestStore) SaveFiles(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	return s.Save(ctx, scope, claim, expected, dictionary, delta)
+}
+
 func (s *privacyTestStore) Save(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return pii.Snapshot{}, err

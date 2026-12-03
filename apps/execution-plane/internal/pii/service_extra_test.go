@@ -73,9 +73,23 @@ func TestValidateSavedSnapshotBranches(t *testing.T) {
 	saved.Dictionary = map[string]string{"[EMAIL_1]": "Alice", "[EMAIL_2]": "Bob", "[CITY_1]": "Rome"}
 	saved.Delta = map[string]string{"[EMAIL_2]": "Bob", "[CITY_1]": "Rome"}
 	delta := map[string]string{"[CITY_1]": "Rome"}
-	if err := validateSavedSnapshot(saved, expected, saved.Dictionary, delta); err != nil {
+	if err := validateSavedSnapshot(saved, expected, saved.Dictionary, delta, false); err != nil {
 		t.Fatal(err)
 	}
+	pinnedSaved := saved
+	pinnedSaved.PinRequired = true
+	if err := validateSavedSnapshot(pinnedSaved, expected, saved.Dictionary, delta, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSavedSnapshot(saved, expected, saved.Dictionary, delta, true); !errors.Is(err, ErrCorrupt) {
+		t.Fatal(err)
+	}
+	expected.PinRequired = true
+	pinnedExpectedSaved := pinnedSaved
+	if err := validateSavedSnapshot(pinnedExpectedSaved, expected, saved.Dictionary, delta, false); err != nil {
+		t.Fatal(err)
+	}
+	expected.PinRequired = false
 	mutations := []func(*Snapshot){
 		func(value *Snapshot) { value.Revision-- },
 		func(value *Snapshot) { value.TurnRevision-- },
@@ -89,11 +103,11 @@ func TestValidateSavedSnapshotBranches(t *testing.T) {
 		changed.Delta = copyMapping(saved.Delta)
 		changed.Seed = copyMapping(saved.Seed)
 		mutate(&changed)
-		if err := validateSavedSnapshot(changed, expected, saved.Dictionary, delta); !errors.Is(err, ErrCorrupt) {
+		if err := validateSavedSnapshot(changed, expected, saved.Dictionary, delta, false); !errors.Is(err, ErrCorrupt) {
 			t.Fatalf("case %d error = %v", index, err)
 		}
 	}
-	if err := validateSavedSnapshot(saved, expected, saved.Dictionary, map[string]string{"[EMAIL_1]": "Alice"}); !errors.Is(err, ErrCorrupt) {
+	if err := validateSavedSnapshot(saved, expected, saved.Dictionary, map[string]string{"[EMAIL_1]": "Alice"}, false); !errors.Is(err, ErrCorrupt) {
 		t.Fatal(err)
 	}
 }

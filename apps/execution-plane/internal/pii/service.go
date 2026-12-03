@@ -17,8 +17,9 @@ type Observer func(delta map[string]string, revision int64) error
 var ErrObserver = errors.New("pii: observer failed")
 
 type Service struct {
-	analyzer Analyzer
-	store    Store
+	analyzer     Analyzer
+	fileAnalyzer FileAnalyzer
+	store        Store
 }
 
 type Turn struct {
@@ -32,16 +33,58 @@ type Turn struct {
 	seed         map[string]string
 	revision     int64
 	turnRevision int64
+	pinRequired  bool
 	observer     Observer
 }
 
 type turnContextKey struct{}
 
 func NewService(analyzer Analyzer, store Store) (*Service, error) {
+	return NewServiceWithFileAnalyzer(analyzer, nil, store)
+}
+
+func NewServiceWithFileAnalyzer(analyzer Analyzer, fileAnalyzer FileAnalyzer, store Store) (*Service, error) {
 	if analyzer == nil || store == nil {
 		return nil, ErrInvalidConfig
 	}
-	return &Service{analyzer: analyzer, store: store}, nil
+	return &Service{analyzer: analyzer, fileAnalyzer: fileAnalyzer, store: store}, nil
+}
+
+func (s *Service) HasFileAnalyzer() bool {
+	return s != nil && s.fileAnalyzer != nil
+}
+
+func (s *Service) HasPinnedAnalyzer() bool {
+	return s.analyzerPinned()
+}
+
+type pinnedChecker interface {
+	IsPinned() bool
+}
+
+func analyzerIsPinned(analyzer any) bool {
+	if analyzer == nil {
+		return false
+	}
+	checker, ok := analyzer.(pinnedChecker)
+	if !ok || checker == nil {
+		return false
+	}
+	return checker.IsPinned()
+}
+
+func (s *Service) analyzerPinned() bool {
+	if s == nil || s.analyzer == nil {
+		return false
+	}
+	return analyzerIsPinned(s.analyzer)
+}
+
+func (s *Service) fileAnalyzerPinned() bool {
+	if s == nil || s.fileAnalyzer == nil {
+		return false
+	}
+	return analyzerIsPinned(s.fileAnalyzer)
 }
 
 func (s *Service) Begin(ctx context.Context, scope Scope, claim Claim, seed map[string]string) (*Turn, error) {
@@ -73,6 +116,7 @@ func (s *Service) Begin(ctx context.Context, scope Scope, claim Claim, seed map[
 		seed:         copyMapping(snapshot.Seed),
 		revision:     snapshot.Revision,
 		turnRevision: snapshot.TurnRevision,
+		pinRequired:  snapshot.PinRequired,
 	}, nil
 }
 
@@ -121,6 +165,7 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 	t.mu.RLock()
 	dictionary := copyMapping(t.dictionary)
 	seed := copyMapping(t.seed)
+	pinRequired := t.pinRequired
 	expected := Snapshot{
 		TurnID:       t.claim.TurnID,
 		Dictionary:   dictionary,
@@ -128,8 +173,12 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 		Seed:         seed,
 		Revision:     t.revision,
 		TurnRevision: t.turnRevision,
+		PinRequired:  pinRequired,
 	}
 	t.mu.RUnlock()
+	if pinRequired && !t.service.analyzerPinned() {
+		return "", ErrPinnedTransportRequired
+	}
 	if err := ValidatePlaceholderReferences(text, dictionary); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidResponse, err)
 	}
@@ -148,7 +197,7 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("pii: persist turn delta: %w", err)
 	}
-	if err = validateSavedSnapshot(next, expected, nextDictionary, newDelta); err != nil {
+	if err = validateSavedSnapshot(next, expected, nextDictionary, newDelta, false); err != nil {
 		return "", err
 	}
 	t.mu.Lock()
@@ -157,6 +206,7 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 	t.seed = copyMapping(next.Seed)
 	t.revision = next.Revision
 	t.turnRevision = next.TurnRevision
+	t.pinRequired = next.PinRequired
 	observer := t.observer
 	t.mu.Unlock()
 	if observer != nil {
@@ -165,6 +215,125 @@ func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 		}
 	}
 	return anonymized, nil
+}
+
+func (t *Turn) Files(ctx context.Context, files []FileInput, text string) (FileResult, error) {
+	t.textMu.Lock()
+	defer t.textMu.Unlock()
+	if err := validateFileInputs(files); err != nil {
+		return FileResult{}, err
+	}
+	if text != "" {
+		if !utf8.ValidString(text) || !hasNonSpace(text) {
+			return FileResult{}, ErrInvalidText
+		}
+	}
+	if !t.service.HasFileAnalyzer() {
+		return FileResult{}, ErrUnavailable
+	}
+	if !t.service.fileAnalyzerPinned() {
+		return FileResult{}, ErrPinnedTransportRequired
+	}
+	t.mu.RLock()
+	dictionary := copyMapping(t.dictionary)
+	pinRequired := t.pinRequired
+	expected := Snapshot{
+		TurnID:       t.claim.TurnID,
+		Dictionary:   dictionary,
+		Delta:        copyMapping(t.delta),
+		Seed:         copyMapping(t.seed),
+		Revision:     t.revision,
+		TurnRevision: t.turnRevision,
+		PinRequired:  pinRequired,
+	}
+	t.mu.RUnlock()
+	if text != "" {
+		if err := ValidatePlaceholderReferences(text, dictionary); err != nil {
+			return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+		}
+	}
+	result, err := t.service.fileAnalyzer.AnalyzeFiles(WithTurn(ctx, t), files, text, dictionary)
+	if err != nil {
+		return FileResult{}, err
+	}
+	if len(result.Files) != len(files) {
+		return FileResult{}, ErrInvalidResponse
+	}
+	if text != "" && !result.HasText {
+		return FileResult{}, ErrInvalidResponse
+	}
+	if text == "" && result.HasText {
+		return FileResult{}, ErrInvalidResponse
+	}
+	outputs := append([]string(nil), result.Files...)
+	if result.HasText {
+		outputs = append(outputs, result.Text)
+	}
+	aggregate := 0
+	for _, output := range outputs {
+		if !utf8.ValidString(output) || !hasNonSpace(output) {
+			return FileResult{}, ErrInvalidResponse
+		}
+		aggregate += utf8.RuneCountInString(output)
+		if aggregate > MaxAggregateChars {
+			return FileResult{}, ErrResponseTooLarge
+		}
+	}
+	if result.Delta == nil {
+		return FileResult{}, ErrInvalidResponse
+	}
+	if err := validateDelta(dictionary, result.Delta); err != nil {
+		return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+	}
+	if err := validateAdvancingDelta(dictionary, result.Delta, text); err != nil {
+		return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+	}
+	nextDictionary, err := mergeMappings(dictionary, result.Delta)
+	if err != nil {
+		return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+	}
+	for _, output := range outputs {
+		if err := ValidatePlaceholderReferences(output, nextDictionary); err != nil {
+			return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
+		}
+	}
+	for key := range result.Delta {
+		found := false
+		for _, output := range outputs {
+			if strings.Contains(output, key) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return FileResult{}, ErrInvalidResponse
+		}
+	}
+	if len(result.Delta) == 0 && pinRequired {
+		return result, nil
+	}
+	next, err := t.service.store.SaveFiles(ctx, t.scope, t.claim, expected, nextDictionary, result.Delta)
+	if err != nil {
+		return FileResult{}, fmt.Errorf("pii: persist turn delta: %w", err)
+	}
+	if err := validateSavedSnapshot(next, expected, nextDictionary, result.Delta, true); err != nil {
+		return FileResult{}, err
+	}
+	t.mu.Lock()
+	t.dictionary = copyMapping(next.Dictionary)
+	t.delta = copyMapping(next.Delta)
+	t.seed = copyMapping(next.Seed)
+	t.revision = next.Revision
+	t.turnRevision = next.TurnRevision
+	t.pinRequired = next.PinRequired
+	observer := t.observer
+	t.mu.Unlock()
+	if len(result.Delta) > 0 && observer != nil {
+		if err := observer(copyMapping(result.Delta), next.Revision); err != nil {
+			return FileResult{}, observerFailure(ctx, err)
+		}
+	}
+	return result, nil
 }
 
 func observerFailure(ctx context.Context, err error) error {
@@ -225,7 +394,14 @@ func (t *Turn) Snapshot() Snapshot {
 		Seed:         copyMapping(t.seed),
 		Revision:     t.revision,
 		TurnRevision: t.turnRevision,
+		PinRequired:  t.pinRequired,
 	}
+}
+
+func (t *Turn) PinRequired() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.pinRequired
 }
 
 func (t *Turn) Scope() Scope {
@@ -345,7 +521,7 @@ func validateSnapshot(snapshot Snapshot) error {
 	return nil
 }
 
-func validateSavedSnapshot(saved, expected Snapshot, dictionary map[string]string, delta map[string]string) error {
+func validateSavedSnapshot(saved, expected Snapshot, dictionary map[string]string, delta map[string]string, setPinRequired bool) error {
 	if saved.TurnID != expected.TurnID {
 		return ErrCorrupt
 	}
@@ -353,6 +529,9 @@ func validateSavedSnapshot(saved, expected Snapshot, dictionary map[string]strin
 		return ErrCorrupt
 	}
 	if !maps.Equal(saved.Dictionary, dictionary) || !maps.Equal(saved.Seed, expected.Seed) {
+		return ErrCorrupt
+	}
+	if saved.PinRequired != (expected.PinRequired || setPinRequired) {
 		return ErrCorrupt
 	}
 	expectedDelta, err := mergeMappings(expected.Delta, delta)

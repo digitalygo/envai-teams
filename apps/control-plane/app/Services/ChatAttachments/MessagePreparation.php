@@ -10,11 +10,15 @@ use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\TenantMutationGuard;
 use App\Services\Wiki\Conversion\ConversionMemory;
 use App\Services\Wiki\WikiException;
+use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Encryption\Encrypter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 final class MessagePreparation
 {
+    private const NEUTRAL_PROTECTED_NAME = 'protected.pdf';
+
     public function prepare(array $data): array
     {
         $projectId = (string) ($data['project_id'] ?? '');
@@ -56,6 +60,9 @@ final class MessagePreparation
             throw new WikiException('invalid_model', 422);
         }
         $anonymize = $this->anonymize($data);
+        if (! $anonymize && $ids !== [] && ChatAttachment::query()->whereIn('id', $ids)->where('project_id', $projectId)->where('chat_id', $chat->id)->where('workspace_id', $chat->workspace_id)->where('mode', 'protected_text')->exists()) {
+            throw new WikiException('attachment_anonymization_unsupported', 422);
+        }
         $dictionary = $this->dictionary($anonymize, array_key_exists('dictionary', $data) ? $data['dictionary'] : []);
         $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
@@ -66,6 +73,8 @@ final class MessagePreparation
         $manifest = [];
         $input = $message;
         $totalOriginalBytes = 0;
+        $protectedTotalBytes = 0;
+        $protected = false;
         foreach ($ids as $id) {
             $source = ChatAttachment::query()
                 ->whereKey($id)
@@ -75,6 +84,31 @@ final class MessagePreparation
                 ->whereNull('withdrawn_at')
                 ->where('expires_at', '>', now())
                 ->firstOrFail();
+            if ($source->mode !== null && ! in_array($source->mode, ['native', 'protected_text'], true)) {
+                throw new WikiException('attachment_not_ready');
+            }
+            if (($source->mode ?? 'native') === 'protected_text') {
+                $protected = true;
+                if (! $anonymize) {
+                    throw new WikiException('attachment_anonymization_unsupported', 422);
+                }
+                if (! config('chat_attachments.protected_text_enabled')) {
+                    throw new WikiException('chat_attachments_unavailable', 426);
+                }
+                if ($source->conversion_status !== 'completed' || $source->lifecycle !== 'ready') {
+                    throw new WikiException('attachment_not_ready');
+                }
+                if ($source->byte_size > (int) config('chat_attachments.max_protected_bytes')) {
+                    throw new WikiException('attachment_protected_resource_limit', 422);
+                }
+                $protectedTotalBytes += $source->byte_size;
+                if ($protectedTotalBytes > min((int) config('chat_attachments.max_protected_total_bytes'), (int) config('chat_attachments.max_total_original_bytes'))) {
+                    throw new WikiException('attachment_protected_resource_limit', 422);
+                }
+                $manifest[] = ['attachment_id' => $source->id, 'original_name' => self::NEUTRAL_PROTECTED_NAME, 'mime_type' => $source->mime_type, 'revision' => $source->source_revision, 'sha256' => $source->original_sha256, 'bytes' => $source->byte_size, 'mode' => 'protected_text', 'conversion' => ['status' => 'completed']];
+
+                continue;
+            }
             $native = ($source->metadata['native_original'] ?? false) === true || $source->conversion_status === 'not_required';
             if ($native) {
                 if ($source->conversion_status !== 'not_required' || $source->lifecycle !== 'ready') {
@@ -118,7 +152,8 @@ final class MessagePreparation
             throw new WikiException('attachment_context_limit_exceeded', 422);
         }
 
-        $inputId = DB::transaction(function () use ($chat, $projectId, $apiKeyId, $workspaceId, $chatId, $idempotencyKey, $hash, $message, $input, $manifest): string {
+        $sealed = $anonymize;
+        $inputId = DB::transaction(function () use ($chat, $projectId, $apiKeyId, $workspaceId, $chatId, $idempotencyKey, $hash, $message, $input, $manifest, $sealed): string {
             $guard = app(TenantMutationGuard::class);
             $guard->lockProject($projectId);
             app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
@@ -149,14 +184,18 @@ final class MessagePreparation
                     ->where('expires_at', '>', now())
                     ->lockForUpdate()
                     ->firstOrFail();
-                if (($file['mode'] ?? null) === 'native') {
-                    if ($source->conversion_status !== 'not_required' || ! hash_equals($source->original_sha256, $file['sha256']) || (int) $source->byte_size !== (int) $file['bytes']) {
+                if (in_array($file['mode'] ?? null, ['native', 'protected_text'], true)) {
+                    if (($source->mode ?? 'native') !== $file['mode']) {
+                        throw new WikiException('attachment_checksum_mismatch', 409);
+                    }
+                    $expectedStatus = ($file['mode'] ?? null) === 'protected_text' ? 'completed' : 'not_required';
+                    if ($source->lifecycle !== 'ready' || $source->conversion_status !== $expectedStatus || ! hash_equals($source->original_sha256, $file['sha256']) || (int) $source->byte_size !== (int) $file['bytes']) {
                         throw new WikiException('attachment_checksum_mismatch', 409);
                     }
                     $snapshotPlan[] = [
                         'attachment_id' => $source->id,
                         'revision' => (int) $source->source_revision,
-                        'original_name' => $source->original_name,
+                        'original_name' => ($file['mode'] ?? null) === 'protected_text' ? self::NEUTRAL_PROTECTED_NAME : $source->original_name,
                         'mime_type' => $source->mime_type,
                         'sha256' => $source->original_sha256,
                         'bytes' => (int) $source->byte_size,
@@ -185,8 +224,10 @@ final class MessagePreparation
                 'idempotency_key' => $idempotencyKey,
                 'payload_hash' => $hash,
                 'turn_id' => 'cmpl_'.Str::ulid(),
-                'message' => $message,
-                'prepared_input' => $input,
+                'message' => $sealed ? '' : $message,
+                'prepared_input' => $sealed ? '' : $input,
+                'protected_payload' => $sealed ? $this->sealPayload($projectId, $chat->workspace_id, $chat->id, $id, $message, $input) : null,
+                'protected_payload_version' => $sealed ? 1 : null,
                 'manifest' => json_encode($manifest, JSON_THROW_ON_ERROR),
                 'private_files' => json_encode([], JSON_THROW_ON_ERROR),
                 'snapshot_plan' => json_encode($snapshotPlan, JSON_THROW_ON_ERROR),
@@ -207,15 +248,132 @@ final class MessagePreparation
         return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize);
     }
 
+    private function sealPayload(string $projectId, string $workspaceId, string $chatId, string $inputId, string $message, string $input): string
+    {
+        return app(Encrypter::class)->encryptString(json_encode(['v' => 1, 'project_id' => $projectId, 'workspace_id' => $workspaceId, 'chat_id' => $chatId, 'input_id' => $inputId, 'message' => $message, 'prepared_input' => $input], JSON_THROW_ON_ERROR));
+    }
+
+    private function openPayload(object $row): array
+    {
+        $version = $row->protected_payload_version ?? null;
+        if ($version === null) {
+            if (($row->protected_payload ?? null) !== null) {
+                throw new WikiException('attachment_checksum_mismatch', 503);
+            }
+
+            return [(string) $row->message, (string) $row->prepared_input];
+        }
+        if ((int) $version !== 1 || ($row->protected_payload ?? null) === null || (string) $row->protected_payload === '' || (string) $row->message !== '' || (string) $row->prepared_input !== '') {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        try {
+            $payload = json_decode(app(Encrypter::class)->decryptString((string) $row->protected_payload), true, 64, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        if (! is_array($payload) || ($payload['v'] ?? null) !== 1 || ! hash_equals((string) ($payload['project_id'] ?? ''), (string) $row->project_id) || ! hash_equals((string) ($payload['workspace_id'] ?? ''), (string) $row->workspace_id) || ! hash_equals((string) ($payload['chat_id'] ?? ''), (string) $row->chat_id) || ! hash_equals((string) ($payload['input_id'] ?? ''), (string) $row->id) || ! is_string($payload['message'] ?? null) || ! is_string($payload['prepared_input'] ?? null)) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+
+        return [$payload['message'], $payload['prepared_input']];
+    }
+
     private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize): array
     {
         $this->assertExistingProject($row, $projectId);
+        $manifest = $this->replayManifest($row);
+        $hasProtected = $this->hasProtectedEntry($manifest);
+        if (! $anonymize && $hasProtected) {
+            throw new WikiException('attachment_anonymization_unsupported', 422);
+        }
+        if ($hasProtected && ! config('chat_attachments.protected_text_enabled')) {
+            throw new WikiException('chat_attachments_unavailable', 426);
+        }
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
+        }
+        $sealed = ($row->protected_payload_version ?? null) !== null;
+        if ($anonymize || $hasProtected || $sealed) {
+            $this->assertRetained($row, $this->databaseNow());
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
         return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize);
+    }
+
+    private function replayManifest(object $row): array
+    {
+        try {
+            $manifest = json_decode((string) $row->manifest, true, 64, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        if (! is_array($manifest) || ! array_is_list($manifest)) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        foreach ($manifest as $entry) {
+            if (! is_array($entry)) {
+                throw new WikiException('attachment_checksum_mismatch', 503);
+            }
+        }
+
+        return $manifest;
+    }
+
+    private function hasProtectedEntry(array $manifest): bool
+    {
+        foreach ($manifest as $entry) {
+            if (is_array($entry) && ($entry['mode'] ?? null) === 'protected_text') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function assertRetained(object $row, CarbonImmutable $databaseNow): void
+    {
+        if (($row->accepted_at ?? null) !== null) {
+            $retentionDays = $row->retention_days ?? null;
+            if (! is_numeric($retentionDays) || (int) $retentionDays < 0) {
+                throw new WikiException('attachment_input_preparation_pending', 503);
+            }
+            try {
+                $acceptedAt = CarbonImmutable::parse((string) $row->accepted_at);
+            } catch (\Throwable) {
+                throw new WikiException('attachment_input_preparation_pending', 503);
+            }
+            if ($acceptedAt->addDays((int) $retentionDays)->lessThanOrEqualTo($databaseNow)) {
+                throw new WikiException('attachment_input_preparation_pending', 503);
+            }
+
+            return;
+        }
+        $draftRetentionHours = $row->draft_retention_hours ?? null;
+        if (! is_numeric($draftRetentionHours) || (int) $draftRetentionHours < 0) {
+            throw new WikiException('attachment_input_preparation_pending', 503);
+        }
+        $createdAtRaw = $row->created_at ?? null;
+        if ($createdAtRaw === null) {
+            throw new WikiException('attachment_input_preparation_pending', 503);
+        }
+        try {
+            $createdAt = CarbonImmutable::parse((string) $createdAtRaw);
+        } catch (\Throwable) {
+            throw new WikiException('attachment_input_preparation_pending', 503);
+        }
+        if ($createdAt->addHours((int) $draftRetentionHours)->lessThanOrEqualTo($databaseNow)) {
+            throw new WikiException('attachment_input_preparation_pending', 503);
+        }
+    }
+
+    private function databaseNow(): CarbonImmutable
+    {
+        try {
+            return CarbonImmutable::parse(DB::scalar(DB::getDriverName() === 'pgsql' ? 'SELECT clock_timestamp()' : 'SELECT CURRENT_TIMESTAMP'));
+        } catch (\Throwable) {
+            throw new WikiException('attachment_input_preparation_pending', 503);
+        }
     }
 
     private function anonymize(array $data): bool
@@ -344,7 +502,23 @@ final class MessagePreparation
         if (($row->snapshot_state ?? 'ready') !== 'ready') {
             throw new WikiException('attachment_input_preparation_pending', 503);
         }
+        $sealed = ($row->protected_payload_version ?? null) !== null;
+        $manifestForRetention = json_decode((string) ($row->manifest ?? ''), true, 64);
+        $hasProtected = is_array($manifestForRetention) && $this->hasProtectedEntry($manifestForRetention);
+        if ($anonymize || $hasProtected || $sealed) {
+            $this->assertRetained($row, $this->databaseNow());
+        }
 
-        return ['anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $row->message, 'prepared_input' => $row->prepared_input, 'manifest' => json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR), 'accepted' => $row->accepted_at !== null];
+        [$messageValue, $inputValue] = $this->openPayload($row);
+        $manifest = json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR);
+        if (is_array($manifest)) {
+            foreach ($manifest as $index => $entry) {
+                if (is_array($entry) && ($entry['mode'] ?? null) === 'protected_text') {
+                    $manifest[$index]['original_name'] = self::NEUTRAL_PROTECTED_NAME;
+                }
+            }
+        }
+
+        return ['anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $messageValue, 'prepared_input' => $inputValue, 'manifest' => $manifest, 'accepted' => $row->accepted_at !== null];
     }
 }

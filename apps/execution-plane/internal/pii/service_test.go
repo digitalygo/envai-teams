@@ -12,9 +12,10 @@ import (
 )
 
 type memoryScope struct {
-	scope      Scope
-	revision   int64
-	dictionary map[string]string
+	scope       Scope
+	revision    int64
+	dictionary  map[string]string
+	pinRequired bool
 }
 
 type memoryTurn struct {
@@ -53,7 +54,7 @@ func (s *memoryStore) Begin(ctx context.Context, scope Scope, claim Claim, seed 
 		if err := seedCompatible(existing.seed, seed); err != nil {
 			return Snapshot{}, err
 		}
-		return Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(record.dictionary), Delta: copyMapping(existing.delta), Seed: copyMapping(existing.seed), Revision: record.revision, TurnRevision: existing.rev}, nil
+		return Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(record.dictionary), Delta: copyMapping(existing.delta), Seed: copyMapping(existing.seed), Revision: record.revision, TurnRevision: existing.rev, PinRequired: record.pinRequired}, nil
 	}
 	base := map[string]string{}
 	if found {
@@ -71,10 +72,18 @@ func (s *memoryStore) Begin(ctx context.Context, scope Scope, claim Claim, seed 
 		record.dictionary = copyMapping(effective)
 	}
 	s.turns[claim.TurnID] = &memoryTurn{scope: scope, claim: claim, rev: 1, seed: copyMapping(effective), delta: map[string]string{}}
-	return Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(effective), Delta: map[string]string{}, Seed: copyMapping(effective), Revision: record.revision, TurnRevision: 1}, nil
+	return Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(effective), Delta: map[string]string{}, Seed: copyMapping(effective), Revision: record.revision, TurnRevision: 1, PinRequired: record.pinRequired}, nil
 }
 
 func (s *memoryStore) Save(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string) (Snapshot, error) {
+	return s.saveFiles(ctx, scope, claim, expected, dictionary, delta, false)
+}
+
+func (s *memoryStore) SaveFiles(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string) (Snapshot, error) {
+	return s.saveFiles(ctx, scope, claim, expected, dictionary, delta, true)
+}
+
+func (s *memoryStore) saveFiles(ctx context.Context, scope Scope, claim Claim, expected Snapshot, dictionary, delta map[string]string, setPinRequired bool) (Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, found := s.scopes[scope.ChatID]
@@ -86,6 +95,9 @@ func (s *memoryStore) Save(ctx context.Context, scope Scope, claim Claim, expect
 		return Snapshot{}, ErrClaim
 	}
 	if err := validateDelta(record.dictionary, delta); err != nil {
+		return Snapshot{}, err
+	}
+	if err := validateAdvancingDelta(record.dictionary, delta); err != nil {
 		return Snapshot{}, err
 	}
 	nextDictionary, err := mergeMappings(record.dictionary, delta)
@@ -105,9 +117,10 @@ func (s *memoryStore) Save(ctx context.Context, scope Scope, claim Claim, expect
 	s.saveCalls++
 	record.revision++
 	record.dictionary = copyMapping(nextDictionary)
+	record.pinRequired = record.pinRequired || setPinRequired
 	turn.rev++
 	turn.delta = copyMapping(nextDelta)
-	snapshot := Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(nextDictionary), Delta: copyMapping(nextDelta), Seed: copyMapping(turn.seed), Revision: record.revision, TurnRevision: turn.rev}
+	snapshot := Snapshot{TurnID: claim.TurnID, Dictionary: copyMapping(nextDictionary), Delta: copyMapping(nextDelta), Seed: copyMapping(turn.seed), Revision: record.revision, TurnRevision: turn.rev, PinRequired: record.pinRequired}
 	if s.onSave != nil {
 		s.onSave(cloneSnapshot(snapshot))
 	}
@@ -121,7 +134,7 @@ func (s *memoryStore) Recover(ctx context.Context, scope Scope, turnID string) (
 	if !found || record.scope != scope {
 		return Snapshot{}, ErrNotFound
 	}
-	snapshot := Snapshot{Dictionary: copyMapping(record.dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: record.revision}
+	snapshot := Snapshot{Dictionary: copyMapping(record.dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: record.revision, PinRequired: record.pinRequired}
 	if turnID == "" {
 		return snapshot, nil
 	}
@@ -149,8 +162,8 @@ func (s *memoryStore) Fork(ctx context.Context, source, destination Scope) (Snap
 	if _, exists := s.scopes[destination.ChatID]; exists {
 		return Snapshot{}, ErrForkConflict
 	}
-	s.scopes[destination.ChatID] = &memoryScope{scope: destination, revision: 1, dictionary: copyMapping(record.dictionary)}
-	return Snapshot{Dictionary: copyMapping(record.dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1}, nil
+	s.scopes[destination.ChatID] = &memoryScope{scope: destination, revision: 1, dictionary: copyMapping(record.dictionary), pinRequired: record.pinRequired}
+	return Snapshot{Dictionary: copyMapping(record.dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: 1, PinRequired: record.pinRequired}, nil
 }
 
 func emailAnalyzer(t *testing.T) Analyzer {
@@ -177,6 +190,16 @@ type AnalyzerFunc func(context.Context, string, map[string]string) (string, map[
 
 func (f AnalyzerFunc) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
 	return f(ctx, text, dictionary)
+}
+
+type pinnedAnalyzerFunc func(context.Context, string, map[string]string) (string, map[string]string, error)
+
+func (f pinnedAnalyzerFunc) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	return f(ctx, text, dictionary)
+}
+
+func (f pinnedAnalyzerFunc) IsPinned() bool {
+	return true
 }
 
 func serviceTurn(t *testing.T, store Store, seed map[string]string) (*Turn, *Service) {

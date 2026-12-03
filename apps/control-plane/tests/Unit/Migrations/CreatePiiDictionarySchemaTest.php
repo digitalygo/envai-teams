@@ -88,6 +88,7 @@ describe('pii dictionary schema', function (): void {
             'created_at',
             'updated_at',
             'project_id',
+            'pin_required',
         ]);
         expect(Schema::getColumnListing('pii_dictionary_turns'))->toBe([
             'turn_id',
@@ -130,6 +131,9 @@ describe('pii dictionary schema', function (): void {
             ->and((int) $scopes['project_id']->character_maximum_length)->toBe(30)
             ->and($scopes['revision']->data_type)->toBe('bigint')
             ->and((string) $scopes['revision']->column_default)->toContain('0')
+            ->and($scopes['pin_required']->is_nullable)->toBe('NO')
+            ->and($scopes['pin_required']->data_type)->toBe('boolean')
+            ->and((string) $scopes['pin_required']->column_default)->toBe('false')
             ->and($scopes['envelope']->data_type)->toBe('text')
             ->and($scopes['expires_at']->data_type)->toBe('timestamp with time zone')
             ->and($scopes['created_at']->data_type)->toBe('timestamp with time zone')

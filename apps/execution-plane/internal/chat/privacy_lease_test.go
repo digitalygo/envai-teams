@@ -349,6 +349,20 @@ func (s *leaseCheckedPrivacyStore) Save(ctx context.Context, scope pii.Scope, cl
 	return snap, err
 }
 
+func (s *leaseCheckedPrivacyStore) SaveFiles(ctx context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	if !s.db.isLeaseLive(claim.TurnID, scope.ProjectID, claim.APIKeyID, claim.Token, claim.Fence) {
+		return pii.Snapshot{}, pii.ErrClaim
+	}
+	snap, err := s.inner.SaveFiles(ctx, scope, claim, expected, dictionary, delta)
+	if err == nil {
+		s.mu.Lock()
+		s.commitOrder = append(s.commitOrder, "pii_commit")
+		s.commitLogged = true
+		s.mu.Unlock()
+	}
+	return snap, err
+}
+
 func (s *leaseCheckedPrivacyStore) Recover(ctx context.Context, scope pii.Scope, turnID string) (pii.Snapshot, error) {
 	return s.inner.Recover(ctx, scope, turnID)
 }

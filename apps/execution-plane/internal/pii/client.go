@@ -3,10 +3,12 @@ package pii
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +23,7 @@ type ClientConfig struct {
 	Token      string
 	Timeout    time.Duration
 	HTTPClient *http.Client
+	PinnedIP   string
 }
 
 type Client struct {
@@ -28,6 +31,7 @@ type Client struct {
 	token      string
 	timeout    time.Duration
 	httpClient *http.Client
+	pinned     bool
 }
 
 type analysisRequest struct {
@@ -68,11 +72,21 @@ func NewClient(config ClientConfig) (*Client, error) {
 	if timeout < 0 {
 		return nil, ErrInvalidConfig
 	}
-	httpClient := config.HTTPClient
-	if httpClient == nil {
+	var pin net.IP
+	if strings.TrimSpace(config.PinnedIP) != "" {
+		parsed, parseErr := parsePinnedIP(config.PinnedIP)
+		if parseErr != nil || !isPinnedPIIHostname(base.Hostname(), parsed) {
+			return nil, ErrInvalidConfig
+		}
+		pin = parsed
+	}
+	var httpClient *http.Client
+	if pin != nil {
+		httpClient = pinnedHTTPClient(base, pin, timeout)
+	} else if config.HTTPClient == nil {
 		httpClient = &http.Client{}
 	} else {
-		copied := *httpClient
+		copied := *config.HTTPClient
 		httpClient = &copied
 	}
 	httpClient.Timeout = timeout
@@ -83,7 +97,11 @@ func NewClient(config ClientConfig) (*Client, error) {
 	endpoint := *base
 	endpoint.Path = path
 	endpoint.RawPath = ""
-	return &Client{endpoint: &endpoint, token: config.Token, timeout: timeout, httpClient: httpClient}, nil
+	return &Client{endpoint: &endpoint, token: config.Token, timeout: timeout, httpClient: httpClient, pinned: pin != nil}, nil
+}
+
+func (c *Client) IsPinned() bool {
+	return c != nil && c.pinned
 }
 
 func (c *Client) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
@@ -160,6 +178,56 @@ func readHTTPError(response *http.Response) error {
 	}
 	_ = json.Unmarshal(body, &decoded)
 	return &HTTPError{Status: response.StatusCode, Code: sanitizeCode(decoded.Code)}
+}
+
+func parsePinnedIP(raw string) (net.IP, error) {
+	pin := net.ParseIP(strings.TrimSpace(raw))
+	if pin == nil || (!pin.IsPrivate() && !pin.IsLoopback()) {
+		return nil, ErrInvalidConfig
+	}
+	return pin, nil
+}
+
+func isPinnedPIIHostname(hostname string, pin net.IP) bool {
+	host := strings.ToLower(strings.TrimSpace(hostname))
+	if host == "" || pin == nil {
+		return false
+	}
+	if host == "pii" || host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.Equal(pin)
+}
+
+func pinnedHTTPClient(base *url.URL, pin net.IP, timeout time.Duration) *http.Client {
+	port := base.Port()
+	if port == "" {
+		port = "80"
+		if base.Scheme == "https" {
+			port = "443"
+		}
+	}
+	address := net.JoinHostPort(pin.String(), port)
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			dialer := net.Dialer{}
+			return dialer.DialContext(ctx, "tcp", address)
+		},
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+	}
+	if base.Scheme == "https" {
+		transport.TLSClientConfig = &tls.Config{ServerName: base.Hostname()}
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func sanitizeCode(code string) string {

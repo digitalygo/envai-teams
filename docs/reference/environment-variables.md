@@ -285,6 +285,12 @@ Letti da PHP (`config/chat_attachments.php`) e, per le voci indicate, dal gatewa
 | `CHAT_ATTACHMENTS_MAX_DERIVED_BYTES` | No | `67108864` | Massimo per derivato |
 | `CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS` | No | `24` | Ore di retention delle bozze |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Giorni di retention |
+| `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED` | No | `false` | Abilita l'upload e la preparazione di PDF digitali protetti (PHP e Go, solo il valore `true` letterale abilita Go). Da impostare in modo omogeneo su control plane, scheduler, queue worker e gateway, con `true` anche per `CHAT_ATTACHMENTS_ENABLED`. Spento di default, non cambia il comportamento esistente. Vedi [Attachments in team chats](../guides/chat-attachments.md) |
+| `PII_PROTECTED_FILE_IP` | No | vuoto (protected resta spento) | Solo gateway, configurazione non segreta in `environment` di Compose, non `env_file`. Letterale IP privato o loopback approvato per l'analyzer PII, usato per chiamate file multipart e analisi JSON dello stesso servizio. Dopo un turno con file protetti, lo scope del dizionario PII porta il marker duraturo `pin_required` e i fork lo ereditano: le successive chiamate anonime solo testuali su scope marcati, inclusi i fork, falliscono chiuse senza trasporto pinnato. Vuoto significa protezione spenta. Da mantenere mentre esiste uno scope con marker `pin_required`, un input protetto trattenuto o un fork protetto; spegnere `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED` non autorizza a rimuovere il pin né a rimuovere gli schemi additivi finché i dati sono trattenuti. Vedi [Attachments in team chats](../guides/chat-attachments.md) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_BYTES` | No | `5242880` | Massimo per file protetto, 5 MiB (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_TOTAL_BYTES` | No | `8388608` | Totale protetto per turno, 8 MiB, allineato al limite analyzer PII (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_PAGES` | No | `200` | Pagine massime per PDF protetto (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_EXTRACTED_BYTES` | No | `16777216` | Byte massimi di testo estratto per controllo di eleggibilità (solo PHP) |
 
 ## Billing e crediti
 

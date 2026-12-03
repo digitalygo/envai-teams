@@ -388,10 +388,25 @@ describe('OpenAPI contract', function (): void {
         $resolve = $document['components']['schemas']['InternalAttachmentResolveRequest'];
         expect($resolve['required'])->toContain('project_id', 'api_key_id')
             ->and($resolve['properties'])->not->toHaveKey('user_id');
+        expect($resolve['anyOf'])->toBe([['required' => ['message', 'idempotency_key', 'attachment_ids']], ['required' => ['content']]]);
+        $contentAlternatives = $resolve['properties']['content']['oneOf'];
+        expect($contentAlternatives)->toHaveCount(2)
+            ->and($contentAlternatives[0]['required'])->toBe(['input_id', 'attachment_id', 'revision', 'sha256', 'bytes'])
+            ->and($contentAlternatives[0]['properties'])->not->toHaveKey('purpose')
+            ->and($contentAlternatives[1]['required'])->toBe(['input_id', 'attachment_id', 'revision', 'sha256', 'bytes', 'purpose', 'turn_id', 'claim_token', 'fence'])
+            ->and($contentAlternatives[1]['properties']['purpose']['const'])->toBe('protected_text')
+            ->and($contentAlternatives[1]['properties']['fence']['minimum'])->toBe(1);
 
-        $prepared = $document['components']['schemas']['InternalAttachmentResolveResource']['properties']['data']['properties'];
+        $resource = $document['components']['schemas']['InternalAttachmentResolveResource']['properties']['data'];
+        expect($resource['anyOf'])->toHaveCount(2)
+            ->and($resource['anyOf'][0]['required'])->toContain('message', 'prepared_input', 'manifest', 'accepted')
+            ->and($resource['anyOf'][1]['required'])->toContain('attachment_id', 'data_base64', 'sha256');
+        $prepared = $resource['properties'];
         expect($prepared['project_id']['type'])->toBe('string')
-            ->and($prepared['api_key_id']['type'])->toBe('string');
+            ->and($prepared['api_key_id']['type'])->toBe('string')
+            ->and($prepared['original_name']['description'])->toContain('protected.pdf');
+        $operation = $document['paths']['/internal/chat-attachments/resolve']['post'];
+        expect($operation['responses']['200']['headers']['Cache-Control']['schema']['const'])->toBe('no-store');
     });
 
     it('documents the bounded optional image idempotency header without returning its hash', function (): void {

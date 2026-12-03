@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -110,6 +111,22 @@ func (a *api) loadChat(w http.ResponseWriter, r *http.Request, target auth.ChatT
 
 func invalidDictionaryError(err error) bool {
 	return errors.Is(err, pii.ErrDictionaryConflict) || errors.Is(err, pii.ErrInvalidDictionary) || errors.Is(err, pii.ErrInvalidKey) || errors.Is(err, pii.ErrDictionaryLimit)
+}
+
+func protectedTextUsable(a *api) bool {
+	if os.Getenv("CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED") != "true" {
+		return false
+	}
+	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") != "true" {
+		return false
+	}
+	if a == nil || a.piiService == nil || !a.piiService.HasFileAnalyzer() {
+		return false
+	}
+	if a.attachments == nil {
+		return false
+	}
+	return true
 }
 
 func writeChatLoadError(w http.ResponseWriter, err error) {
@@ -300,6 +317,16 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
 			return
 		}
+		if attachments.HasProtectedText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
+				return
+			}
+			if !protectedTextUsable(a) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_attachments_unavailable", "protected text attachments are unavailable")
+				return
+			}
+		}
 		prepared = &value
 	}
 	if anonymize && (prepared == nil || !prepared.Accepted) {
@@ -355,6 +382,12 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
 		case errors.Is(err, chat.ErrPrivacyNativeAttachment):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "native file attachments are incompatible with anonymize=true")
+		case errors.Is(err, chat.ErrProtectedTextUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_attachments_unavailable", "protected text attachments are unavailable")
+		case errors.Is(err, chat.ErrProtectedTextRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
+		case errors.Is(err, chat.ErrProtectedTextInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_invalid", "protected text input is invalid")
 		case invalidDictionaryError(err):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
 		case errors.Is(err, chat.ErrPrivacyUnavailable):
@@ -714,6 +747,9 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 3 && a.messageInputs != nil {
 		capabilities.Features = append(capabilities.Features, "message_idempotency")
+	}
+	if version == 3 && protectedTextUsable(a) {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_protected_text")
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }

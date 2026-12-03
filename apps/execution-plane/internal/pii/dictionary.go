@@ -241,6 +241,37 @@ func validateDelta(current, delta map[string]string) error {
 	return nil
 }
 
+func validateAdvancingDelta(current map[string]string, delta map[string]string, inputs ...string) error {
+	maximum := make(map[string]int64, len(categoryLabels))
+	consider := func(key string) {
+		if _, excluded := delta[key]; excluded {
+			return
+		}
+		label, index, ok := parsePlaceholder(key)
+		if ok && index > maximum[label] {
+			maximum[label] = index
+		}
+	}
+	for key := range current {
+		consider(key)
+	}
+	for _, input := range inputs {
+		for token := range placeholderSet(input) {
+			consider(token)
+		}
+	}
+	for key := range delta {
+		label, index, ok := parsePlaceholder(key)
+		if !ok {
+			return ErrInvalidDictionary
+		}
+		if index <= maximum[label] {
+			return ErrPlaceholder
+		}
+	}
+	return nil
+}
+
 func placeholderSet(text string) map[string]struct{} {
 	result := make(map[string]struct{})
 	for _, token := range placeholderTokenPattern.FindAllString(text, -1) {

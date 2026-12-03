@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 return [
     'enabled' => (bool) env('CHAT_ATTACHMENTS_ENABLED', false),
+    'protected_text_enabled' => (bool) env('CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED', false),
+    'max_protected_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_BYTES', 5242880),
+    'max_protected_total_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_TOTAL_BYTES', 8388608),
+    'max_protected_pages' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_PAGES', 200),
+    'max_protected_extracted_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_EXTRACTED_BYTES', 16777216),
     'disk' => env('CHAT_ATTACHMENTS_DISK', 's3'),
     'max_upload_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES', 1000000000),
     'max_attachments' => min(10, max(1, (int) env('CHAT_ATTACHMENTS_MAX_COUNT', 10))),

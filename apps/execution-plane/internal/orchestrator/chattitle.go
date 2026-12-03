@@ -226,7 +226,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 		return &codedError{code: "pii_protection_failed", err: errors.New("privacy protection failed")}
 	}
 	if callErr != nil || title == "" {
-		input := lastUserMessage(st)
+		input := turnDisplayInput(st)
 		title = fallbackChatTitle(input)
 		if title == "" && strings.TrimSpace(input) != "" {
 			title = lastResortChatTitle
@@ -255,7 +255,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 }
 
 func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, error) {
-	input := boundedChatTitleInput(lastUserMessage(st))
+	input := boundedChatTitleInput(turnDisplayInput(st))
 	if strings.TrimSpace(input) == "" {
 		return "", ProviderResponse{}, nil
 	}

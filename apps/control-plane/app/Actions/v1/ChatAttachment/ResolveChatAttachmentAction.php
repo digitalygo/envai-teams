@@ -26,6 +26,6 @@ final class ResolveChatAttachmentAction
 
     public function asController(ResolveChatAttachmentRequest $request): JsonResponse
     {
-        return response()->json(['data' => $this->handle(collect($request->validated()))]);
+        return response()->json(['data' => $this->handle(collect($request->validated()))], 200, ['Cache-Control' => 'no-store']);
     }
 }

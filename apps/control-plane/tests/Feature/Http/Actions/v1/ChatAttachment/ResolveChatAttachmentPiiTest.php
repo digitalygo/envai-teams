@@ -77,8 +77,10 @@ describe('chat attachment PII options', function (): void {
             ->and($row->payload_hash)->not->toBe(hash('sha256', json_encode(['Read', []], JSON_THROW_ON_ERROR)))
             ->and($stored)->not->toContain('Mario Rossi')
             ->and($stored)->not->toContain('mario@example.com')
-            ->and($row->message)->toBe('Read')
-            ->and($row->prepared_input)->toBe('Read');
+            ->and($row->message)->toBe('')
+            ->and($row->prepared_input)->toBe('')
+            ->and($row->protected_payload)->not->toBeNull()
+            ->and((int) $row->protected_payload_version)->toBe(1);
     });
 
     it('conflicts when the mode, seed, or model changes for the same idempotency key', function (): void {
@@ -226,7 +228,9 @@ describe('chat attachment PII options', function (): void {
 
         expect($response->json('data.prepared_input'))->toContain('Complete source text', $source->id);
         $row = DB::table('chat_message_inputs')->first();
-        expect($row->message)->toBe('Read the attachment')
+        expect($row->message)->toBe('')
+            ->and($row->prepared_input)->toBe('')
+            ->and($row->protected_payload)->not->toBeNull()
             ->and(json_encode((array) $row, JSON_THROW_ON_ERROR))->not->toContain('Mario Rossi');
     });
 

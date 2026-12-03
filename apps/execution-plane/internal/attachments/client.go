@@ -10,12 +10,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
+
+const ModeProtectedText = "protected_text"
+
+const PurposeProtectedText = "protected_text"
 
 var safeErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,119}$`)
 
@@ -95,6 +100,27 @@ type ContentRequest struct {
 	Revision     int64
 	SHA256       string
 	Bytes        int64
+	Purpose      string
+	TurnID       string
+	ClaimToken   string
+	Fence        int64
+}
+
+func IsProtectedTextMode(mode string) bool {
+	return strings.EqualFold(strings.TrimSpace(mode), ModeProtectedText)
+}
+
+func HasProtectedText(manifest []Manifest) bool {
+	for _, entry := range manifest {
+		if IsProtectedTextMode(entry.Mode) {
+			return true
+		}
+	}
+	return false
+}
+
+func ProtectedTextEnabled() bool {
+	return os.Getenv("CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED") == "true"
 }
 
 type Content struct {
@@ -102,6 +128,7 @@ type Content struct {
 	AttachmentID string
 	Name         string
 	MIME         string
+	Mode         string
 	Revision     int64
 	SHA256       string
 	Bytes        int64
@@ -128,7 +155,9 @@ type Client struct {
 }
 
 func NewClient(base, token string) *Client {
-	return &Client{Endpoint: strings.TrimRight(base, "/") + "/api/v1/internal/chat-attachments/resolve", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &Client{Endpoint: strings.TrimRight(base, "/") + "/api/v1/internal/chat-attachments/resolve", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func NativeFiles(projectID, originAPIKeyID, workspaceID, chatID, inputID string, manifest []Manifest) []NativeFile {
@@ -173,29 +202,32 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	}
 	result = envelope.Data
 	if result.NativeTasks != request.NativeTasks {
-		return Prepared{}, errors.New("attachment_execution_policy_mismatch")
+		return Prepared{}, &Error{Status: 503, Code: "attachment_execution_policy_mismatch"}
 	}
 	if result.StrictModel != request.StrictModel {
-		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
 	if result.Model != request.model() {
-		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
 	if result.Anonymize != request.Anonymize {
-		return Prepared{}, errors.New("attachment_privacy_policy_mismatch")
+		return Prepared{}, &Error{Status: 503, Code: "attachment_privacy_policy_mismatch"}
 	}
 	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {
 		return Prepared{}, ErrAttributionMismatch
 	}
 	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
-		return Prepared{}, errors.New("attachment_response_invalid")
+		return Prepared{}, &Error{Status: 503, Code: "attachment_response_invalid"}
 	}
 	for i, m := range result.Manifest {
 		if _, err := hex.DecodeString(m.SHA256); err != nil || m.ID != request.IDs[i] || len(m.SHA256) != 64 || m.Revision < 1 || m.Bytes < 0 {
-			return Prepared{}, errors.New("attachment_manifest_invalid")
+			return Prepared{}, &Error{Status: 503, Code: "attachment_manifest_invalid"}
 		}
 		if result.Anonymize && strings.EqualFold(strings.TrimSpace(m.Mode), "native") {
 			return Prepared{}, &Error{Status: 422, Code: "attachment_native_anonymize_unsupported"}
+		}
+		if IsProtectedTextMode(m.Mode) && !request.Anonymize {
+			return Prepared{}, &Error{Status: 422, Code: "attachment_anonymization_unsupported"}
 		}
 	}
 	return result, nil
@@ -209,6 +241,17 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if request.ProjectID == "" || request.APIKeyID == "" || request.WorkspaceID == "" || request.ChatID == "" || request.InputID == "" || request.AttachmentID == "" || request.Revision < 1 || request.Bytes < 0 || len(request.SHA256) != 64 {
 		return result, ErrAttributionMismatch
 	}
+	if request.Purpose == PurposeProtectedText {
+		if request.TurnID == "" || len(request.TurnID) > 80 || request.ClaimToken == "" || len(request.ClaimToken) > 80 || request.Fence < 1 {
+			return result, &Error{Status: 422, Code: "attachment_protected_claim_invalid"}
+		}
+	} else if request.Purpose == "" {
+		if request.TurnID != "" || request.ClaimToken != "" || request.Fence != 0 {
+			return result, &Error{Status: 422, Code: "attachment_purpose_invalid"}
+		}
+	} else {
+		return result, &Error{Status: 422, Code: "attachment_purpose_invalid"}
+	}
 	payload, err := json.Marshal(struct {
 		ProjectID   string `json:"project_id"`
 		APIKeyID    string `json:"api_key_id"`
@@ -220,6 +263,10 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 			Revision     int64  `json:"revision"`
 			SHA256       string `json:"sha256"`
 			Bytes        int64  `json:"bytes"`
+			Purpose      string `json:"purpose,omitempty"`
+			TurnID       string `json:"turn_id,omitempty"`
+			ClaimToken   string `json:"claim_token,omitempty"`
+			Fence        int64  `json:"fence,omitempty"`
 		} `json:"content"`
 	}{
 		ProjectID:   request.ProjectID,
@@ -232,7 +279,11 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 			Revision     int64  `json:"revision"`
 			SHA256       string `json:"sha256"`
 			Bytes        int64  `json:"bytes"`
-		}{InputID: request.InputID, AttachmentID: request.AttachmentID, Revision: request.Revision, SHA256: request.SHA256, Bytes: request.Bytes},
+			Purpose      string `json:"purpose,omitempty"`
+			TurnID       string `json:"turn_id,omitempty"`
+			ClaimToken   string `json:"claim_token,omitempty"`
+			Fence        int64  `json:"fence,omitempty"`
+		}{InputID: request.InputID, AttachmentID: request.AttachmentID, Revision: request.Revision, SHA256: request.SHA256, Bytes: request.Bytes, Purpose: request.Purpose, TurnID: request.TurnID, ClaimToken: request.ClaimToken, Fence: request.Fence},
 	})
 	if err != nil {
 		return result, err
@@ -247,6 +298,7 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 			AttachmentID string `json:"attachment_id"`
 			OriginalName string `json:"original_name"`
 			MIME         string `json:"mime_type"`
+			Mode         string `json:"mode"`
 			Revision     int64  `json:"revision"`
 			SHA256       string `json:"sha256"`
 			Bytes        int64  `json:"bytes"`
@@ -263,6 +315,13 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if status != http.StatusOK {
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
+	if request.Purpose == PurposeProtectedText {
+		if !IsProtectedTextMode(envelope.Data.Mode) {
+			return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+		}
+	} else if IsProtectedTextMode(envelope.Data.Mode) {
+		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
 	raw, err := base64.StdEncoding.DecodeString(envelope.Data.DataBase64)
 	if err != nil {
 		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
@@ -271,7 +330,19 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if envelope.Data.InputID != request.InputID || envelope.Data.AttachmentID != request.AttachmentID || envelope.Data.Revision != request.Revision || envelope.Data.SHA256 != request.SHA256 || envelope.Data.Bytes != request.Bytes || int64(len(raw)) != request.Bytes || hex.EncodeToString(sum[:]) != request.SHA256 {
 		return result, &Error{Status: 503, Code: "attachment_checksum_mismatch"}
 	}
-	return Content{InputID: envelope.Data.InputID, AttachmentID: envelope.Data.AttachmentID, Name: envelope.Data.OriginalName, MIME: envelope.Data.MIME, Revision: envelope.Data.Revision, SHA256: envelope.Data.SHA256, Bytes: envelope.Data.Bytes, Data: raw}, nil
+	return Content{InputID: envelope.Data.InputID, AttachmentID: envelope.Data.AttachmentID, Name: envelope.Data.OriginalName, MIME: envelope.Data.MIME, Mode: envelope.Data.Mode, Revision: envelope.Data.Revision, SHA256: envelope.Data.SHA256, Bytes: envelope.Data.Bytes, Data: raw}, nil
+}
+
+func (c *Client) ProtectedContent(ctx context.Context, request ContentRequest) (Content, error) {
+	request.Purpose = PurposeProtectedText
+	content, err := c.Content(ctx, request)
+	if err != nil {
+		return Content{}, err
+	}
+	if !IsProtectedTextMode(content.Mode) {
+		return Content{}, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
+	return content, nil
 }
 
 func (c *Client) Resolve(ctx context.Context, file NativeFile) ([]byte, error) {

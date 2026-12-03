@@ -169,6 +169,9 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 				setter.SetFileResolver(resolver)
 			}
 		}
+		if resolver, ok := api.messageInputs.(chat.ProtectedTextResolver); ok {
+			mgrCfg.ProtectedText = resolver
+		}
 	}
 	mgr := chat.NewManager(rt, store, mgrCfg)
 	api.mgr = mgr

@@ -321,3 +321,67 @@ func TestClientConfigurationAndInputValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClientPinnedTransportDialsPinForPIIHostname(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = io.WriteString(writer, `{"results":[{"input_id":"text","anonymized_text":"Ciao [EMAIL_1]","statistics":{"placeholder_count":1}}],"dictionary_delta":{"[EMAIL_1]":"a@example.com"}}`)
+	}))
+	defer server.Close()
+	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
+	client, err := NewClient(ClientConfig{BaseURL: "http://pii:" + port, Token: "token", PinnedIP: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymized, _, err := client.Analyze(context.Background(), "Ciao a@example.com", nil)
+	if err != nil || anonymized != "Ciao [EMAIL_1]" {
+		t.Fatalf("anonymized = %q err = %v", anonymized, err)
+	}
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil || transport.DialContext == nil {
+		t.Fatalf("transport = %+v, want pinned transport with nil proxy", client.httpClient.Transport)
+	}
+}
+
+func TestClientPinnedRejectsUnapprovedEndpoint(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		base string
+		pin  string
+	}{
+		{base: "https://api.example.com", pin: "10.0.0.5"},
+		{base: "http://pii.internal:5005", pin: "10.0.0.5"},
+		{base: "http://10.0.0.6:5005", pin: "10.0.0.5"},
+		{base: "http://8.8.8.8:5005", pin: "8.8.8.8"},
+		{base: "http://pii:5005", pin: "not-an-ip"},
+		{base: "http://pii:5005", pin: "0.0.0.0"},
+	}
+	for _, tc := range cases {
+		if _, err := NewClient(ClientConfig{BaseURL: tc.base, Token: "token", PinnedIP: tc.pin}); err == nil {
+			t.Fatalf("endpoint %q with pin %q accepted", tc.base, tc.pin)
+		}
+	}
+}
+
+func TestClientPinnedRejectsRedirect(t *testing.T) {
+	t.Parallel()
+	var followed atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		followed.Add(1)
+		_, _ = io.WriteString(writer, `{}`)
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
+	client, err := NewClient(ClientConfig{BaseURL: "http://pii:" + port, Token: "token", PinnedIP: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.Analyze(context.Background(), "Hello", nil)
+	if !errors.Is(err, ErrStatus) || followed.Load() != 0 {
+		t.Fatalf("redirect followed=%d err=%v", followed.Load(), err)
+	}
+}

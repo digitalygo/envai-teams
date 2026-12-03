@@ -23,10 +23,11 @@ type crossStore struct {
 	scopes map[string]map[string]string
 	turns  map[string]pii.Snapshot
 	revs   map[string]int64
+	pinned map[string]bool
 }
 
 func newCrossStore() *crossStore {
-	return &crossStore{scopes: map[string]map[string]string{}, turns: map[string]pii.Snapshot{}, revs: map[string]int64{}}
+	return &crossStore{scopes: map[string]map[string]string{}, turns: map[string]pii.Snapshot{}, revs: map[string]int64{}, pinned: map[string]bool{}}
 }
 
 func crossCopy(source map[string]string) map[string]string {
@@ -55,12 +56,20 @@ func (s *crossStore) Begin(_ context.Context, scope pii.Scope, claim pii.Claim, 
 		}
 		dictionary[key] = value
 	}
-	snapshot := pii.Snapshot{TurnID: claim.TurnID, Dictionary: crossCopy(dictionary), Delta: map[string]string{}, Seed: crossCopy(dictionary), Revision: s.revs[scope.ChatID], TurnRevision: 1}
+	snapshot := pii.Snapshot{TurnID: claim.TurnID, Dictionary: crossCopy(dictionary), Delta: map[string]string{}, Seed: crossCopy(dictionary), Revision: s.revs[scope.ChatID], TurnRevision: 1, PinRequired: s.pinned[scope.ChatID]}
 	s.turns[claim.TurnID] = snapshot
 	return snapshot, nil
 }
 
 func (s *crossStore) Save(_ context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	return s.saveFiles(scope, claim, expected, dictionary, delta, false)
+}
+
+func (s *crossStore) SaveFiles(_ context.Context, scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary, delta map[string]string) (pii.Snapshot, error) {
+	return s.saveFiles(scope, claim, expected, dictionary, delta, true)
+}
+
+func (s *crossStore) saveFiles(scope pii.Scope, claim pii.Claim, expected pii.Snapshot, dictionary map[string]string, delta map[string]string, setPinRequired bool) (pii.Snapshot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current, ok := s.turns[claim.TurnID]
@@ -79,6 +88,10 @@ func (s *crossStore) Save(_ context.Context, scope pii.Scope, claim pii.Claim, e
 	current.Delta = crossCopy(current.Delta)
 	current.Revision = s.revs[scope.ChatID]
 	current.TurnRevision++
+	if setPinRequired {
+		s.pinned[scope.ChatID] = true
+	}
+	current.PinRequired = s.pinned[scope.ChatID]
 	s.turns[claim.TurnID] = current
 	return current, nil
 }
@@ -91,7 +104,7 @@ func (s *crossStore) Recover(_ context.Context, scope pii.Scope, turnID string) 
 		if !ok {
 			return pii.Snapshot{}, pii.ErrNotFound
 		}
-		return pii.Snapshot{Dictionary: crossCopy(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: s.revs[scope.ChatID]}, nil
+		return pii.Snapshot{Dictionary: crossCopy(dictionary), Delta: map[string]string{}, Seed: map[string]string{}, Revision: s.revs[scope.ChatID], PinRequired: s.pinned[scope.ChatID]}, nil
 	}
 	snapshot, ok := s.turns[turnID]
 	if !ok {

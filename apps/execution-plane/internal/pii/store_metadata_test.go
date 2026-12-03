@@ -26,6 +26,7 @@ type metadataTestTx struct {
 	pgx.Tx
 	scopeRevision      int64
 	scopeEnvelope      string
+	scopePinRequired   bool
 	turnRevision       int64
 	turnEnvelope       string
 	turnHistory        bool
@@ -41,11 +42,11 @@ func (tx *metadataTestTx) QueryRow(_ context.Context, query string, _ ...any) pg
 		return metadataTestRow{values: []any{"cht_1"}}
 	case strings.HasPrefix(query, "SELECT api_key_id,claim_token,fence,status,lease_expires_at"):
 		return metadataTestRow{values: []any{tx.claim.APIKeyID, tx.claim.Token, tx.claim.Fence, "running", true}}
-	case strings.HasPrefix(query, "SELECT revision,envelope,expires_at>"):
+	case strings.HasPrefix(query, "SELECT revision,pin_required,envelope,expires_at>"):
 		if tx.scopeRevision == 0 {
 			return metadataTestRow{err: pgx.ErrNoRows}
 		}
-		return metadataTestRow{values: []any{tx.scopeRevision, tx.scopeEnvelope, true}}
+		return metadataTestRow{values: []any{tx.scopeRevision, tx.scopePinRequired, tx.scopeEnvelope, true}}
 	case strings.HasPrefix(query, "SELECT api_key_id,claim_token,claim_fence,revision,envelope,expires_at>"):
 		if tx.turnRevision == 0 {
 			return metadataTestRow{err: pgx.ErrNoRows}
@@ -65,13 +66,19 @@ func (tx *metadataTestTx) Exec(_ context.Context, query string, args ...any) (pg
 	switch {
 	case strings.HasPrefix(query, "INSERT INTO pii_dictionary_scopes"):
 		tx.scopeRevision = 1
-		tx.scopeEnvelope = args[3].(string)
+		if len(args) == 6 {
+			tx.scopePinRequired = args[3].(bool)
+			tx.scopeEnvelope = args[4].(string)
+		} else {
+			tx.scopeEnvelope = args[3].(string)
+		}
 	case strings.HasPrefix(query, "INSERT INTO pii_dictionary_turns"):
 		tx.turnRevision = 1
 		tx.turnEnvelope = args[7].(string)
 	case strings.HasPrefix(query, "UPDATE pii_dictionary_scopes SET revision="):
 		tx.scopeRevision = args[1].(int64)
-		tx.scopeEnvelope = args[2].(string)
+		tx.scopePinRequired = args[2].(bool)
+		tx.scopeEnvelope = args[3].(string)
 	case strings.HasPrefix(query, "UPDATE pii_dictionary_turns SET revision="):
 		tx.turnRevision = args[1].(int64)
 		tx.turnEnvelope = args[2].(string)
