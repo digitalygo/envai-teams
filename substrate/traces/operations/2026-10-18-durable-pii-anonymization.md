@@ -58,6 +58,7 @@ files_edited:
   - apps/execution-plane/internal/pii/file_client.go
   - apps/execution-plane/internal/orchestrator/chattitle.go
   - docs/guides/chat-attachments.md
+  - apps/control-plane/composer.lock
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
@@ -191,3 +192,11 @@ The developer approved local changes on `feature/pii-anonymization` and an SDK c
 The gateway reads the authorized private attachment snapshot using the active turn identity and lease, sends the PDF only to the pinned private analyzer, and adds only its pseudonymized text to model context. The sanitized question remains the title source. The chat dictionary records the pinned-transport requirement, including empty-delta PDF analyses and derived chats. Laravel seals new opted-in prepared text, checks retention before returning it, and does not backfill older records. Both additive migrations refuse reversal while dependent records remain. The new capability is off by default; the [attachment guide](../../../docs/guides/chat-attachments.md) documents migration, fleet compatibility and rollback constraints.
 
 Verification in isolated environments: the existing `envai-pii` `alpha` suite passed 1,246 tests. A cross-repository multipart HTTP test verified one shared email placeholder across a synthetic PDF and question with real extraction and the standard email detector, but not the neural detector. In Teams, all 162 mapped Pest cases passed with 2,732 assertions on PostgreSQL, including both migrations and their rollback guards. The five affected Go packages passed race, coverage and vet checks with Go 1.26.10. Quality and defensive security reviews passed for the local changes. Broader suites were not certified green: a gateway timing failure also occurred on the unchanged baseline, and an earlier broad Laravel run reported provider-configuration and fixture-mount failures outside the protected-attachment tests. No provider inference, deployment, commit or push was performed for this follow-up.
+
+## Update 2026-12-03: Patch Laravel before publishing the branch
+
+The developer approved a targeted control-plane dependency update after Trivy reported `CVE-2026-142612` in Laravel `13.35.0`. The Composer lock now resolves Laravel `13.43.0` and the required compatible dependencies. The manifest, private package reference, feature defaults and application code are unchanged.
+
+Composer validation, platform checks, both protected-attachment migrations and 182 mapped tests passed in isolated PHP 8.5 and PostgreSQL 18, including 20 login cases. The root Makefile ran the control-plane tests against a disposable database. Composer audit no longer reports Laravel advisories; 31 inherited entries remain. Quality and focused security reviews passed for the lock change. There are no new executable lines to measure.
+
+Trivy 0.75.0 no longer reports the Laravel finding. A separate inventory derived from the console Bun lock revealed a fixable critical advisory, `CVE-2026-137199`, for `cross-spawn` `7.0.6`. The Console lock is outside the authorized Laravel update. The protected-PDF commit and Laravel patch remain local; [PR 50](https://github.com/digitalygo/envai-teams/pull/50) is not updated until that dependency is fixed and rescanned. No rollout or feature activation occurred.
