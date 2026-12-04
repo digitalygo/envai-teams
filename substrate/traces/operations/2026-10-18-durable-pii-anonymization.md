@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-18
-updated_at: 2026-12-03
+updated_at: 2026-12-04
 files_edited:
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - apps/execution-plane/internal/pii/service.go
@@ -59,6 +59,7 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/chattitle.go
   - docs/guides/chat-attachments.md
   - apps/control-plane/composer.lock
+  - apps/console/bun.lock
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
@@ -199,4 +200,12 @@ The developer approved a targeted control-plane dependency update after Trivy re
 
 Composer validation, platform checks, both protected-attachment migrations and 182 mapped tests passed in isolated PHP 8.5 and PostgreSQL 18, including 20 login cases. The root Makefile ran the control-plane tests against a disposable database. Composer audit no longer reports Laravel advisories; 31 inherited entries remain. Quality and focused security reviews passed for the lock change. There are no new executable lines to measure.
 
-Trivy 0.75.0 no longer reports the Laravel finding. A separate inventory derived from the console Bun lock revealed a fixable critical advisory, `CVE-2026-137199`, for `cross-spawn` `7.0.6`. The Console lock is outside the authorized Laravel update. The protected-PDF commit and Laravel patch remain local; [PR 50](https://github.com/digitalygo/envai-teams/pull/50) is not updated until that dependency is fixed and rescanned. No rollout or feature activation occurred.
+Trivy 0.75.0 no longer reports the Laravel finding. A separate inventory derived from the console Bun lock revealed a fixable critical advisory, `CVE-2026-137199`, for `cross-spawn` `7.0.6`. The Console lock was outside the authorized Laravel update. At that checkpoint, publication was held pending a separate fix and rescan. No rollout or feature activation occurred.
+
+## Update 2026-12-04: Remove the Console dependency publication blocker
+
+The developer approved upgrading the Console's transitive `cross-spawn` to `7.1.0` and pushing the existing topic branch if verification passed. Only its Bun lock resolution and registry integrity changed. ESLint's existing range, the package manifest, unrelated resolutions and feature defaults were kept intact.
+
+The frozen install resolved `7.1.0` with Bun 1.4.3. The root Console Make targets passed lint, format, type checks, all 2,336 tests and the production static build. With default parallelism an independent run hit UI test timeouts; the full run with two workers passed without changes to the tests or their timeout. No executable source lines changed. Independent quality and defensive security reviews passed.
+
+Trivy 0.75.0 source and dependency scans, supplemented by an inventory derived from both Bun locks, no longer report either blocking advisory. No fixable high or critical findings or secret findings were reported by these scans; inherited lower-severity findings remain. This is not a scan of a built release image. The publication target is the existing [Teams PR #50](https://github.com/digitalygo/envai-teams/pull/50), without a merge into `alpha`, release, deployment or feature activation.
