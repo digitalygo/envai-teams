@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-18
-updated_at: 2026-12-04
+updated_at: 2026-12-07
 files_edited:
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - apps/execution-plane/internal/pii/service.go
@@ -60,13 +60,22 @@ files_edited:
   - docs/guides/chat-attachments.md
   - apps/control-plane/composer.lock
   - apps/console/bun.lock
+  - apps/control-plane/app/Services/ChatAttachments/ProtectedOcrWork.php
+  - apps/control-plane/app/Services/ChatAttachments/ProtectedOcrProviderInput.php
+  - apps/control-plane/app/Services/ChatAttachments/ProtectedOcrBillingAdmission.php
+  - apps/execution-plane/internal/chat/protected_ocr.go
+  - apps/control-plane/tests/Integration/ProtectedOcrConformanceTest.php
+  - docs/contributing/protected-ocr-model.md
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
   - Reuse the alpha attachment intake, standard-library authenticated encryption and existing pgx instead of adding dependencies.
   - Let ATP v3 clients distinguish the start of privacy preflight from sanitized turn execution without sending content.
+  - Verify and charge OCR on the accepted turn, then pass only pseudonymized document text to the model.
 supporting_docs:
   - ../plans/2026-10-17-durable-pii-anonymization.md
+  - ../plans/2026-12-04-ocr-first-protected-chat-documents.md
+  - ../../../docs/contributing/protected-ocr-model.md
   - 2026-11-27-pii-preflight-turn-lease.md
   - ../../../docs/guides/pii-anonymization.md
   - ../../../docs/agent-team-protocol.md
@@ -209,3 +218,17 @@ The developer approved upgrading the Console's transitive `cross-spawn` to `7.1.
 The frozen install resolved `7.1.0` with Bun 1.4.3. The root Console Make targets passed lint, format, type checks, all 2,336 tests and the production static build. With default parallelism an independent run hit UI test timeouts; the full run with two workers passed without changes to the tests or their timeout. No executable source lines changed. Independent quality and defensive security reviews passed.
 
 Trivy 0.75.0 source and dependency scans, supplemented by an inventory derived from both Bun locks, no longer report either blocking advisory. No fixable high or critical findings or secret findings were reported by these scans; inherited lower-severity findings remain. This is not a scan of a built release image. The publication target is the existing [Teams PR #50](https://github.com/digitalygo/envai-teams/pull/50), without a merge into `alpha`, release, deployment or feature activation.
+
+## Update 2026-12-07: Integrate OCR before chat pseudonymization
+
+The three requested Teams steps are implemented locally on `feature/pii-anonymization`: verified artifact admission, the durable Mistral worker and its billing, and the Go privacy preflight. The [OCR-first plan](../plans/2026-12-04-ocr-first-protected-chat-documents.md) records detailed verification, artifacts and remaining work.
+
+Only an accepted opted-in turn can queue OCR. PDF and DOCX stay in their own formats; XLSX and CSV become complete checked PDFs. The worker binds the actual private file to the accepted revision, charges reported pages once to the initiating turn's key under the PDF no-hold rule, and keeps uncertain outcomes unresolved without repeating the call. The gateway waits for all valid text and applies the shared Envai PII dictionary before model use. Failed preflight blocks the title and chat inference. The new mode is disabled by default; the legacy mode is deprecated and cannot be used as fallback when OCR is enabled.
+
+The local verification passed 647 Pest cases, the real two-plane acceptance and queue conformance check with 92 assertions, five Go race suites and vet, and Pint. The bounded model and independent quality and defensive reviews passed. Mistral and the model were simulated; the conformance test did not use real S3 or complete a real-provider turn. There was no commit, push, migration or activation on a shared stack, or change in the SDK, Envai PII or BudgetMind.
+
+## Update 2026-12-07: Verify SDK and Envai PII compatibility
+
+The installed PHP SDK v1.7.0 at `296567dc` and the Teams build passed a disposable HTTP test of ordinary upload, ATP v3 feature discovery and acceptance with the ordered attachment IDs. The dedicated worker completed both synthetic OCR jobs and produced one ledger debit per attachment. Chat inference was simulated and this test did not complete the entire turn.
+
+In a separate disposable test, the real Envai PII service at `2411a58` with local model v1.5.0 and the Teams text client reused `[EMAIL_1]` across the synthetic question and OCR text. That test used the in-memory dictionary store. No external provider calls, application changes, shared runtime updates or publication took place. The [living plan](../plans/2026-12-04-ocr-first-protected-chat-documents.md) records the remaining BudgetMind integration.
