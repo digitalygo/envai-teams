@@ -204,7 +204,7 @@ jobs:
             DIGITALYGO_CONTAINER_VERSION=${{ env.VERSION }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-publish-${{ matrix.component }}
-          cache-to: type=gha,scope=docker-publish-${{ matrix.component }},mode=max
+          cache-to: type=gha,scope=docker-publish-${{ matrix.component }},mode=max,ignore-error=true
 
       - name: Verify pushed digest
         id: digest
