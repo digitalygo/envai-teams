@@ -229,6 +229,18 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		if IsProtectedTextMode(m.Mode) && !request.Anonymize {
 			return Prepared{}, &Error{Status: 422, Code: "attachment_anonymization_unsupported"}
 		}
+		if IsOCRTextMode(m.Mode) && !request.Anonymize {
+			return Prepared{}, &Error{Status: 422, Code: "attachment_anonymization_unsupported"}
+		}
+		if IsOCRTextMode(m.Mode) && !OCRAttachmentsEnabled() {
+			return Prepared{}, &Error{Status: 503, Code: "attachment_ocr_unavailable"}
+		}
+		if IsProtectedTextMode(m.Mode) && ProtectedOCREnabled() {
+			return Prepared{}, &Error{Status: 503, Code: "attachment_protected_text_unavailable"}
+		}
+	}
+	if request.Anonymize && ProtectedOCREnabled() && !AllOCRText(result.Manifest) {
+		return Prepared{}, &Error{Status: 503, Code: "attachment_ocr_unavailable"}
 	}
 	return result, nil
 }

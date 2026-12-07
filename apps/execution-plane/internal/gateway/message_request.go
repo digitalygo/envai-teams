@@ -81,6 +81,11 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
 		return result, errMalformedMessageRequest
 	}
+	for _, key := range []string{"mode", "purpose"} {
+		if _, exists := fields[key]; exists {
+			return result, errMalformedMessageRequest
+		}
+	}
 	base, err := decodeMessageRequest(bytes.NewReader(raw))
 	if err != nil {
 		return result, err

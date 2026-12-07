@@ -21,33 +21,36 @@ final class ResolveChatAttachmentRequest extends FormRequest
     public function rules(): array
     {
         $content = $this->has('content');
+        $ocr = $this->input('content.purpose') === 'ocr_text';
+        $protectedPreparation = $this->input('anonymize') === true && config('chat_attachments.protected_ocr_enabled');
+        $messageField = $ocr ? ['missing'] : ['prohibited'];
 
         return [
-            'native_tasks' => ['sometimes', 'boolean'],
-            'strict_model' => ['sometimes', 'boolean'],
-            'model' => $content ? ['prohibited'] : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
+            'native_tasks' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
+            'strict_model' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
+            'model' => $content ? $messageField : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:40'],
             'chat_id' => ['required', 'string', 'max:40'],
-            'user_id' => ['prohibited'],
-            'message' => $content ? ['prohibited'] : ['required', 'string'],
-            'idempotency_key' => $content ? ['prohibited'] : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'],
-            'attachment_ids' => $content ? ['prohibited'] : ['present', 'array', 'max:'.config('chat_attachments.max_attachments')],
+            'user_id' => $messageField,
+            'message' => $content ? $messageField : ['required', 'string'],
+            'idempotency_key' => $content ? $messageField : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'],
+            'attachment_ids' => $content ? $messageField : ['present', 'array', ...($protectedPreparation ? ['list'] : []), 'max:'.config('chat_attachments.max_attachments')],
             'attachment_ids.*' => ['required', 'string', 'max:40', 'distinct'],
-            'anonymize' => $content ? ['prohibited'] : ['sometimes', 'boolean:strict'],
-            'dictionary' => $content ? ['prohibited'] : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
+            'anonymize' => $content ? $messageField : ['sometimes', 'boolean:strict'],
+            'dictionary' => $content ? $messageField : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
             'dictionary.*' => $content ? ['prohibited'] : ['required', 'string', 'max:'.max(1, (int) config('pii.dictionary.max_value_length', 4096))],
             'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
             'content.input_id' => ['required_with:content', 'string', 'max:40'],
             'content.attachment_id' => ['required_with:content', 'string', 'max:40'],
             'content.revision' => ['required_with:content', 'integer', 'min:1'],
             'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'],
-            'content.bytes' => ['required_with:content', 'integer', 'min:0'],
-            'content.purpose' => ['sometimes', 'in:protected_text'],
-            'content.turn_id' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'string', 'max:80'],
-            'content.claim_token' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'string', 'max:80'],
-            'content.fence' => ['required_if:content.purpose,protected_text', 'prohibited_unless:content.purpose,protected_text', 'integer', 'min:1'],
+            'content.bytes' => ['required_with:content', 'integer', $ocr ? 'min:1' : 'min:0'],
+            'content.purpose' => ['sometimes', 'in:protected_text,ocr_text'],
+            'content.turn_id' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'string', 'max:80'],
+            'content.claim_token' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'string', 'max:80'],
+            'content.fence' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'integer', 'min:1'],
         ];
     }
 

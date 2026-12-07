@@ -221,7 +221,7 @@ func (c *Chat) StartAnonymizedTurnWithModelSelection(ctx context.Context, messag
 	if prepared != nil {
 		copyPrepared := clonePrepared(*prepared)
 		prepared = &copyPrepared
-		if strings.TrimSpace(copyPrepared.Input) != "" {
+		if !attachments.HasOCRText(copyPrepared.Manifest) && strings.TrimSpace(copyPrepared.Input) != "" {
 			message = copyPrepared.Input
 		}
 	}
@@ -361,18 +361,20 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		role = "user"
 	}
 	history := append(cloneMessages(c.history), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
-	if options.prepared != nil && attachments.HasProtectedText(options.prepared.Manifest) {
-		if !options.anonymize {
+	if options.prepared != nil {
+		if attachments.HasOCRText(options.prepared.Manifest) && !options.anonymize {
+			c.mu.Unlock()
+			return ErrProtectedOCRRequiresAnonymize
+		}
+		if attachments.HasProtectedText(options.prepared.Manifest) && !options.anonymize {
 			c.mu.Unlock()
 			return ErrProtectedTextRequiresAnonymize
 		}
-		if !attachments.ProtectedTextEnabled() {
-			c.mu.Unlock()
-			return ErrProtectedTextUnavailable
-		}
-		if c.manager.cfg.ProtectedText == nil || c.manager.cfg.PIIService == nil || !c.manager.cfg.PIIService.HasFileAnalyzer() {
-			c.mu.Unlock()
-			return ErrProtectedTextUnavailable
+		if options.anonymize {
+			if err := c.validateProtectedAttachmentModes(options.prepared.Manifest); err != nil {
+				c.mu.Unlock()
+				return err
+			}
 		}
 	}
 	if options.anonymize {
@@ -500,7 +502,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	}
 
 	displayInput := message
-	if options.prepared != nil && options.prepared.Message != "" {
+	if options.prepared != nil && !attachments.HasOCRText(options.prepared.Manifest) && options.prepared.Message != "" {
 		displayInput = options.prepared.Message
 	}
 	var manifest []attachments.Manifest

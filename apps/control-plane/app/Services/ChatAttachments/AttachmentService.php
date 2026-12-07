@@ -37,7 +37,8 @@ final class AttachmentService
         if (! in_array($mode, ['native', 'protected_text'], true)) {
             throw new WikiException('invalid_upload_mode', 422);
         }
-        if ($mode === 'protected_text' && ! config('chat_attachments.protected_text_enabled')) {
+        $protectedOcr = (bool) config('chat_attachments.protected_ocr_enabled');
+        if ($mode === 'protected_text' && ($protectedOcr || ! config('chat_attachments.protected_text_enabled'))) {
             throw new WikiException('chat_attachments_unavailable', 426);
         }
         $origin = WikiOrigin::fromContext($context);
@@ -67,7 +68,8 @@ final class AttachmentService
             $errorCode = $error->reason === 'unsupported_source_format' ? 'unsupported_native_format' : $error->reason;
             throw new WikiException($errorCode, 422);
         }
-        if (! in_array($format['format'], self::NATIVE_FORMATS, true)) {
+        $protectedOcrUploadAllowed = $protectedOcr && in_array($format['format'], ['docx', 'xlsx'], true);
+        if (! in_array($format['format'], self::NATIVE_FORMATS, true) && ! $protectedOcrUploadAllowed) {
             throw new WikiException('unsupported_native_format', 422);
         }
         if ($mode === 'protected_text') {

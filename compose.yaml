@@ -83,6 +83,7 @@ services:
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
             CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
@@ -162,6 +163,7 @@ services:
             CHAT_CRON_MAX_DURATION_DAYS: "30"
             CRON_GATEWAY_URL: "http://gateway:8081"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
             CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
@@ -200,7 +202,7 @@ services:
             - redis
             - mailpit
 
-    queue-worker:
+    queue-worker: &queue-worker
         build:
             context: ./apps/control-plane/docker/8.5
             dockerfile: Dockerfile
@@ -216,6 +218,7 @@ services:
             CHAT_CRON_MAX_DURATION_DAYS: "30"
             CRON_GATEWAY_URL: "http://gateway:8081"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
             CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
@@ -254,6 +257,10 @@ services:
             - redis
             - mailpit
 
+    protected-ocr-worker:
+        <<: *queue-worker
+        command: php artisan queue:work protected-ocr
+
     # --- execution plane (Go gateway) ---
     gateway:
         build:
@@ -280,6 +287,7 @@ services:
             OPENROUTER_ACCOUNT_ID: "${OPENROUTER_ACCOUNT_ID:-default}"
             OPENROUTER_DECISIONS_URL: "${OPENROUTER_DECISIONS_URL:-https://openrouter.ai/api/alpha/decisions}"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
             CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
             CHAT_ATTACHMENTS_CONTROL_URL: "${CHAT_ATTACHMENTS_CONTROL_URL:-http://control-plane}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"

@@ -21,6 +21,16 @@ final class MistralOcrProvider
 
     public function submit(string $documentUrl, int $bytes): array
     {
+        return $this->submitOcr($documentUrl, $bytes, true);
+    }
+
+    public function submitTextOnly(string $documentUrl, int $bytes): array
+    {
+        return $this->submitOcr($documentUrl, $bytes, false);
+    }
+
+    private function submitOcr(string $documentUrl, int $bytes, bool $includeImageBase64): array
+    {
         $this->assertConfigured($bytes);
         if (parse_url($documentUrl, PHP_URL_SCHEME) !== 'https') {
             throw new ConversionException('ocr_private_document_url_invalid');
@@ -31,7 +41,7 @@ final class MistralOcrProvider
                 ->post('https://api.mistral.ai/v1/ocr', [
                     'model' => 'mistral-ocr-4-1',
                     'document' => ['type' => 'document_url', 'document_url' => $documentUrl],
-                    'include_image_base64' => true,
+                    'include_image_base64' => $includeImageBase64,
                     'extract_header' => false,
                     'extract_footer' => false,
                 ]);

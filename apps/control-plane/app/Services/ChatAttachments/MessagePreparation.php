@@ -19,6 +19,17 @@ final class MessagePreparation
 {
     private const NEUTRAL_PROTECTED_NAME = 'protected.pdf';
 
+    private const NEUTRAL_PROTECTED_OCR_NAME = 'protected-document';
+
+    private const PROTECTED_OCR_MODE = 'ocr_text';
+
+    private const PROTECTED_OCR_MIME_TYPES = [
+        'pdf' => 'application/pdf',
+        'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'csv' => 'text/csv',
+        'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ];
+
     public function prepare(array $data): array
     {
         $projectId = (string) ($data['project_id'] ?? '');
@@ -60,6 +71,10 @@ final class MessagePreparation
             throw new WikiException('invalid_model', 422);
         }
         $anonymize = $this->anonymize($data);
+        $protectedOcr = $anonymize && (bool) config('chat_attachments.protected_ocr_enabled');
+        if ($protectedOcr && ! array_is_list($ids)) {
+            throw new WikiException('invalid_attachment_ids', 422);
+        }
         if (! $anonymize && $ids !== [] && ChatAttachment::query()->whereIn('id', $ids)->where('project_id', $projectId)->where('chat_id', $chat->id)->where('workspace_id', $chat->workspace_id)->where('mode', 'protected_text')->exists()) {
             throw new WikiException('attachment_anonymization_unsupported', 422);
         }
@@ -86,6 +101,19 @@ final class MessagePreparation
                 ->firstOrFail();
             if ($source->mode !== null && ! in_array($source->mode, ['native', 'protected_text'], true)) {
                 throw new WikiException('attachment_not_ready');
+            }
+            if ($protectedOcr) {
+                $this->assertProtectedOcrSource($source);
+                if ($source->byte_size > (int) config('chat_attachments.max_original_bytes')) {
+                    throw new WikiException('attachment_original_resource_limit', 422);
+                }
+                $totalOriginalBytes += $source->byte_size;
+                if ($totalOriginalBytes > (int) config('chat_attachments.max_total_original_bytes')) {
+                    throw new WikiException('attachment_original_resource_limit', 422);
+                }
+                $manifest[] = ['attachment_id' => $source->id, 'original_name' => self::NEUTRAL_PROTECTED_OCR_NAME, 'mime_type' => $source->mime_type, 'revision' => (int) $source->source_revision, 'sha256' => $source->original_sha256, 'bytes' => (int) $source->byte_size, 'mode' => self::PROTECTED_OCR_MODE, 'conversion' => ['status' => 'pending']];
+
+                continue;
             }
             if (($source->mode ?? 'native') === 'protected_text') {
                 $protected = true;
@@ -153,7 +181,7 @@ final class MessagePreparation
         }
 
         $sealed = $anonymize;
-        $inputId = DB::transaction(function () use ($chat, $projectId, $apiKeyId, $workspaceId, $chatId, $idempotencyKey, $hash, $message, $input, $manifest, $sealed): string {
+        $inputId = DB::transaction(function () use ($chat, $projectId, $apiKeyId, $workspaceId, $chatId, $idempotencyKey, $hash, $message, $input, $manifest, $sealed): string|object {
             $guard = app(TenantMutationGuard::class);
             $guard->lockProject($projectId);
             app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
@@ -163,12 +191,7 @@ final class MessagePreparation
             $chat->newQuery()->whereKey($chat->id)->where('project_id', $projectId)->where('workspace_id', $workspaceId)->lockForUpdate()->firstOrFail();
             $existing = DB::table('chat_message_inputs')->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first();
             if ($existing !== null) {
-                $this->assertExistingProject($existing, $projectId);
-                if (! hash_equals($existing->payload_hash, $hash)) {
-                    throw new WikiException('idempotency_conflict');
-                }
-
-                return (string) $existing->id;
+                return $existing;
             }
             $id = 'cmi_'.Str::ulid();
             $snapshotPlan = [];
@@ -184,6 +207,27 @@ final class MessagePreparation
                     ->where('expires_at', '>', now())
                     ->lockForUpdate()
                     ->firstOrFail();
+                if (($file['mode'] ?? null) === self::PROTECTED_OCR_MODE) {
+                    $this->assertProtectedOcrSource($source);
+                    if ($source->mime_type !== $file['mime_type'] || ! hash_equals($source->original_sha256, $file['sha256']) || $source->byte_size !== $file['bytes']) {
+                        throw new WikiException('attachment_checksum_mismatch', 409);
+                    }
+                    $snapshotPlan[] = [
+                        'attachment_id' => $source->id,
+                        'revision' => (int) $source->source_revision,
+                        'original_name' => self::NEUTRAL_PROTECTED_OCR_NAME,
+                        'mime_type' => $source->mime_type,
+                        'sha256' => $source->original_sha256,
+                        'bytes' => (int) $source->byte_size,
+                        'source_storage_disk' => $source->storage_disk,
+                        'source_storage_key' => $source->storage_key,
+                        'source_storage_version_id' => $source->storage_version_id,
+                        'storage_disk' => $source->storage_disk,
+                        'storage_key' => 'chat-message-inputs/'.$projectId.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/'.$source->id,
+                    ];
+
+                    continue;
+                }
                 if (in_array($file['mode'] ?? null, ['native', 'protected_text'], true)) {
                     if (($source->mode ?? 'native') !== $file['mode']) {
                         throw new WikiException('attachment_checksum_mismatch', 409);
@@ -243,6 +287,9 @@ final class MessagePreparation
 
             return $id;
         });
+        if (is_object($inputId)) {
+            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize);
+        }
         app(AcceptedInputStore::class)->snapshot($inputId);
 
         return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize);
@@ -282,18 +329,25 @@ final class MessagePreparation
     {
         $this->assertExistingProject($row, $projectId);
         $manifest = $this->replayManifest($row);
-        $hasProtected = $this->hasProtectedEntry($manifest);
-        if (! $anonymize && $hasProtected) {
+        $hasProtected = $this->hasMode($manifest, 'protected_text');
+        $hasProtectedOcr = $this->hasMode($manifest, self::PROTECTED_OCR_MODE);
+        if (! $anonymize && ($hasProtected || $hasProtectedOcr)) {
             throw new WikiException('attachment_anonymization_unsupported', 422);
         }
         if ($hasProtected && ! config('chat_attachments.protected_text_enabled')) {
+            throw new WikiException('chat_attachments_unavailable', 426);
+        }
+        if ($hasProtectedOcr && ! config('chat_attachments.protected_ocr_enabled')) {
             throw new WikiException('chat_attachments_unavailable', 426);
         }
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
         }
         $sealed = ($row->protected_payload_version ?? null) !== null;
-        if ($anonymize || $hasProtected || $sealed) {
+        if ($hasProtectedOcr && ! $sealed) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        if ($anonymize || $hasProtected || $hasProtectedOcr || $sealed) {
             $this->assertRetained($row, $this->databaseNow());
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
@@ -320,15 +374,32 @@ final class MessagePreparation
         return $manifest;
     }
 
-    private function hasProtectedEntry(array $manifest): bool
+    private function hasMode(array $manifest, string $mode): bool
     {
         foreach ($manifest as $entry) {
-            if (is_array($entry) && ($entry['mode'] ?? null) === 'protected_text') {
+            if (is_array($entry) && ($entry['mode'] ?? null) === $mode) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private function assertProtectedOcrSource(ChatAttachment $source): void
+    {
+        $readyStatuses = match ($source->mode) {
+            'protected_text' => ['completed'],
+            'native', null => ['not_required', 'completed'],
+            default => [],
+        };
+        if ($source->lifecycle !== 'ready' || ! in_array($source->conversion_status, $readyStatuses, true)) {
+            throw new WikiException('attachment_not_ready');
+        }
+        $format = $source->metadata['format'] ?? null;
+        $expectedMime = is_string($format) ? (self::PROTECTED_OCR_MIME_TYPES[$format] ?? null) : null;
+        if ($expectedMime === null || $source->mime_type !== $expectedMime || $source->byte_size < 1) {
+            throw new WikiException('attachment_protected_ocr_unsupported_format', 422);
+        }
     }
 
     private function assertRetained(object $row, CarbonImmutable $databaseNow): void
@@ -504,7 +575,7 @@ final class MessagePreparation
         }
         $sealed = ($row->protected_payload_version ?? null) !== null;
         $manifestForRetention = json_decode((string) ($row->manifest ?? ''), true, 64);
-        $hasProtected = is_array($manifestForRetention) && $this->hasProtectedEntry($manifestForRetention);
+        $hasProtected = is_array($manifestForRetention) && ($this->hasMode($manifestForRetention, 'protected_text') || $this->hasMode($manifestForRetention, self::PROTECTED_OCR_MODE));
         if ($anonymize || $hasProtected || $sealed) {
             $this->assertRetained($row, $this->databaseNow());
         }
@@ -513,8 +584,14 @@ final class MessagePreparation
         $manifest = json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR);
         if (is_array($manifest)) {
             foreach ($manifest as $index => $entry) {
-                if (is_array($entry) && ($entry['mode'] ?? null) === 'protected_text') {
+                if (! is_array($entry)) {
+                    continue;
+                }
+                if (($entry['mode'] ?? null) === 'protected_text') {
                     $manifest[$index]['original_name'] = self::NEUTRAL_PROTECTED_NAME;
+                }
+                if (($entry['mode'] ?? null) === self::PROTECTED_OCR_MODE) {
+                    $manifest[$index]['original_name'] = self::NEUTRAL_PROTECTED_OCR_NAME;
                 }
             }
         }

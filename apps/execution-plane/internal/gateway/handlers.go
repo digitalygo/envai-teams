@@ -117,6 +117,9 @@ func protectedTextUsable(a *api) bool {
 	if os.Getenv("CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED") != "true" {
 		return false
 	}
+	if attachments.ProtectedOCREnabled() {
+		return false
+	}
 	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") != "true" {
 		return false
 	}
@@ -127,6 +130,14 @@ func protectedTextUsable(a *api) bool {
 		return false
 	}
 	return true
+}
+
+func (a *api) protectedOCRResolver() chat.ProtectedOCRResolver {
+	if !attachments.OCRAttachmentsEnabled() || a.piiService == nil {
+		return nil
+	}
+	resolver, _ := a.attachments.(chat.ProtectedOCRResolver)
+	return resolver
 }
 
 func writeChatLoadError(w http.ResponseWriter, err error) {
@@ -317,6 +328,16 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
 			return
 		}
+		if attachments.HasOCRText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected OCR attachments require anonymize=true")
+				return
+			}
+			if a.protectedOCRResolver() == nil {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+				return
+			}
+		}
 		if attachments.HasProtectedText(value.Manifest) {
 			if !anonymize {
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
@@ -326,6 +347,10 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_attachments_unavailable", "protected text attachments are unavailable")
 				return
 			}
+		}
+		if anonymize && attachments.ProtectedOCREnabled() && (len(value.Manifest) != len(req.Attachments) || !attachments.AllOCRText(value.Manifest)) {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+			return
 		}
 		prepared = &value
 	}
@@ -388,6 +413,12 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
 		case errors.Is(err, chat.ErrProtectedTextInvalid):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_invalid", "protected text input is invalid")
+		case errors.Is(err, chat.ErrProtectedOCRUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+		case errors.Is(err, chat.ErrProtectedOCRRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected OCR attachments require anonymize=true")
+		case errors.Is(err, chat.ErrProtectedOCRInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_invalid", "protected OCR input is invalid")
 		case invalidDictionaryError(err):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
 		case errors.Is(err, chat.ErrPrivacyUnavailable):
@@ -750,6 +781,9 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 3 && protectedTextUsable(a) {
 		capabilities.Features = append(capabilities.Features, "chat_attachment_protected_text")
+	}
+	if version == 3 && a.protectedOCRResolver() != nil {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_ocr_pii")
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }

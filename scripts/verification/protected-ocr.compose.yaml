@@ -1,0 +1,105 @@
+services:
+  pgsql:
+    image: ${OCR_CONFORMANCE_POSTGRES_IMAGE:-postgres:18-alpine}
+    pull_policy: never
+    user: postgres
+    environment:
+      PGDATA: /tmp/pgdata
+      POSTGRES_DB: ocr_conformance
+      POSTGRES_PASSWORD: ${OCR_CONFORMANCE_DB_PASSWORD:?Run test-protected-ocr.sh}
+      POSTGRES_USER: ocr_fixture
+    tmpfs:
+      - /tmp:mode=1777
+      - /var/run/postgresql:mode=1777
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, ocr_fixture, -d, ocr_conformance]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+    mem_limit: 512m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+
+  redis:
+    image: ${OCR_CONFORMANCE_REDIS_IMAGE:-redis:alpine}
+    pull_policy: never
+    user: redis
+    command: [redis-server, --save, '', --appendonly, 'no']
+    tmpfs:
+      - /data:mode=1777
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+    mem_limit: 128m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+
+  gateway-dev:
+    image: ${OCR_CONFORMANCE_GO_IMAGE:-envai-gateway-dev:local}
+    pull_policy: never
+    user: ${OCR_CONFORMANCE_UID:?Run test-protected-ocr.sh}:${OCR_CONFORMANCE_GID:?Run test-protected-ocr.sh}
+    working_dir: /src
+    environment:
+      CGO_ENABLED: '0'
+      GOCACHE: /conformance/go-cache
+      GOMODCACHE: /gomodcache
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      GOTOOLCHAIN: local
+      GOTMPDIR: /conformance/go-tmp
+      HOME: /tmp
+    volumes:
+      - ../../apps/execution-plane:/src:ro
+      - ../../packages/contracts:/packages/contracts:ro
+      - ${OCR_CONFORMANCE_SCRATCH}:/conformance
+    tmpfs:
+      - /tmp:mode=1777
+    mem_limit: 3g
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+
+  control-plane:
+    image: ${OCR_CONFORMANCE_PHP_IMAGE:-sail-8.5/app:latest}
+    pull_policy: never
+    user: ${OCR_CONFORMANCE_UID:?Run test-protected-ocr.sh}:${OCR_CONFORMANCE_GID:?Run test-protected-ocr.sh}
+    working_dir: /var/www/html
+    entrypoint: []
+    environment:
+      APP_CONFIG_CACHE: /tmp/config.php
+      APP_ENV: testing
+      APP_KEY: ${OCR_CONFORMANCE_APP_KEY:?Run test-protected-ocr.sh}
+      APP_PACKAGES_CACHE: /tmp/packages.php
+      APP_SERVICES_CACHE: /tmp/services.php
+      DB_CONNECTION: pgsql
+      DB_DATABASE: ocr_conformance
+      DB_HOST: pgsql
+      DB_PASSWORD: ${OCR_CONFORMANCE_DB_PASSWORD:?Run test-protected-ocr.sh}
+      DB_PORT: '5432'
+      DB_URL: ''
+      DB_USERNAME: ocr_fixture
+      ENVAI_OCR_CONFORMANCE: '1'
+      GOCOVERDIR: /conformance/coverage
+      HOME: /tmp
+      LARAVEL_STORAGE_PATH: /conformance/storage
+      PGPASSWORD: ${OCR_CONFORMANCE_DB_PASSWORD:?Run test-protected-ocr.sh}
+      REDIS_HOST: redis
+    volumes:
+      - ../../apps/control-plane:/var/www/html:ro
+      - ${OCR_CONFORMANCE_SCRATCH}:/conformance
+    tmpfs:
+      - /tmp:mode=1777
+      - /var/www/html/vendor/pestphp/pest/.temp:mode=1777
+    mem_limit: 2g
+    security_opt: [no-new-privileges:true]
+    cap_add: [NET_BIND_SERVICE]
+    cap_drop: [ALL]
+    read_only: true
+
+networks:
+  default:
+    internal: true

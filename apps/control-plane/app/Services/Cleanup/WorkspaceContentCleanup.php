@@ -23,6 +23,7 @@ use App\Models\WikiWebhookEvent;
 use App\Models\WikiWorkspaceState;
 use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\ChatAttachments\ProtectedOcrProviderInput;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
@@ -38,7 +39,10 @@ use Throwable;
 
 final class WorkspaceContentCleanup
 {
-    public function __construct(private readonly TraceMetadata $trace) {}
+    public function __construct(
+        private readonly TraceMetadata $trace,
+        private readonly ProtectedOcrProviderInput $protectedOcr,
+    ) {}
 
     public function cleanupWorkspace(ContentCleanupIntent $intent): void
     {
@@ -48,6 +52,7 @@ final class WorkspaceContentCleanup
             throw new CleanupException('cleanup_target_missing');
         }
 
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId);
         $chatIds = Chat::withTrashed()->where('workspace_id', $workspaceId)->pluck('id')->all();
         $this->purgeAttachments(ChatAttachment::query()->where('workspace_id', $workspaceId));
         $this->purgeChatDatabase($chatIds);
@@ -69,6 +74,7 @@ final class WorkspaceContentCleanup
         }
 
         $workspaceId = (string) $intent->workspace_id;
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId, $chatId);
         $this->purgeAttachments(ChatAttachment::query()->where('chat_id', $chatId));
         $this->purgeChatDatabase([$chatId]);
         $this->purgeCronContent((string) $intent->project_id, $workspaceId, [$chatId]);
