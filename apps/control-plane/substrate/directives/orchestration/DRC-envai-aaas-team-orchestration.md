@@ -30,7 +30,7 @@ Status: the per turn model override, the `selectable` flag and the new model err
 
 ### Single delegation tool
 
-- The orchestrator must see exactly one tool named `delegate_task` with required fields `description`, `prompt`, `subagent_type` and optional fields `task_id` and `background`. An explicit batch variant `delegate_tasks` with `tasks: [{description, prompt, subagent_type}]` is optional. The tool description must instruct the model to choose diverse subagent types for independent tasks and to avoid duplicating delegated work.
+- For ordinary chat root turns, when the resolved team has at least one eligible subagent, the orchestrator must see exactly one tool named `delegate_task` with required fields `description`, `prompt`, `subagent_type` and optional fields `task_id` and `background`. When the resolved team has no eligible subagent, the ordinary chat root orchestrator must see no `delegate_task` tool and must answer directly. Managed runners (such as wiki maintenance) remain separate and are unaffected by this rule. An explicit batch variant `delegate_tasks` with `tasks: [{description, prompt, subagent_type}]` is optional. The tool description must instruct the model to choose diverse subagent types for independent tasks and to avoid duplicating delegated work.
 - Multiple `delegate_task` calls emitted in the same orchestrator turn must be launched in parallel with `errgroup.WithContext`. The gateway must not serialize them.
 - When the orchestrator decides that no subagent fits the task, it must use its direct tools instead of forcing a delegation.
 
@@ -143,7 +143,7 @@ The wire contract (field, errors, precedence, idempotency, events) lives in the 
 
 ## Acceptance criteria
 
-- [ ] The team definition is persisted in `apps/control-plane` and the orchestrator sees exactly one tool named `delegate_task` with the fields defined above.
+- [ ] The team definition is persisted in `apps/control-plane` and, for ordinary chat root turns, the orchestrator sees exactly one tool named `delegate_task` with the fields defined above when the resolved team has at least one eligible subagent, and sees no `delegate_task` tool when it has none (managed runners remain separate).
 - [ ] Foreground delegation creates a child completion with `parent_completion_id`, validates depth and permissions, launches the subagent in a goroutine, waits, and returns `<task><task_result>` as the tool result before the orchestrator synthesizes.
 - [ ] Background delegation closes the tool immediately with `state=running`, keeps a wait goroutine that injects a synthetic `state=completed` message into the parent queue, and does not require polling.
 - [ ] The same `task_id` resumes the same subagent session with prior history while a new delegation without `task_id` creates a fresh child.

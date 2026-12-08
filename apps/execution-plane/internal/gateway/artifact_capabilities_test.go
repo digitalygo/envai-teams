@@ -11,6 +11,9 @@ func TestArtifactCapabilityOnlyAdvertisedForV3(t *testing.T) {
 		if slices.Contains(capabilities.EventTypes, "agent.artifact") != (version == 3) {
 			t.Fatal("artifact event capability mismatch")
 		}
+		if slices.Contains(capabilities.EventTypes, "agent.artifact.mutation") != (version == 3) {
+			t.Fatal("artifact mutation event capability mismatch")
+		}
 		if slices.Contains(capabilities.Features, "agent_artifacts") != (version == 3) {
 			t.Fatal("artifact feature capability mismatch")
 		}

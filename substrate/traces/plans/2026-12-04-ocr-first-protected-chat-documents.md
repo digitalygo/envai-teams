@@ -7,7 +7,7 @@ planner: planner
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-12-04T11:38:20Z
-last_updated_at: 2026-12-07
+last_updated_at: 2026-12-08
 ---
 
 # OCR prima della pseudonimizzazione per i documenti di Din Din
@@ -221,6 +221,16 @@ Registro append-only: completamento solo dopo verifica indipendente; note senza 
 - **Independently verified facts:** Go 1.26.10, `go test -race -count=1` per `orchestrator`, `chat`, `gateway` e `protectedocrformal`, oltre a `go vet`; lo stimatore ha copertura 100% delle istruzioni. Il modello immutato ha esplorato 13.996 stati e 531.848 transizioni senza violazioni; `make test-protected-ocr-conformance` ha passato 92 asserzioni. I giudizi indipendenti sul delta Go sono positivi. Nei journal di Teams e BudgetMind, XLSX e CSV isolato sono `completed`, con un OCR, un titolo, una risposta e un evento testuale finale ciascuno. Nessun reinvio automatico dopo ricarica. Il gateway aggiornato e gli altri servizi del sandbox OCR rispondono in loopback.
 - **Decision and impact:** finestra di 32.768 token invariata, nessun taglio silenzioso, nessuna modifica a OCR, PII o contabilità. La stima non è un conteggio del tokenizer del provider. Non si dichiara risolto il primo errore CSV intermittente. Nessun provider reale o pubblicazione.
 - **Next action:** per la prova manuale inviare un documento alla volta. Se l'errore intermittente riappare, verificare gli stadi dello stream; trattare separatamente il `429` sotto carico.
+
+#### Checkpoint 2026-12-08T11:33:44Z: compatibilità con gli artefatti di alpha
+
+- **Event:** autorizzati la correzione di compatibilità durante il merge locale di `alpha` e il push alla PR #50, non il merge della PR.
+- **Planner prediction:** mantenere gli originali fuori dai payload e conservare la risoluzione dei soli riferimenti interni autorizzati.
+- **Subagent claims:** l'instradamento delle scritture usa il percorso interno risolto, ma eventi, contenuto e risultati restano pseudonimizzati. Le ricevute continuano a essere validate sul percorso effettivo.
+- **Orchestrator finding:** confermati i due confini e preservati il ramo degli strumenti client e il payload di mutazione; il percorso pubblicato rispetta lo schema anche quando il segnaposto copre l'intero percorso. Nessuna modifica al flusso OCR o agli algoritmi PII.
+- **Independently verified facts:** Go 1.26.10, test con `-race` su nove pacchetti: 3.215 casi passati, 160 skip preesistenti, zero fallimenti. `go vet`, formattazione, modello OCR e prova d'integrazione con 92 asserzioni passati. Review qualità e sicurezza `PASS` sul candidato finale; Trivy senza rilievi alti o critici correggibili e senza segreti nel sorgente verificato.
+- **Decision and impact:** il candidato integra `alpha` a `9a4cbab` senza cambiare limiti, contabilità o ambienti. La diagnosi CSV resta separata e non richiede una modifica al codice del turno.
+- **Next action:** verificare la testa remota e pubblicare soltanto sul ramo della PR #50. Non eseguire merge della PR, release o deploy.
 
 ## Plan-variation ledger
 

@@ -216,6 +216,30 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					toolFPs = nil
 					break
 				}
+				toolCall := tc
+				internalResolved := false
+				if tc.Name == "write" && child.derived.Allowed("write") {
+					if _, shadowed := childClientToolByName[tc.Name]; !shadowed {
+						if child.st.req.PrivacyTurn != nil {
+							resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+							if resolveErr != nil {
+								child.st.failPrivacy()
+								return "", PrivacyBoundaryError(resolveErr)
+							}
+							toolCall = resolved
+							internalResolved = true
+						}
+						if isArtifactWriteCall(toolCall) {
+							output, _, err := rt.executeChildArtifactWriteTool(ctx, child, tc, toolCall)
+							if err != nil {
+								return "", err
+							}
+							child.addToolCall()
+							history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+							continue
+						}
+					}
+				}
 				if tc.Name == "generate_image" || tc.Name == "register_artifact" {
 					var output string
 					var err error
@@ -251,13 +275,22 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
 					continue
 				}
-				toolCall := tc
-				if child.st.req.PrivacyTurn != nil {
-					toolCall, err = resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+				if tc.Name == deleteArtifactToolName {
+					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
 					if err != nil {
-						child.st.failPrivacy()
-						return "", PrivacyBoundaryError(err)
+						return "", err
 					}
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
+				if child.st.req.PrivacyTurn != nil && !internalResolved {
+					resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+					if resolveErr != nil {
+						child.st.failPrivacy()
+						return "", PrivacyBoundaryError(resolveErr)
+					}
+					toolCall = resolved
 				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{

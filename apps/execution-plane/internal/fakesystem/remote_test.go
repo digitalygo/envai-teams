@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -315,6 +316,32 @@ func TestRemoteReadRoundTrip(t *testing.T) {
 	last := mock.pathsFor(commandReadFile)
 	if len(last) != 1 || last[0] != "/workspaces/ws-1/wiki/guide.md" {
 		t.Fatalf("read_file paths = %v, want the workspace-prefixed path", last)
+	}
+}
+
+func TestRemoteReadOverReceiptLimit(t *testing.T) {
+	content := strings.Repeat("a", (4<<20)+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"RESPONSE":"`+content+`","TRUNCATED":true} trailing bytes`)
+	}))
+	t.Cleanup(srv.Close)
+	r := NewRemote("ws-1", Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second})
+	got, err := r.Read(testCtx, "/notes.txt")
+	if err != nil || string(got) != content {
+		t.Fatalf("Read returned %d bytes, err = %v, want %d unchanged bytes", len(got), err, len(content))
+	}
+}
+
+func TestRemoteReadRejectsWrongTruncatedType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"response":"notes","truncated":"true"}`)
+	}))
+	t.Cleanup(srv.Close)
+	r := NewRemote("ws-1", Config{APIURL: srv.URL, HTTPTimeout: time.Second})
+	_, err := r.Read(testCtx, "/notes.txt")
+	var typeError *json.UnmarshalTypeError
+	if !errors.As(err, &typeError) || typeError.Field != "truncated" {
+		t.Fatalf("Read returned %v, want truncated field type error", err)
 	}
 }
 

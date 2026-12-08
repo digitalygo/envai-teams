@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-18
-updated_at: 2026-12-07
+updated_at: 2026-12-08
 files_edited:
   - apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - apps/execution-plane/internal/pii/service.go
@@ -70,6 +70,9 @@ files_edited:
   - apps/execution-plane/internal/orchestrator/attachment_context.go
   - apps/execution-plane/internal/orchestrator/runtime.go
   - apps/execution-plane/internal/orchestrator/child.go
+  - apps/execution-plane/internal/orchestrator/artifact_tool.go
+  - apps/execution-plane/internal/orchestrator/artifact_protected_target_test.go
+  - apps/execution-plane/internal/orchestrator/child_artifact_route_test.go
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
@@ -244,3 +247,9 @@ Attachment guards now estimate input tokens before comparing with the selected m
 Four scoped Go race suites and vet passed. The new estimator has 100% statement coverage. The existing bounded OCR model and the 92-assertion cross-plane conformance check passed. The [living plan checkpoint](../plans/2026-12-04-ocr-first-protected-chat-documents.md#checkpoint-2026-12-07t182637z-completamento-xlsx-e-csv-in-turni-separati) records the independent reviews and the isolated browser and journal evidence.
 
 The gateway refresh was confined to the OCR test sandbox. XLSX and a CSV sent without a concurrent turn completed with local PII, simulated Mistral and a simulated chat model. A different CSV run overlapped with XLSX and encountered a PII `429`; the original CSV `provider_error` did not recur. No instrumentation was deployed, no existing turn was resent, and there was no commit or push for this follow-up.
+
+## Update 2026-12-08: Preserve protected paths in artifact writes
+
+In the integration of `alpha` into the feature branch for PR #50, the child writer now resolves authorized internal file targets before artifact routing. The filesystem and receipt validation use the resolved target. Model-facing arguments, content and events remain masked, including a schema-valid artifact path. Client-tool dispatch, permissions, the mutation receipt and the OCR flow are preserved. No schema migration, deployment or provider test was added by this correction.
+
+The static route-order regression failed before the correction. The integrated candidate passed 3,215 Go tests with race detection, vet, and the 92-assertion offline OCR conformance case. The bounded OCR model, strict Composer validation, Pint and independent quality and defensive reviews passed. The [plan checkpoint](../plans/2026-12-04-ocr-first-protected-chat-documents.md#checkpoint-2026-12-08t113344z-compatibilità-con-gli-artefatti-di-alpha) records the verified scope. The original CSV error remains a separate investigation.

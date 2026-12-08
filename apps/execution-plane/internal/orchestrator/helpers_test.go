@@ -26,11 +26,6 @@ type providerCall struct {
 // can observe ctx.Done.
 type providerHandler func(ctx context.Context, call providerCall) (ProviderResponse, error)
 
-// fakeProvider is a scripted Provider for runtime tests: no network, no
-// Postgres. Parent calls (offered the delegate tool) and child calls
-// (knowledge/code tools or none) have SEPARATE FIFO handler queues, so a
-// background child goroutine never races the parent's continued turn for a
-// scripted response.
 type fakeProvider struct {
 	mu             sync.Mutex
 	calls          []providerCall
@@ -89,12 +84,9 @@ func isTitleCall(call providerCall) bool {
 		call.messages[1].Role == "user"
 }
 
-// isParentTools reports whether the offered tools belong to the
-// orchestrator, which always receives the delegate_task tool; subagents
-// receive knowledge/code tools or none.
 func isParentTools(tools []Tool) bool {
 	for _, t := range tools {
-		if t.Name == "delegate_task" {
+		if t.Name == "set_chat_title" {
 			return true
 		}
 	}
@@ -153,8 +145,6 @@ func (f *fakeProvider) TitleCalls() []providerCall {
 	return out
 }
 
-// ChildCalls returns the recorded child calls (no delegate tool offered), in
-// order.
 func (f *fakeProvider) ChildCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {

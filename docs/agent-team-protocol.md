@@ -568,6 +568,7 @@ with extra metric keys accepted; see section 8.
 - `agent.escalate`: `{ escalation_id, agent_id, reason, tool_name, args }`
 - `agent.escalation.result`: `{ escalation_id, approve, reason }`
 - `agent.artifact`: `{ artifact_id, name, media_type, size }`
+- `agent.artifact.mutation`: `{ artifact_id, path, operation }`. ATP v3 only. `operation` is `created`, `updated` or `deleted` for a committed ordinary `/artifact/` file mutation. `artifact_id` is a scoped incarnation key, stable across overwrite and delete and distinct on recreate. It is distinct from `agent.artifact`, which remains the manual `register_artifact` and generated media event. A detached child mutation reaches the chat as the nested `event_payload` of `task.event` with `event_type` set to `agent.artifact.mutation`. Legacy v2 replay does not contain this event.
 - `agent.context.compacting`: optional `turn_id`, `reason`, `context_tokens`,
   `threshold_tokens`, `window_tokens` and `threshold`; see section 13.
 - `agent.context.compacted`: `{ new_context, turn_id?, context_tokens? }`

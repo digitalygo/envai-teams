@@ -514,6 +514,7 @@ The `Emitted` column shows which types in `events.json` are emitted and advertis
 | Agent | `agent.escalate` | `escalation_id`, `agent_id`, `reason`, `tool_name`, `args` | no |
 | Agent | `agent.escalation.result` | `escalation_id`, `approve`, `reason` | no |
 | Agent | `agent.artifact` | `artifact_id`, `name`, `media_type`, `size` | no |
+| Agent | `agent.artifact.mutation` | `artifact_id`, `path`, `operation` | no |
 | Agent | `agent.context.compacting` | optional `turn_id`, `reason`, `context_tokens`, `threshold_tokens`, `window_tokens`, `threshold` | yes |
 | Agent | `agent.context.compacted` | `new_context`, optional `turn_id`, `context_tokens` | yes |
 | Agent | `agent.done` | `status`, `summary`, `usage`, `duration_ms` | yes |

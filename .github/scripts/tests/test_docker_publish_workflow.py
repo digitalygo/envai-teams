@@ -320,11 +320,20 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertNotIn("actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16", self.workflow_text)
         self.assertIn("timeout-minutes: 45", self.build_scan_block)
 
-    def test_validate_checks_out_immutable_sha_and_verifies_qualified_tag(self):
+    def test_validate_checks_out_release_sha_or_manually_selected_tag(self):
         validate_block = extract_job_block(self.workflow_text, "validate")
         steps = extract_steps(validate_block)
         checkout_step = next(step for step in steps if "actions/checkout@" in step)
-        self.assertIn("ref: ${{ github.sha }}", checkout_step)
+        self.assertIn(
+            "ref: ${{ github.event_name == 'workflow_dispatch' && "
+            "format('refs/tags/{0}', steps.resolve.outputs.tag) || github.sha }}",
+            checkout_step,
+        )
+        publish_gate = next(step for step in steps if "Require published GitHub release" in step)
+        self.assertLess(steps.index(publish_gate), steps.index(checkout_step))
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' }}", publish_gate)
+        self.assertIn("RELEASE_TAG: ${{ steps.resolve.outputs.tag }}", publish_gate)
+        self.assertIn("(.draft == false and .published_at != null)", publish_gate)
         self.assertNotIn("github.event.release.tag_name", checkout_step)
         self.assertIn("fetch-depth: 0", checkout_step)
         self.assertIn("persist-credentials: false", checkout_step)

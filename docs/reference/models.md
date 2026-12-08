@@ -99,7 +99,7 @@ Team entries appear in `GET /api/v1/models` for discovery:
 
 ### Require tool-calling support (`"tools"`)
 
-Orchestrator agents (`mode: "primary"`) use tool calling to invoke `delegate_task`, `set_chat_title`, and any enabled client tools. Subagent members (`mode: "subagent"`) use tool calling for workspace knowledge (`read`, `list`, `stat`, `write`, `wiki_*`, `skill_*`), code execution (`execute`), server tools (`exa_search`, `exa_contents`, `calculator`, `convert_units`), and client tools.
+Orchestrator agents (`mode: "primary"`) use tool calling to invoke `delegate_task` when the resolved team has an eligible subagent, `set_chat_title`, and any enabled client tools. Subagent members (`mode: "subagent"`) use tool calling for workspace knowledge (`read`, `list`, `stat`, `write`, `wiki_*`, `skill_*`), code execution (`execute`), server tools (`exa_search`, `exa_contents`, `calculator`, `convert_units`), and client tools.
 
 When selecting a model from `GET /api/v1/models`, filter for non-deprecated `type: "llm"` entries that include `"tools"` in `supported_parameters`:
 
