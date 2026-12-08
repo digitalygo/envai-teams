@@ -66,6 +66,10 @@ files_edited:
   - apps/execution-plane/internal/chat/protected_ocr.go
   - apps/control-plane/tests/Integration/ProtectedOcrConformanceTest.php
   - docs/contributing/protected-ocr-model.md
+  - apps/execution-plane/internal/orchestrator/context_estimate.go
+  - apps/execution-plane/internal/orchestrator/attachment_context.go
+  - apps/execution-plane/internal/orchestrator/runtime.go
+  - apps/execution-plane/internal/orchestrator/child.go
 rationale:
   - Make anonymization optional and disabled by default while protecting every model-bound input in an opted-in turn.
   - Recover reversible dictionaries after gateway crashes without placing mappings in agent context or metadata-only records.
@@ -232,3 +236,11 @@ The local verification passed 647 Pest cases, the real two-plane acceptance and 
 The installed PHP SDK v1.7.0 at `296567dc` and the Teams build passed a disposable HTTP test of ordinary upload, ATP v3 feature discovery and acceptance with the ordered attachment IDs. The dedicated worker completed both synthetic OCR jobs and produced one ledger debit per attachment. Chat inference was simulated and this test did not complete the entire turn.
 
 In a separate disposable test, the real Envai PII service at `2411a58` with local model v1.5.0 and the Teams text client reused `[EMAIL_1]` across the synthetic question and OCR text. That test used the in-memory dictionary store. No external provider calls, application changes, shared runtime updates or publication took place. The [living plan](../plans/2026-12-04-ocr-first-protected-chat-documents.md) records the remaining BudgetMind integration.
+
+## Update 2026-12-07: Compare attachment context in tokens
+
+Attachment guards now estimate input tokens before comparing with the selected model window. The final estimate includes the full prompts, attachment text, and tool definitions. The window, numeric reserves, native-file limits, and OCR, PII, and billing behavior were not changed. The estimate is not a provider tokenizer count and does not truncate input.
+
+Four scoped Go race suites and vet passed. The new estimator has 100% statement coverage. The existing bounded OCR model and the 92-assertion cross-plane conformance check passed. The [living plan checkpoint](../plans/2026-12-04-ocr-first-protected-chat-documents.md#checkpoint-2026-12-07t182637z-completamento-xlsx-e-csv-in-turni-separati) records the independent reviews and the isolated browser and journal evidence.
+
+The gateway refresh was confined to the OCR test sandbox. XLSX and a CSV sent without a concurrent turn completed with local PII, simulated Mistral and a simulated chat model. A different CSV run overlapped with XLSX and encountered a PII `429`; the original CSV `provider_error` did not recur. No instrumentation was deployed, no existing turn was resent, and there was no commit or push for this follow-up.

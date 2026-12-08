@@ -17,12 +17,12 @@ last_updated_at: 2026-12-07
 - **Status:** passaggi Teams 1–3 integrati e verificati localmente; verifiche di compatibilità SDK e PII eseguite separatamente. Piano complessivo ancora in corso.
 - **Baseline identity:** `2026-12-04-ocr-first-protected-chat-documents`, versione 1, 2026-12-04.
 - **Execution baseline:** Teams `feature/pii-anonymization` a `41ecc96`, allineato al remoto, worktree pulito prima di questo record; solo lavoro locale in Teams nella prima fase.
-- **Active phase:** fase 3, compatibilità SDK e PII verificata per le prove descritte; integrazione BudgetMind non avviata.
-- **Last verified checkpoint:** `2026-12-07T10:40:26Z`, SDK PHP v1.7.0 con Teams e Mistral simulato; riuso del segnaposto con Envai PII reale in una prova separata.
-- **Last successful checks:** 647 test Pest e 6.175 asserzioni in PostgreSQL isolato; prova tra i due piani con 92 asserzioni; cinque pacchetti Go con `-race`, `go vet`, Pint e giudizi indipendenti qualità e sicurezza superati. Copertura PHP del delta applicativo 2.136/2.429 istruzioni (87,9%).
-- **Open blockers:** integrazione BudgetMind, prova unica dell'intera catena, verifica con Mistral e S3 reali, e migrazione e attivazione sullo stack di destinazione non eseguite. Altri input OCR diretti fuori dall'eccezione richiedono ammissione di spesa verificabile prima di poter essere abilitati.
+- **Active phase:** fase 3, integrazione BudgetMind provata dal browser in isolamento. Corretto il calcolo del contesto in Teams; XLSX e CSV completati in turni separati.
+- **Last verified checkpoint:** `2026-12-07T18:26:37Z`, esiti XLSX e CSV confermati nei journal del sandbox OCR.
+- **Last successful checks:** quattro pacchetti Go mirati con `-race`, `go vet`, modello OCR senza violazioni e prova tra i due piani con 92 asserzioni. Giudizi qualità e sicurezza positivi per il delta Go. Il controllo CSV ha verificato la risposta anche nel browser.
+- **Open blockers:** primo `provider_error` CSV non riprodotto; un nuovo tentativo in sovrapposizione ha incontrato un `429` di Envai PII. Mistral, S3 e modello della chat reali non verificati. Altri input OCR diretti fuori dall'eccezione richiedono ammissione di spesa verificabile.
 - **Required approvals and gates:** prove a pagamento solo con autorizzazione e fixture sintetiche; nessuna migrazione o attivazione sullo stack condiviso. Prima di pubblicare verificare le dipendenze del renderer, incluso ReportLab e DejaVu nel job PHPUnit, e i controlli di pubblicazione.
-- **Next action:** integrare BudgetMind BE e FE dopo approvazione, usando l'SDK v1.7.0 già installato salvo nuove incompatibilità. La vecchia modalità PDF diretto resta solo per compatibilità con il flag OCR spento; il nuovo percorso non vi ripiega.
+- **Next action:** se riemerge il guasto CSV, distinguere ricezione del flusso, consegna degli eventi e finalizzazione contabile senza registrare i contenuti. Verificare a parte la gestione del carico PII e, previa approvazione, i provider reali. Nessun ripiego sulla vecchia modalità PDF.
 
 ## Planner baseline
 
@@ -211,6 +211,16 @@ Registro append-only: completamento solo dopo verifica indipendente; note senza 
 - **Independently verified facts:** `composer.lock`, pacchetto installato e tag SDK coincidono a `296567dc`. Ispezionati gli artefatti della prova SDK: `chat_attachment_ocr_pii` e `chat_attachment_originals` presenti; due upload senza `mode` pronti, conferma con `anonymize: true` e i due ID nello stesso ordine; due OCR simulati completati e due soli addebiti, uno per allegato. La prova separata Envai PII è stata rilanciata con codice `2411a58`, modello locale versione `1.5.0`, rete interna senza porte pubblicate e nessun provider esterno: due risposte, un solo `[EMAIL_1]` riutilizzato, nessuna email originale nei testi restituiti. Le risorse temporanee sono state rimosse e il manifest applicativo Teams è invariato.
 - **Decision and impact:** nessun aggiornamento SDK o PII necessario per i contratti provati. Nessun commit, push o migrazione sullo stack condiviso. Prova unica di tutta la catena, SSE da BudgetMind e Mistral e S3 reali non verificati in questo passaggio.
 - **Next action:** punto 2, integrazione BudgetMind BE e FE, da eseguire separatamente.
+
+#### Checkpoint 2026-12-07T18:26:37Z: completamento XLSX e CSV in turni separati
+
+- **Event:** l'utente ha approvato la correzione del falso rifiuto XLSX e la diagnosi CSV, sul ramo Teams già approvato.
+- **Planner prediction:** un documento che rientra nella finestra del modello deve raggiungere il modello senza omissioni; il collaudo con provider simulati deve distinguere i fallimenti prima e dopo il modello.
+- **Subagent claims:** l'Execution Plane stima in token gli input degli allegati e conserva i margini e il limite del modello. Nel sandbox, un CSV inviato dopo il completamento dell'XLSX ha mostrato la risposta del modello simulato.
+- **Orchestrator finding:** il primo errore CSV era successivo all'avvio dello stream e non è attribuibile con certezza a uno stadio. Nel secondo giro, un CSV avviato mentre l'XLSX era ancora in corso si è fermato con `pii_preflight_failed`; nei log dello stesso intervallo Envai PII ha restituito `429`. Non è il medesimo errore del primo giro. Non è stato applicato alcun tracciamento temporaneo.
+- **Independently verified facts:** Go 1.26.10, `go test -race -count=1` per `orchestrator`, `chat`, `gateway` e `protectedocrformal`, oltre a `go vet`; lo stimatore ha copertura 100% delle istruzioni. Il modello immutato ha esplorato 13.996 stati e 531.848 transizioni senza violazioni; `make test-protected-ocr-conformance` ha passato 92 asserzioni. I giudizi indipendenti sul delta Go sono positivi. Nei journal di Teams e BudgetMind, XLSX e CSV isolato sono `completed`, con un OCR, un titolo, una risposta e un evento testuale finale ciascuno. Nessun reinvio automatico dopo ricarica. Il gateway aggiornato e gli altri servizi del sandbox OCR rispondono in loopback.
+- **Decision and impact:** finestra di 32.768 token invariata, nessun taglio silenzioso, nessuna modifica a OCR, PII o contabilità. La stima non è un conteggio del tokenizer del provider. Non si dichiara risolto il primo errore CSV intermittente. Nessun provider reale o pubblicazione.
+- **Next action:** per la prova manuale inviare un documento alla volta. Se l'errore intermittente riappare, verificare gli stadi dello stream; trattare separatamente il `429` sotto carico.
 
 ## Plan-variation ledger
 
