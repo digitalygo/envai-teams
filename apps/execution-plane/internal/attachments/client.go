@@ -253,15 +253,16 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if request.ProjectID == "" || request.APIKeyID == "" || request.WorkspaceID == "" || request.ChatID == "" || request.InputID == "" || request.AttachmentID == "" || request.Revision < 1 || request.Bytes < 0 || len(request.SHA256) != 64 {
 		return result, ErrAttributionMismatch
 	}
-	if request.Purpose == PurposeProtectedText {
+	switch request.Purpose {
+	case PurposeProtectedText:
 		if request.TurnID == "" || len(request.TurnID) > 80 || request.ClaimToken == "" || len(request.ClaimToken) > 80 || request.Fence < 1 {
 			return result, &Error{Status: 422, Code: "attachment_protected_claim_invalid"}
 		}
-	} else if request.Purpose == "" {
+	case "":
 		if request.TurnID != "" || request.ClaimToken != "" || request.Fence != 0 {
 			return result, &Error{Status: 422, Code: "attachment_purpose_invalid"}
 		}
-	} else {
+	default:
 		return result, &Error{Status: 422, Code: "attachment_purpose_invalid"}
 	}
 	payload, err := json.Marshal(struct {

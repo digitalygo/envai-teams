@@ -534,9 +534,7 @@ func (c *Chat) protectProtectedFiles(turnCtx context.Context, turn *pii.Turn, hi
 		return nil, err
 	}
 	blocks := make([]string, len(result.Files))
-	for index, text := range result.Files {
-		blocks[index] = text
-	}
+	copy(blocks, result.Files)
 	return appendAttachmentBlocks(history, ids, names, blocks)
 }
 

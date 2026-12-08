@@ -14,6 +14,7 @@ SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|KEK|KEY")
 NONSECRET_KEY_SETTINGS = frozenset({"PII_DICTIONARY_KEY_ID"})
 COMPOSE_RENDERERS = ("podman", "docker")
 COMPOSE_DISCOVERY_VARIABLES = ("COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_ENV_FILES")
+SERVICE_ANCHOR = r"(?:[ \t]+&[A-Za-z0-9_.-]+)?[ \t]*"
 
 
 def is_secret_environment(name):
@@ -102,7 +103,8 @@ def canonical_compose(settings=None):
 def service_block(compose, name):
     services = compose.split("services:\n", 1)[1].split("\nnetworks:\n", 1)[0]
     match = re.search(
-        rf"(?ms)^    {re.escape(name)}:\n(.*?)(?=^    [A-Za-z0-9_-]+:\n|\Z)",
+        rf"(?ms)^    {re.escape(name)}:{SERVICE_ANCHOR}\n"
+        rf"(.*?)(?=^    [A-Za-z0-9_-]+:{SERVICE_ANCHOR}\n|\Z)",
         services,
     )
     if match is None:
@@ -241,6 +243,31 @@ class TestPIIRuntimeConfiguration(unittest.TestCase):
             gateway,
             r"(?m)^\s{12}PII_DICTIONARY_PREVIOUS_KEYS:\s*\{",
         )
+
+    def test_service_block_resolves_anchored_services_up_to_the_next_anchor(self):
+        compose = (
+            "services:\n"
+            "    queue-worker: &queue-worker\n"
+            "        image: sail-8.5/app\n"
+            "        environment:\n"
+            '            PII_DICTIONARY_RETENTION_DAYS: "${PII_DICTIONARY_RETENTION_DAYS:-14}"\n'
+            "    protected-ocr-worker: &protected-ocr-worker\n"
+            "        <<: *queue-worker\n"
+            "        command: php artisan queue:work protected-ocr\n"
+            "networks:\n"
+            "    sail:\n"
+        )
+        anchored = service_block(compose, "queue-worker")
+        following = service_block(compose, "protected-ocr-worker")
+        self.assertEqual(
+            setting_expression(anchored, "PII_DICTIONARY_RETENTION_DAYS"),
+            "${PII_DICTIONARY_RETENTION_DAYS:-14}",
+        )
+        self.assertIn("<<: *queue-worker", following)
+        self.assertNotIn("<<: *queue-worker", anchored)
+        self.assertNotIn("protected-ocr", anchored)
+        with self.assertRaises(AssertionError):
+            service_block(compose, "missing")
 
     def test_restore_contract_documents_optional_assistant_tool_calls(self):
         canonical = (ROOT / "packages/contracts/openapi.yaml").read_bytes()

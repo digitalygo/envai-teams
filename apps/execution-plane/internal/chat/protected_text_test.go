@@ -18,11 +18,10 @@ import (
 )
 
 type protectedFakeFileAnalyzer struct {
-	mu     sync.Mutex
-	calls  int
-	err    error
-	text   string
-	seeded bool
+	mu    sync.Mutex
+	calls int
+	err   error
+	text  string
 }
 
 func (f *protectedFakeFileAnalyzer) IsPinned() bool {

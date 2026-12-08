@@ -266,7 +266,9 @@ func TestFileClientRejectsInvalidUTF8(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(headerWithInvalidUTF8())
+		if _, err := w.Write(headerWithInvalidUTF8()); err != nil {
+			t.Errorf("write invalid utf8 response: %v", err)
+		}
 	}))
 	defer server.Close()
 	_, err := fileTestClient(t, server).AnalyzeFiles(context.Background(), []FileInput{{MIME: "application/pdf", Data: []byte("%PDF-x")}}, "", nil)

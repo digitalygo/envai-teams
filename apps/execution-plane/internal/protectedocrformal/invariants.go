@@ -52,7 +52,7 @@ func checkEdge(before state, in input, after state) string {
 	}
 	bothValid := before.attachments[0].projection == validProjection && before.attachments[1].projection == validProjection
 	if after.privacy != before.privacy && (before.privacy != pendingPrivacy || before.claim != live ||
-		!(in.action == failPrivacy && after.privacy == failedPrivacy || in.action == commitPrivacy && after.privacy == committedPrivacy && bothValid)) {
+		(in.action != failPrivacy || after.privacy != failedPrivacy) && (in.action != commitPrivacy || after.privacy != committedPrivacy || !bothValid)) {
 		return privacyBound
 	}
 	if after.modelStarted != before.modelStarted && (!after.modelStarted || in.action != startModel || before.claim != live || before.privacy != committedPrivacy || !bothValid) {

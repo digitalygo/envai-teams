@@ -55,17 +55,33 @@ final class TenancyPiiMigration
             ->and(Schema::hasColumn('pii_dictionary_turns', 'user_id'))->toBeFalse();
     }
 
+    public static function laterMigrationFiles(): array
+    {
+        return [
+            '2026_10_25_000001_create_project_chat_crons_tables.php',
+            '2026_11_06_000001_move_pii_dictionary_to_project_tenancy.php',
+            '2026_11_08_000001_create_chat_protected_ocr_attempts.php',
+            '2026_12_07_000001_add_prepared_artifact_to_chat_protected_ocr_attempts.php',
+        ];
+    }
+
     public static function withoutLaterMigrations(callable $callback): void
     {
-        $piiMigration = require database_path('migrations/2026_11_06_000001_move_pii_dictionary_to_project_tenancy.php');
-        $cronMigration = require database_path('migrations/2026_10_25_000001_create_project_chat_crons_tables.php');
+        $laterMigrations = array_map(
+            static fn (string $file): object => require database_path('migrations/'.$file),
+            self::laterMigrationFiles(),
+        );
 
-        DB::transaction(function () use ($callback, $piiMigration, $cronMigration): void {
-            $piiMigration->down();
-            $cronMigration->down();
+        DB::transaction(function () use ($callback, $laterMigrations): void {
+            foreach (array_reverse($laterMigrations) as $migration) {
+                $migration->down();
+            }
+
             $callback();
-            $cronMigration->up();
-            $piiMigration->up();
+
+            foreach ($laterMigrations as $migration) {
+                $migration->up();
+            }
         });
     }
 }
