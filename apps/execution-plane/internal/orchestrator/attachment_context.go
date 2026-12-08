@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strconv"
@@ -47,11 +46,11 @@ func (rt *Runtime) checkAttachmentProviderInput(ctx context.Context, model strin
 	if err != nil {
 		return err
 	}
-	definitions, err := json.Marshal(tools)
+	input, err := estimateProviderInputTokens(messages, tools)
 	if err != nil {
 		return err
 	}
-	if estimateBytes(messages)+len(definitions)+4096 > window {
+	if input+attachmentProviderReserveTokens > window {
 		return &codedError{code: "attachment_context_limit_exceeded", err: errors.New("complete attachment context exceeds model window")}
 	}
 	return nil

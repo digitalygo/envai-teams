@@ -952,8 +952,8 @@ func (rt *Runtime) validateAttachmentContext(ctx context.Context, projectID, wor
 		}
 		window = min(window, childWindow)
 	}
-	size := len(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateBytes(history)
-	if size+16384 > window {
+	size := estimateTextTokens(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateMessageTokens(history)
+	if size+attachmentAdmissionReserveTokens > window {
 		return errors.New("complete input exceeds conservative context budget")
 	}
 	return nil

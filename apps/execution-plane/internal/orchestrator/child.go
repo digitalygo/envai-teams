@@ -94,7 +94,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if err != nil {
 			return "", err
 		}
-		if len(prompt)+16384 > window {
+		if estimateTextTokens(prompt)+attachmentAdmissionReserveTokens > window {
 			return "", errors.New("attachment_context_limit_exceeded")
 		}
 	}
