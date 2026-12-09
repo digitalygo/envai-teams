@@ -115,6 +115,18 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		case "register_artifact":
 			results[i] = rt.executeParentRegisterArtifactTool(st, tc)
 			st.lifecycle.addRootToolCall()
+		case deleteArtifactToolName:
+			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				if st.hasLiveRelay() {
+					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+					continue
+				}
+				results[i] = rt.executeParentClientTool(st, tc, def)
+				st.lifecycle.addRootToolCall()
+				continue
+			}
+			results[i] = toolResult{content: StructuredToolError("permission_denied", deleteArtifactToolName+" is not permitted for this agent"), isError: true}
+			st.lifecycle.addRootToolCall()
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
@@ -540,7 +552,11 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 			child[cronToolName] = true
 		}
 	}
-	return subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
+	derived := subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
+	if v, ok := st.perms[deleteArtifactToolName]; ok && !v {
+		derived[deleteArtifactToolName] = false
+	}
+	return derived
 }
 
 func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {

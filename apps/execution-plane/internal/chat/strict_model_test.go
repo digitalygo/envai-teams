@@ -37,7 +37,7 @@ type strictChatProvider struct {
 
 func (p *strictChatProvider) Chat(ctx context.Context, model string, messages []orchestrator.Message, tools []orchestrator.Tool) (orchestrator.ProviderResponse, error) {
 	for _, tool := range tools {
-		if tool.Name == "delegate_task" {
+		if tool.Name == "set_chat_title" {
 			p.mu.Lock()
 			p.rootModels = append(p.rootModels, model)
 			p.mu.Unlock()

@@ -226,13 +226,16 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					toolFPs = nil
 					break
 				}
-				if tc.Name == "generate_image" || tc.Name == "register_artifact" {
+				if tc.Name == "generate_image" || tc.Name == "register_artifact" || isArtifactWriteCall(tc) {
 					var output string
 					var err error
-					if tc.Name == "generate_image" {
+					switch tc.Name {
+					case "generate_image":
 						output, _, err = rt.executeChildImageTool(ctx, child, tc)
-					} else {
+					case "register_artifact":
 						output, _, err = rt.executeChildRegisterArtifactTool(ctx, child, tc)
+					default:
+						output, _, err = rt.executeChildArtifactWriteTool(ctx, child, tc)
 					}
 					if err != nil {
 						return "", err
@@ -254,6 +257,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				// client tools §events on the stream).
 				if def, ok := childClientToolByName[tc.Name]; ok {
 					output, _, err := rt.executeChildClientTool(ctx, child, tc, def)
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
+				if tc.Name == deleteArtifactToolName {
+					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
 					if err != nil {
 						return "", err
 					}

@@ -99,6 +99,21 @@ func TestOrchestratorPromptFallback(t *testing.T) {
 	}
 }
 
+func TestOrchestratorPromptWithoutSubagentsOmitsDelegateGuidance(t *testing.T) {
+	t.Parallel()
+	def := AgentDefinition{Name: "orchestrator"}
+	got := OrchestratorPrompt(def, nil)
+	if strings.Contains(got, "delegate_task") || strings.Contains(got, "You may delegate") || strings.Contains(got, "delegate to a subagent") {
+		t.Errorf("OrchestratorPrompt = %q, want no delegation guidance without subagents", got)
+	}
+	if !strings.Contains(got, "set_chat_title") {
+		t.Errorf("OrchestratorPrompt = %q, want set_chat_title guidance retained", got)
+	}
+	if strings.Contains(got, "{{") {
+		t.Errorf("OrchestratorPrompt leaves placeholders behind: %q", got)
+	}
+}
+
 func TestOrchestratorPromptEmptyMembers(t *testing.T) {
 	t.Parallel()
 	def := AgentDefinition{SystemPrompt: "membri: {{member_names}}"}

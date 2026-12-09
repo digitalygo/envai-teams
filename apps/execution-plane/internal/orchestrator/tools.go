@@ -189,6 +189,9 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 			},
 		})
 	}
+	if deleteArtifactAllowed(derived, def) && !hasClientTool(clientTools, deleteArtifactToolName) {
+		tools = append(tools, deleteArtifactTool())
+	}
 	if derived.Allowed("execute") {
 		tools = append(tools, Tool{
 			Kind:        ToolKindCode,

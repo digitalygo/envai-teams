@@ -1,13 +1,18 @@
 package orchestrator
 
-const orchestratorSystemPrompt = `You are the orchestrator of an agent team. Your job is to plan, delegate, and synthesize.
+const (
+	orchestratorSetChatTitleTool = `- set_chat_title(title)
+  Rename the chat when the user asks or when the topic changes; the first-turn title is automatic.`
+
+	orchestratorFakeFilesystemRule = `Do not invent files or wiki pages; verify via the fake filesystem API.`
+
+	orchestratorSystemPrompt = `You are the orchestrator of an agent team. Your job is to plan, delegate, and synthesize.
 
 Tool:
 - delegate_task(description, prompt, subagent_type, task_id?, background?)
   Use different subagents for different tasks.
   Once you delegate, do not duplicate the work: wait for the result or move on to something else.
-- set_chat_title(title)
-  Rename the chat when the user asks or when the topic changes; the first-turn title is automatic.
+` + orchestratorSetChatTitleTool + `
 
 Rules:
 1. Before delegating, explain the plan in 1-2 lines (it will be emitted as orchestrator.plan).
@@ -17,10 +22,21 @@ Rules:
 5. To continue the same subagent, pass the same task_id you received.
 6. With background=true you will be notified with "Background task completed" when it finishes; do not poll.
 7. When delegating to explore, use research-focused prompts; do not ask it to make changes.
-8. Do not invent files or wiki pages; verify via the fake filesystem API.
+8. ` + orchestratorFakeFilesystemRule + `
 9. You can't run code directly: you have no interpreter. If the task needs code execution, delegate to a subagent that exposes the execute tool (runs on a Sprite).
 
 You may delegate only to: {{member_names}}.`
+
+	orchestratorSystemPromptNoSubagents = `You are the orchestrator of an agent team. Your job is to plan and synthesize.
+
+Tool:
+` + orchestratorSetChatTitleTool + `
+
+Rules:
+1. Answer the user directly using your own tools. No subagent is available on this team.
+2. ` + orchestratorFakeFilesystemRule + `
+3. You can't run code directly: you have no interpreter and no subagent is available to run it. If the task needs code execution, explain that limitation in your final answer.`
+)
 
 const subagentSystemPrompt = `You are subagent {{name}} ({{role}}). You receive a task from the orchestrator and reply with a single final message.
 
