@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/url"
 	"sort"
@@ -56,6 +57,7 @@ func (p *privacyProvider) Chat(ctx context.Context, model string, messages []Mes
 	}
 	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
 	if err != nil {
+		logAssistantProtectionFailure(err)
 		return result, PrivacyBoundaryError(err)
 	}
 	return result, nil
@@ -73,6 +75,7 @@ func (p *privacyStreamingProvider) ChatStream(ctx context.Context, model string,
 	}
 	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
 	if err != nil {
+		logAssistantProtectionFailure(err)
 		return result, PrivacyBoundaryError(err)
 	}
 	return result, nil
@@ -164,6 +167,41 @@ func protectAssistantMessage(ctx context.Context, turn *pii.Turn, message Assist
 	message.Content = protected.Content
 	message.ToolCalls = protected.ToolCalls
 	return message, nil
+}
+
+func logAssistantProtectionFailure(err error) {
+	log.Printf("pii_protection_failed stage=assistant_response reason=%s", privacyProtectionFailureReason(err))
+}
+
+func privacyProtectionFailureReason(err error) string {
+	switch {
+	case errors.Is(err, pii.ErrPlaceholder):
+		return "placeholder_conflict"
+	case errors.Is(err, pii.ErrObserver):
+		return "dictionary_observer"
+	case errors.Is(err, pii.ErrClaim), errors.Is(err, pii.ErrInvalidClaim):
+		return "dictionary_claim"
+	case errors.Is(err, pii.ErrRevision), errors.Is(err, pii.ErrDictionaryConflict), errors.Is(err, pii.ErrForkConflict):
+		return "dictionary_revision"
+	case errors.Is(err, pii.ErrCorrupt), errors.Is(err, pii.ErrInvalidDictionary), errors.Is(err, pii.ErrInvalidKey), errors.Is(err, pii.ErrDictionaryLimit):
+		return "dictionary_corrupt"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "analyzer_timeout"
+	case errors.Is(err, pii.ErrBusy):
+		return "analyzer_busy"
+	case errors.Is(err, pii.ErrUnavailable), errors.Is(err, pii.ErrTransport), errors.Is(err, pii.ErrStatus), errors.Is(err, pii.ErrUnauthorized), errors.Is(err, pii.ErrPinnedTransportRequired):
+		return "analyzer_unavailable"
+	case errors.Is(err, pii.ErrInvalidResponse), errors.Is(err, pii.ErrResponseTooLarge):
+		return "invalid_response"
+	case errors.Is(err, pii.ErrUnsupportedJSON):
+		return "unsupported_json"
+	case errors.Is(err, pii.ErrInvalidText):
+		return "invalid_text"
+	case errors.Is(err, pii.ErrRequestTooLarge):
+		return "analyzer_request_too_large"
+	default:
+		return "unknown"
+	}
 }
 
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
