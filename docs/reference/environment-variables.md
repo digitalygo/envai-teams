@@ -314,9 +314,12 @@ Spento di default. L'attivazione reale non è dichiarata dalla documentazione. L
 
 Attiva con `WIKI_ENABLED=true`. Con la wiki attiva il gateway rifiuta l'avvio se mancano URL, token con scope, modelli di ruolo o `OPENROUTER_API_KEY`. Dettagli in [Configuration](configuration.md).
 
+Lo staging dei soli originali si attiva con `WIKI_ORIGINAL_SOURCES_ENABLED=true` ed è indipendente da `WIKI_ENABLED`: non avvia il worker Wiki Go, il fake filesystem, provider esterni o il catalogo modelli, e non richiede nuovi token o credenziali.
+
 | Variabile | Segreta | Default | Descrizione |
 | --- | --- | --- | --- |
 | `WIKI_ENABLED` | No | `false` | Abilita la wiki (PHP e Go, `true` letterale) |
+| `WIKI_ORIGINAL_SOURCES_ENABLED` | No | `false` (Compose: `control-plane` e `gateway`) | Abilita lo staging dei soli originali Wiki (`processing=original`) con `WIKI_ENABLED=false`. Non avvia worker Wiki, fake filesystem, provider esterni o catalogo modelli, e non cambia `WIKI_ENABLED`. Il gateway annuncia `wiki_original_sources` solo sul contratto 3, con `WIKI_ENABLED=true` oppure con questa variabile a `true` (letterale minuscolo, unico valore accettato dal gateway). Gli originali restano nel disco privato `WIKI_SOURCE_DISK` (default `s3`), mantengono il controllo su progetto e workspace e non creano conversioni, code, indicizzazione o chiamate a provider, quindi lo staging non spende nulla |
 | `WIKI_SOURCE_DISK` | No | `s3` | Disco degli originali caricati |
 | `WIKI_WAITING_CAPACITY` | No | `20` | Operazioni in attesa per workspace |
 | `WIKI_INBOX_BATCH_SIZE` | No | `25` | Solo metadato di compatibilità, ignorato dal raggruppamento singolo |

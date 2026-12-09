@@ -135,15 +135,27 @@ Native uploads create no upload usage scope and no conversion cost. Team inferen
 
 The workspace source upload accepts an optional `processing` field. Omit it or use `convert` for the existing conversion pipeline. Use `processing=original` to store the private original, stage the Wiki source in `inbox` with `conversion.status=not_required` and `indexing.status=pending`, and create no conversion job, usage scope, wiki run, sync or automatic analysis. The mode participates in the new original idempotency fingerprint; the default convert fingerprint is unchanged for existing clients. Outbox withdrawal behaves normally.
 
+Original staging is off by default. `WIKI_ORIGINAL_SOURCES_ENABLED` is the single shared switch, declared in `compose.yaml` for the control plane and the gateway and defaulting to `false`. Set the same literal lowercase `true` in both planes, because the gateway accepts only that exact value. The switch needs no new token or credential.
+
+- **Independent of the managed Wiki**: the flag does not start the Go Wiki worker, the fake filesystem companion, an external provider or the model catalog, and it does not change `WIKI_ENABLED`. Full Wiki behavior is unchanged.
+- **Originals only**: with `WIKI_ENABLED=false` and the flag on, the control plane accepts `processing=original` only, and a `convert` upload is rejected. While both switches are off, the Wiki source surface stays closed.
+- **Capability**: `GET /api/v1/atp/v3/capabilities` advertises `wiki_original_sources` on contract 3 when `WIKI_ENABLED=true` or `WIKI_ORIGINAL_SOURCES_ENABLED=true`. Contract 2 never advertises it.
+- **Private storage**: originals stay in the configured private disk (`WIKI_SOURCE_DISK`, default `s3`). No public object URL, storage key or byte payload is exposed, and original staging adds no Wiki download extension beyond the existing source read.
+- **Project guard preserved**: upload and source read still require the owning project and workspace. A foreign project cannot stage or read a source.
+- **No spend at staging time**: staging an original creates no conversion job, queue work, indexing, usage scope, wiki run or provider call, so nothing is billed before an explicit paid turn. Only the source metadata of the staged original is retained.
+
 ## Operator configuration
 
 The feature defaults to disabled. Set `CHAT_ATTACHMENTS_ENABLED=true` in both planes, `CHAT_ATTACHMENTS_CONTROL_URL` in the gateway and the same secret `CHAT_ATTACHMENTS_SERVICE_TOKEN` in both planes. Store the token with existing deployment secrets. Configure private S3. Legacy conversion additionally needs its existing providers, queue and scheduler. Protected text PDFs additionally need `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED=true` on the control plane, scheduler, queue worker and gateway together, plus `PII_PROTECTED_FILE_IP` on the gateway only. Both stay off by default and do not change native behavior.
+
+Original Wiki sources additionally need `WIKI_ORIGINAL_SOURCES_ENABLED=true` on the control plane and the gateway together. It is a non-secret switch that needs no new token or credential, stays off by default, leaves the managed Wiki untouched, and does not change the native attachment path. Originals are stored in the private `WIKI_SOURCE_DISK` (default `s3`), keep the existing project and workspace guard, and spend nothing at staging time.
 
 The storage principal needs object upload, read, head and deletion permissions, including listing and deletion of versions for exact accepted-input object keys. Cleanup does not scan an unbounded prefix: every planned target key is committed before copy begins, so interrupted writes remain discoverable from their durable input intent. These defaults govern newly created attachments and do not rewrite retention on existing chat context or production data.
 
 | Setting | Default |
 | --- | --- |
 | `CHAT_ATTACHMENTS_DISK` | `s3` |
+| `WIKI_ORIGINAL_SOURCES_ENABLED` | `false` (originals-only staging, control plane and gateway) |
 | `CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES` | `1000000000` |
 | `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | `20971520` |
 | `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | `25165824` |

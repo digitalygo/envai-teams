@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 use App\Actions\v1\Wiki\GetSourceWikiAction;
 use App\Models\FileConversionJob;
+use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\Wiki\SourceStagingService;
+use App\Services\Wiki\WikiException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\WikiFixtures;
@@ -22,6 +25,13 @@ beforeEach(function (): void {
     $this->withToken($this->token);
     $this->base = '/api/v1/workspaces/'.$this->workspace->id;
 });
+
+function stageOriginalSourceMetadata(object $test, string $key): WikiSource
+{
+    $id = $test->withHeader('Idempotency-Key', $key)->post($test->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', "# Original\n"), 'processing' => 'original'])->assertAccepted()->json('data.file_id');
+
+    return WikiSource::query()->findOrFail($id);
+}
 
 it('returns scoped lifecycle metadata without storage secrets', function (): void {
     $source = WikiFixtures::source($this->workspace);
@@ -57,6 +67,45 @@ it('distinguishes initial pending conversion from completed conversion diagnosti
     $source->update(['lifecycle' => 'inbox', 'conversion_status' => 'completed', 'indexing_status' => 'pending']);
     $job->update(['status' => 'completed', 'error_code' => 'old_transient_error', 'next_retry_at' => now()->addMinute()]);
     $this->getJson($url)->assertSuccessful()->assertJsonPath('data.conversion', ['status' => 'completed', 'error_code' => null, 'recoverable' => false, 'next_retry_at' => null]);
+});
+
+it('returns staged original metadata without raw storage coordinates when managed wiki is disabled', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $source = stageOriginalSourceMetadata($this, 'metadata-original');
+    $response = $this->getJson($this->base.'/files/sources/'.$source->id)->assertSuccessful()->assertJsonPath('data.file_id', $source->id)->assertJsonPath('data.conversion.status', 'not_required')->assertJsonPath('data.lifecycle', 'inbox');
+
+    expect($response->getContent())->not->toContain('storage_key', 'storage_disk', 'storage_version_id', 'wiki-originals');
+});
+
+it('denies converted, incomplete, withdrawn and deleted source metadata when managed wiki is disabled', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $converted = WikiFixtures::source($this->workspace);
+    $incomplete = WikiFixtures::source($this->workspace, ['conversion_status' => 'not_required', 'metadata' => ['format' => 'md', 'processing' => 'original']]);
+    $withdrawn = stageOriginalSourceMetadata($this, 'metadata-withdrawn');
+    app(SourceStagingService::class)->withdraw($this->workspace->id, $withdrawn->id);
+    $deleted = stageOriginalSourceMetadata($this, 'metadata-deleted');
+    $deleted->update(['lifecycle' => 'deleted', 'deleted_at' => now()]);
+
+    $this->getJson($this->base.'/files/sources/'.$converted->id)->assertNotFound();
+    $this->getJson($this->base.'/files/sources/'.$incomplete->id)->assertNotFound();
+    $this->getJson($this->base.'/files/sources/'.$withdrawn->id)->assertNotFound();
+    $this->getJson($this->base.'/files/sources/'.$deleted->id)->assertNotFound();
+
+    $this->app['auth']->forgetGuards();
+    WikiFixtures::bindContext($this->workspace, $this->key->id);
+    expect(fn () => GetSourceWikiAction::run(collect(), $this->workspace, $converted->id))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => GetSourceWikiAction::run(collect(), $this->workspace, $incomplete->id))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => GetSourceWikiAction::run(collect(), $this->workspace, $withdrawn->id))->toThrow(ModelNotFoundException::class)
+        ->and(fn () => GetSourceWikiAction::run(collect(), $this->workspace, $deleted->id))->toThrow(ModelNotFoundException::class);
+});
+
+it('denies direct metadata lookup when both wiki flags are off', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => false]);
+    auth()->logout();
+    WikiFixtures::bindContext($this->workspace, $this->key->id);
+    $source = WikiFixtures::source($this->workspace);
+
+    expect(fn () => GetSourceWikiAction::run(collect(), $this->workspace, $source->id))->toThrow(WikiException::class, 'forbidden scope');
 });
 
 it('runs scoped source lookup without an HTTP request', function (): void {

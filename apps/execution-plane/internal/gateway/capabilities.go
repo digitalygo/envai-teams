@@ -49,6 +49,10 @@ func Capabilities() CapabilitiesResponse {
 	}
 }
 
+func wikiOriginalSourcesAdvertised() bool {
+	return os.Getenv("WIKI_ENABLED") == "true" || os.Getenv("WIKI_ORIGINAL_SOURCES_ENABLED") == "true"
+}
+
 func CapabilitiesFor(version int) CapabilitiesResponse {
 	return CapabilitiesWithExtensions(version, false)
 }
@@ -66,7 +70,7 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
 			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
 		}
-		if os.Getenv("WIKI_ENABLED") == "true" {
+		if wikiOriginalSourcesAdvertised() {
 			response.Features = append(response.Features, "wiki_original_sources")
 		}
 		response.ProtocolVersion = 3

@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Env;
+
 return [
     'enabled' => (bool) env('WIKI_ENABLED', false),
+    'original_sources_enabled' => Env::getRepository()->get('WIKI_ORIGINAL_SOURCES_ENABLED') === 'true',
     'source_disk' => env('WIKI_SOURCE_DISK', 's3'),
     'max_upload_bytes' => 1_000_000_000,
     'waiting_capacity' => (int) env('WIKI_WAITING_CAPACITY', 20),
