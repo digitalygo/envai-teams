@@ -172,6 +172,9 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		if resolver, ok := api.messageInputs.(chat.ProtectedTextResolver); ok {
 			mgrCfg.ProtectedText = resolver
 		}
+		if resolver, ok := api.messageInputs.(chat.DirectTextResolver); ok {
+			mgrCfg.DirectText = resolver
+		}
 		mgrCfg.ProtectedOCR = api.protectedOCRResolver()
 	}
 	mgr := chat.NewManager(rt, store, mgrCfg)

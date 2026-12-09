@@ -69,18 +69,19 @@ type Prepared struct {
 }
 
 type Request struct {
-	NativeTasks bool              `json:"native_tasks,omitempty"`
-	StrictModel bool              `json:"strict_model,omitempty"`
-	Model       *string           `json:"model,omitempty"`
-	ProjectID   string            `json:"project_id"`
-	APIKeyID    string            `json:"api_key_id"`
-	WorkspaceID string            `json:"workspace_id"`
-	ChatID      string            `json:"chat_id"`
-	Message     string            `json:"message"`
-	IDs         []string          `json:"attachment_ids"`
-	Key         string            `json:"idempotency_key"`
-	Anonymize   bool              `json:"anonymize,omitempty"`
-	Dictionary  map[string]string `json:"dictionary,omitempty"`
+	NativeTasks         bool              `json:"native_tasks,omitempty"`
+	StrictModel         bool              `json:"strict_model,omitempty"`
+	Model               *string           `json:"model,omitempty"`
+	ProjectID           string            `json:"project_id"`
+	APIKeyID            string            `json:"api_key_id"`
+	WorkspaceID         string            `json:"workspace_id"`
+	ChatID              string            `json:"chat_id"`
+	Message             string            `json:"message"`
+	IDs                 []string          `json:"attachment_ids"`
+	Key                 string            `json:"idempotency_key"`
+	Anonymize           bool              `json:"anonymize,omitempty"`
+	DirectTextSupported bool              `json:"direct_text_supported,omitempty"`
+	Dictionary          map[string]string `json:"dictionary,omitempty"`
 }
 
 func (r Request) model() string {
@@ -117,6 +118,33 @@ func HasProtectedText(manifest []Manifest) bool {
 		}
 	}
 	return false
+}
+
+func ValidManifestMode(mode string) bool {
+	switch mode {
+	case "", "native", ModeProtectedText, ModeOCRText, ModeDirectText:
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalManifestMode(mode string) bool {
+	switch mode {
+	case "native", ModeProtectedText, ModeOCRText, ModeDirectText:
+		return true
+	default:
+		return false
+	}
+}
+
+func ManifestModesValid(manifest []Manifest) bool {
+	for _, entry := range manifest {
+		if !ValidManifestMode(entry.Mode) {
+			return false
+		}
+	}
+	return true
 }
 
 func ProtectedTextEnabled() bool {
@@ -200,6 +228,16 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if status != http.StatusOK {
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
+	var manifestModePresence struct {
+		Data struct {
+			Manifest []struct {
+				Mode json.RawMessage `json:"mode"`
+			} `json:"manifest"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(data, &manifestModePresence) != nil {
+		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
 	result = envelope.Data
 	if result.NativeTasks != request.NativeTasks {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_execution_policy_mismatch"}
@@ -219,8 +257,16 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_response_invalid"}
 	}
+	requireOCROrDirectText := request.Anonymize && ProtectedOCREnabled()
 	for i, m := range result.Manifest {
 		if _, err := hex.DecodeString(m.SHA256); err != nil || m.ID != request.IDs[i] || len(m.SHA256) != 64 || m.Revision < 1 || m.Bytes < 0 {
+			return Prepared{}, &Error{Status: 503, Code: "attachment_manifest_invalid"}
+		}
+		modePresent := i < len(manifestModePresence.Data.Manifest) && len(manifestModePresence.Data.Manifest[i].Mode) > 0
+		if !ValidManifestMode(m.Mode) || (modePresent && !canonicalManifestMode(m.Mode)) {
+			if requireOCROrDirectText {
+				return Prepared{}, &Error{Status: 503, Code: "attachment_ocr_unavailable"}
+			}
 			return Prepared{}, &Error{Status: 503, Code: "attachment_manifest_invalid"}
 		}
 		if result.Anonymize && strings.EqualFold(strings.TrimSpace(m.Mode), "native") {
@@ -235,11 +281,20 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		if IsOCRTextMode(m.Mode) && !OCRAttachmentsEnabled() {
 			return Prepared{}, &Error{Status: 503, Code: "attachment_ocr_unavailable"}
 		}
+		if IsDirectTextMode(m.Mode) && !request.Anonymize {
+			return Prepared{}, &Error{Status: 422, Code: "attachment_anonymization_unsupported"}
+		}
+		if IsDirectTextMode(m.Mode) && !DirectTextEnabled() {
+			return Prepared{}, &Error{Status: 503, Code: "attachment_direct_text_unavailable"}
+		}
+		if IsDirectTextMode(m.Mode) && !request.DirectTextSupported {
+			return Prepared{}, &Error{Status: 503, Code: "attachment_direct_text_unavailable"}
+		}
 		if IsProtectedTextMode(m.Mode) && ProtectedOCREnabled() {
 			return Prepared{}, &Error{Status: 503, Code: "attachment_protected_text_unavailable"}
 		}
 	}
-	if request.Anonymize && ProtectedOCREnabled() && !AllOCRText(result.Manifest) {
+	if requireOCROrDirectText && !AllOCROrDirectText(result.Manifest) {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_ocr_unavailable"}
 	}
 	return result, nil
@@ -254,7 +309,7 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 		return result, ErrAttributionMismatch
 	}
 	switch request.Purpose {
-	case PurposeProtectedText:
+	case PurposeProtectedText, PurposeDirectText:
 		if request.TurnID == "" || len(request.TurnID) > 80 || request.ClaimToken == "" || len(request.ClaimToken) > 80 || request.Fence < 1 {
 			return result, &Error{Status: 422, Code: "attachment_protected_claim_invalid"}
 		}
@@ -328,11 +383,24 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if status != http.StatusOK {
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
+	var modePresence struct {
+		Data struct {
+			Mode json.RawMessage `json:"mode"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(data, &modePresence) != nil {
+		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
+	modePresent := len(modePresence.Data.Mode) > 0
 	if request.Purpose == PurposeProtectedText {
-		if !IsProtectedTextMode(envelope.Data.Mode) {
+		if !modePresent || envelope.Data.Mode != ModeProtectedText {
 			return result, &Error{Status: 503, Code: "attachment_response_invalid"}
 		}
-	} else if IsProtectedTextMode(envelope.Data.Mode) {
+	} else if request.Purpose == PurposeDirectText {
+		if !modePresent || envelope.Data.Mode != ModeDirectText {
+			return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+		}
+	} else if modePresent {
 		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
 	}
 	raw, err := base64.StdEncoding.DecodeString(envelope.Data.DataBase64)

@@ -78,6 +78,16 @@ final class AttachmentService
             }
             app(ProtectedPdfInspector::class)->inspect($path);
         }
+        if ($mode === 'native' && config('chat_attachments.direct_text_enabled') && isset(DirectTextInspector::DIRECT_FORMATS[$format['format']])) {
+            if ($bytes > DirectTextInspector::MAX_RAW_BYTES) {
+                throw new WikiException('attachment_direct_text_invalid', 422);
+            }
+            $contents = file_get_contents($path);
+            if ($contents === false) {
+                throw new WikiException('invalid_upload', 422);
+            }
+            app(DirectTextInspector::class)->validate($contents);
+        }
         $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
         $sha = hash_file('sha256', $path);
         $hash = hash('sha256', json_encode([$name, $bytes, $sha, $format['format'], $mode], JSON_THROW_ON_ERROR));

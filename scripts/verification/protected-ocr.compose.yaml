@@ -90,6 +90,8 @@ services:
       REDIS_HOST: redis
     volumes:
       - ../../apps/control-plane:/var/www/html:ro
+      - ../../docs:/opt/envai/docs:ro
+      - ../../packages/contracts:/opt/envai/contracts:ro
       - ${OCR_CONFORMANCE_SCRATCH}:/conformance
     tmpfs:
       - /tmp:mode=1777

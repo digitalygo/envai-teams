@@ -132,6 +132,22 @@ func protectedTextUsable(a *api) bool {
 	return true
 }
 
+func directTextUsable(a *api) bool {
+	if !attachments.DirectTextEnabled() {
+		return false
+	}
+	if a == nil || a.piiService == nil {
+		return false
+	}
+	if a.attachments == nil {
+		return false
+	}
+	if _, ok := a.attachments.(chat.DirectTextResolver); !ok {
+		return false
+	}
+	return true
+}
+
 func (a *api) protectedOCRResolver() chat.ProtectedOCRResolver {
 	if !attachments.OCRAttachmentsEnabled() || a.piiService == nil {
 		return nil
@@ -282,18 +298,19 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			exactModel = &req.Model
 		}
 		value, err := resolver.Prepare(r.Context(), attachments.Request{
-			NativeTasks: nativeTasks,
-			StrictModel: req.StrictModel,
-			Model:       exactModel,
-			ProjectID:   identity.ProjectID,
-			APIKeyID:    identity.KeyID,
-			WorkspaceID: target.WorkspaceID,
-			ChatID:      target.ChatID,
-			Message:     req.Message,
-			IDs:         req.Attachments,
-			Key:         r.Header.Get("Idempotency-Key"),
-			Anonymize:   anonymize,
-			Dictionary:  dictionary,
+			NativeTasks:         nativeTasks,
+			StrictModel:         req.StrictModel,
+			Model:               exactModel,
+			ProjectID:           identity.ProjectID,
+			APIKeyID:            identity.KeyID,
+			WorkspaceID:         target.WorkspaceID,
+			ChatID:              target.ChatID,
+			Message:             req.Message,
+			IDs:                 req.Attachments,
+			Key:                 r.Header.Get("Idempotency-Key"),
+			Anonymize:           anonymize,
+			DirectTextSupported: attachments.DirectTextEnabled() && anonymize,
+			Dictionary:          dictionary,
 		})
 		if err != nil {
 			var failure *attachments.Error
@@ -348,8 +365,23 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if anonymize && attachments.ProtectedOCREnabled() && (len(value.Manifest) != len(req.Attachments) || !attachments.AllOCRText(value.Manifest)) {
+		if attachments.HasDirectText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "direct text attachments require anonymize=true")
+				return
+			}
+			if !directTextUsable(a) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_attachments_unavailable", "direct text attachments are unavailable")
+				return
+			}
+		}
+		validManifestModes := attachments.ManifestModesValid(value.Manifest)
+		if anonymize && attachments.ProtectedOCREnabled() && (!validManifestModes || len(value.Manifest) != len(req.Attachments) || !attachments.AllOCROrDirectText(value.Manifest)) {
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+			return
+		}
+		if !validManifestModes {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_manifest_invalid", "attachment manifest is invalid")
 			return
 		}
 		prepared = &value
@@ -419,6 +451,12 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected OCR attachments require anonymize=true")
 		case errors.Is(err, chat.ErrProtectedOCRInvalid):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_invalid", "protected OCR input is invalid")
+		case errors.Is(err, chat.ErrDirectTextUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_attachments_unavailable", "direct text attachments are unavailable")
+		case errors.Is(err, chat.ErrDirectTextRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "direct text attachments require anonymize=true")
+		case errors.Is(err, chat.ErrDirectTextInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_invalid", "direct text input is invalid")
 		case invalidDictionaryError(err):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
 		case errors.Is(err, chat.ErrPrivacyUnavailable):
@@ -784,6 +822,9 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 3 && a.protectedOCRResolver() != nil {
 		capabilities.Features = append(capabilities.Features, "chat_attachment_ocr_pii")
+	}
+	if version == 3 && directTextUsable(a) {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_direct_text_pii")
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }

@@ -22,7 +22,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
     {
         $content = $this->has('content');
         $ocr = $this->input('content.purpose') === 'ocr_text';
-        $protectedPreparation = $this->input('anonymize') === true && config('chat_attachments.protected_ocr_enabled');
+        $protectedPreparation = $this->input('anonymize') === true && (config('chat_attachments.protected_ocr_enabled') || config('chat_attachments.direct_text_enabled'));
         $messageField = $ocr ? ['missing'] : ['prohibited'];
 
         return [
@@ -39,6 +39,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'attachment_ids' => $content ? $messageField : ['present', 'array', ...($protectedPreparation ? ['list'] : []), 'max:'.config('chat_attachments.max_attachments')],
             'attachment_ids.*' => ['required', 'string', 'max:40', 'distinct'],
             'anonymize' => $content ? $messageField : ['sometimes', 'boolean:strict'],
+            'direct_text_supported' => $content ? ['prohibited'] : ['sometimes', 'boolean:strict'],
             'dictionary' => $content ? $messageField : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
             'dictionary.*' => $content ? ['prohibited'] : ['required', 'string', 'max:'.max(1, (int) config('pii.dictionary.max_value_length', 4096))],
             'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
@@ -47,10 +48,10 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'content.revision' => ['required_with:content', 'integer', 'min:1'],
             'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'content.bytes' => ['required_with:content', 'integer', $ocr ? 'min:1' : 'min:0'],
-            'content.purpose' => ['sometimes', 'in:protected_text,ocr_text'],
-            'content.turn_id' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'string', 'max:80'],
-            'content.claim_token' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'string', 'max:80'],
-            'content.fence' => ['required_if:content.purpose,protected_text,ocr_text', 'prohibited_unless:content.purpose,protected_text,ocr_text', 'integer', 'min:1'],
+            'content.purpose' => ['sometimes', 'in:protected_text,ocr_text,direct_text'],
+            'content.turn_id' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'string', 'max:80'],
+            'content.claim_token' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'string', 'max:80'],
+            'content.fence' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'integer', 'min:1'],
         ];
     }
 

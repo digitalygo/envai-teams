@@ -23,6 +23,10 @@ final class MessagePreparation
 
     private const PROTECTED_OCR_MODE = 'ocr_text';
 
+    private const DIRECT_TEXT_MODE = 'direct_text';
+
+    private const NEUTRAL_DIRECT_NAME = 'protected.txt';
+
     private const PROTECTED_OCR_MIME_TYPES = [
         'pdf' => 'application/pdf',
         'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -71,6 +75,8 @@ final class MessagePreparation
             throw new WikiException('invalid_model', 422);
         }
         $anonymize = $this->anonymize($data);
+        $directSupported = ($data['direct_text_supported'] ?? false) === true;
+        $directText = $anonymize && $directSupported && config('chat_attachments.direct_text_enabled') === true;
         $protectedOcr = $anonymize && (bool) config('chat_attachments.protected_ocr_enabled');
         if ($protectedOcr && ! array_is_list($ids)) {
             throw new WikiException('invalid_attachment_ids', 422);
@@ -82,7 +88,7 @@ final class MessagePreparation
         $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported);
         }
 
         $manifest = [];
@@ -101,6 +107,23 @@ final class MessagePreparation
                 ->firstOrFail();
             if ($source->mode !== null && ! in_array($source->mode, ['native', 'protected_text'], true)) {
                 throw new WikiException('attachment_not_ready');
+            }
+            $isDirectCandidate = $anonymize && app(DirectTextInspector::class)->isDirectCandidate($source) && ! isset($source->metadata['derived']);
+            if ($isDirectCandidate && $directText) {
+                $this->assertDirectTextSource($source);
+                if ($source->byte_size > min(DirectTextInspector::MAX_RAW_BYTES, (int) config('chat_attachments.max_original_bytes'))) {
+                    throw new WikiException('attachment_direct_text_invalid', 422);
+                }
+                $totalOriginalBytes += $source->byte_size;
+                if ($totalOriginalBytes > (int) config('chat_attachments.max_total_original_bytes')) {
+                    throw new WikiException('attachment_original_resource_limit', 422);
+                }
+                $manifest[] = ['attachment_id' => $source->id, 'original_name' => self::NEUTRAL_DIRECT_NAME, 'mime_type' => $source->mime_type, 'revision' => (int) $source->source_revision, 'sha256' => $source->original_sha256, 'bytes' => (int) $source->byte_size, 'mode' => self::DIRECT_TEXT_MODE, 'conversion' => ['status' => 'completed']];
+
+                continue;
+            }
+            if ($isDirectCandidate && $protectedOcr) {
+                throw new WikiException('attachment_protected_ocr_unsupported_format', 422);
             }
             if ($protectedOcr) {
                 $this->assertProtectedOcrSource($source);
@@ -207,6 +230,30 @@ final class MessagePreparation
                     ->where('expires_at', '>', now())
                     ->lockForUpdate()
                     ->firstOrFail();
+                if (($file['mode'] ?? null) === self::DIRECT_TEXT_MODE) {
+                    if ((int) $source->source_revision !== (int) $file['revision']) {
+                        throw new WikiException('attachment_checksum_mismatch', 409);
+                    }
+                    $this->assertDirectTextSource($source);
+                    if ($source->mime_type !== $file['mime_type'] || ! hash_equals($source->original_sha256, $file['sha256']) || $source->byte_size !== $file['bytes']) {
+                        throw new WikiException('attachment_checksum_mismatch', 409);
+                    }
+                    $snapshotPlan[] = [
+                        'attachment_id' => $source->id,
+                        'revision' => (int) $file['revision'],
+                        'original_name' => self::NEUTRAL_DIRECT_NAME,
+                        'mime_type' => $source->mime_type,
+                        'sha256' => $source->original_sha256,
+                        'bytes' => (int) $source->byte_size,
+                        'source_storage_disk' => $source->storage_disk,
+                        'source_storage_key' => $source->storage_key,
+                        'source_storage_version_id' => $source->storage_version_id,
+                        'storage_disk' => $source->storage_disk,
+                        'storage_key' => 'chat-message-inputs/'.$projectId.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/'.$source->id,
+                    ];
+
+                    continue;
+                }
                 if (($file['mode'] ?? null) === self::PROTECTED_OCR_MODE) {
                     $this->assertProtectedOcrSource($source);
                     if ($source->mime_type !== $file['mime_type'] || ! hash_equals($source->original_sha256, $file['sha256']) || $source->byte_size !== $file['bytes']) {
@@ -288,7 +335,7 @@ final class MessagePreparation
             return $id;
         });
         if (is_object($inputId)) {
-            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize);
+            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported);
         }
         app(AcceptedInputStore::class)->snapshot($inputId);
 
@@ -325,13 +372,14 @@ final class MessagePreparation
         return [$payload['message'], $payload['prepared_input']];
     }
 
-    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize): array
+    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, bool $directSupported): array
     {
         $this->assertExistingProject($row, $projectId);
         $manifest = $this->replayManifest($row);
         $hasProtected = $this->hasMode($manifest, 'protected_text');
         $hasProtectedOcr = $this->hasMode($manifest, self::PROTECTED_OCR_MODE);
-        if (! $anonymize && ($hasProtected || $hasProtectedOcr)) {
+        $hasDirectText = $this->hasMode($manifest, self::DIRECT_TEXT_MODE);
+        if (! $anonymize && ($hasProtected || $hasProtectedOcr || $hasDirectText)) {
             throw new WikiException('attachment_anonymization_unsupported', 422);
         }
         if ($hasProtected && ! config('chat_attachments.protected_text_enabled')) {
@@ -340,14 +388,20 @@ final class MessagePreparation
         if ($hasProtectedOcr && ! config('chat_attachments.protected_ocr_enabled')) {
             throw new WikiException('chat_attachments_unavailable', 426);
         }
+        if ($hasDirectText && config('chat_attachments.direct_text_enabled') !== true) {
+            throw new WikiException('attachment_direct_text_unavailable', 426);
+        }
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
         }
+        if ($hasDirectText && ! $directSupported) {
+            throw new WikiException('attachment_direct_text_unavailable', 426);
+        }
         $sealed = ($row->protected_payload_version ?? null) !== null;
-        if ($hasProtectedOcr && ! $sealed) {
+        if (($hasProtectedOcr || $hasDirectText) && ! $sealed) {
             throw new WikiException('attachment_checksum_mismatch', 503);
         }
-        if ($anonymize || $hasProtected || $hasProtectedOcr || $sealed) {
+        if ($anonymize || $hasProtected || $hasProtectedOcr || $hasDirectText || $sealed) {
             $this->assertRetained($row, $this->databaseNow());
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
@@ -370,8 +424,24 @@ final class MessagePreparation
                 throw new WikiException('attachment_checksum_mismatch', 503);
             }
         }
+        $this->assertManifestModes($manifest);
 
         return $manifest;
+    }
+
+    private function assertManifestModes(array $manifest): void
+    {
+        foreach ($manifest as $entry) {
+            if (! is_array($entry)) {
+                throw new WikiException('attachment_checksum_mismatch', 503);
+            }
+            if (! array_key_exists('mode', $entry)) {
+                continue;
+            }
+            if (! is_string($entry['mode']) || ! in_array($entry['mode'], ['native', 'protected_text', 'ocr_text', 'direct_text'], true)) {
+                throw new WikiException('attachment_checksum_mismatch', 503);
+            }
+        }
     }
 
     private function hasMode(array $manifest, string $mode): bool
@@ -383,6 +453,13 @@ final class MessagePreparation
         }
 
         return false;
+    }
+
+    private function assertDirectTextSource(ChatAttachment $source): void
+    {
+        if ($source->lifecycle !== 'ready' || ! in_array($source->conversion_status, ['not_required', 'completed'], true) || ! app(DirectTextInspector::class)->isDirectCandidate($source) || $source->byte_size < 1) {
+            throw new WikiException('attachment_direct_text_invalid', 422);
+        }
     }
 
     private function assertProtectedOcrSource(ChatAttachment $source): void
@@ -575,7 +652,13 @@ final class MessagePreparation
         }
         $sealed = ($row->protected_payload_version ?? null) !== null;
         $manifestForRetention = json_decode((string) ($row->manifest ?? ''), true, 64);
-        $hasProtected = is_array($manifestForRetention) && ($this->hasMode($manifestForRetention, 'protected_text') || $this->hasMode($manifestForRetention, self::PROTECTED_OCR_MODE));
+        $hasProtected = is_array($manifestForRetention) && ($this->hasMode($manifestForRetention, 'protected_text') || $this->hasMode($manifestForRetention, self::PROTECTED_OCR_MODE) || $this->hasMode($manifestForRetention, self::DIRECT_TEXT_MODE));
+        if (is_array($manifestForRetention) && $this->hasMode($manifestForRetention, self::PROTECTED_OCR_MODE) && ! $sealed) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
+        if (is_array($manifestForRetention) && $this->hasMode($manifestForRetention, self::DIRECT_TEXT_MODE) && ! $sealed) {
+            throw new WikiException('attachment_checksum_mismatch', 503);
+        }
         if ($anonymize || $hasProtected || $sealed) {
             $this->assertRetained($row, $this->databaseNow());
         }
@@ -583,6 +666,7 @@ final class MessagePreparation
         [$messageValue, $inputValue] = $this->openPayload($row);
         $manifest = json_decode($row->manifest, true, 64, JSON_THROW_ON_ERROR);
         if (is_array($manifest)) {
+            $this->assertManifestModes($manifest);
             foreach ($manifest as $index => $entry) {
                 if (! is_array($entry)) {
                     continue;
@@ -592,6 +676,9 @@ final class MessagePreparation
                 }
                 if (($entry['mode'] ?? null) === self::PROTECTED_OCR_MODE) {
                     $manifest[$index]['original_name'] = self::NEUTRAL_PROTECTED_OCR_NAME;
+                }
+                if (($entry['mode'] ?? null) === self::DIRECT_TEXT_MODE) {
+                    $manifest[$index]['original_name'] = self::NEUTRAL_DIRECT_NAME;
                 }
             }
         }

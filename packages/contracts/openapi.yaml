@@ -6086,6 +6086,11 @@ paths:
 
         A `purpose: ocr_text` request polls protected OCR for a pinned source revision. Both protected purposes
         require the `turn_id`, `claim_token` and `fence` of the current running, unexpired `anonymize: true` turn.
+        A `purpose: direct_text` read returns the accepted snapshot bytes of a canonical TXT or Markdown entry
+        under the neutral name `protected.txt`, under the same turn binding. The execution plane validates and
+        normalizes the text and anonymizes it before model use; no OCR is created for these entries. Preparation
+        only classifies `direct_text` when the internal `direct_text_supported` signal is present and the
+        control-plane direct-text flag is enabled; replay never reclassifies an accepted entry.
         OCR polling returns HTTP 200 with `status: pending`, `ready` or `failed`, and only `ready` includes `text`.
         The result echoes the original source binding, not the claim token or fence, and never includes snapshot
         bytes or worker metadata. The execution plane must anonymize the OCR text before model use.
@@ -10137,8 +10142,11 @@ components:
           items:
             type: string
             maxLength: 40
+        direct_text_supported:
+          type: boolean
+          description: Internal execution-plane signal sent only when the gateway direct-text flag and anonymize are enabled. Absence fails closed for direct-text classification and replay. Older control planes ignore this optional field.
         content:
-          description: Read accepted snapshot bytes for a native or legacy protected-text entry, or poll OCR text for a turn-bound source. A protected entry is never readable through the native alternative.
+          description: Read accepted snapshot bytes for a native, legacy protected-text or direct-text entry, or poll OCR text for a turn-bound source. A protected entry is never readable through the native alternative.
           oneOf:
           - type: object
             description: Native content read. Only native entries are readable through this alternative.
@@ -10216,6 +10224,54 @@ components:
                 type: integer
                 minimum: 1
                 description: Fence of the current running turn journal row
+          - type: object
+            description: Direct-text content read. Only direct-text entries are readable through this alternative, and only for the supplied current turn binding.
+            required:
+            - input_id
+            - attachment_id
+            - revision
+            - sha256
+            - bytes
+            - purpose
+            - turn_id
+            - claim_token
+            - fence
+            additionalProperties: false
+            properties:
+              input_id:
+                type: string
+                description: Turn input id `cmi_<ulid>` of the accepted message input
+              attachment_id:
+                type: string
+                description: Attachment id `att_<ulid>` from the accepted manifest
+              revision:
+                type: integer
+                minimum: 1
+                description: Source revision bound to the turn
+              sha256:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+                description: Hex encoded sha256 of the attachment content
+              bytes:
+                type: integer
+                minimum: 1
+                description: Exact byte length of the attachment content
+              purpose:
+                type: string
+                const: direct_text
+                description: Purpose selecting the direct-text read. A native read never carries this value.
+              turn_id:
+                type: string
+                maxLength: 80
+                description: Turn id `cmpl_<ulid>` of the current running turn, matching the accepted input
+              claim_token:
+                type: string
+                maxLength: 80
+                description: Claim token of the current running turn journal row
+              fence:
+                type: integer
+                minimum: 1
+                description: Fence of the current running turn journal row
           - $ref: '#/components/schemas/InternalAttachmentOcrPollRequest'
     InternalAttachmentOcrPollRequest:
       type: object
@@ -10271,7 +10327,7 @@ components:
           - $ref: '#/components/schemas/InternalAttachmentOcrPollData'
     InternalAttachmentResolveLegacyData:
       type: object
-      description: A preparation result with turn provenance, or an accepted snapshot read with mode only for legacy protected-text reads.
+      description: A preparation result with turn provenance, or an accepted snapshot read with mode only for legacy protected-text and direct-text reads.
       additionalProperties: false
       anyOf:
       - required: [project_id, api_key_id, input_id, turn_id, message, prepared_input, manifest, accepted]
@@ -10307,7 +10363,8 @@ components:
           type: string
           enum:
           - protected_text
-          description: Present only for protected-text content reads. Preparation and native reads never return this field.
+          - direct_text
+          description: Present only for protected-text and direct-text content reads. Preparation and native reads never return this field.
         manifest:
           type: array
           items:
@@ -10321,7 +10378,7 @@ components:
           description: Attachment id `att_<ulid>` for content reads
         original_name:
           type: string
-          description: Original file name for native content reads, or the neutral name protected.pdf for protected-text content reads
+          description: Original file name for native content reads, the neutral name protected.pdf for protected-text content reads, or the neutral name protected.txt for direct-text content reads
         mime_type:
           type: string
           description: MIME type of the original for content reads
@@ -10420,7 +10477,7 @@ components:
           description: Attachment id `att_<ulid>`
         original_name:
           type: string
-          description: Original file name for native and legacy converted entries, `protected.pdf` for protected-text entries, or `protected-document` for protected OCR entries.
+          description: Original file name for native and legacy converted entries, `protected.pdf` for protected-text entries, `protected.txt` for direct-text entries, or `protected-document` for protected OCR entries.
         revision:
           type: integer
           minimum: 1
@@ -10442,10 +10499,12 @@ components:
           - native
           - protected_text
           - ocr_text
+          - direct_text
           description: >-
             Internal handling selected at preparation. Legacy converted entries omit mode. Native originals use
             conversion status `not_required`, legacy protected-text PDFs use `completed` for local validation,
-            and protected OCR entries use `pending` until polled separately with purpose `ocr_text`.
+            protected OCR entries use `pending` until polled separately with purpose `ocr_text`,
+            and direct-text TXT or Markdown entries use `completed` and are read separately with purpose `direct_text`.
         conversion:
           type: object
           required: [status]
@@ -11723,6 +11782,9 @@ components:
             `chat_attachment_ocr_pii` advertises protected OCR for supported attachments on `anonymize: true` turns.
             It requires chat attachments and protected OCR to be enabled, with an OCR resolver and PII service configured.
             It does not add a public upload mode.
+            `chat_attachment_direct_text_pii` advertises protected direct text for canonical TXT and Markdown attachments on `anonymize: true` turns.
+            It requires chat attachments and the direct-text flag to be enabled on both planes, with a direct-text resolver and PII service configured, and is off by default.
+            It is independent of OCR, creates no OCR attempt or charge for TXT or Markdown, and does not add a public upload mode.
           items:
             type: string
             examples: [chat_attachment_ocr_pii]

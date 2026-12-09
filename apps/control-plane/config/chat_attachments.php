@@ -3,9 +3,10 @@
 declare(strict_types=1);
 
 return [
-    'enabled' => (bool) env('CHAT_ATTACHMENTS_ENABLED', false),
+    'enabled' => in_array(env('CHAT_ATTACHMENTS_ENABLED', false), [true, 'true'], true),
     'protected_text_enabled' => (bool) env('CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED', false),
     'protected_ocr_enabled' => (bool) env('CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED', false),
+    'direct_text_enabled' => in_array(env('CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED', false), [true, 'true'], true),
     'max_protected_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_BYTES', 5242880),
     'max_protected_total_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_TOTAL_BYTES', 8388608),
     'max_protected_pages' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_PAGES', 200),

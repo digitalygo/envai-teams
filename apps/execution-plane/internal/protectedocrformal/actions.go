@@ -26,6 +26,9 @@ const (
 	commitPrivacy  action = "commit successful PII preflight"
 	failPrivacy    action = "fail PII preflight"
 	startModel     action = "start first model call"
+	readDirect     action = "read valid direct text"
+	failDirectRead action = "fail direct text read"
+	replay         action = "present replayed claim"
 )
 
 const turnSlot = -1
@@ -37,10 +40,10 @@ type input struct {
 
 func allInputs() []input {
 	var inputs []input
-	for _, a := range []action{accept, cancel, loseLease, closePaidGate, openPaidGate, commitPrivacy, failPrivacy, startModel} {
+	for _, a := range []action{accept, cancel, loseLease, replay, closePaidGate, openPaidGate, commitPrivacy, failPrivacy, startModel} {
 		inputs = append(inputs, input{a, turnSlot})
 	}
-	for _, a := range []action{reserve, prepare, failPrepare, grant, send, loseResponse, reject, observe, seal, failReceipt, settle, projectValid, projectInvalid, expire, prune} {
+	for _, a := range []action{reserve, prepare, failPrepare, grant, send, loseResponse, reject, observe, seal, failReceipt, settle, projectValid, projectInvalid, readDirect, failDirectRead, expire, prune} {
 		inputs = append(inputs, input{a, 0}, input{a, 1})
 	}
 	return inputs
@@ -54,8 +57,15 @@ func step(s state, in input) state {
 		return s
 	}
 	a := &s.attachments[in.slot]
-	canPrepare := s.claim == live && a.pinned && !a.expired
+	canPrepare := s.claim == live && a.kind == ocrSlot && a.pinned && !a.expired
 	switch in.action {
+	case readDirect, failDirectRead:
+		if s.claim == live && a.kind == directSlot && a.pinned && !a.expired && a.phase == noAttempt {
+			a.phase = directRead
+			if in.action == failDirectRead {
+				a.phase = directFailed
+			}
+		}
 	case reserve:
 		if canPrepare && a.phase == noAttempt {
 			a.phase = reserved
@@ -106,7 +116,8 @@ func step(s state, in input) state {
 			a.charges = increment(a.charges)
 		}
 	case projectValid, projectInvalid:
-		if s.claim == live && !a.expired && !a.pruned && a.phase == completed && a.charges == 1 && a.projection == noProjection {
+		projectable := s.claim == live && !a.expired && !a.pruned && a.projection == noProjection && ((a.kind == ocrSlot && a.phase == completed && a.receipts == 1 && a.charges == 1) || (a.kind == directSlot && a.phase == directRead))
+		if projectable {
 			a.projection = validProjection
 			if in.action == projectInvalid {
 				a.projection = invalidProjection
@@ -134,6 +145,10 @@ func stepTurn(s state, a action) state {
 			if a == loseLease {
 				s.claim = leaseLost
 			}
+		}
+	case replay:
+		if s.claim == live {
+			s.claim = replayed
 		}
 	case closePaidGate:
 		s.paidGateClosed = true

@@ -366,9 +366,17 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			c.mu.Unlock()
 			return ErrProtectedOCRRequiresAnonymize
 		}
+		if attachments.HasDirectText(options.prepared.Manifest) && !options.anonymize {
+			c.mu.Unlock()
+			return ErrDirectTextRequiresAnonymize
+		}
 		if attachments.HasProtectedText(options.prepared.Manifest) && !options.anonymize {
 			c.mu.Unlock()
 			return ErrProtectedTextRequiresAnonymize
+		}
+		if !attachments.ManifestModesValid(options.prepared.Manifest) {
+			c.mu.Unlock()
+			return ErrProtectedOCRInvalid
 		}
 		if options.anonymize {
 			if err := c.validateProtectedAttachmentModes(options.prepared.Manifest); err != nil {

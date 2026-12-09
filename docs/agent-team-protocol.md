@@ -998,6 +998,12 @@ Contract 3 capabilities include `detached_background`, `native_deliveries`,
 `cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
 `phase_classification`, `finite_choice_classification`, `independent_jobs` and
 `originless_deliveries`.
+The additive `chat_attachment_direct_text_pii` feature advertises protected direct
+text for canonical TXT and Markdown attachments on `anonymize: true` turns. It is
+off by default, requires the direct-text flag on both planes, and does not add a
+public upload mode or any OCR attempt or charge for TXT or Markdown. Existing
+non-protected TXT and Markdown attachments keep their native behavior, and the
+protected OCR feature remains separate for its supported formats.
 Workflow consumers must require `delegated_job_lifecycle` before relying on final
 delegated-job outcomes. `cross_team_delegation` alone does not establish that job
 boundary. The feature is additive within contract 3. The machine-readable integration

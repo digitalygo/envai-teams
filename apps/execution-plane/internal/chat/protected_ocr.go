@@ -21,22 +21,31 @@ const (
 func (c *Chat) validateProtectedAttachmentModes(manifest []attachments.Manifest) error {
 	ocrEnabled := attachments.ProtectedOCREnabled()
 	for _, entry := range manifest {
-		switch {
-		case strings.EqualFold(strings.TrimSpace(entry.Mode), "native"):
+		if !attachments.ValidManifestMode(entry.Mode) {
+			return ErrProtectedOCRInvalid
+		}
+		switch entry.Mode {
+		case "native":
 			return ErrPrivacyNativeAttachment
-		case attachments.IsOCRTextMode(entry.Mode):
+		case attachments.ModeOCRText:
 			if !attachments.OCRAttachmentsEnabled() || c.manager.cfg.ProtectedOCR == nil || c.manager.cfg.PIIService == nil {
 				return ErrProtectedOCRUnavailable
 			}
-		case attachments.IsProtectedTextMode(entry.Mode):
+		case attachments.ModeDirectText:
+			if !attachments.DirectTextEnabled() || c.manager.cfg.DirectText == nil || c.manager.cfg.PIIService == nil {
+				return ErrDirectTextUnavailable
+			}
+		case attachments.ModeProtectedText:
 			if ocrEnabled {
 				return ErrProtectedTextUnavailable
 			}
 			if !attachments.ProtectedTextEnabled() || c.manager.cfg.ProtectedText == nil || c.manager.cfg.PIIService == nil || !c.manager.cfg.PIIService.HasFileAnalyzer() {
 				return ErrProtectedTextUnavailable
 			}
-		case ocrEnabled:
-			return ErrProtectedOCRUnavailable
+		case "":
+			if ocrEnabled {
+				return ErrProtectedOCRUnavailable
+			}
 		}
 	}
 	return nil
@@ -53,6 +62,9 @@ func (c *Chat) resolveOCRFiles(turnCtx context.Context, turn *pii.Turn, manifest
 	files := make([]attachments.OCRText, 0, len(manifest))
 	totalBytes := 0
 	for _, entry := range manifest {
+		if !attachments.IsOCRTextMode(entry.Mode) {
+			continue
+		}
 		request := attachments.ContentRequest{
 			ProjectID:    identity.ProjectID,
 			APIKeyID:     identity.KeyID,

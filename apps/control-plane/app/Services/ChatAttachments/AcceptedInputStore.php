@@ -6,6 +6,7 @@ namespace App\Services\ChatAttachments;
 
 use App\Models\ChatAttachment;
 use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\TenantLocks;
 use App\Services\Wiki\RawObjectStore;
 use App\Services\Wiki\WikiException;
 use Carbon\CarbonImmutable;
@@ -69,19 +70,7 @@ final class AcceptedInputStore
         } catch (\Throwable) {
             throw new WikiException('forbidden_scope', 403);
         }
-        $parentExists = DB::table('chats as c')
-            ->join('workspaces as w', 'w.id', '=', 'c.workspace_id')
-            ->join('projects as p', 'p.id', '=', 'w.project_id')
-            ->join('companies as co', 'co.id', '=', 'p.company_id')
-            ->where('c.id', $chatId)
-            ->where('c.workspace_id', $workspaceId)
-            ->where('c.project_id', $projectId)
-            ->where('w.project_id', $projectId)
-            ->whereNull('c.deleted_at')
-            ->whereNull('w.deleted_at')
-            ->whereNull('p.deleted_at')
-            ->whereNull('co.deleted_at')
-            ->exists();
+        $parentExists = $this->parentExists($projectId, $workspaceId, $chatId);
         if (! $parentExists) {
             throw new WikiException('attachment_input_unavailable', 404);
         }
@@ -123,6 +112,12 @@ final class AcceptedInputStore
         } elseif ($purpose === 'protected_text') {
             $expectedMode = 'protected_text';
             $this->assertProtectedTurnBinding($projectId, $apiKeyId, $workspaceId, $chatId, $row, $content);
+        } elseif ($purpose === 'direct_text') {
+            if (! $this->directTextEnabled()) {
+                throw new WikiException('attachment_direct_text_unavailable', 426);
+            }
+            $expectedMode = 'direct_text';
+            $this->assertProtectedTurnBinding($projectId, $apiKeyId, $workspaceId, $chatId, $row, $content);
         } else {
             throw new WikiException('attachment_input_unavailable', 404);
         }
@@ -132,7 +127,7 @@ final class AcceptedInputStore
         if (! hash_equals((string) ($entry['sha256'] ?? ''), (string) $content['sha256']) || (int) ($entry['bytes'] ?? -1) !== (int) $content['bytes'] || ! hash_equals((string) ($object['sha256'] ?? ''), (string) $entry['sha256']) || (int) ($object['bytes'] ?? -1) !== (int) $entry['bytes']) {
             throw new WikiException('attachment_checksum_mismatch', 409);
         }
-        $byteLimit = $expectedMode === 'protected_text' ? min((int) config('chat_attachments.max_original_bytes'), (int) config('chat_attachments.max_protected_bytes')) : (int) config('chat_attachments.max_original_bytes');
+        $byteLimit = $expectedMode === 'protected_text' ? min((int) config('chat_attachments.max_original_bytes'), (int) config('chat_attachments.max_protected_bytes')) : ($expectedMode === 'direct_text' ? min(DirectTextInspector::MAX_RAW_BYTES, (int) config('chat_attachments.max_original_bytes')) : (int) config('chat_attachments.max_original_bytes'));
         if ((int) $entry['bytes'] > $byteLimit) {
             throw new WikiException('attachment_original_resource_limit', 422);
         }
@@ -155,16 +150,132 @@ final class AcceptedInputStore
         if (! is_string($data) || strlen($data) !== (int) $object['bytes'] || ! hash_equals((string) $object['sha256'], hash('sha256', $data))) {
             throw new WikiException('attachment_checksum_mismatch', 503);
         }
+        if ($expectedMode === 'direct_text') {
+            app(DirectTextInspector::class)->validate($data);
+        }
+        $this->assertFinalReadStillValid($projectId, $apiKeyId, $workspaceId, $chatId, $content, $expectedMode);
 
-        $result = ['input_id' => $row->id, 'attachment_id' => $object['attachment_id'], 'original_name' => $expectedMode === 'protected_text' ? 'protected.pdf' : $object['original_name'], 'mime_type' => $object['mime_type'], 'revision' => (int) $entry['revision'], 'sha256' => $object['sha256'], 'bytes' => (int) $object['bytes'], 'data_base64' => base64_encode($data)];
+        $result = ['input_id' => $row->id, 'attachment_id' => $object['attachment_id'], 'original_name' => $expectedMode === 'protected_text' ? 'protected.pdf' : ($expectedMode === 'direct_text' ? 'protected.txt' : $object['original_name']), 'mime_type' => $object['mime_type'], 'revision' => (int) $entry['revision'], 'sha256' => $object['sha256'], 'bytes' => (int) $object['bytes'], 'data_base64' => base64_encode($data)];
         if ($expectedMode === 'protected_text') {
             $result['mode'] = 'protected_text';
+        }
+        if ($expectedMode === 'direct_text') {
+            $result['mode'] = 'direct_text';
         }
 
         return $result;
     }
 
-    private function assertProtectedTurnBinding(string $projectId, string $apiKeyId, string $workspaceId, string $chatId, object $row, array $content): void
+    private function directTextEnabled(): bool
+    {
+        return config('chat_attachments.enabled') === true && config('chat_attachments.direct_text_enabled') === true;
+    }
+
+    private function parentExists(string $projectId, string $workspaceId, string $chatId): bool
+    {
+        return DB::table('chats as c')
+            ->join('workspaces as w', 'w.id', '=', 'c.workspace_id')
+            ->join('projects as p', 'p.id', '=', 'w.project_id')
+            ->join('companies as co', 'co.id', '=', 'p.company_id')
+            ->where('c.id', $chatId)
+            ->where('c.workspace_id', $workspaceId)
+            ->where('c.project_id', $projectId)
+            ->where('w.project_id', $projectId)
+            ->whereNull('c.deleted_at')
+            ->whereNull('w.deleted_at')
+            ->whereNull('p.deleted_at')
+            ->whereNull('co.deleted_at')
+            ->exists();
+    }
+
+    private function assertFinalReadStillValid(string $projectId, string $apiKeyId, string $workspaceId, string $chatId, array $content, string $expectedMode): void
+    {
+        DB::transaction(function () use ($projectId, $apiKeyId, $workspaceId, $chatId, $content, $expectedMode): void {
+            if ($expectedMode === 'direct_text' && ! $this->directTextEnabled()) {
+                throw new WikiException('attachment_direct_text_unavailable', 426);
+            }
+            $locks = app(TenantLocks::class);
+            if (! $locks->lockLiveProjectForContent($projectId)) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            if (! $locks->lockLiveApiKeyForContent($projectId, $apiKeyId)) {
+                throw new WikiException('forbidden_scope', 403);
+            }
+            if (! $locks->lockLiveWorkspaceForContent($projectId, $workspaceId) || ! $locks->lockLiveChatForContent($projectId, $workspaceId, $chatId)) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            $row = DB::table('chat_message_inputs')
+                ->where('id', $content['input_id'])
+                ->where('project_id', $projectId)
+                ->where('chat_id', $chatId)
+                ->where('workspace_id', $workspaceId)
+                ->lockForUpdate()
+                ->first();
+            if ($row === null || ($row->snapshot_state ?? 'ready') !== 'ready' || $row->accepted_at === null) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            if ($expectedMode === 'protected_text' || $expectedMode === 'direct_text') {
+                $this->assertProtectedTurnBinding($projectId, $apiKeyId, $workspaceId, $chatId, $row, $content, true);
+            }
+            $row = DB::table('chat_message_inputs')
+                ->where('id', $content['input_id'])
+                ->where('project_id', $projectId)
+                ->where('chat_id', $chatId)
+                ->where('workspace_id', $workspaceId)
+                ->lockForUpdate()
+                ->first();
+            if ($row === null || ($row->snapshot_state ?? 'ready') !== 'ready' || $row->accepted_at === null) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            $databaseNow = $this->databaseNow();
+            $activeKey = DB::table('api_keys as k')
+                ->join('projects as p', 'p.id', '=', 'k.project_id')
+                ->join('companies as co', 'co.id', '=', 'p.company_id')
+                ->where('k.id', $apiKeyId)
+                ->where('k.project_id', $projectId)
+                ->whereNull('k.revoked_at')
+                ->where(function ($query) use ($databaseNow): void {
+                    $query->whereNull('k.expires_at')->orWhere('k.expires_at', '>', $databaseNow);
+                })
+                ->whereNull('p.deleted_at')
+                ->whereNull('co.deleted_at')
+                ->exists();
+            if (! $activeKey) {
+                throw new WikiException('forbidden_scope', 403);
+            }
+            if (! $this->parentExists($projectId, $workspaceId, $chatId)) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            $acceptedAt = CarbonImmutable::parse($row->accepted_at);
+            if ($acceptedAt->addDays((int) $row->retention_days)->lessThanOrEqualTo($databaseNow)) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            $manifest = json_decode((string) $row->manifest, true, 64, JSON_THROW_ON_ERROR);
+            $private = json_decode((string) ($row->private_files ?? '[]'), true, 64, JSON_THROW_ON_ERROR);
+            $entry = null;
+            $object = null;
+            foreach ($manifest as $file) {
+                if (is_array($file) && ($file['attachment_id'] ?? null) === $content['attachment_id']) {
+                    $entry = $file;
+                    break;
+                }
+            }
+            foreach ($private as $file) {
+                if (is_array($file) && ($file['attachment_id'] ?? null) === $content['attachment_id']) {
+                    $object = $file;
+                    break;
+                }
+            }
+            if ($entry === null || $object === null || ($entry['mode'] ?? null) !== $expectedMode || (int) ($entry['revision'] ?? 0) !== (int) $content['revision']) {
+                throw new WikiException('attachment_input_unavailable', 404);
+            }
+            if (! hash_equals((string) ($entry['sha256'] ?? ''), (string) $content['sha256']) || (int) ($entry['bytes'] ?? -1) !== (int) $content['bytes'] || ! hash_equals((string) ($object['sha256'] ?? ''), (string) $entry['sha256']) || (int) ($object['bytes'] ?? -1) !== (int) $entry['bytes']) {
+                throw new WikiException('attachment_checksum_mismatch', 409);
+            }
+        });
+    }
+
+    private function assertProtectedTurnBinding(string $projectId, string $apiKeyId, string $workspaceId, string $chatId, object $row, array $content, bool $lockJournal = false): void
     {
         $turnId = $content['turn_id'] ?? null;
         $claimToken = $content['claim_token'] ?? null;
@@ -176,7 +287,7 @@ final class AcceptedInputStore
         if (! hash_equals((string) ($row->turn_id ?? ''), $turnId)) {
             throw new WikiException('attachment_input_unavailable', 404);
         }
-        $journal = DB::table('execution_turn_journal')
+        $journalQuery = DB::table('execution_turn_journal')
             ->where('turn_id', $turnId)
             ->where('project_id', $projectId)
             ->where('workspace_id', $workspaceId)
@@ -184,8 +295,11 @@ final class AcceptedInputStore
             ->where('api_key_id', $apiKeyId)
             ->where('status', 'running')
             ->where('claim_token', $claimToken)
-            ->where('fence', $fence)
-            ->first();
+            ->where('fence', $fence);
+        if ($lockJournal) {
+            $journalQuery->lockForUpdate();
+        }
+        $journal = $journalQuery->first();
         if ($journal === null || $journal->lease_expires_at === null || CarbonImmutable::parse($journal->lease_expires_at)->lessThanOrEqualTo($this->databaseNow())) {
             throw new WikiException('attachment_input_unavailable', 404);
         }

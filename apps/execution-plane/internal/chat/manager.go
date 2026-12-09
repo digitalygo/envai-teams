@@ -62,6 +62,9 @@ var (
 	ErrProtectedOCRUnavailable        = errors.New("chat: protected OCR attachments unavailable")
 	ErrProtectedOCRRequiresAnonymize  = errors.New("chat: protected OCR requires anonymize")
 	ErrProtectedOCRInvalid            = errors.New("chat: protected OCR invalid")
+	ErrDirectTextUnavailable          = errors.New("chat: direct text attachments unavailable")
+	ErrDirectTextRequiresAnonymize    = errors.New("chat: direct text requires anonymize")
+	ErrDirectTextInvalid              = errors.New("chat: direct text invalid")
 	ErrCronAlreadyAdmitted            = errors.New("chat: cron occurrence already admitted")
 )
 
@@ -71,6 +74,10 @@ type ProtectedTextResolver interface {
 
 type ProtectedOCRResolver interface {
 	ResolveOCRText(context.Context, attachments.ContentRequest, attachments.OCRPollPolicy) (attachments.OCRText, error)
+}
+
+type DirectTextResolver interface {
+	DirectContent(context.Context, attachments.ContentRequest) (attachments.Content, error)
 }
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
@@ -103,6 +110,7 @@ type Config struct {
 	PIIService          *pii.Service
 	ProtectedText       ProtectedTextResolver
 	ProtectedOCR        ProtectedOCRResolver
+	DirectText          DirectTextResolver
 	ContentGuard        vfsguard.Locker
 	ParentLiveness      auth.ChatParentChecker
 	LifecycleContext    context.Context

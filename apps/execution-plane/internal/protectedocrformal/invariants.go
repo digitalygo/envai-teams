@@ -11,13 +11,14 @@ const (
 	retentionBound  = "expiry only removes access, not recorded effects"
 	privacyBound    = "PII succeeds only with two valid projections and a live claim"
 	modelBound      = "first model call requires successful PII and two valid projections"
+	directBound     = "direct slot has no OCR effects and projects only after a direct read under a live claim"
 )
 
 func checkEdge(before state, in input, after state) string {
 	if before.claim == unaccepted && after.claim != unaccepted && (in.action != accept || after.claim != live || !before.attachments[0].pinned || !before.attachments[1].pinned || before.attachments[0].expired || before.attachments[1].expired) {
 		return acceptanceBound
 	}
-	if (before.claim == cancelled || before.claim == leaseLost) && after.claim != before.claim {
+	if (before.claim == cancelled || before.claim == leaseLost || before.claim == replayed) && after.claim != before.claim {
 		return acceptanceBound
 	}
 	for i, old := range before.attachments {
@@ -25,8 +26,22 @@ func checkEdge(before state, in input, after state) string {
 		if i != in.slot && a != old {
 			return attachmentScope
 		}
-		if a.pinned != old.pinned || (old.phase == noAttempt && a.phase != noAttempt && (in.action != reserve || before.claim != live || !old.pinned || old.expired)) {
+		firstTransition := old.phase == noAttempt && a.phase != noAttempt
+		reserveLegit := in.action == reserve && old.kind == ocrSlot && before.claim == live && old.pinned && !old.expired
+		directLegit := (in.action == readDirect || in.action == failDirectRead) && old.kind == directSlot && before.claim == live && old.pinned && !old.expired
+		if a.kind != old.kind || a.pinned != old.pinned || (firstTransition && !reserveLegit && !directLegit) {
 			return acceptanceBound
+		}
+		if old.kind == directSlot {
+			if a.grants != 0 || a.sends != 0 || a.receipts != 0 || a.charges != 0 {
+				return directBound
+			}
+			if a.phase != old.phase && ((a.phase != directRead && a.phase != directFailed) || (in.action != readDirect && in.action != failDirectRead) || old.phase != noAttempt || before.claim != live || !old.pinned || old.expired) {
+				return directBound
+			}
+		}
+		if old.kind == ocrSlot && (a.phase == directRead || a.phase == directFailed) {
+			return directBound
 		}
 		if old.expired && !a.expired || old.pruned && !a.pruned || (!old.pruned && a.pruned && (in.action != prune || !old.expired || old.receipts != 1)) {
 			return retentionBound
@@ -46,8 +61,14 @@ func checkEdge(before state, in input, after state) string {
 		if a.charges != old.charges && (in.action != settle || old.charges != 0 || a.charges != 1 || old.grants != 1 || old.sends != 1 || (old.phase != responseObserved && old.phase != completed)) {
 			return debitBound
 		}
-		if a.projection != old.projection && (!projectionMatches(in.action, a.projection) || old.projection != noProjection || old.receipts != 1 || old.charges != 1 || old.expired || old.pruned || before.claim != live) {
-			return projectionBound
+		if a.projection != old.projection {
+			if old.kind == directSlot {
+				if !projectionMatches(in.action, a.projection) || old.projection != noProjection || old.phase != directRead || old.expired || old.pruned || before.claim != live {
+					return directBound
+				}
+			} else if !projectionMatches(in.action, a.projection) || old.projection != noProjection || old.receipts != 1 || old.charges != 1 || old.expired || old.pruned || before.claim != live {
+				return projectionBound
+			}
 		}
 	}
 	bothValid := before.attachments[0].projection == validProjection && before.attachments[1].projection == validProjection

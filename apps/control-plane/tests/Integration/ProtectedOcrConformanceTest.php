@@ -35,7 +35,14 @@ trait UsesCommittedOcrFixtures
             ->and(config('database.connections.pgsql.url'))->toBeEmpty()
             ->and(DB::scalar('select current_database()'))->toBe('ocr_conformance')
             ->and(DB::transactionLevel())->toBe(0);
-        $this->assertDatabaseCount('chat_message_inputs', 0);
+        $tables = DB::select("select tablename from pg_tables where schemaname = 'public' and tablename <> 'migrations'");
+        if ($tables !== []) {
+            $names = array_map(fn (object $row): string => '"'.str_replace('"', '""', $row->tablename).'"', $tables);
+            DB::statement('truncate table '.implode(', ', $names).' restart identity cascade');
+        }
+        foreach (['chat-protected-ocr', 'chat-message-inputs', 'chat-attachments'] as $directory) {
+            Storage::disk('local')->deleteDirectory($directory);
+        }
     }
 }
 
@@ -186,4 +193,124 @@ it('processes a pinned PDF once only after the Go runtime accepts its Laravel in
     expect(Storage::disk('local')->allFiles('chat-protected-ocr'))->toBe([$artifact->storage_key]);
     $cleanup = DB::table('jobs')->sole();
     expect(json_decode($cleanup->payload, true, 16, JSON_THROW_ON_ERROR)['displayName'])->toBe(CleanupProtectedOcr::class);
+});
+
+function directTextConformanceSetup($test, array $flags): array
+{
+    config([
+        'billing.enabled' => true,
+        'chat_attachments.enabled' => true,
+        'chat_attachments.disk' => 'local',
+        'chat_attachments.service_token' => 'attachment-service',
+        'queue.default' => 'database',
+        ...$flags,
+    ]);
+    URL::forceScheme('https');
+    ['company' => $company, 'project' => $project, 'key' => $key, 'workspace' => $workspace, 'token' => $token] = WikiFixtures::tenant();
+    $chat = Chat::factory()->create(['workspace_id' => $workspace->id, 'project_id' => $project->id, 'created_by_user_id' => null]);
+    $scope = ['project_id' => $project->id, 'api_key_id' => $key->id, 'workspace_id' => $workspace->id, 'chat_id' => $chat->id];
+    $upload = fn (string $name, string $content, string $uploadKey) => $test->flushHeaders()->withToken($token)->withHeaders(['X-Envai-Contract-Version' => '3', 'Idempotency-Key' => $uploadKey])
+        ->post('/api/v1/workspaces/'.$workspace->id.'/chats/'.$chat->id.'/attachments', ['file' => UploadedFile::fake()->createWithContent($name, $content)])
+        ->assertAccepted()->assertJsonPath('data.lifecycle', 'ready')->json('data.attachment_id');
+    $resolve = fn (array $body) => $test->flushHeaders()->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', [...$scope, ...$body]);
+
+    return [$company, $project, $key, $workspace, $token, $chat, $scope, $upload, $resolve];
+}
+
+it('processes a pinned TXT directly with zero OCR work', function (): void {
+    $directText = "Synthetic direct text for the protected turn\n";
+    [$company, $project, $key, $workspace, $token, $chat, $scope, $upload, $resolve] = directTextConformanceSetup($this, [
+        'chat_attachments.protected_ocr_enabled' => false,
+        'chat_attachments.direct_text_enabled' => true,
+    ]);
+    $txtId = $upload('synthetic.txt', $directText, 'direct-conformance-upload');
+    $prepare = ['message' => 'Read the synthetic text', 'attachment_ids' => [$txtId], 'idempotency_key' => 'direct-conformance-turn', 'anonymize' => true, 'direct_text_supported' => true];
+    $prepared = $resolve($prepare)->assertOk()->assertJsonPath('data.anonymize', true)
+        ->assertJsonPath('data.manifest.0.mode', 'direct_text')->json('data');
+    $pin = ['attachment_id' => $txtId, 'revision' => 1, 'sha256' => hash('sha256', $directText), 'bytes' => strlen($directText)];
+    expect(array_intersect_key($prepared['manifest'][0], $pin))->toEqual($pin);
+    $binding = [...$pin, 'input_id' => $prepared['input_id'], 'turn_id' => $prepared['turn_id']];
+    $direct = fn (string $claimToken, int $fence) => $resolve(['content' => [...$binding, 'purpose' => 'direct_text', 'claim_token' => $claimToken, 'fence' => $fence]]);
+    $direct('claim-not-yet-accepted', 1)->assertNotFound()->assertJsonPath('error.code', 'attachment_input_unavailable');
+    $acceptanceInput = [...$scope, 'team_id' => $chat->team_id, 'anonymize' => $prepared['anonymize'], 'input_id' => $binding['input_id'], 'turn_id' => $binding['turn_id']];
+    expect(DB::transactionLevel())->toBe(0);
+    $claim = json_decode(runOcrConformanceAcceptance($acceptanceInput)->throw()->output(), true, 16, JSON_THROW_ON_ERROR);
+    expect($claim['TurnID'])->toBe($binding['turn_id'])->and($claim['Replayed'])->toBeFalse();
+    $direct($claim['Token'], $claim['Fence'] + 1)->assertNotFound();
+    $resolved = $direct($claim['Token'], $claim['Fence'])->assertOk()->json('data');
+    expect($resolved['input_id'])->toBe($binding['input_id'])
+        ->and($resolved['attachment_id'])->toBe($txtId)
+        ->and($resolved['mode'])->toBe('direct_text')
+        ->and((int) $resolved['revision'])->toBe(1)
+        ->and($resolved['sha256'])->toBe($pin['sha256'])
+        ->and((int) $resolved['bytes'])->toBe($pin['bytes'])
+        ->and(base64_decode((string) $resolved['data_base64'], true))->toBe($directText);
+    $direct($claim['Token'], $claim['Fence'])->assertOk()->assertJsonPath('data.mode', 'direct_text')
+        ->assertJsonPath('data.attachment_id', $txtId);
+    $resolve($prepare)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.input_id', $binding['input_id'])
+        ->assertJsonPath('data.manifest.0.mode', 'direct_text');
+    $this->assertDatabaseCount('chat_protected_ocr_attempts', 0);
+    $this->assertDatabaseCount('chat_protected_ocr_provider_objects', 0);
+    $this->assertDatabaseCount('billing_reservations', 0);
+    $this->assertDatabaseCount('billing_transactions', 0);
+    $this->assertDatabaseCount('jobs', 0);
+    Http::assertNothingSent();
+    expect(Storage::disk('local')->allFiles('chat-protected-ocr'))->toBe([]);
+});
+
+it('processes a mixed TXT and PDF turn with OCR only for the PDF', function (): void {
+    $directText = "Synthetic direct text for the protected turn\n";
+    $pdf = protectedPdfContents([['text' => 'Synthetic OCR source']]);
+    $receipt = protectedOcrAttemptReceipt();
+    $receipt['response']['usage_info']['doc_size_bytes'] = strlen($pdf);
+    [$company, $project, $key, $workspace, $token, $chat, $scope, $upload, $resolve] = directTextConformanceSetup($this, [
+        'chat_attachments.protected_ocr_enabled' => true,
+        'chat_attachments.direct_text_enabled' => true,
+        'wiki_conversion.mistral.api_key' => 'test-api-key',
+        'wiki_conversion.mistral.account_id' => 'test-account',
+        'wiki_conversion.mistral.tariff' => protectedOcrAttemptTariff(),
+    ]);
+    app(BillingLedger::class)->creditTopup($this->verifiedTopup($company, '1.00'));
+    Http::fake(['https://api.mistral.ai/v1/ocr' => fn () => Http::response($receipt['response'], 200, ['x-request-id' => $receipt['request_id']])]);
+    $mixedTxtId = $upload('mixed.txt', $directText, 'mixed-conformance-txt-upload');
+    $mixedPdfId = $upload('mixed.pdf', $pdf, 'mixed-conformance-pdf-upload');
+    $mixedPrepare = ['message' => 'Read both synthetic files', 'attachment_ids' => [$mixedTxtId, $mixedPdfId], 'idempotency_key' => 'mixed-conformance-turn', 'anonymize' => true, 'direct_text_supported' => true];
+    $mixedPrepared = $resolve($mixedPrepare)->assertOk()
+        ->assertJsonPath('data.manifest.0.mode', 'direct_text')
+        ->assertJsonPath('data.manifest.1.mode', 'ocr_text')->json('data');
+    $txtPin = ['attachment_id' => $mixedTxtId, 'revision' => 1, 'sha256' => hash('sha256', $directText), 'bytes' => strlen($directText)];
+    $pdfPin = ['attachment_id' => $mixedPdfId, 'revision' => 1, 'sha256' => hash('sha256', $pdf), 'bytes' => strlen($pdf)];
+    $mixedBinding = [...$txtPin, 'input_id' => $mixedPrepared['input_id'], 'turn_id' => $mixedPrepared['turn_id']];
+    $mixedDirect = fn (string $claimToken, int $fence) => $resolve(['content' => [...$mixedBinding, 'purpose' => 'direct_text', 'claim_token' => $claimToken, 'fence' => $fence]]);
+    $mixedPoll = fn (string $claimToken, int $fence) => $resolve(['content' => [...$pdfPin, 'input_id' => $mixedPrepared['input_id'], 'turn_id' => $mixedPrepared['turn_id'], 'purpose' => 'ocr_text', 'claim_token' => $claimToken, 'fence' => $fence]]);
+    $mixedAcceptance = [...$scope, 'team_id' => $chat->team_id, 'anonymize' => true, 'input_id' => $mixedPrepared['input_id'], 'turn_id' => $mixedPrepared['turn_id']];
+    $mixedClaim = json_decode(runOcrConformanceAcceptance($mixedAcceptance)->throw()->output(), true, 16, JSON_THROW_ON_ERROR);
+    $mixedResolved = $mixedDirect($mixedClaim['Token'], $mixedClaim['Fence'])->assertOk()->json('data');
+    expect($mixedResolved['mode'])->toBe('direct_text')
+        ->and(base64_decode((string) $mixedResolved['data_base64'], true))->toBe($directText);
+    $mixedPoll($mixedClaim['Token'], $mixedClaim['Fence'])->assertOk()->assertJsonPath('data.status', 'pending');
+    $mixedPoll($mixedClaim['Token'], $mixedClaim['Fence'])->assertOk()->assertJsonPath('data.status', 'pending');
+    $mixedAttempt = DB::table('chat_protected_ocr_attempts')->sole();
+    expect($mixedAttempt->attachment_id)->toBe($mixedPdfId);
+    $this->assertDatabaseCount('jobs', 1);
+    $snapshot = json_decode(DB::table('chat_message_inputs')->where('id', $mixedPrepared['input_id'])->sole()->private_files, true, 16, JSON_THROW_ON_ERROR);
+    $txtSnapshot = collect($snapshot)->firstWhere('attachment_id', $mixedTxtId);
+    Storage::disk('local')->put($txtSnapshot['storage_key'], 'tampered direct bytes');
+    $tampered = $mixedDirect($mixedClaim['Token'], $mixedClaim['Fence']);
+    expect($tampered->status())->toBeIn([409, 503])
+        ->and($tampered->json('error.code'))->toContain('checksum');
+    $this->assertDatabaseCount('chat_protected_ocr_attempts', 1);
+    $this->assertDatabaseCount('jobs', 1);
+    Http::assertNothingSent();
+    $this->artisan('queue:work', ['connection' => 'protected-ocr', '--once' => true, '--tries' => 1])->assertSuccessful()->run();
+    $mixedPoll($mixedClaim['Token'], $mixedClaim['Fence'])->assertOk()
+        ->assertJsonPath('data.status', 'ready')
+        ->assertJsonPath('data.attachment_id', $mixedPdfId)
+        ->assertJsonPath('data.text', $receipt['response']['pages'][0]['markdown']);
+    Http::assertSentCount(1);
+    $this->assertDatabaseCount('chat_protected_ocr_attempts', 1);
+    $this->assertDatabaseCount('chat_protected_ocr_provider_objects', 1);
+    expect(DB::table('billing_reservations')->sole()->status)->toBe(BillingReservation::STATUS_SETTLED);
+    expect(DB::table('billing_transactions')->where('kind', 'consumption')->count())->toBe(1);
+    expect((string) DB::table('billing_transactions')->where('kind', 'consumption')->sole()->amount)->toBe('-0.004000000000');
 });

@@ -66,9 +66,14 @@ func (c *Chat) preparePrivacyTurn(
 		preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
 	}
 	isOCR := attachments.HasOCRText(manifest)
+	hasDirect := attachments.HasDirectText(manifest)
 	var ocrFiles []attachments.OCRText
+	var directFiles []directResolvedFile
 	if preflightErr == nil && isOCR {
 		ocrFiles, preflightErr = c.resolveOCRFiles(turnCtx, privacyTurn, manifest, req.InputID, identity, claim)
+	}
+	if preflightErr == nil && hasDirect {
+		directFiles, preflightErr = c.resolveDirectTextFiles(turnCtx, privacyTurn, manifest, req.InputID, identity, claim)
 	}
 	if preflightErr == nil {
 		c.emitTurnAnonymizationStarted(turnCtx, req.CompletionID)
@@ -81,8 +86,8 @@ func (c *Chat) preparePrivacyTurn(
 		protectedManifest, preflightErr = protectManifest(turnCtx, privacyTurn, manifest)
 	}
 	if preflightErr == nil {
-		if isOCR {
-			protectedHistory, preflightErr = protectOCRFiles(turnCtx, privacyTurn, protectedHistory, ocrFiles)
+		if isOCR || hasDirect {
+			protectedHistory, preflightErr = c.protectOrderedAttachmentFiles(turnCtx, privacyTurn, protectedHistory, manifest, ocrFiles, directFiles, req.InputID, identity, claim)
 		} else {
 			protectedHistory, preflightErr = c.protectProtectedFiles(turnCtx, privacyTurn, protectedHistory, protectedManifest, req.InputID, identity, claim)
 		}
@@ -390,7 +395,7 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 		return err
 	}
 	for _, attachment := range manifest {
-		if attachments.IsOCRTextMode(attachment.Mode) {
+		if attachments.IsOCRTextMode(attachment.Mode) || attachments.IsDirectTextMode(attachment.Mode) {
 			continue
 		}
 		if err := validate(attachment.Name); err != nil {
@@ -451,6 +456,14 @@ func protectManifest(ctx context.Context, turn *pii.Turn, manifest []attachments
 			protected[index] = attachments.Manifest{ID: item.ID, Name: ocrNeutralName, MIME: ocrNeutralMIME, Mode: attachments.ModeOCRText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
 			continue
 		}
+		if attachments.IsDirectTextMode(item.Mode) {
+			mime := item.MIME
+			if mime == "" {
+				mime = ocrNeutralMIME
+			}
+			protected[index] = attachments.Manifest{ID: item.ID, Name: directNeutralName, MIME: mime, Mode: attachments.ModeDirectText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
+			continue
+		}
 		if attachments.IsProtectedTextMode(item.Mode) {
 			item.Name = "protected.pdf"
 		}
@@ -485,59 +498,23 @@ func (c *Chat) protectProtectedFiles(turnCtx context.Context, turn *pii.Turn, hi
 	if !attachments.ProtectedTextEnabled() {
 		return nil, ErrProtectedTextUnavailable
 	}
-	resolver := c.manager.cfg.ProtectedText
-	if resolver == nil {
-		return nil, ErrProtectedTextUnavailable
+	blocksByID, err := c.resolveProtectedTextBlocks(turnCtx, turn, manifest, inputID, identity, claim)
+	if err != nil {
+		return nil, err
 	}
-	if inputID == "" || identity.ProjectID == "" || identity.KeyID == "" {
-		return nil, ErrProtectedTextInvalid
-	}
-	if claim == nil || claim.Replayed || claim.TurnID == "" || claim.Token == "" || claim.Fence < 1 {
-		return nil, ErrProtectedTextInvalid
-	}
-	turnClaim := turn.Claim()
-	if claim.TurnID != turnClaim.TurnID || claim.Token != turnClaim.Token || claim.Fence != turnClaim.Fence || claim.APIKeyID != turnClaim.APIKeyID {
-		return nil, ErrProtectedTextInvalid
-	}
-	if claim.ProjectID != "" && claim.ProjectID != c.projectID {
-		return nil, ErrProtectedTextInvalid
-	}
-	var inputs []pii.FileInput
-	var names []string
-	var ids []string
+	var ids, names, blocks []string
 	for _, entry := range manifest {
 		if !attachments.IsProtectedTextMode(entry.Mode) {
 			continue
 		}
-		mime := strings.TrimSpace(entry.MIME)
-		if !strings.EqualFold(mime, "application/pdf") {
+		block, ok := blocksByID[entry.ID]
+		if !ok {
 			return nil, ErrProtectedTextInvalid
 		}
-		content, err := resolver.ProtectedContent(turnCtx, attachments.ContentRequest{ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, InputID: inputID, AttachmentID: entry.ID, Revision: entry.Revision, SHA256: entry.SHA256, Bytes: entry.Bytes, TurnID: claim.TurnID, ClaimToken: claim.Token, Fence: claim.Fence})
-		if err != nil {
-			return nil, err
-		}
-		if content.InputID != inputID || content.AttachmentID != entry.ID || content.Revision != entry.Revision || content.SHA256 != entry.SHA256 || content.Bytes != entry.Bytes || len(content.Data) == 0 || int64(len(content.Data)) != entry.Bytes || !attachments.IsProtectedTextMode(content.Mode) {
-			return nil, ErrProtectedTextInvalid
-		}
-		inputs = append(inputs, pii.FileInput{MIME: mime, Data: content.Data})
-		names = append(names, "protected.pdf")
-		ids = append(ids, entry.ID)
+		ids, names, blocks = append(ids, entry.ID), append(names, "protected.pdf"), append(blocks, block)
 	}
-	result, err := turn.Files(turnCtx, inputs, "")
-	for index := range inputs {
-		for inner := range inputs[index].Data {
-			inputs[index].Data[inner] = 0
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	blocks := make([]string, len(result.Files))
-	copy(blocks, result.Files)
 	return appendAttachmentBlocks(history, ids, names, blocks)
 }
-
 func protectConversion(ctx context.Context, turn *pii.Turn, conversion map[string]any) (map[string]any, error) {
 	if conversion == nil {
 		return nil, nil

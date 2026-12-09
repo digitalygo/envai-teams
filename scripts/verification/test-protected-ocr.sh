@@ -45,4 +45,9 @@ $stack up -d --wait --wait-timeout 60 --pull never --no-build pgsql redis
 run="$stack run -T --rm --no-deps --pull never"
 make migrate DC="$run" ARGS='--force --quiet'
 make test-laravel DC="$run" ARGS='tests/Integration/ProtectedOcrConformanceTest.php'
+make test-laravel DC="$run" ARGS='tests/Feature/Http/Actions/v1/ChatAttachment/ResolveChatAttachmentDirectTextTest.php'
+make test-laravel DC="$run" ARGS='tests/Unit/Contracts/OpenApiContractTest.php'
+make go COMPOSE="$stack" ARGS='test -count=1 -cover ./internal/protectedocrformal'
+make go COMPOSE="$stack" ARGS='test -count=1 -run Protected ./internal/chat ./internal/gateway'
+make go COMPOSE="$stack" ARGS='test -count=1 -run DirectText ./internal/chat ./internal/gateway ./internal/attachments'
 make go COMPOSE="$stack" ARGS='tool covdata percent -i=/conformance/coverage'
