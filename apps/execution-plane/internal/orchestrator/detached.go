@@ -43,6 +43,9 @@ type DetachedResult struct {
 }
 
 func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResult {
+	if st.foregroundOnlyBoundTurn() {
+		return foregroundOnlyDelegationResult()
+	}
 	if a.Scheduling == "" {
 		a.Scheduling = "parallel"
 	}
@@ -80,6 +83,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	state.req.ContextChanged = nil
 	state.req.DeliveryInbox = nil
 	state.req.ClientInference = nil
+	state.req.LocalDelegation = nil
 	child.st = state
 	rt.mu.Lock()
 	count := 0

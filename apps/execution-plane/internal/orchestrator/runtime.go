@@ -118,6 +118,8 @@ type CompletionRequest struct {
 	ClientTools     *clienttools.Broker
 	DeliveryInbox   *DeliveryInbox
 	ClientInference *ClientInference
+	LocalOperation  *LocalOperation
+	LocalDelegation *LocalDelegation
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -505,13 +507,27 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}) {
 		return rt.finish(st, errTurnCancelled)
 	}
+	if st.req.LocalOperation != nil {
+		return rt.executeLocalOperationTurn(st, team)
+	}
+	if st.req.LocalDelegation != nil {
+		if st.req.ClientInference != nil {
+			return rt.finish(st, &codedError{code: "local_delegation_unavailable", err: fmt.Errorf("%w: local delegation cannot share a turn with client inference", ErrLocalDelegationUnavailable)})
+		}
+		if err := st.req.LocalDelegation.Validate(); err != nil {
+			return rt.finish(st, &codedError{code: "local_delegation_unavailable", err: err})
+		}
+	}
 
 	if err := validateClientInference(st.req.ClientInference); err != nil {
 		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: err})
 	}
 	if st.req.ClientInference == nil {
 		if _, present, _ := planModelSignal(team.Orchestrator); present {
-			return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: orchestrator requires a live client inference channel", ErrClientInferenceUnavailable)})
+			superseded := st.req.LocalDelegation != nil && (st.req.ExactModel || st.req.StrictModel)
+			if !superseded {
+				return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: orchestrator requires a live client inference channel", ErrClientInferenceUnavailable)})
+			}
 		}
 	}
 	if st.isPlanTurn() && hasAttachmentContext(st.req.Messages) {

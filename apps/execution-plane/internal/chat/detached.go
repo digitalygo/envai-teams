@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"time"
 
@@ -31,9 +32,12 @@ type taskRecord struct {
 	job                  *delegatedJob
 	settled              bool
 	TaskSnapshot
-	broker          *clienttools.Broker
-	cancel          context.CancelFunc
-	cancelWithActor func(string)
+	broker            *clienttools.Broker
+	cancel            context.CancelFunc
+	cancelWithActor   func(string)
+	turnProofRequired bool
+	turnProofHash     [sha256.Size]byte
+	turnProofBound    bool
 }
 
 func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask) (orchestrator.DetachedExecution, error) {
@@ -62,7 +66,8 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 	if c.tasks == nil {
 		c.tasks = make(map[string]*taskRecord)
 	}
-	c.tasks[task.TaskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, c.lifecycleCtx), TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
+	proofRequired, proofHash, proofBound := c.turnProofSnapshotLocked(task.OriginTurnID)
+	c.tasks[task.TaskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, c.lifecycleCtx), TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName, turnProofRequired: proofRequired, turnProofHash: proofHash, turnProofBound: proofBound}
 	if job != nil {
 		job.pending[task.TaskID] = true
 	}

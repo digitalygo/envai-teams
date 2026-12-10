@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,20 +46,25 @@ type deliveryRecord struct {
 }
 
 type turnOptions struct {
-	prepared         *attachments.Prepared
-	initialEvent     *orchestrator.Event
-	admission        AdmissionCallback
-	admitted         bool
-	source           string
-	legacyBackground bool
-	strictModel      bool
-	requestedModel   string
-	job              *delegatedJob
-	role             string
-	turnID           string
-	finish           func(string, string, string)
-	clientInference  *orchestrator.ClientInference
-	connectionCtx    context.Context
+	prepared             *attachments.Prepared
+	initialEvent         *orchestrator.Event
+	admission            AdmissionCallback
+	admitted             bool
+	source               string
+	legacyBackground     bool
+	strictModel          bool
+	requestedModel       string
+	job                  *delegatedJob
+	role                 string
+	turnID               string
+	finish               func(string, string, string)
+	clientInference      *orchestrator.ClientInference
+	connectionCtx        context.Context
+	localOperation       *orchestrator.LocalOperation
+	localDelegation      *orchestrator.LocalDelegation
+	turnProofHash        [sha256.Size]byte
+	turnProofBound       bool
+	skipBillingAdmission bool
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {
@@ -106,6 +112,10 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 	if c.turnInProgress && c.turnHasLiveRelay {
 		c.mu.Unlock()
 		return DeliveryReceipt{}, fmt.Errorf("%w: delivery is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+	}
+	if c.turnInProgress && c.turnLocalDelegation {
+		c.mu.Unlock()
+		return DeliveryReceipt{}, fmt.Errorf("%w: delivery is not allowed on a local delegation turn", ErrLocalDelegationUnavailable)
 	}
 	if job != nil && job.terminal {
 		c.mu.Unlock()

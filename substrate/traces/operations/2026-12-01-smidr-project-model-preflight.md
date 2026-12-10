@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-01
-updated_at: 2026-12-01
+updated_at: 2026-12-10
 files_edited: [apps/execution-plane/internal/gateway/capabilities.go, apps/execution-plane/internal/gateway/turn_model_override_capabilities_test.go, docs/agent-team-protocol.md, docs/openapi.yaml, packages/contracts/openapi.yaml]
 rationale: [Verify the existing project model override with Smidja before widening the inference and consent boundaries]
 supporting_docs: [2026-11-13-envas-104-per-turn-model-selection.md, ../../../docs/agent-team-protocol.md, https://developers.openai.com/siwc/token-sharing-open-source, https://openai.com/policies/sign-in-with-chatgpt-terms/]
@@ -32,3 +32,9 @@ No ChatGPT plan or simulator, device consent transport, or `managed_teams` was i
 The exact project model now has a dedicated ATP route; older gateways reject that route before admitting a turn. A separate, disabled-by-default WebSocket binds synthetic inference to one initiating Smidja connection and one disposable project. A distinct simulator device secret, separate from the project key, is checked before any inference. Teams retains tool authorization, foreground delegation, conversation history, and ordinary project billing. Simulated inference does not incur provider charges. Real Sign in with ChatGPT and native file inputs are not included.
 
 The gateway, chat, protocol, and orchestrator suites passed locally, as did focused Go race checks, vet, and protocol negotiation tests. The independent quality and security reviews passed after regression tests covered both streamed and terminal response bytes in the same budget. No staging, deploy, or real OpenAI account was used. The requested handoff is a draft PR to `alpha` for this change only; the user reserved the combined staging test. The separate project key permissions change is excluded.
+
+## Follow-up on 2026-12-10: local-first operations
+
+Merged `alpha` at `9a4cbab1` into the PR branch, retaining both artifact mutation events and exact-model selection. The approved local-first design supersedes the simulated per-call relay for live use. A client agent owns its inference and history; the server receives explicit operations or sends a foreground assignment to the client that started a project turn. It receives a status receipt, not the generated child text. Project-model calls and permitted metered tools retain their existing accounting. See the [local-first protocol and verification model](../../../docs/guides/local-first-operations.md).
+
+The local two-process manager/gateway harness passed in both directions, including exact-model mismatch and a signed reviewer tool. Go tests, race checks, contract negotiation, OpenAPI mirror and edge redaction checks covered the changes. The test providers, billing and Laravel resources were fixtures. No staging, deployment, release or real account was involved; the operator owns the final account test.

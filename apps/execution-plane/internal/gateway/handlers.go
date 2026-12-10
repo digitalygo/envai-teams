@@ -28,6 +28,7 @@ type api struct {
 	attachments                 attachments.Resolver
 	messageInputs               attachments.Resolver
 	startClientInference        clientInferenceStarter
+	startLocalDelegation        localDelegationStarter
 	clientInferencePingInterval time.Duration
 }
 
@@ -365,6 +366,8 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, chat.ErrClientInferenceUnavailable):
 			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "steering is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "steering is not allowed on a local delegation turn")
 		case errors.Is(err, chat.ErrNoTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
 		default:
@@ -421,10 +424,19 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity, _ := auth.IdentityFromContext(r.Context())
-	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
+	turnProof := ""
+	if proofValues := r.Header.Values(localDelegationTurnProofHeader); len(proofValues) == 1 {
+		turnProof = proofValues[0]
+	}
+	if len(turnProof) > localDelegationMaxProofBytes {
+		turnProof = ""
+	}
+	if err := c.ResolveClientToolWithTurnProof(req.CallID, req.Output, req.IsError, identity.KeyID, turnProof); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrClientInferenceUnavailable):
 			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "client tool output is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "client tool output is not bound to the initiating client")
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
 		case errors.Is(err, chat.ErrClientToolAlreadyResolved):
@@ -559,6 +571,10 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	nativeTasks := protocol.NativeTasksRequested(r, version)
 	response := CapabilitiesWithExtensions(version, nativeTasks)
+	if version == 3 && nativeTasks {
+		response.Features = append(response.Features, "local_first_operations")
+		response.Features = append(response.Features, "local_first_delegations")
+	}
 	if version == 3 {
 		if identity, ok := auth.IdentityFromContext(r.Context()); ok {
 			if config, configured := clientInferenceSimulatorConfig(); configured && identity.ProjectID == config.projectID {

@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"reflect"
@@ -96,6 +98,10 @@ type Chat struct {
 	pendingControlActorAPIKeyID string
 	controlMu                   sync.Mutex
 	turnHasLiveRelay            bool
+	turnLocalDelegation         bool
+	turnLocalOperation          bool
+	turnProofHash               [sha256.Size]byte
+	turnProofBound              bool
 	turnClientInferenceSource   string
 	billingNotices              map[string]struct{}
 
@@ -291,6 +297,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
+	if options.localDelegation != nil && options.clientInference != nil {
+		return fmt.Errorf("%w: local delegation cannot share a turn with client inference", ErrLocalDelegationUnavailable)
+	}
 	if options.clientInference != nil {
 		switch options.clientInference.Source {
 		case orchestrator.ClientInferenceSourcePlan:
@@ -357,6 +366,8 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	model := c.model
 	exactModel := options.requestedModel != ""
 	switch {
+	case options.localOperation != nil:
+		model = ""
 	case isPlanBinding(options.clientInference):
 		model = options.clientInference.Model
 	case exactModel:
@@ -439,7 +450,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
 	}
-	if c.manager.cfg.Billing != nil && !isPlanBinding(options.clientInference) {
+	if c.manager.cfg.Billing != nil && !isPlanBinding(options.clientInference) && !options.skipBillingAdmission {
 		if err := c.manager.cfg.Billing.AdmissionCheck(ctx, c.projectID, identity.KeyID, c.workspaceID, c.chatID); err != nil {
 			var denial *billing.DenialError
 			if errors.As(err, &denial) {
@@ -451,7 +462,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrBillingUnavailable, err)
 		}
 	}
-	if strict && !exactModel && !isPlanBinding(options.clientInference) {
+	if strict && !exactModel && !isPlanBinding(options.clientInference) && options.localOperation == nil {
 		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
@@ -515,6 +526,18 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 
 	c.currentTurnAPIKeyID = identity.KeyID
 	c.turnHasLiveRelay = hasLiveRelayBinding(options.clientInference)
+	c.turnLocalDelegation = options.localDelegation != nil
+	c.turnLocalOperation = options.localOperation != nil
+	c.turnProofBound = false
+	c.turnProofHash = [sha256.Size]byte{}
+	if options.localDelegation != nil && options.localDelegation.TurnProofBound {
+		c.turnProofHash = options.localDelegation.TurnProofHash
+		c.turnProofBound = true
+	}
+	if options.localOperation != nil && options.turnProofBound {
+		c.turnProofHash = options.turnProofHash
+		c.turnProofBound = true
+	}
 	if options.clientInference != nil {
 		c.turnClientInferenceSource = options.clientInference.Source
 	} else {
@@ -573,6 +596,8 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		DeliveryInbox:    c.deliveryInbox,
 		InputID:          inputID,
 		ClientInference:  options.clientInference,
+		LocalOperation:   options.localOperation,
+		LocalDelegation:  options.localDelegation,
 		ContextChanged: func(messages []orchestrator.Message) {
 			c.syncRuntimeContext(turnID, messages)
 		},
@@ -726,6 +751,11 @@ func (c *Chat) endTurnLocked() {
 	c.turnSource = ""
 	c.currentTurnAPIKeyID = ""
 	c.turnHasLiveRelay = false
+	c.turnLocalDelegation = false
+	c.turnLocalOperation = false
+	c.clearTaskProofsLocked(c.currentTurnID)
+	c.turnProofHash = [sha256.Size]byte{}
+	c.turnProofBound = false
 	c.turnClientInferenceSource = ""
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
@@ -913,6 +943,25 @@ func (c *Chat) CancelTurn(actorAPIKeyID string) error {
 // agent.tool.result event into the chat buffer: holding c.mu across the
 // broker call would deadlock with that emission.
 func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKeyID string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, "")
+}
+
+func (c *Chat) ResolveClientToolWithTurnProof(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof)
+}
+
+func turnProofAuthorized(required, bound bool, storedHash [sha256.Size]byte, candidate string) bool {
+	if !required {
+		return true
+	}
+	if candidate == "" || !bound {
+		return false
+	}
+	candidateHash := sha256.Sum256([]byte(candidate))
+	return subtle.ConstantTimeCompare(candidateHash[:], storedHash[:]) == 1
+}
+
+func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
 	c.controlMu.Lock()
 	defer c.controlMu.Unlock()
 	c.mu.Lock()
@@ -932,11 +981,22 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 		return fmt.Errorf("%w: %w: call_id %s", ErrClientInferenceUnavailable, ErrClientToolNotFound, callID)
 	}
 	err := error(clienttools.ErrNotFound)
+	proofDenied := false
 	for _, candidate := range candidates {
 		if candidate.broker == nil {
 			continue
 		}
 		c.mu.Lock()
+		authorized, ownerGone := c.clientToolCallAuthorizedLocked(candidate.task, candidate.broker, turnProof)
+		if ownerGone {
+			c.mu.Unlock()
+			continue
+		}
+		if !authorized {
+			proofDenied = true
+			c.mu.Unlock()
+			continue
+		}
 		if candidate.task == nil {
 			c.pendingControlActorAPIKeyID = actorAPIKeyID
 		} else {
@@ -955,6 +1015,9 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 			break
 		}
 	}
+	if proofDenied && errors.Is(err, clienttools.ErrNotFound) {
+		return fmt.Errorf("%w: client tool output requires the initiating client's turn proof", ErrLocalDelegationUnavailable)
+	}
 
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
@@ -968,14 +1031,26 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 	}
 }
 
-// resetBrokerLocked detaches the active turn broker so its pending calls can
-// no longer be resolved and returns it; the caller cancels it OUTSIDE the
-// chat lock (cancelBroker takes the broker lock, and the broker emits into
-// the chat buffer under its own lock, so cancelling under c.mu would
-// deadlock with a concurrent Resolve). Callers hold c.mu.
+func (c *Chat) clientToolCallAuthorizedLocked(task *taskRecord, broker *clienttools.Broker, turnProof string) (bool, bool) {
+	if task == nil {
+		if broker != c.broker || !c.turnInProgress || c.terminalDone {
+			return false, true
+		}
+		required := c.turnLocalDelegation || c.turnLocalOperation
+		return turnProofAuthorized(required, c.turnProofBound, c.turnProofHash, turnProof), false
+	}
+	if task.settled || task.Status != "running" {
+		return false, true
+	}
+	return turnProofAuthorized(task.turnProofRequired, task.turnProofBound, task.turnProofHash, turnProof), false
+}
+
 func (c *Chat) resetBrokerLocked() *clienttools.Broker {
 	b := c.broker
 	c.broker = nil
+	if b != nil {
+		b.CancelTurn()
+	}
 	return b
 }
 
@@ -1002,6 +1077,10 @@ func (c *Chat) SteerTurn(text, targetAgentID, actorAPIKeyID string) error {
 	if c.turnHasLiveRelay {
 		c.mu.Unlock()
 		return fmt.Errorf("%w: steering is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+	}
+	if c.turnLocalDelegation {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: steering is not allowed on a local delegation turn", ErrLocalDelegationUnavailable)
 	}
 	payload := map[string]any{
 		"turn_id": c.currentTurnID,

@@ -7,6 +7,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_PATH = REPO_ROOT / "infra" / "edge" / "edge-integration-test.sh"
+CADDYFILE_PATH = REPO_ROOT / "infra" / "edge" / "Caddyfile"
 EDGE_GOMOD_PATH = REPO_ROOT / "infra" / "edge" / "go.mod"
 EXECUTION_PLANE_GOMOD_PATH = REPO_ROOT / "apps" / "execution-plane" / "go.mod"
 EDGE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.edge"
@@ -151,6 +152,49 @@ class EdgeProvenanceAssertionsTests(unittest.TestCase):
             'require_ge "$(module_version google.golang.org/grpc)" "v1.83.2"',
         ):
             self.assertIn(fragment, self.script_text)
+
+
+class EdgeCredentialLogRedactionTests(unittest.TestCase):
+    credential_headers = ("X-Envai-Turn-Proof", "X-Envai-Simulator-Device")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.caddyfile = CADDYFILE_PATH.read_text(encoding="utf-8")
+        cls.script_text = SCRIPT_PATH.read_text(encoding="utf-8")
+
+    def test_credential_headers_are_deleted_from_edge_access_logs(self):
+        for header in self.credential_headers:
+            with self.subTest(header=header):
+                self.assertEqual(self.caddyfile.count(f"request>headers>{header} delete"), 1)
+
+    def test_credential_headers_are_not_stripped_from_proxied_requests(self):
+        for header in self.credential_headers:
+            with self.subTest(header=header):
+                for line in self.caddyfile.splitlines():
+                    if header in line:
+                        self.assertEqual(line.strip(), f"request>headers>{header} delete")
+
+    def test_integration_assertions_forward_and_redact_without_echoing_values(self):
+        for fragment in (
+            "require_received",
+            '"X-Envai-Turn-Proof: ${TURN_PROOF_SENTINEL}"',
+            '"X-Envai-Simulator-Device: ${SIMULATOR_DEVICE_SENTINEL}"',
+            '"X-Envai-Turn-Proof: ${FAIL_TURN_PROOF_SENTINEL}"',
+            '"X-Envai-Simulator-Device: ${FAIL_SIMULATOR_DEVICE_SENTINEL}"',
+            "execution upstream receives unchanged X-Envai-Turn-Proof",
+            "execution upstream receives unchanged X-Envai-Simulator-Device",
+            "access log redacted ${credential_label} value",
+            "access log leaked ${credential_label} value",
+        ):
+            self.assertIn(fragment, self.script_text)
+        self.assertNotIn(
+            "access log redacted ${credential_label} value ${credential_value}",
+            self.script_text,
+        )
+        self.assertNotIn(
+            "access log leaked ${credential_label} value ${credential_value}",
+            self.script_text,
+        )
 
 
 class ProvenanceGateTests(unittest.TestCase):

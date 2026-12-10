@@ -127,7 +127,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// broker fail-closed with clienttools.ErrSignerNotConfigured.
 	mgrCfg.RequestSigner = ctw.signer
 
-	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing), startClientInference: defaultClientInferenceStarter}
+	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing), startClientInference: defaultClientInferenceStarter, startLocalDelegation: defaultLocalDelegationStarter}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
@@ -201,6 +201,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-phase", authMW.Wrap(bodyLimit(http.HandlerFunc(api.classifyPhase))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/classify-choice", authMW.Wrap(bodyLimit(http.HandlerFunc(api.classifyChoice))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/jobs", authMW.Wrap(bodyLimit(http.HandlerFunc(api.startJob))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/local-operations", authMW.Wrap(bodyLimit(http.HandlerFunc(api.localOperationsChat))).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/local-delegations", authMW.Wrap(http.HandlerFunc(api.localDelegationChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 
 	return r, mgr, nil
