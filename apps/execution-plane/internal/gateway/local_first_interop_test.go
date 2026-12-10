@@ -350,7 +350,11 @@ func TestLocalFirstInteropFixtureDecoders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() {
+			if err := resp.Body.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
 		data, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatal(err)
@@ -439,8 +443,16 @@ func (r *interopRecorder) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var body []byte
 		if req.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(req.Body, 1<<20))
-			req.Body.Close()
+			var err error
+			body, err = io.ReadAll(io.LimitReader(req.Body, 1<<20))
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "failed to read request body")
+				return
+			}
+			if err := req.Body.Close(); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "failed to close request body")
+				return
+			}
 			req.Body = io.NopCloser(strings.NewReader(string(body)))
 		}
 		r.mu.Lock()
@@ -522,7 +534,9 @@ func TestLocalFirstInteropHarness(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"keys":[{"kid":"interop-kid-1","kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","x":%q}]}`, base64.RawURLEncoding.EncodeToString(pub))
+		if _, err := fmt.Fprintf(w, `{"keys":[{"kid":"interop-kid-1","kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","x":%q}]}`, base64.RawURLEncoding.EncodeToString(pub)); err != nil {
+			t.Error(err)
+		}
 	})
 	router.Group(func(r chi.Router) {
 		r.Use(authMiddleware)
@@ -539,7 +553,9 @@ func TestLocalFirstInteropHarness(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"data":%s}`, fixture.LaravelTeam)
+			if _, err := fmt.Fprintf(w, `{"data":%s}`, fixture.LaravelTeam); err != nil {
+				t.Error(err)
+			}
 		})
 		r.Get("/api/v1/agents/{agent_id}", func(w http.ResponseWriter, r *http.Request) {
 			agentID := chi.URLParam(r, "agent_id")
@@ -554,7 +570,9 @@ func TestLocalFirstInteropHarness(t *testing.T) {
 				_ = json.Unmarshal(raw, &probe)
 				if probe.ID == agentID {
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"data":%s}`, raw)
+					if _, err := fmt.Fprintf(w, `{"data":%s}`, raw); err != nil {
+						t.Error(err)
+					}
 					return
 				}
 			}
@@ -576,7 +594,9 @@ func TestLocalFirstInteropHarness(t *testing.T) {
 			workspaceID := chi.URLParam(r, "workspace_id")
 			targets.register(auth.ChatTarget{ChatID: chatID, ProjectID: testSimulatorProjectID, WorkspaceID: workspaceID, TeamID: body.TeamID})
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"data":{"id":%q,"team_id":%q,"workspace_id":%q,"title":null}}`, chatID, body.TeamID, workspaceID)
+			if _, err := fmt.Fprintf(w, `{"data":{"id":%q,"team_id":%q,"workspace_id":%q,"title":null}}`, chatID, body.TeamID, workspaceID); err != nil {
+				t.Error(err)
+			}
 		})
 	})
 	server := httptest.NewServer(recorder.wrap(router))
