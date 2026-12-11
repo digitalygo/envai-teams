@@ -104,6 +104,27 @@ func (c *Client) IsPinned() bool {
 	return c != nil && c.pinned
 }
 
+func (c *Client) RouteTag() string {
+	if c == nil || c.endpoint == nil {
+		return "other"
+	}
+	return routeTagForHost(c.endpoint.Hostname())
+}
+
+func routeTagForHost(host string) string {
+	normalized := strings.ToLower(strings.TrimSpace(host))
+	if normalized == "pii" || normalized == "localhost" {
+		return "local"
+	}
+	if ip := net.ParseIP(normalized); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		return "local"
+	}
+	if normalized == "datacrunch.io" || strings.HasSuffix(normalized, ".datacrunch.io") || strings.Contains(normalized, "verda") {
+		return "verda"
+	}
+	return "other"
+}
+
 func (c *Client) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
 	if !utf8.ValidString(text) || !hasNonSpace(text) {
 		return "", nil, ErrInvalidText

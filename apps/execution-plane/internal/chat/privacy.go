@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
@@ -37,9 +40,67 @@ func (c *Chat) preparePrivacyTurn(
 	exactModel bool,
 	model string,
 ) bool {
+	start := time.Now()
+	tracker := &privacyPreflightTracker{}
+	result := c.preparePrivacyTurnInternal(tracker, turnCtx, req, history, displayInput, manifest, dictionary, identity, claim, strict, exactModel, model)
+	c.logPrivacyPreflightDiagnostic(start, turnCtx, req, result, tracker.current())
+	return result
+}
+
+var privacyPreflightTurnPattern = regexp.MustCompile(`^cmpl_[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+
+func (c *Chat) logPrivacyPreflightDiagnostic(start time.Time, turnCtx context.Context, req *orchestrator.CompletionRequest, result bool, step string) {
+	if c == nil || req == nil {
+		return
+	}
+	outcome := "succeeded"
+	httpStatus := 0
+	if req.PreflightError != nil || !result || (turnCtx != nil && turnCtx.Err() != nil) {
+		outcome = "failed"
+		if errors.Is(req.PreflightError, context.Canceled) || (turnCtx != nil && errors.Is(turnCtx.Err(), context.Canceled)) {
+			outcome = "cancelled"
+		}
+		var httpErr *pii.HTTPError
+		if errors.As(req.PreflightError, &httpErr) && httpErr.Status >= 100 && httpErr.Status <= 599 {
+			httpStatus = httpErr.Status
+		}
+	}
+	correlation := "unavailable"
+	if privacyPreflightTurnPattern.MatchString(req.CompletionID) {
+		correlation = req.CompletionID
+	}
+	routeTag := "other"
+	if c.manager != nil && c.manager.cfg.PIIService != nil {
+		routeTag = c.manager.cfg.PIIService.RouteTag()
+	}
+	durationMS := time.Since(start).Milliseconds()
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	log.Printf("pii_preflight stage=initial outcome=%s duration_ms=%d turn_correlation=%s route_tag=%s http_status=%d step=%s reason=%s", outcome, durationMS, correlation, routeTag, httpStatus, safePrivacyPreflightStep(step), privacyPreflightReason(req.PreflightError, outcome))
+}
+
+func (c *Chat) preparePrivacyTurnInternal(
+	tracker *privacyPreflightTracker,
+	turnCtx context.Context,
+	req *orchestrator.CompletionRequest,
+	history []orchestrator.Message,
+	displayInput string,
+	manifest []attachments.Manifest,
+	dictionary map[string]string,
+	identity auth.Identity,
+	claim *completions.Claim,
+	strict bool,
+	exactModel bool,
+	model string,
+) bool {
 	service := c.manager.cfg.PIIService
 	var privacyTurn *pii.Turn
+	tracker.enter(privacyPreflightStepAttachmentModes)
 	preflightErr := c.validateProtectedAttachmentModes(manifest)
+	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepDictionaryOpen)
+	}
 
 	switch {
 	case preflightErr != nil:
@@ -63,6 +124,7 @@ func (c *Chat) preparePrivacyTurn(
 	var protectedDisplay string
 	var protectedManifest []attachments.Manifest
 	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepInitialReferences)
 		preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
 	}
 	isOCR := attachments.HasOCRText(manifest)
@@ -70,29 +132,41 @@ func (c *Chat) preparePrivacyTurn(
 	var ocrFiles []attachments.OCRText
 	var directFiles []directResolvedFile
 	if preflightErr == nil && isOCR {
+		tracker.enter(privacyPreflightStepOCRResolve)
 		ocrFiles, preflightErr = c.resolveOCRFiles(turnCtx, privacyTurn, manifest, req.InputID, identity, claim)
 	}
 	if preflightErr == nil && hasDirect {
+		tracker.enter(privacyPreflightStepDirectTextResolve)
 		directFiles, preflightErr = c.resolveDirectTextFiles(turnCtx, privacyTurn, manifest, req.InputID, identity, claim)
 	}
 	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepHistory)
 		c.emitTurnAnonymizationStarted(turnCtx, req.CompletionID)
 		protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
 	}
 	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepDisplayText)
 		protectedDisplay, preflightErr = protectText(turnCtx, privacyTurn, displayInput)
 	}
 	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepManifest)
 		protectedManifest, preflightErr = protectManifest(turnCtx, privacyTurn, manifest)
 	}
 	if preflightErr == nil {
 		if isOCR || hasDirect {
+			if hasDirect && !isOCR {
+				tracker.enter(privacyPreflightStepDirectText)
+			} else {
+				tracker.enter(privacyPreflightStepOCRText)
+			}
 			protectedHistory, preflightErr = c.protectOrderedAttachmentFiles(turnCtx, privacyTurn, protectedHistory, manifest, ocrFiles, directFiles, req.InputID, identity, claim)
 		} else {
+			tracker.enter(privacyPreflightStepProtectedText)
 			protectedHistory, preflightErr = c.protectProtectedFiles(turnCtx, privacyTurn, protectedHistory, protectedManifest, req.InputID, identity, claim)
 		}
 	}
 	if preflightErr == nil && strict {
+		tracker.enter(privacyPreflightStepModelContext)
 		if exactModel {
 			preflightErr = c.manager.rt.ValidateSelectedModelAttachmentContext(turnCtx, c.projectID, c.workspaceID, c.chatID, model, protectedHistory)
 		} else {
@@ -108,6 +182,9 @@ func (c *Chat) preparePrivacyTurn(
 		}
 	}
 
+	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepFinalization)
+	}
 	var snap contextSnapshot
 	shouldPersist := false
 	c.mu.Lock()
@@ -152,6 +229,7 @@ func (c *Chat) preparePrivacyTurn(
 
 	var snapshot json.RawMessage
 	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepContextEncode)
 		var err error
 		snapshot, err = encodeContext(protectedHistory)
 		if err != nil {
@@ -159,6 +237,9 @@ func (c *Chat) preparePrivacyTurn(
 		}
 	}
 
+	if preflightErr == nil {
+		tracker.enter(privacyPreflightStepFinalization)
+	}
 	outcome, outcomeErr := c.capturePrivacyAnonymizationOutcome(req.CompletionID, turnCtx, preflightErr)
 	req.PrivacyTurn = privacyTurn
 	req.DictionaryRevision = revision

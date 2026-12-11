@@ -54,6 +54,22 @@ func (s *Service) HasFileAnalyzer() bool {
 	return s != nil && s.fileAnalyzer != nil
 }
 
+func (s *Service) RouteTag() string {
+	if s == nil || s.analyzer == nil {
+		return "other"
+	}
+	tagged, ok := s.analyzer.(interface{ RouteTag() string })
+	if !ok || tagged == nil {
+		return "other"
+	}
+	switch tag := tagged.RouteTag(); tag {
+	case "local", "verda", "other":
+		return tag
+	default:
+		return "other"
+	}
+}
+
 func (s *Service) HasPinnedAnalyzer() bool {
 	return s.analyzerPinned()
 }
