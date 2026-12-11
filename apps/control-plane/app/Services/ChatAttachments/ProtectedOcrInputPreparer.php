@@ -9,6 +9,7 @@ use App\Services\Wiki\Conversion\ConvertedDocument;
 use App\Services\Wiki\Conversion\PdfDocumentPreparer;
 use App\Services\Wiki\Conversion\SourceFormatInspector;
 use App\Services\Wiki\Conversion\TemporaryDocument;
+use finfo;
 use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\Storage;
 
@@ -19,6 +20,8 @@ final class ProtectedOcrInputPreparer
         private readonly SpreadsheetOcrPreparer $spreadsheet,
         private readonly PdfDocumentPreparer $pdf,
         private readonly SourceFormatInspector $inspector,
+        private readonly DocxPdfRenderer $docxRenderer,
+        private readonly DocxRenderedPdfInspector $docxPdfInspector,
     ) {}
 
     public function prepare(#[\SensitiveParameter] array $proof): ConvertedDocument
@@ -255,14 +258,34 @@ final class ProtectedOcrInputPreparer
         if (! is_string($mime) || $mime !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
             throw new ConversionException('source_mime_mismatch');
         }
-        $preparedPath = TemporaryDocument::create();
+        $rendered = null;
         try {
-            if (! copy($stagedPath, $preparedPath) || ! chmod($preparedPath, 0600)) {
-                throw new ConversionException('temporary_storage_unavailable', true);
+            $rendered = $this->docxRenderer->render($stagedPath);
+            if (! is_file($rendered->path)) {
+                throw new ConversionException('pdf_preparation_incomplete');
             }
-            $preparedSha = hash_file('sha256', $preparedPath);
-            $preparedBytes = filesize($preparedPath);
-            if ($preparedSha === false || $preparedBytes === false || $preparedBytes < 1 || $preparedBytes !== $locator['original_bytes'] || ! hash_equals($locator['original_sha256'], $preparedSha)) {
+            $stagedSha = hash_file('sha256', $stagedPath);
+            if ($stagedSha === false || ! hash_equals((string) $locator['original_sha256'], $stagedSha)) {
+                throw new ConversionException('original_checksum_mismatch');
+            }
+            $preparedBytes = filesize($rendered->path);
+            if ($preparedBytes === false || $preparedBytes < 1 || $preparedBytes > (int) config('chat_attachments.max_protected_bytes') || $preparedBytes > (int) config('wiki_conversion.mistral.max_document_bytes', 50000000)) {
+                throw new ConversionException('pdf_preparation_incomplete');
+            }
+            if ($this->pdf->prefixBytes($rendered->path) !== 0 || (new finfo(FILEINFO_MIME_TYPE))->file($rendered->path) !== 'application/pdf' || ! $this->hasCompletePdfTrailer($rendered->path, $preparedBytes)) {
+                throw new ConversionException('invalid_or_encrypted_pdf');
+            }
+            $pdfInspection = $this->docxPdfInspector->inspect($rendered->path);
+            $pages = $pdfInspection['pages'] ?? null;
+            if (($pdfInspection['encrypted'] ?? false) === true || ! is_int($pages) || $pages < 1 || $pages > (int) config('chat_attachments.max_protected_pages')) {
+                throw new ConversionException('invalid_or_encrypted_pdf');
+            }
+            $this->docxPdfInspector->assertHasTextOrImage($rendered->path);
+            $preparedSha = hash_file('sha256', $rendered->path);
+            if ($preparedSha === false) {
+                throw new ConversionException('pdf_preparation_incomplete');
+            }
+            if (hash_equals((string) $locator['original_sha256'], $preparedSha)) {
                 throw new ConversionException('original_checksum_mismatch');
             }
             $metadata = [
@@ -273,25 +296,47 @@ final class ProtectedOcrInputPreparer
                 'turn_id' => $locator['turn_id'],
                 'source_format' => 'docx',
                 'source_mime_type' => $mime,
-                'provider_format' => 'docx',
-                'provider_mime_type' => $mime,
-                'format' => 'docx',
-                'mime_type' => $mime,
+                'provider_format' => 'pdf',
+                'provider_mime_type' => 'application/pdf',
+                'format' => 'pdf',
+                'mime_type' => 'application/pdf',
                 'source_sha256' => $locator['original_sha256'],
                 'source_bytes' => $locator['original_bytes'],
                 'original_sha256' => $locator['original_sha256'],
                 'original_bytes' => $locator['original_bytes'],
                 'prepared_sha256' => $preparedSha,
                 'prepared_bytes' => $preparedBytes,
-                'prepared_kind' => 'direct',
+                'pages' => $pages,
+                'expected_pages' => $pages,
+                'prepared_kind' => 'docx_pdf',
             ];
 
-            return new ConvertedDocument($preparedPath, $metadata);
+            return new ConvertedDocument($rendered->path, $metadata);
         } catch (\Throwable $error) {
-            if (is_file($preparedPath)) {
-                unlink($preparedPath);
+            $rendered?->remove();
+            if ($error instanceof ConversionException) {
+                throw $error;
             }
-            throw $error;
+            throw new ConversionException('invalid_or_encrypted_pdf');
+        }
+    }
+
+    private function hasCompletePdfTrailer(string $path, int $bytes): bool
+    {
+        $handle = fopen($path, 'rb');
+        if ($handle === false) {
+            return false;
+        }
+        try {
+            $tailLength = min(1024, $bytes);
+            if (fseek($handle, $bytes - $tailLength) !== 0) {
+                return false;
+            }
+            $tail = fread($handle, $tailLength);
+
+            return is_string($tail) && str_contains($tail, '%%EOF');
+        } finally {
+            fclose($handle);
         }
     }
 

@@ -32,6 +32,8 @@ final class ProtectedOcrAttemptService
 
     public const string PREPARED_KIND_SPREADSHEET_PDF = 'spreadsheet_pdf';
 
+    public const string PREPARED_KIND_DOCX_PDF = 'docx_pdf';
+
     public function __construct(
         private readonly TenantLocks $locks,
         private readonly ProtectedOcrReceipt $receipts,
@@ -248,6 +250,10 @@ final class ProtectedOcrAttemptService
     public function prepareProviderArtifact(#[\SensitiveParameter] array $proof, ProtectedOcrInputPreparer $preparer, ProtectedOcrProviderInput $providerInput): array
     {
         $locator = $this->snapshotLocatorForReservedAttempt($proof);
+        $reused = $this->verifiedBoundDocxArtifact($proof, $locator);
+        if ($reused !== null) {
+            return $reused;
+        }
         $document = $preparer->prepareSnapshot($locator);
         try {
             $validate = function () use ($proof, $locator): void {
@@ -270,6 +276,61 @@ final class ProtectedOcrAttemptService
         } finally {
             $document->remove();
         }
+    }
+
+    private function verifiedBoundDocxArtifact(array $proof, array $locator): ?array
+    {
+        $bound = $this->boundSubmissionProof($proof);
+
+        return DB::transaction(function () use ($bound, $locator): ?array {
+            $this->lockTenantChain($bound);
+            $located = $this->locateAttempt($bound);
+            if (! hash_equals((string) $located->turn_id, $bound['turn_id'])) {
+                throw new WikiException('protected_ocr_attempt_unavailable', 404);
+            }
+            $input = $this->lockedInput($located->input_id, $bound);
+            $journal = $this->lockedJournal($bound);
+            $source = $this->lockedSource($located->attachment_id, $bound, (int) $located->revision);
+            if ($source === null) {
+                throw new WikiException('protected_ocr_attempt_unavailable', 404);
+            }
+            $attempt = $this->lockedAttempt($bound);
+            $this->assertAttemptPinConsistency($located, $attempt);
+            if (($attempt->prepared_kind ?? null) === null || (string) $attempt->prepared_kind !== self::PREPARED_KIND_DOCX_PDF) {
+                return null;
+            }
+            $databaseNow = $this->databaseNow();
+            $this->assertActiveKeyAtDatabaseTime($bound, $databaseNow);
+            $this->assertTenantChain($bound);
+            $this->assertAcceptedUnexpired($input, $databaseNow);
+            $this->assertAttemptUnexpired($attempt, $databaseNow);
+            $this->assertAttemptInputConsistency($attempt, $input);
+            if (! hash_equals((string) ($input->turn_id ?? ''), $bound['turn_id']) || ! hash_equals((string) $attempt->turn_id, $bound['turn_id'])) {
+                throw new WikiException('protected_ocr_attempt_unavailable', 404);
+            }
+            $this->assertTurnLive($journal, $databaseNow);
+            $this->assertOcrPin($input, (string) $attempt->attachment_id, (int) $attempt->revision, (string) $attempt->original_sha256, (int) $attempt->original_bytes, $source, $databaseNow);
+            if ((string) $attempt->status !== self::STATUS_RESERVED) {
+                throw new WikiException('protected_ocr_attempt_unavailable', 404);
+            }
+            if (! hash_equals((string) ($locator['attempt_id'] ?? ''), (string) $attempt->id) || ! hash_equals((string) ($locator['input_id'] ?? ''), (string) $attempt->input_id) || ! hash_equals((string) ($locator['attachment_id'] ?? ''), (string) $attempt->attachment_id) || (int) ($locator['revision'] ?? 0) !== (int) $attempt->revision || (int) ($locator['original_bytes'] ?? 0) !== (int) $attempt->original_bytes || ! hash_equals((string) ($locator['original_sha256'] ?? ''), (string) $attempt->original_sha256) || ! hash_equals((string) ($locator['turn_id'] ?? ''), (string) $attempt->turn_id)) {
+                throw new WikiException('protected_ocr_attempt_unavailable', 404);
+            }
+            $this->assertPreparedBinding($attempt, $source);
+            $freshNow = $this->databaseNow();
+            $this->assertAllLive($input, $journal, $attempt, $source, $freshNow);
+            $this->assertActiveKeyAtDatabaseTime($bound, $freshNow);
+            $this->assertTenantChain($bound);
+            $this->assertPreparedObject($attempt, $source, $freshNow);
+
+            return [
+                'storage_disk' => (string) $source->storage_disk,
+                'prepared_storage_key' => (string) $attempt->prepared_storage_key,
+                'prepared_storage_version_id' => $attempt->prepared_storage_version_id === null ? null : (string) $attempt->prepared_storage_version_id,
+                'prepared_bytes' => (int) $attempt->prepared_bytes,
+                'prepared_pages' => (int) $attempt->prepared_pages,
+            ];
+        });
     }
 
     private function bindPreparedArtifact(#[\SensitiveParameter] array $proof, #[\SensitiveParameter] array $artifact): array
@@ -575,7 +636,7 @@ final class ProtectedOcrAttemptService
                 throw new WikiException('missing_provenance', 403);
             }
         }
-        if (! in_array($artifact['prepared_kind'], [self::PREPARED_KIND_DIRECT, self::PREPARED_KIND_SPREADSHEET_PDF], true)) {
+        if (! in_array($artifact['prepared_kind'], [self::PREPARED_KIND_DIRECT, self::PREPARED_KIND_SPREADSHEET_PDF, self::PREPARED_KIND_DOCX_PDF], true)) {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
         if (! in_array($artifact['source_format'], ['pdf', 'docx', 'csv', 'xlsx'], true)) {
@@ -593,7 +654,7 @@ final class ProtectedOcrAttemptService
         if ($pages !== null && (! is_int($pages) || $pages < 1)) {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
-        if ($artifact['prepared_kind'] === self::PREPARED_KIND_SPREADSHEET_PDF && $pages === null) {
+        if (($artifact['prepared_kind'] === self::PREPARED_KIND_SPREADSHEET_PDF || $artifact['prepared_kind'] === self::PREPARED_KIND_DOCX_PDF) && $pages === null) {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
         foreach (['storage_disk', 'prepared_storage_key'] as $key) {
@@ -625,20 +686,20 @@ final class ProtectedOcrAttemptService
         if (! is_string($format) || ! hash_equals($format, $values['source_format'])) {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
-        $direct = $values['prepared_kind'] === self::PREPARED_KIND_DIRECT;
-        if ($direct && ! in_array($format, ['pdf', 'docx'], true)) {
+        $kind = $values['prepared_kind'];
+        if ($kind === self::PREPARED_KIND_DIRECT && $format !== 'pdf') {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
-        if (! $direct && ! in_array($format, ['csv', 'xlsx'], true)) {
+        if ($kind === self::PREPARED_KIND_DOCX_PDF && ($format !== 'docx' || $values['prepared_pages'] === null)) {
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
-        if ($direct && (! hash_equals((string) $attempt->original_sha256, $values['prepared_sha256']) || (int) $attempt->original_bytes !== $values['prepared_bytes'])) {
+        if ($kind === self::PREPARED_KIND_SPREADSHEET_PDF && ! in_array($format, ['csv', 'xlsx'], true)) {
+            throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
+        }
+        if ($kind === self::PREPARED_KIND_DIRECT && (! hash_equals((string) $attempt->original_sha256, $values['prepared_sha256']) || (int) $attempt->original_bytes !== $values['prepared_bytes'])) {
             throw new WikiException('attachment_checksum_mismatch', 409);
         }
-        if ($direct && $format === 'docx' && $values['prepared_pages'] !== null) {
-            throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
-        }
-        if (! $direct && hash_equals((string) $attempt->original_sha256, $values['prepared_sha256'])) {
+        if ($kind !== self::PREPARED_KIND_DIRECT && hash_equals((string) $attempt->original_sha256, $values['prepared_sha256'])) {
             throw new WikiException('attachment_checksum_mismatch', 409);
         }
         $expectedKey = $this->expectedPreparedStorageKey($attempt, $values);
@@ -696,7 +757,7 @@ final class ProtectedOcrAttemptService
     private function assertPreparedBinding(object $attempt, ChatAttachment $source): void
     {
         $kind = $attempt->prepared_kind ?? null;
-        if (! is_string($kind) || ! in_array($kind, [self::PREPARED_KIND_DIRECT, self::PREPARED_KIND_SPREADSHEET_PDF], true)) {
+        if (! is_string($kind) || ! in_array($kind, [self::PREPARED_KIND_DIRECT, self::PREPARED_KIND_SPREADSHEET_PDF, self::PREPARED_KIND_DOCX_PDF], true)) {
             throw new WikiException('protected_ocr_prepared_artifact_required', 409);
         }
         if (($attempt->prepared_object_pruned_at ?? null) !== null || ! is_string($attempt->prepared_storage_key ?? null) || $attempt->prepared_storage_key === '') {
@@ -707,10 +768,17 @@ final class ProtectedOcrAttemptService
             throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
         }
         if ($kind === self::PREPARED_KIND_DIRECT) {
-            if (! in_array($format, ['pdf', 'docx'], true)
+            if ($format !== 'pdf'
                 || ! hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)
                 || (int) $attempt->original_bytes !== (int) $attempt->prepared_bytes) {
                 throw new WikiException('attachment_checksum_mismatch', 409);
+            }
+
+            return;
+        }
+        if ($kind === self::PREPARED_KIND_DOCX_PDF) {
+            if ($format !== 'docx' || (int) ($attempt->prepared_pages ?? 0) < 1 || hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)) {
+                throw new WikiException('protected_ocr_prepared_artifact_invalid', 422);
             }
 
             return;

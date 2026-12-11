@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 return [
-    'enabled' => in_array(env('CHAT_ATTACHMENTS_ENABLED', false), [true, 'true'], true),
+    'enabled' => (bool) env('CHAT_ATTACHMENTS_ENABLED', false),
     'protected_text_enabled' => (bool) env('CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED', false),
     'protected_ocr_enabled' => (bool) env('CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED', false),
     'direct_text_enabled' => in_array(env('CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED', false), [true, 'true'], true),
@@ -22,6 +22,10 @@ return [
     'retention_days' => (int) env('CHAT_ATTACHMENTS_RETENTION_DAYS', 14),
     'snapshot_claim_seconds' => 600,
     'spreadsheet_pdf_python' => env('CHAT_ATTACHMENTS_SPREADSHEET_PDF_PYTHON', '/usr/bin/python3'),
+    'docx_pdf_url' => env('CHAT_ATTACHMENTS_DOCX_PDF_URL', ''),
+    'docx_pdf_timeout_seconds' => (int) env('CHAT_ATTACHMENTS_DOCX_PDF_TIMEOUT_SECONDS', 120),
+    'docx_pdf_max_input_bytes' => (int) env('CHAT_ATTACHMENTS_DOCX_PDF_MAX_INPUT_BYTES', 5242880),
+    'docx_pdf_max_output_bytes' => (int) env('CHAT_ATTACHMENTS_DOCX_PDF_MAX_OUTPUT_BYTES', 67108864),
     'protected_ocr_work_claim_seconds' => (int) env('CHAT_PROTECTED_OCR_WORK_CLAIM_SECONDS', 300),
     'protected_ocr_provider_url_seconds' => (int) env('CHAT_PROTECTED_OCR_PROVIDER_URL_SECONDS', 900),
     'service_token' => env('CHAT_ATTACHMENTS_SERVICE_TOKEN'),

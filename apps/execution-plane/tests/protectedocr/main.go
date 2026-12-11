@@ -33,19 +33,23 @@ func acceptTurn() error {
 		InputID     string `json:"input_id"`
 		TurnID      string `json:"turn_id"`
 		Anonymize   bool   `json:"anonymize"`
+		Database    string `json:"database"`
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&input); err != nil {
 		return fmt.Errorf("decode acceptance input: %w", err)
 	}
+	if input.Database != "ocr_conformance_pdf" && input.Database != "ocr_conformance_docx" && input.Database != "ocr_conformance_direct" && input.Database != "ocr_conformance_mixed" {
+		return fmt.Errorf("unexpected conformance database")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, "host=pgsql port=5432 dbname=ocr_conformance user=ocr_fixture sslmode=disable")
+	pool, err := pgxpool.New(ctx, "host=pgsql port=5432 dbname="+input.Database+" user=ocr_fixture sslmode=disable")
 	if err != nil {
 		return fmt.Errorf("create fixture pool: %w", err)
 	}
 	defer pool.Close()
-	spool, err := usage.NewSpool(&redis.Options{Addr: "redis:6379"}, "protected-ocr-conformance")
+	spool, err := usage.NewSpool(&redis.Options{Addr: "redis:6379"}, "protected-ocr-conformance-"+input.Database)
 	if err != nil {
 		return fmt.Errorf("initialize fixture spool: %w", err)
 	}

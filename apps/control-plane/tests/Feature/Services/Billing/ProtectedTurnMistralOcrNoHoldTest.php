@@ -556,3 +556,52 @@ it('fails closed when a reservation already exists for a still reserved protecte
 
     Http::assertNothingSent();
 });
+
+it('refuses dedicated admission for a direct DOCX artifact and for a DOCX PDF substitution', function (string $kind, string $key): void {
+    app(BillingLedger::class)->creditTopup($this->verifiedTopup($this->project->company, '1.00'));
+    $fixture = protectedTurnOcrFixture($this, $key);
+    $service = app(ProtectedOcrAttemptService::class);
+    $attempt = $service->reserve($fixture['proof']);
+    $pages = $kind === 'docx_pdf' ? 1 : null;
+    DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->update([
+        'prepared_kind' => $kind,
+        'prepared_source_format' => 'docx',
+        'prepared_sha256' => $fixture['proof']['original_sha256'],
+        'prepared_bytes' => $fixture['proof']['original_bytes'],
+        'prepared_pages' => $pages,
+    ]);
+    $invocation = $this->billingInvocation($this->project, $this->key, $this->workspace, $fixture['proof']['turn_id'], [
+        'provider' => 'mistral',
+        'purpose' => 'ocr',
+        'provider_account' => 'test-account',
+        'requested_model' => 'mistral-ocr-4-1',
+        'attempt_id' => $attempt['attempt_id'],
+        'logical_request_id' => $attempt['attempt_id'],
+        'owner_token' => $fixture['proof']['claim_token'],
+        'status' => 'prepared',
+        'usage' => [],
+        'metadata' => ['tariff' => protectedTurnOcrTariff(), 'protected_ocr' => ['attempt_id' => $attempt['attempt_id'], 'input_id' => $fixture['proof']['input_id'], 'attachment_id' => $fixture['proof']['attachment_id'], 'revision' => $fixture['proof']['revision'], 'original_sha256' => $fixture['proof']['original_sha256'], 'original_bytes' => $fixture['proof']['original_bytes'], 'source_format' => 'docx', 'prepared_kind' => $kind, 'prepared_sha256' => $fixture['proof']['original_sha256'], 'prepared_bytes' => $fixture['proof']['original_bytes'], 'prepared_pages' => $pages]],
+    ]);
+    $this->billingLongLease($invocation);
+    $context = new ReservationContext(
+        (string) $this->project->company_id,
+        (string) $this->project->getKey(),
+        (string) $this->key->getKey(),
+        (string) $this->workspace->getKey(),
+        (string) $this->chat->getKey(),
+        $fixture['proof']['turn_id'],
+        'turn',
+        $fixture['proof']['turn_id'],
+    );
+    $source = new ReservationSource('ai_invocation', (string) $invocation->getKey(), $fixture['proof']['claim_token'], $fixture['proof']['claim_token'], $fixture['proof']['fence']);
+
+    expect($this->billingException(fn (): mixed => app(BillingLedger::class)->admitProtectedTurnMistralOcr($context, $source, 'invocation:'.$invocation->getKey()))->errorCode)
+        ->toBe('billing_source_mismatch')
+        ->and(BillingReservation::query()->count())->toBe(0)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED);
+
+    Http::assertNothingSent();
+})->with([
+    ['direct', 'turn-ocr-direct-docx-message'],
+    ['docx_pdf', 'turn-ocr-docx-pdf-substitution-message'],
+]);

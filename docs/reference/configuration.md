@@ -204,6 +204,10 @@ Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment c
 | `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
 | `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+| `CHAT_ATTACHMENTS_DOCX_PDF_URL` | No | `http://docx-renderer:3000` on `protected-ocr-worker` when unset | Trusted internal base URL of the isolated LibreOffice renderer. Only `protected-ocr-worker` receives it from Compose and shares the internal `docx-renderer-internal` network with `docx-renderer`; an explicit empty value disables DOCX to PDF rendering and fails closed. Start the renderer with the `docx-pdf` profile alongside `protected-ocr-worker`, for example `docker compose --profile docx-pdf up -d docx-renderer protected-ocr-worker` |
+| `CHAT_ATTACHMENTS_DOCX_PDF_TIMEOUT_SECONDS` | No | `120` | Bounded renderer request timeout in seconds |
+| `CHAT_ATTACHMENTS_DOCX_PDF_MAX_INPUT_BYTES` | No | `5242880` | Maximum staged DOCX bytes sent to the renderer; keep the renderer `API_BODY_LIMIT` at least this large plus multipart overhead |
+| `CHAT_ATTACHMENTS_DOCX_PDF_MAX_OUTPUT_BYTES` | No | `67108864` | Maximum streamed renderer PDF bytes accepted before the transfer aborts |
 
 ### Chat cron scheduling and wakeups (`ENVAI_CRON_SERVICE_SECRET`, `CHAT_CRON_*`, `CRON_*`)
 

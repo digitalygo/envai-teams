@@ -755,9 +755,20 @@ final class SourceBindingValidator
         $format = (string) ($attempt->prepared_source_format ?? '');
 
         if ($kind === 'direct') {
-            if (! in_array($format, ['pdf', 'docx'], true)
+            if ($format !== 'pdf'
                 || ! hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)
                 || (int) $attempt->original_bytes !== (int) $attempt->prepared_bytes) {
+                throw new BillingException('billing_source_mismatch', 409);
+            }
+
+            return $proof;
+        }
+
+        if ($kind === 'docx_pdf') {
+            if ($format !== 'docx'
+                || $attemptPages === null
+                || $attemptPages < 1
+                || hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)) {
                 throw new BillingException('billing_source_mismatch', 409);
             }
 

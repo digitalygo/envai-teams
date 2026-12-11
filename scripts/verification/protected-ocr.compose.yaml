@@ -75,6 +75,7 @@ services:
       APP_KEY: ${OCR_CONFORMANCE_APP_KEY:?Run test-protected-ocr.sh}
       APP_PACKAGES_CACHE: /tmp/packages.php
       APP_SERVICES_CACHE: /tmp/services.php
+      CHAT_ATTACHMENTS_DOCX_PDF_URL: http://docx-renderer:3000
       DB_CONNECTION: pgsql
       DB_DATABASE: ocr_conformance
       DB_HOST: pgsql
@@ -101,7 +102,48 @@ services:
     cap_add: [NET_BIND_SERVICE]
     cap_drop: [ALL]
     read_only: true
+    networks: [default, docx-renderer]
+
+  docx-renderer:
+    image: ${OCR_CONFORMANCE_DOCX_IMAGE:-gotenberg/gotenberg:9.13.0-libreoffice@sha256:a38a3414a8b22b78eb8f912a6160907907a6c9fd66db0bd2c0295089b469d33a}
+    pull_policy: never
+    user: gotenberg
+    hostname: docx-renderer
+    environment:
+      API_BODY_LIMIT: 6MB
+      API_DISABLE_DOWNLOAD_FROM: 'true'
+      API_TIMEOUT: 120s
+      LIBREOFFICE_DENY_PRIVATE_IPS: 'true'
+      LIBREOFFICE_DENY_PUBLIC_IPS: 'true'
+      LIBREOFFICE_ENABLE_MACROS: 'false'
+      LIBREOFFICE_MAX_MEMORY: 1GB
+      LOG_LEVEL: error
+      PDF_DISABLE_ROUTES: 'true'
+      PDF_DISABLE_STAGES: 'true'
+      WEBHOOK_DISABLE: 'true'
+    expose: ['3000']
+    tmpfs:
+      - /tmp:mode=1777,size=1g
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:3000/health]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 2g
+    pids_limit: 256
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    read_only: true
+    networks: [docx-renderer]
 
 networks:
   default:
     internal: true
+    ipam:
+      config:
+        - subnet: ${OCR_CONFORMANCE_SUBNET:-10.250.250.0/24}
+  docx-renderer:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${OCR_CONFORMANCE_RENDERER_SUBNET:-10.250.251.0/24}

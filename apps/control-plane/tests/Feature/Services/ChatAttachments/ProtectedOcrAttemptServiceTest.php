@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 use Tests\Support\BillingFixtures;
 use Tests\Support\FakeFilesystemHttpFake;
 
@@ -51,8 +52,163 @@ beforeEach(function (): void {
     setupChatAttachments($this);
     Queue::swap($queue);
     protectedOcrAttemptEnableBilling();
+    config([
+        'chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('success'),
+        'chat_attachments.docx_pdf_timeout_seconds' => 10,
+    ]);
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($this->project->company, '1.00'));
 });
+
+function protectedOcrDocxStubUrl(string $mode): string
+{
+    static $baseUrl = null;
+    if ($baseUrl !== null) {
+        return $baseUrl.'/'.$mode;
+    }
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if ($socket === false) {
+        throw new RuntimeException('Unable to allocate a DOCX renderer stub port');
+    }
+    $name = stream_socket_get_name($socket, false);
+    fclose($socket);
+    $port = (int) substr((string) $name, strrpos((string) $name, ':') + 1);
+    $router = sys_get_temp_dir().'/protected-ocr-docx-stub-router.php';
+    file_put_contents($router, <<<'PHP'
+<?php
+function protectedOcrStubPdf(string $stream): string
+{
+    $objects = [
+        '1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj',
+        '2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj',
+        '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj',
+        '4 0 obj<< /Length '.strlen($stream)." >>stream\n".$stream."\nendstream\nendobj",
+        '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj',
+    ];
+    $pdf = "%PDF-1.4\n";
+    $offsets = [];
+    foreach ($objects as $object) {
+        $offsets[] = strlen($pdf);
+        $pdf .= $object."\n";
+    }
+    $xref = strlen($pdf);
+    $pdf .= "xref\n0 6\n0000000000 65535 f \n";
+    foreach ($offsets as $offset) {
+        $pdf .= sprintf("%010d 00000 n \n", $offset);
+    }
+    $pdf .= "trailer<< /Size 6 /Root 1 0 R >>\nstartxref\n".$xref."\n%%EOF\n";
+
+    return $pdf;
+}
+function protectedOcrStubPdfFromObjects(array $objects, string $trailerExtra = ''): string
+{
+    $pdf = "%PDF-1.4\n";
+    $offsets = [];
+    foreach ($objects as $object) {
+        $offsets[] = strlen($pdf);
+        $pdf .= $object."\n";
+    }
+    $xref = strlen($pdf);
+    $count = count($objects) + 1;
+    $pdf .= "xref\n0 {$count}\n0000000000 65535 f \n";
+    foreach ($offsets as $offset) {
+        $pdf .= sprintf("%010d 00000 n \n", $offset);
+    }
+    $pdf .= "trailer<< /Size {$count} /Root 1 0 R {$trailerExtra} >>\nstartxref\n".$xref."\n%%EOF\n";
+
+    return $pdf;
+}
+function protectedOcrStubImagePdf(): string
+{
+    $content = 'q 100 0 0 100 100 100 cm /Im1 Do Q';
+    $image = "\xFF\x00\x00";
+
+    return protectedOcrStubPdfFromObjects([
+        '1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj',
+        '2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj',
+        '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im1 6 0 R >> >> >>endobj',
+        '4 0 obj<< /Length '.strlen($content)." >>stream\n".$content."\nendstream\nendobj",
+        '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj',
+        '6 0 obj<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length '.strlen($image)." >>stream\n".$image."\nendstream\nendobj",
+    ]);
+}
+function protectedOcrStubEncryptedPdf(): string
+{
+    $content = 'BT /F1 12 Tf 72 720 Td (Synthetic rendered DOCX text.) Tj ET';
+
+    return protectedOcrStubPdfFromObjects([
+        '1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj',
+        '2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj',
+        '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj',
+        '4 0 obj<< /Length '.strlen($content)." >>stream\n".$content."\nendstream\nendobj",
+        '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj',
+        '6 0 obj<< /Filter /Standard /V 1 /R 2 /O (owner) /U (user) /P -44 >>endobj',
+    ], '/Encrypt 6 0 R');
+}
+function protectedOcrStubTwoPagePdf(): string
+{
+    $firstPage = 'BT /F1 12 Tf 72 720 Td (First rendered DOCX page.) Tj ET';
+    $secondPage = 'BT /F1 12 Tf 72 720 Td (Second rendered DOCX page.) Tj ET';
+
+    return protectedOcrStubPdfFromObjects([
+        '1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj',
+        '2 0 obj<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>endobj',
+        '3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj',
+        '4 0 obj<< /Length '.strlen($firstPage)." >>stream\n".$firstPage."\nendstream\nendobj",
+        '5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj',
+        '6 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj',
+        '7 0 obj<< /Length '.strlen($secondPage)." >>stream\n".$secondPage."\nendstream\nendobj",
+    ]);
+}
+$mode = explode('/', trim((string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), '/'))[0] ?? '';
+if ($mode === 'success') {
+    header('Content-Type: application/pdf');
+    echo protectedOcrStubPdf('BT /F1 12 Tf 72 720 Td (Synthetic rendered DOCX text.) Tj ET');
+} elseif ($mode === 'two-pages') {
+    header('Content-Type: application/pdf');
+    echo protectedOcrStubTwoPagePdf();
+} elseif ($mode === 'image') {
+    header('Content-Type: application/pdf');
+    echo protectedOcrStubImagePdf();
+} elseif ($mode === 'malformed') {
+    header('Content-Type: application/pdf');
+    echo "%PDF-1.4\ngarbage\n%%EOF\n";
+} elseif ($mode === 'encrypted') {
+    header('Content-Type: application/pdf');
+    echo protectedOcrStubEncryptedPdf();
+} elseif ($mode === 'truncated') {
+    header('Content-Type: application/pdf');
+    echo str_replace('%%EOF', '', protectedOcrStubPdf('BT /F1 12 Tf 72 720 Td (Synthetic rendered DOCX text.) Tj ET'));
+} elseif ($mode === 'blank') {
+    header('Content-Type: application/pdf');
+    echo protectedOcrStubPdf('');
+} elseif ($mode === 'error') {
+    http_response_code(500);
+    echo 'conversion failed';
+} else {
+    http_response_code(404);
+}
+PHP
+    );
+    $process = new Process([PHP_BINARY, '-d', 'output_buffering=0', '-S', '127.0.0.1:'.$port, $router]);
+    $process->start();
+    $GLOBALS['protectedOcrDocxStubProcess'] = $process;
+    register_shutdown_function(static function () use ($process): void {
+        if ($process->isRunning()) {
+            $process->stop(0);
+        }
+    });
+    for ($attempt = 0; $attempt < 100; $attempt++) {
+        $connection = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.2);
+        if ($connection !== false) {
+            fclose($connection);
+            break;
+        }
+        usleep(50000);
+    }
+    $baseUrl = 'http://127.0.0.1:'.$port;
+
+    return $baseUrl.'/'.$mode;
+}
 
 function protectedOcrAttemptPrepare($test, string $key = 'ocr-attempt-message', array $ids = [], string $message = 'Summarize the protected file'): array
 {
@@ -819,25 +975,58 @@ it('prepares a scanned PDF for the provider', function (): void {
     }
 });
 
-it('prepares original DOCX byte-for-byte for the provider', function (): void {
+it('prepares DOCX as a validated rendered PDF while retaining the original DOCX', function (): void {
     $fixture = protectedOcrAttemptFixture($this, 'ocr-preparer-docx-message');
     $bytes = protectedOcrPreparerDocxBytes();
     $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     $attempt = app(ProtectedOcrAttemptService::class)->reserve($proof);
-    $document = app(ProtectedOcrInputPreparer::class)->prepare(protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']));
+    $submission = protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']);
+    $before = protectedOcrPreparerTempCount();
+    $document = app(ProtectedOcrInputPreparer::class)->prepare($submission);
     try {
-        expect($document->checksum())->toBe(hash('sha256', $bytes))
-            ->and($document->metadata['prepared_sha256'])->toBe(hash('sha256', $bytes))
-            ->and($document->metadata['prepared_bytes'])->toBe(strlen($bytes))
-            ->and($document->metadata['provider_format'])->toBe('docx')
-            ->and($document->metadata['provider_mime_type'])->toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-            ->and($document->metadata['format'])->toBe('docx')
+        expect(file_get_contents($document->path, false, null, 0, 5))->toBe('%PDF-')
+            ->and($document->checksum())->toBe(hash('sha256', file_get_contents($document->path)))
+            ->and($document->metadata['prepared_sha256'])->toBe($document->checksum())
+            ->and($document->metadata['prepared_sha256'])->not->toBe(hash('sha256', $bytes))
+            ->and($document->metadata['prepared_bytes'])->toBe($document->bytes())
+            ->and($document->metadata['prepared_kind'])->toBe('docx_pdf')
+            ->and($document->metadata['source_format'])->toBe('docx')
+            ->and($document->metadata['source_mime_type'])->toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+            ->and($document->metadata['provider_format'])->toBe('pdf')
+            ->and($document->metadata['provider_mime_type'])->toBe('application/pdf')
+            ->and($document->metadata['format'])->toBe('pdf')
+            ->and($document->metadata['mime_type'])->toBe('application/pdf')
+            ->and($document->metadata['source_sha256'])->toBe(hash('sha256', $bytes))
+            ->and($document->metadata['source_bytes'])->toBe(strlen($bytes))
+            ->and($document->metadata['original_sha256'])->toBe(hash('sha256', $bytes))
+            ->and($document->metadata['original_bytes'])->toBe(strlen($bytes))
             ->and($document->metadata['attempt_id'])->toBe($attempt['attempt_id'])
-            ->and($document->metadata)->not->toHaveKeys(['pages', 'expected_pages']);
+            ->and($document->metadata['pages'])->toBeGreaterThanOrEqual(1)
+            ->and($document->metadata['expected_pages'])->toBe($document->metadata['pages'])
+            ->and($document->metadata)->not->toHaveKeys(['url', 'temporary_url', 'data_base64'])
+            ->and(json_encode($document->metadata, JSON_THROW_ON_ERROR))->not->toContain('Synthetic DOCX text');
+        expect(protectedOcrPreparerTempCount())->toBe($before + 1);
+        $private = protectedOcrPreparerPrivateEntry($fixture['prepared']->id, $fixture['manifest']['attachment_id']);
+        expect(Storage::disk($private['storage_disk'])->get($private['storage_key']))->toBe($bytes);
         Http::assertNothingSent();
     } finally {
         $document->remove();
     }
+    expect(protectedOcrPreparerTempCount())->toBe($before);
+    $stored = app(ProtectedOcrAttemptService::class)->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class));
+    $storedAgain = app(ProtectedOcrAttemptService::class)->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class));
+    $row = DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->firstOrFail();
+    $disk = DB::table('chat_protected_ocr_provider_objects')->where('attempt_id', $attempt['attempt_id'])->value('storage_disk');
+    $providerBytes = Storage::disk($disk)->get($row->prepared_storage_key);
+    expect($storedAgain['prepared_storage_key'])->toBe($stored['prepared_storage_key'])
+        ->and($row->prepared_kind)->toBe('docx_pdf')
+        ->and($row->prepared_source_format)->toBe('docx')
+        ->and($row->prepared_sha256)->toBe(hash('sha256', $providerBytes))
+        ->and($row->prepared_sha256)->not->toBe(hash('sha256', $bytes))
+        ->and((int) $row->prepared_pages)->toBeGreaterThanOrEqual(1)
+        ->and((int) $row->prepared_bytes)->toBe(strlen($providerBytes))
+        ->and(str_starts_with($providerBytes, '%PDF-'))->toBeTrue();
+    Http::assertNothingSent();
 });
 
 it('prepares CSV and XLSX to PDF through the spreadsheet preparer', function (): void {
@@ -1393,7 +1582,7 @@ it('does not send if the queued turn loses authorization or if the private bytes
     Http::assertNothingSent();
 })->with([true, false]);
 
-it('submits DOCX directly and only sends rendered PDF for a spreadsheet', function (string $format): void {
+it('submits only the rendered PDF for DOCX and spreadsheets', function (string $format): void {
     [$sourceBytes, $mime] = match ($format) {
         'docx' => [protectedOcrPreparerDocxBytes(), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
         'xlsx' => [protectedOcrPreparerXlsxBytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
@@ -1407,7 +1596,7 @@ it('submits DOCX directly and only sends rendered PDF for a spreadsheet', functi
         $contents = Storage::disk('attachment-test')->get($artifact->prepared_storage_key);
         expect(hash('sha256', $contents))->toBe($artifact->prepared_sha256);
         if ($format === 'docx') {
-            expect($contents)->toBe($sourceBytes)->and($artifact->prepared_kind)->toBe('direct')->and($artifact->prepared_pages)->toBeNull();
+            expect($contents)->toStartWith('%PDF-')->not->toBe($sourceBytes)->and($artifact->prepared_kind)->toBe('docx_pdf')->and($artifact->prepared_source_format)->toBe('docx')->and((int) $artifact->prepared_pages)->toBeGreaterThanOrEqual(1)->and($artifact->prepared_sha256)->not->toBe(hash('sha256', $sourceBytes));
         } else {
             expect($contents)->toStartWith('%PDF-')->not->toBe($sourceBytes)->and($artifact->prepared_kind)->toBe('spreadsheet_pdf');
         }
@@ -1416,10 +1605,257 @@ it('submits DOCX directly and only sends rendered PDF for a spreadsheet', functi
         return Http::response(['pages' => array_map(fn (int $index): array => ['index' => $index, 'markdown' => 'Synthetic result page '.$index], range(0, $count - 1)), 'usage_info' => ['pages_processed' => $count]]);
     }]);
     app(ProtectedOcrWork::class)->run($attemptId);
-    expect(app(ProtectedOcrWork::class)->poll($fixture['proof'])['status'])->toBe('ready');
+    app(ProtectedOcrWork::class)->run($attemptId);
+    $ready = app(ProtectedOcrWork::class)->poll($fixture['proof']);
+    expect($ready['status'])->toBe('ready');
+    expect(app(ProtectedOcrWork::class)->poll($fixture['proof']))->toBe($ready);
+    $private = protectedOcrPreparerPrivateEntry($fixture['proof']['input_id'], $fixture['proof']['attachment_id']);
+    expect(Storage::disk($private['storage_disk'])->get($private['storage_key']))->toBe($sourceBytes);
     expect(BillingReservation::query()->sole()->status)->toBe(BillingReservation::STATUS_SETTLED);
     Http::assertSentCount(1);
 })->with(['docx', 'xlsx', 'csv']);
+
+it('fails DOCX preparation without temps or provider calls when the rendered PDF is unusable', function (): void {
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('blank')]);
+    $fixture = protectedOcrAttemptFixture($this, 'ocr-preparer-docx-unusable-message');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attempt = app(ProtectedOcrAttemptService::class)->reserve($proof);
+    $before = protectedOcrPreparerTempCount();
+    try {
+        app(ProtectedOcrInputPreparer::class)->prepare(protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']));
+        $this->fail('An unusable rendered PDF was prepared');
+    } catch (ConversionException) {
+    }
+    expect(protectedOcrPreparerTempCount())->toBe($before)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('prepared_kind'))->toBeNull();
+    Http::assertNothingSent();
+});
+
+it('prepares an image-bearing rendered DOCX PDF for OCR without any text requirement', function (): void {
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('image')]);
+    $fixture = protectedOcrAttemptFixture($this, 'ocr-preparer-docx-image-message');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attempt = app(ProtectedOcrAttemptService::class)->reserve($proof);
+    $submission = protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']);
+    $document = app(ProtectedOcrInputPreparer::class)->prepare($submission);
+    try {
+        $rendered = file_get_contents($document->path);
+        expect($rendered)->toStartWith('%PDF-')
+            ->and($rendered)->toContain('/Subtype /Image')
+            ->and($rendered)->not->toBe($bytes)
+            ->and($document->metadata['prepared_kind'])->toBe('docx_pdf')
+            ->and($document->metadata['source_format'])->toBe('docx')
+            ->and($document->metadata['pages'])->toBe(1)
+            ->and($document->metadata['prepared_sha256'])->toBe(hash('sha256', $rendered))
+            ->and($document->metadata['prepared_sha256'])->not->toBe(hash('sha256', $bytes))
+            ->and($document->metadata['original_sha256'])->toBe(hash('sha256', $bytes));
+    } finally {
+        $document->remove();
+    }
+    $stored = app(ProtectedOcrAttemptService::class)->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class));
+    $row = DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->firstOrFail();
+    $providerBytes = Storage::disk($stored['storage_disk'])->get($row->prepared_storage_key);
+    expect($providerBytes)->toStartWith('%PDF-')->toContain('/Subtype /Image')->not->toBe($bytes)
+        ->and($row->prepared_sha256)->toBe(hash('sha256', $providerBytes));
+    $private = protectedOcrPreparerPrivateEntry($fixture['prepared']->id, $fixture['manifest']['attachment_id']);
+    expect(Storage::disk($private['storage_disk'])->get($private['storage_key']))->toBe($bytes);
+    Http::assertNothingSent();
+});
+
+it('submits only the image-bearing rendered PDF for a DOCX with a photo page', function (): void {
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('image')]);
+    $fixture = protectedOcrAttemptFixture($this, 'worker-docx-image-message');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $fixture['proof'] = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attemptId = protectedOcrWorkerQueue($fixture);
+    Http::fake(['https://api.mistral.ai/v1/ocr' => function () use ($bytes, $attemptId) {
+        $artifact = DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->firstOrFail();
+        $contents = Storage::disk('attachment-test')->get($artifact->prepared_storage_key);
+        expect($contents)->toStartWith('%PDF-')->toContain('/Subtype /Image')->not->toBe($bytes)
+            ->and($artifact->prepared_kind)->toBe('docx_pdf')
+            ->and($artifact->prepared_sha256)->toBe(hash('sha256', $contents))
+            ->and($artifact->prepared_sha256)->not->toBe(hash('sha256', $bytes));
+
+        return Http::response(['pages' => [['index' => 0, 'markdown' => 'Text read from the photo page']], 'usage_info' => ['pages_processed' => 1]]);
+    }]);
+    app(ProtectedOcrWork::class)->run($attemptId);
+    $ready = app(ProtectedOcrWork::class)->poll($fixture['proof']);
+    expect($ready['status'])->toBe('ready')->and($ready['text'])->toBe('Text read from the photo page');
+    $private = protectedOcrPreparerPrivateEntry($fixture['proof']['input_id'], $fixture['proof']['attachment_id']);
+    expect(Storage::disk($private['storage_disk'])->get($private['storage_key']))->toBe($bytes);
+    expect(BillingReservation::query()->sole()->status)->toBe(BillingReservation::STATUS_SETTLED);
+    Http::assertSentCount(1);
+});
+
+it('fails DOCX admission closed without any provider submission for unusable rendered PDFs', function (string $mode): void {
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl($mode)]);
+    $fixture = protectedOcrAttemptFixture($this, 'worker-docx-unusable-'.$mode);
+    $bytes = protectedOcrPreparerDocxBytes();
+    $fixture['proof'] = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attemptId = protectedOcrWorkerQueue($fixture);
+    $before = protectedOcrPreparerTempCount();
+    app(ProtectedOcrWork::class)->run($attemptId);
+    app(ProtectedOcrWork::class)->run($attemptId);
+    expect(app(ProtectedOcrWork::class)->poll($fixture['proof']))->toHaveKey('status', 'failed')->not->toHaveKey('text')
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_FAILED)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('prepared_kind'))->toBeNull()
+        ->and(DB::table('chat_protected_ocr_provider_objects')->where('attempt_id', $attemptId)->exists())->toBeFalse()
+        ->and(BillingReservation::query()->count())->toBe(0)
+        ->and(AiInvocation::query()->count())->toBe(0)
+        ->and(protectedOcrPreparerTempCount())->toBe($before);
+    Http::assertNothingSent();
+})->with(['malformed', 'encrypted', 'truncated']);
+
+it('rejects a rendered DOCX PDF above the configured page or byte limit without billing or a provider call', function (string $limit, string $reason): void {
+    $fixture = protectedOcrAttemptFixture($this, 'worker-docx-limit-'.$limit);
+    $bytes = protectedOcrPreparerDocxBytes();
+    $fixture['proof'] = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attemptId = protectedOcrWorkerQueue($fixture);
+    if ($limit === 'pages') {
+        config([
+            'chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('two-pages'),
+            'chat_attachments.max_protected_pages' => 1,
+        ]);
+    } else {
+        config(['chat_attachments.max_protected_bytes' => 8]);
+    }
+    $before = protectedOcrPreparerTempCount();
+    try {
+        app(ProtectedOcrInputPreparer::class)->prepare(protectedOcrAttemptSubmission($this, $fixture['proof'], $attemptId));
+        $this->fail('A rendered DOCX PDF above the configured '.$limit.' limit was prepared');
+    } catch (ConversionException $error) {
+        expect($error->reason)->toBe($reason);
+    }
+    app(ProtectedOcrWork::class)->run($attemptId);
+    app(ProtectedOcrWork::class)->run($attemptId);
+    expect(app(ProtectedOcrWork::class)->poll($fixture['proof']))->toHaveKey('status', 'failed')->not->toHaveKey('text')
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_FAILED)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('prepared_kind'))->toBeNull()
+        ->and(DB::table('chat_protected_ocr_provider_objects')->where('attempt_id', $attemptId)->exists())->toBeFalse()
+        ->and(BillingReservation::query()->count())->toBe(0)
+        ->and(AiInvocation::query()->count())->toBe(0)
+        ->and(protectedOcrPreparerTempCount())->toBe($before);
+    Http::assertNothingSent();
+})->with([
+    'pages' => ['pages', 'invalid_or_encrypted_pdf'],
+    'bytes' => ['bytes', 'pdf_preparation_incomplete'],
+]);
+
+it('reuses the verified bound DOCX PDF on retry instead of rendering again', function (): void {
+    $fixture = protectedOcrAttemptFixture($this, 'ocr-preparer-docx-reuse-message');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attempt = app(ProtectedOcrAttemptService::class)->reserve($proof);
+    $submission = protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']);
+    $service = app(ProtectedOcrAttemptService::class);
+    $stored = $service->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class));
+    $pinned = DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->firstOrFail();
+    expect($pinned->prepared_kind)->toBe('docx_pdf');
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('error')]);
+    $reused = $service->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class));
+    expect($reused['prepared_storage_key'])->toBe($stored['prepared_storage_key'])
+        ->and($reused['prepared_storage_version_id'])->toBe($stored['prepared_storage_version_id'])
+        ->and($reused['prepared_bytes'])->toBe($stored['prepared_bytes'])
+        ->and($reused['prepared_pages'])->toBe($stored['prepared_pages'])
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('prepared_sha256'))->toBe($pinned->prepared_sha256);
+    Http::assertNothingSent();
+    Storage::disk($stored['storage_disk'])->delete($stored['prepared_storage_key']);
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('success')]);
+    expect(fn () => $service->prepareProviderArtifact($submission, app(ProtectedOcrInputPreparer::class), app(ProtectedOcrProviderInput::class)))
+        ->toThrow(WikiException::class, 'protected ocr prepared artifact unavailable');
+    expect(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('prepared_sha256'))->toBe($pinned->prepared_sha256);
+    Http::assertNothingSent();
+});
+
+it('fails DOCX preparation without temps when the renderer cannot convert the source', function (): void {
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('error')]);
+    $fixture = protectedOcrAttemptFixture($this, 'ocr-preparer-docx-malformed-message');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attempt = app(ProtectedOcrAttemptService::class)->reserve($proof);
+    $before = protectedOcrPreparerTempCount();
+    try {
+        app(ProtectedOcrInputPreparer::class)->prepare(protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']));
+        $this->fail('A malformed DOCX was prepared');
+    } catch (ConversionException) {
+    }
+    expect(protectedOcrPreparerTempCount())->toBe($before)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED);
+    Http::assertNothingSent();
+});
+
+it('fails the worker without billing or a model call when DOCX conversion fails', function (): void {
+    $fixture = protectedOcrAttemptFixture($this, 'worker-docx-conversion-failure');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $fixture['proof'] = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $attemptId = protectedOcrWorkerQueue($fixture);
+    config(['chat_attachments.docx_pdf_url' => protectedOcrDocxStubUrl('error')]);
+    $before = protectedOcrPreparerTempCount();
+    app(ProtectedOcrWork::class)->run($attemptId);
+    app(ProtectedOcrWork::class)->run($attemptId);
+    expect(app(ProtectedOcrWork::class)->poll($fixture['proof']))->toHaveKey('status', 'failed')->not->toHaveKey('text')
+        ->and(BillingReservation::query()->count())->toBe(0)
+        ->and(AiInvocation::query()->count())->toBe(0)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_FAILED)
+        ->and(protectedOcrPreparerTempCount())->toBe($before);
+    Http::assertNothingSent();
+});
+
+it('refuses a newly submitted direct DOCX artifact without billing or a provider call', function (): void {
+    $fixture = protectedOcrAttemptFixture($this, 'worker-direct-docx-refusal');
+    $bytes = protectedOcrPreparerDocxBytes();
+    $proof = protectedOcrPreparerMutateToFormat($fixture, $bytes, 'docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    $service = app(ProtectedOcrAttemptService::class);
+    $attempt = $service->reserve($proof);
+    $row = DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->firstOrFail();
+    $sha = hash('sha256', $bytes);
+    $key = 'chat-protected-ocr/'.$row->project_id.'/'.$row->workspace_id.'/'.$row->chat_id.'/'.$row->input_id.'/'.$row->attachment_id.'/'.$row->revision.'/'.$sha;
+    $disk = (string) $fixture['source']->storage_disk;
+    Storage::disk($disk)->put($key, $bytes);
+    DB::table('chat_protected_ocr_provider_objects')->insert(['attempt_id' => $attempt['attempt_id'], 'storage_disk' => $disk, 'storage_key' => $key, 'expires_at' => now()->addMinutes(10)]);
+    DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->update(['prepared_kind' => 'direct', 'prepared_source_format' => 'docx', 'prepared_sha256' => $sha, 'prepared_bytes' => strlen($bytes), 'prepared_pages' => null, 'prepared_storage_key' => $key, 'prepared_storage_version_id' => null]);
+    $submission = protectedOcrAttemptSubmission($this, $proof, $attempt['attempt_id']);
+    try {
+        $service->markSubmitted($submission);
+        $this->fail('A direct DOCX artifact was submitted');
+    } catch (WikiException $error) {
+        expect($error->errorCode)->toBe('attachment_checksum_mismatch');
+    }
+    expect(BillingReservation::query()->count())->toBe(0)
+        ->and(AiInvocation::query()->count())->toBe(0)
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED);
+    config(['chat_attachments.protected_ocr_enabled' => true]);
+    app(ProtectedOcrWork::class)->run($attempt['attempt_id']);
+    expect(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_FAILED)
+        ->and(BillingReservation::query()->count())->toBe(0)
+        ->and(AiInvocation::query()->count())->toBe(0);
+    Http::assertNothingSent();
+});
+
+it('reads and cleans up an already settled historical direct DOCX attempt', function (): void {
+    $fixture = protectedOcrAttemptFixture($this, 'worker-historical-direct-docx', true);
+    $attempt = DB::table('chat_protected_ocr_attempts')->where('input_id', $fixture['proof']['input_id'])->firstOrFail();
+    $service = app(ProtectedOcrAttemptService::class);
+    $service->markSubmitted(protectedOcrAttemptSubmission($this, $fixture['proof'], $attempt->id));
+    $service->storeReceipt(protectedOcrAttemptScope($this, $attempt->id), protectedOcrAttemptReceipt());
+    expect(app(ProtectedOcrBillingAdmission::class)->recordOutcome($attempt->id, 1))->toBeTrue();
+    DB::table('chat_protected_ocr_attempts')->where('id', $attempt->id)->update(['prepared_kind' => 'direct', 'prepared_source_format' => 'docx', 'prepared_pages' => null]);
+    $ready = app(ProtectedOcrWork::class)->poll($fixture['proof']);
+    expect($ready['status'])->toBe('ready')
+        ->and($ready['text'])->toBe(protectedOcrAttemptReceipt()['response']['pages'][0]['markdown'])
+        ->and(BillingReservation::query()->sole()->status)->toBe(BillingReservation::STATUS_SETTLED);
+    $tracking = DB::table('chat_protected_ocr_provider_objects')->where('attempt_id', $attempt->id);
+    $artifact = $tracking->firstOrFail();
+    $tracking->update(['expires_at' => now()->subMinute()]);
+    expect(app(ProtectedOcrWork::class)->cleanup($attempt->id))->toBeTrue();
+    Storage::disk($artifact->storage_disk)->assertMissing($artifact->storage_key);
+    expect($tracking->exists())->toBeFalse();
+    Http::assertNothingSent();
+});
 
 it('does not send after the bound provider artifact is removed', function (): void {
     $fixture = protectedOcrAttemptFixture($this, 'worker-object-disappeared', true);

@@ -213,7 +213,7 @@ services:
                 WWWGROUP: "${WWWGROUP:-1000}"
         image: sail-8.5/app
         command: php artisan queue:work --timeout=180
-        environment:
+        environment: &queue-worker-environment
             APP_URL: "${APP_URL:-http://localhost}"
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
@@ -264,6 +264,16 @@ services:
     protected-ocr-worker:
         <<: *queue-worker
         command: php artisan queue:work protected-ocr
+        environment:
+            <<: *queue-worker-environment
+            CHAT_ATTACHMENTS_DOCX_PDF_URL: "${CHAT_ATTACHMENTS_DOCX_PDF_URL-http://docx-renderer:3000}"
+        networks:
+            - sail
+            - docx-renderer-internal
+        depends_on:
+            - pgsql
+            - redis
+            - mailpit
 
     # --- execution plane (Go gateway) ---
     gateway:
@@ -565,6 +575,53 @@ services:
         profiles:
             - console-dev
 
+    docx-renderer:
+        image: gotenberg/gotenberg:9.13.0-libreoffice@sha256:a38a3414a8b22b78eb8f912a6160907907a6c9fd66db0bd2c0295089b469d33a
+        hostname: docx-renderer
+        user: "1001:1001"
+        environment:
+            API_BODY_LIMIT: "6MB"
+            API_DISABLE_DOWNLOAD_FROM: "true"
+            API_TIMEOUT: "120s"
+            LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+            LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+            LIBREOFFICE_ENABLE_MACROS: "false"
+            LIBREOFFICE_MAX_MEMORY: "1GB"
+            LOG_LEVEL: "error"
+            PDF_DISABLE_ROUTES: "true"
+            PDF_DISABLE_STAGES: "true"
+            WEBHOOK_DISABLE: "true"
+        expose:
+            - "3000"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=1g
+        networks:
+            - docx-renderer-internal
+        healthcheck:
+            test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+            interval: 10s
+            timeout: 3s
+            retries: 12
+            start_period: 10s
+        restart: unless-stopped
+        deploy:
+            resources:
+                limits:
+                    cpus: "2.00"
+                    memory: 2G
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
+        profiles:
+            - docx-pdf
+
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
     # In local dev you can call control-plane:80 and gateway:8081 directly.
@@ -595,6 +652,9 @@ networks:
     sail:
         driver: bridge
     pii-internal:
+        driver: bridge
+        internal: true
+    docx-renderer-internal:
         driver: bridge
         internal: true
 
