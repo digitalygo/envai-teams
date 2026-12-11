@@ -240,7 +240,7 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	}
 	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "Contact alice@example.test", ToolCalls: []ToolCall{{ID: "call_1", Name: "send_email", Arguments: `{"to":"alice@example.test","alice@example.test":"memo","items":["alice@example.test",null,true]}`}}}}}
 	protected := wrapPrivacyProvider(provider, turn)
-	response, err := protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}}, "required": []string{"recipient"}, "items": map[string]any{"type": "string", "description": "alice@example.test"}, "anyOf": []any{map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
+	response, err := protected.Chat(withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), turn.Scope().ProjectID, turn.Scope().ProjectID), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}}, "required": []string{"recipient"}, "items": map[string]any{"type": "string", "description": "alice@example.test"}, "anyOf": []any{map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,8 +261,11 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if properties["recipient"].(map[string]any)["description"] != "[EMAIL_1]" {
 		t.Fatalf("captured property schema = %+v", properties["recipient"])
 	}
-	if strings.Contains(response.Message.Content, "alice@example.test") || strings.Contains(response.Message.ToolCalls[0].Arguments, "alice@example.test") {
-		t.Fatalf("provider response retained raw PII: %+v", response.Message)
+	if response.Message.Content != "Contact alice@example.test" {
+		t.Fatalf("provider response display content = %q, want authenticated display text preserved", response.Message.Content)
+	}
+	if strings.Contains(response.Message.ToolCalls[0].Arguments, "alice@example.test") {
+		t.Fatalf("provider response retained raw PII in non-approved tool arguments: %+v", response.Message)
 	}
 	if provider.calls != 1 {
 		t.Fatalf("provider calls=%d, want 1", provider.calls)

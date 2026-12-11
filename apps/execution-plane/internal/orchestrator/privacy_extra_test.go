@@ -199,7 +199,7 @@ func newPrivacyRuntimeTurn(t *testing.T, analyzer pii.Analyzer, chatID, turnID s
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: chatID}, pii.Claim{TurnID: turnID, APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: trustProjectA, WorkspaceID: "wsp_1", ChatID: chatID}, pii.Claim{TurnID: turnID, APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +211,9 @@ func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
 	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	provider := &privacyStreamingHistoryProvider{}
 	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}, member("researcher", PermissionSet{})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
+	if err := runtime.SetApprovedBudgetMindProjectID(trustProjectA); err != nil {
+		t.Fatal(err)
+	}
 	request := testRequest("cht_1", testUser("delegate"))
 	request.CompletionID = "cmpl_1"
 	request.Anonymize = true
@@ -223,7 +226,7 @@ func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
 	var childDone bool
 	for _, event := range events.Events() {
 		if event.Type == EventAgentTextDone && event.Agent != nil && event.Agent.Name == "researcher" {
-			childDone = event.Payload["text"] == "Contact [EMAIL_1]"
+			childDone = event.Payload["text"] == "Contact alice@example.test"
 		}
 	}
 	if !childDone || provider.parentCalls != 2 || len(provider.parentInputs) != 2 {
@@ -240,10 +243,13 @@ func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
 	}
 }
 
-func TestAnonymizedParentStreamUsesProtectedFinalResponseForDone(t *testing.T) {
+func TestAnonymizedParentStreamUsesDisplayFinalResponseForDone(t *testing.T) {
 	analyzer := &privacyRecordingAnalyzer{}
 	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, privacySingleStreamingProvider{})
+	if err := runtime.SetApprovedBudgetMindProjectID(trustProjectA); err != nil {
+		t.Fatal(err)
+	}
 	request := testRequest("cht_1", testUser("answer"))
 	request.CompletionID = "cmpl_1"
 	request.Anonymize = true
@@ -255,8 +261,8 @@ func TestAnonymizedParentStreamUsesProtectedFinalResponseForDone(t *testing.T) {
 	}
 	for _, event := range events.Events() {
 		if event.Type == EventAgentTextDone && event.Agent != nil && event.Agent.Role == "orchestrator" {
-			if event.Payload["text"] != "Final answer: [EMAIL_1]" {
-				t.Fatalf("parent done used accumulated raw stream: %+v", event.Payload)
+			if event.Payload["text"] != "Final answer: alice@example.test" {
+				t.Fatalf("parent done did not use display final response: %+v", event.Payload)
 			}
 			return
 		}
@@ -289,7 +295,7 @@ func TestPrivacyProviderRejectsEmbeddedDataURIInHistoryAndToolResults(t *testing
 	}
 }
 
-func TestPrivacyStreamingProviderPreservesStreamingAndMasksContent(t *testing.T) {
+func TestPrivacyStreamingProviderPreservesStreamingAndDisplaysContent(t *testing.T) {
 	turn, closeServer := newPrivacyTurnForTest(t)
 	defer closeServer()
 	inner := &privacyStreamingCapture{delta: "fragment", response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "alice@example.test"}}}
@@ -299,7 +305,7 @@ func TestPrivacyStreamingProviderPreservesStreamingAndMasksContent(t *testing.T)
 		t.Fatal("streaming provider capability was lost")
 	}
 	var deltas []string
-	response, err := streaming.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "alice@example.test"}}, nil, func(delta string) error {
+	response, err := streaming.ChatStream(withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), turn.Scope().ProjectID, turn.Scope().ProjectID), "model", []Message{{Role: "user", Content: "alice@example.test"}}, nil, func(delta string) error {
 		deltas = append(deltas, delta)
 		return nil
 	})
@@ -309,7 +315,7 @@ func TestPrivacyStreamingProviderPreservesStreamingAndMasksContent(t *testing.T)
 	if inner.calls != 1 || len(inner.messages) != 1 || strings.Contains(inner.messages[0].Content, "alice@example.test") {
 		t.Fatalf("captured stream request=%+v calls=%d", inner.messages, inner.calls)
 	}
-	if len(deltas) != 1 || deltas[0] != "fragment" || response.Message.Content != "[EMAIL_1]" {
+	if len(deltas) != 1 || deltas[0] != "fragment" || response.Message.Content != "alice@example.test" {
 		t.Fatalf("deltas=%v response=%+v", deltas, response.Message)
 	}
 }

@@ -156,6 +156,26 @@ func (f *turnLifecycle) refreshPrivacyRevision(p *Completion) {
 	f.mu.Unlock()
 }
 
+func (f *turnLifecycle) eventDisplayText(t string, agent *AgentRef, payload map[string]any, approved bool) error {
+	f.emitMu.Lock()
+	defer f.emitMu.Unlock()
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	if agent != nil {
+		if a, ok := f.agents[agent.InstanceID]; ok && a.closed {
+			f.mu.Unlock()
+			return nil
+		}
+	}
+	f.mu.Unlock()
+	event := NewEvent(t, agent, payload)
+	event.displayTextProvenance = approved
+	return f.sink.Emit(f.ctx, event)
+}
+
 func (f *turnLifecycle) event(t string, agent *AgentRef, payload map[string]any) error {
 	f.emitMu.Lock()
 	defer f.emitMu.Unlock()

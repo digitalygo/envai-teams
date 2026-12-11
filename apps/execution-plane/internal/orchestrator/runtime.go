@@ -204,6 +204,8 @@ type Runtime struct {
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration
 
+	approvedBudgetMindProjectID string
+
 	finalizationGrace time.Duration
 }
 
@@ -229,16 +231,42 @@ func NewRuntime(resolver TeamResolver, provider Provider, cfg subagent.Config, p
 	if !slices.Contains(tools, setChatTitleToolName) {
 		tools = append(tools, setChatTitleToolName)
 	}
+	approvedProjectID, _ := approvedBudgetMindProjectFromEnv()
 	return &Runtime{
-		resolver:     resolver,
-		provider:     provider,
-		cfg:          cfg,
-		primaryTools: tools,
-		compaction:   CompactionConfigFromEnv(),
-		titleTimeout: defaultChatTitleTimeout,
-		active:       make(map[string]*activeTurn),
-		children:     make(map[string]*childTask),
+		resolver:                    resolver,
+		provider:                    provider,
+		cfg:                         cfg,
+		primaryTools:                tools,
+		compaction:                  CompactionConfigFromEnv(),
+		titleTimeout:                defaultChatTitleTimeout,
+		approvedBudgetMindProjectID: approvedProjectID,
+		active:                      make(map[string]*activeTurn),
+		children:                    make(map[string]*childTask),
 	}
+}
+
+func (rt *Runtime) SetApprovedBudgetMindProjectID(projectID string) error {
+	parsed, err := parseApprovedBudgetMindProjectID(projectID)
+	if err != nil {
+		return err
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.approvedBudgetMindProjectID = parsed
+	return nil
+}
+
+func (rt *Runtime) approvedBudgetMindProject() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.approvedBudgetMindProjectID
+}
+
+func (rt *Runtime) ApprovedBudgetMindProjectID() string {
+	if rt == nil {
+		return ""
+	}
+	return rt.approvedBudgetMindProject()
 }
 
 // SetFilesystem installs the workspace-scoped fake filesystem adapter used by
@@ -646,7 +674,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 			return rt.finish(st, errTurnCancelled)
 		}
 		if st.finalText != "" {
-			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
+			if err := st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
 				return rt.finish(st, err)
 			}
 		}

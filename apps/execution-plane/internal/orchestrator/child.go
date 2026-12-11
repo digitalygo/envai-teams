@@ -153,7 +153,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if sp, ok := child.st.provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
-				return child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
+				return child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
 			})
 		} else {
 			res, err = child.st.provider.Chat(ctx, c.Model, history, tools)
@@ -199,9 +199,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					if tc.Name == cronToolName {
 						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 						child.addToolCall()
-						history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+						history = append(history, approvedToolResultMessage(tc, result.content))
 					} else {
-						history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+						history = append(history, approvedToolResultMessage(tc, StructuredToolError("forbidden_tool", "tool is not authorized")))
 					}
 					continue
 				}
@@ -235,7 +235,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 								return "", err
 							}
 							child.addToolCall()
-							history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+							history = append(history, approvedToolResultMessage(tc, output))
 							continue
 						}
 					}
@@ -252,13 +252,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(tc, output))
 					continue
 				}
 				if tc.Name == cronToolName {
 					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(tc, result.content))
 					continue
 				}
 				// Client tools are delegated to the per-turn broker (the
@@ -272,7 +272,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(tc, output))
 					continue
 				}
 				if tc.Name == deleteArtifactToolName {
@@ -281,7 +281,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(tc, output))
 					continue
 				}
 				if child.st.req.PrivacyTurn != nil && !internalResolved {
@@ -339,7 +339,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					}
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
-				history = append(history, Message{Role: "tool", Content: content, ToolCallID: tc.ID})
+				history = append(history, approvedToolResultMessage(tc, content))
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,
@@ -355,11 +355,11 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if content != "" {
 			if streamed == "" {
-				if err := child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
+				if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
 					return "", err
 				}
 			}
-			if err := child.st.emit(EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
+			if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
 				return "", err
 			}
 			return content, nil

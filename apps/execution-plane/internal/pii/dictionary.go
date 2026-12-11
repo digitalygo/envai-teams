@@ -71,6 +71,129 @@ func ValidatePlaceholderReferences(text string, dictionary map[string]string) er
 	return nil
 }
 
+var bracketTokenPattern = regexp.MustCompile(`\[([A-Za-z0-9_]+)\]`)
+
+func ValidateKnownPlaceholders(text string, dictionary map[string]string) error {
+	if !utf8.ValidString(text) {
+		return ErrInvalidText
+	}
+	for _, token := range placeholderCandidate.FindAllString(text, -1) {
+		if _, _, ok := parsePlaceholder(token); !ok {
+			return ErrPlaceholder
+		}
+		if _, ok := dictionary[token]; !ok {
+			return ErrPlaceholder
+		}
+	}
+	for _, match := range bracketTokenPattern.FindAllStringSubmatch(text, -1) {
+		if !isKnownLabelReference(match[1]) {
+			continue
+		}
+		if _, _, ok := parsePlaceholder(match[0]); !ok {
+			return ErrPlaceholder
+		}
+		if _, ok := dictionary[match[0]]; !ok {
+			return ErrPlaceholder
+		}
+	}
+	for index := 0; index < len(text); index++ {
+		if text[index] != '[' {
+			continue
+		}
+		end := index + 1
+		for end < len(text) && isBracketInnerByte(text[end]) {
+			end++
+		}
+		if end < len(text) && text[end] == ']' {
+			index = end
+			continue
+		}
+		if isKnownLabelReference(text[index+1 : end]) {
+			return ErrPlaceholder
+		}
+	}
+	return nil
+}
+
+func isKnownLabelReference(inner string) bool {
+	for _, canonical := range categoryLabels {
+		if inner == canonical || strings.HasPrefix(inner, canonical+"_") {
+			return true
+		}
+	}
+	separator := strings.Index(inner, "_")
+	if separator < 0 {
+		return false
+	}
+	label := inner[:separator]
+	rest := inner[separator+1:]
+	return isCanonicalCategory(label) || (rest != "" && isAllDigits(rest))
+}
+
+func isBracketInnerByte(value byte) bool {
+	return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9') || value == '_'
+}
+
+func PartialPlaceholderSuffixLength(text string) int {
+	start := strings.LastIndex(text, "[")
+	if start < 0 {
+		return 0
+	}
+	suffix := text[start:]
+	if strings.Contains(suffix, "]") {
+		return 0
+	}
+	if !isPartialPlaceholderInner(suffix[1:]) {
+		return 0
+	}
+	return len(suffix)
+}
+
+func isPartialPlaceholderInner(inner string) bool {
+	for _, canonical := range categoryLabels {
+		if strings.HasPrefix(canonical, inner) {
+			return true
+		}
+		if strings.HasPrefix(inner, canonical+"_") && isAllDigits(inner[len(canonical)+1:]) {
+			return true
+		}
+	}
+	label := inner
+	rest := ""
+	hasSeparator := false
+	if separator := strings.Index(inner, "_"); separator >= 0 {
+		label = inner[:separator]
+		rest = inner[separator+1:]
+		hasSeparator = true
+	}
+	for _, r := range label {
+		if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	if !isAllDigits(rest) {
+		return false
+	}
+	if label == "" {
+		return !hasSeparator || rest != ""
+	}
+	for _, canonical := range categoryLabels {
+		if strings.HasPrefix(canonical, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(value string) bool {
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isCanonicalCategory(label string) bool {
 	return slices.Contains(categoryLabels[:], label)
 }

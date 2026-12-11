@@ -238,6 +238,9 @@ func TestSetChatTitleToolCanonicalSchemaSurvivesBuildingNumAnalyzerOnEmptyTeamRo
 	}
 	provider := &privacyToolStreamCapture{}
 	runtime := newTestRuntime(&fakeResolver{team: testTeam(PermissionSet{}), defaults: map[string]string{RoleOrchestrator: "model"}}, provider)
+	if err := runtime.SetApprovedBudgetMindProjectID(trustProjectA); err != nil {
+		t.Fatal(err)
+	}
 	request := testRequest("cht_title_canon", testUser(sanitizedInput))
 	request.CompletionID = "cmpl_title_canon"
 	request.Anonymize = true

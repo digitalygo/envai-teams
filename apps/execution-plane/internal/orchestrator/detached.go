@@ -122,6 +122,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	taskCtx = usage.WithScope(taskCtx, scope)
 	if st.req.PrivacyTurn != nil {
 		taskCtx = pii.WithTurn(taskCtx, st.req.PrivacyTurn)
+		taskCtx = withoutForegroundPrivacyApproval(taskCtx)
 	}
 	state.ctx, state.sink, state.clientTools = taskCtx, execution.Sink, execution.Broker
 	if execution.Sink == nil {

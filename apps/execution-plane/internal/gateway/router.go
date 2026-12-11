@@ -75,7 +75,14 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
 	store := orchestrator.NewStore(pool)
+	approvedProjectID, err := orchestrator.ApprovedBudgetMindProjectFromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
+	if err := rt.SetApprovedBudgetMindProjectID(approvedProjectID); err != nil {
+		return nil, nil, err
+	}
 	rt.SetChatTitleStore(store)
 	piiService, piiConfigErr := piiServiceFromEnv(pool)
 	if piiConfigErr != nil {

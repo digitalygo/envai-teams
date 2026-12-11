@@ -213,6 +213,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	}
 	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
+	if st.req.PrivacyTurn != nil {
+		childCtx = withDisplayPrivacyBinding(childCtx, st.req.ProjectID, rt.approvedBudgetMindProject())
+	}
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {
 		cancel()

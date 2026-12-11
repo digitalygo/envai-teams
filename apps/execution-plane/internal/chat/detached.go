@@ -81,6 +81,8 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 	if privacyTurn != nil {
 		taskCtx = pii.WithTurn(taskCtx, privacyTurn)
 		executionCtx = pii.WithTurn(executionCtx, privacyTurn)
+		taskCtx = orchestrator.WithoutForegroundPrivacyApproval(taskCtx)
+		executionCtx = orchestrator.WithoutForegroundPrivacyApproval(executionCtx)
 	}
 	if c.tasks == nil {
 		c.tasks = make(map[string]*taskRecord)

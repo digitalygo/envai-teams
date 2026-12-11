@@ -2,15 +2,19 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
@@ -46,38 +50,102 @@ func wrapPrivacyProvider(provider Provider, turn *pii.Turn) Provider {
 }
 
 func (p *privacyProvider) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	requestStart := time.Now()
 	protectedMessages, protectedTools, err := p.protectRequest(ctx, messages, tools)
 	if err != nil {
+		logPrivacyProtectionRequestFailure(ctx, p.turn, err, time.Since(requestStart))
 		return ProviderResponse{}, PrivacyBoundaryError(err)
 	}
+	logPrivacyProtectionRequestSuccess(ctx, p.turn, time.Since(requestStart))
+	executionStart := time.Now()
 	result, err := p.provider.Chat(ctx, model, protectedMessages, protectedTools)
 	if err != nil {
+		logPrivacyProviderExecutionFailure(ctx, p.turn, err, time.Since(executionStart))
 		result.Message = AssistantMessage{}
 		return result, privacyProviderError(ctx, err)
 	}
-	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
+	logPrivacyProviderExecutionSuccess(ctx, p.turn, time.Since(executionStart))
+	protectionStart := time.Now()
+	protectedMessage, rejection, err := p.finishAssistantMessageDetailed(ctx, approvedOfferedToolNames(tools), tools, result.Message)
+	rejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
+	rejection.durationMS = time.Since(protectionStart).Milliseconds()
+	result.Message = protectedMessage
 	if err != nil {
-		logAssistantProtectionFailure(err)
+		logAssistantProtectionFailure(err, rejection)
+		result.Message = AssistantMessage{}
 		return result, PrivacyBoundaryError(err)
 	}
+	logAssistantProtectionSuccess(rejection)
 	return result, nil
 }
 
 func (p *privacyStreamingProvider) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(string) error) (ProviderResponse, error) {
+	requestStart := time.Now()
 	protectedMessages, protectedTools, err := p.protectRequest(ctx, messages, tools)
 	if err != nil {
+		logPrivacyProtectionRequestFailure(ctx, p.turn, err, time.Since(requestStart))
 		return ProviderResponse{}, PrivacyBoundaryError(err)
 	}
-	result, err := p.stream.ChatStream(ctx, model, protectedMessages, protectedTools, onDelta)
+	logPrivacyProtectionRequestSuccess(ctx, p.turn, time.Since(requestStart))
+	executionStart := time.Now()
+	var filter *displayDeltaBuffer
+	streamDelta := onDelta
+	if onDelta != nil {
+		filter = newDisplayDeltaFilter(onDelta)
+		streamDelta = func(delta string) error {
+			return filter.push(delta)
+		}
+	}
+	result, err := p.stream.ChatStream(ctx, model, protectedMessages, protectedTools, streamDelta)
+	if filter != nil && filter.validationErr != nil {
+		rejection := newPrivacyRejection(len(result.Message.ToolCalls))
+		rejection.field = "content"
+		rejection.detail = displayContentRejectionDetail(filter.joined())
+		rejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
+		logAssistantProtectionFailure(filter.validationErr, rejection)
+		result.Message = AssistantMessage{}
+		return result, PrivacyBoundaryError(filter.validationErr)
+	}
 	if err != nil {
+		logPrivacyProviderExecutionFailure(ctx, p.turn, err, time.Since(executionStart))
 		result.Message = AssistantMessage{}
 		return result, privacyProviderError(ctx, err)
 	}
-	result.Message, err = protectAssistantMessage(ctx, p.turn, result.Message)
+	logPrivacyProviderExecutionSuccess(ctx, p.turn, time.Since(executionStart))
+	protectionStart := time.Now()
+	protectedMessage, rejection, err := p.finishAssistantMessageDetailed(ctx, approvedOfferedToolNames(tools), tools, result.Message)
+	rejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
+	rejection.durationMS = time.Since(protectionStart).Milliseconds()
+	result.Message = protectedMessage
+	if err == nil && filter != nil {
+		if displayApprovedForTurn(ctx, p.turn) {
+			if flushErr := filter.flush(); flushErr != nil {
+				if filter.validationErr != nil {
+					flushRejection := newPrivacyRejection(len(result.Message.ToolCalls))
+					flushRejection.field = "content"
+					flushRejection.detail = displayContentRejectionDetail(filter.joined())
+					flushRejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
+					flushRejection.durationMS = rejection.durationMS
+					logAssistantProtectionFailure(filter.validationErr, flushRejection)
+					result.Message = AssistantMessage{}
+					return result, PrivacyBoundaryError(filter.validationErr)
+				}
+				result.Message = AssistantMessage{}
+				return result, flushErr
+			}
+		} else if result.Message.Content != "" {
+			if flushErr := onDelta(result.Message.Content); flushErr != nil {
+				result.Message = AssistantMessage{}
+				return result, flushErr
+			}
+		}
+	}
 	if err != nil {
-		logAssistantProtectionFailure(err)
+		logAssistantProtectionFailure(err, rejection)
+		result.Message = AssistantMessage{}
 		return result, PrivacyBoundaryError(err)
 	}
+	logAssistantProtectionSuccess(rejection)
 	return result, nil
 }
 
@@ -131,101 +199,266 @@ func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message
 }
 
 func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
+	protected, _, err := protectMessageDetailed(ctx, turn, message, nil, false)
+	return protected, err
+}
+
+func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message, offeredTools []Tool, collectDiagnostic bool) (Message, privacyRejection, error) {
+	rejection := newPrivacyRejection(len(message.ToolCalls))
 	if len(message.Files) > 0 {
-		return Message{}, pii.ErrUnsupportedJSON
+		rejection.detail = "unsupported_json"
+		return Message{}, rejection, pii.ErrUnsupportedJSON
 	}
-	content, err := protectText(ctx, turn, message.Content)
+	content, detail, err := protectTextDetailed(ctx, turn, message.Content)
 	if err != nil {
-		return Message{}, err
+		rejection.field = "content"
+		rejection.detail = detail
+		return Message{}, rejection, err
 	}
-	if err := validateSchemaText(ctx, turn, message.ToolCallID); err != nil {
-		return Message{}, err
+	if approvedResultProvenanceValid(ctx, turn, message) {
+		if detail, err = validateOpaqueCorrelationToken(message.ToolCallID); err != nil {
+			rejection.field = "tool_call_id"
+			rejection.detail = detail
+			return Message{}, rejection, err
+		}
+	} else if detail, err = validateSchemaTextDetailed(ctx, turn, message.ToolCallID); err != nil {
+		rejection.field = "tool_call_id"
+		rejection.detail = detail
+		return Message{}, rejection, err
 	}
 	message.Content = content
 	message.ToolCalls = append([]ToolCall(nil), message.ToolCalls...)
+	seenCallIDs := make(map[string]struct{}, len(message.ToolCalls))
 	for index, call := range message.ToolCalls {
-		if err := validateSchemaText(ctx, turn, call.ID); err != nil {
-			return Message{}, err
+		rejection.rejectedCallIndex = index
+		rejection.toolName, rejection.toolCategory = classifyPrivacyToolCall(call.Name, offeredTools)
+		if call.ID != "" {
+			if _, duplicate := seenCallIDs[call.ID]; duplicate {
+				rejection.field = "tool_call_id"
+				rejection.detail = "duplicate_tool_call_id"
+				return Message{}, rejection, pii.ErrUnsupportedJSON
+			}
+			seenCallIDs[call.ID] = struct{}{}
 		}
-		if err := validateSchemaText(ctx, turn, call.Name); err != nil {
-			return Message{}, err
+		if approvedCallProvenanceValid(ctx, turn, call) {
+			if detail, err = validateOpaqueCorrelationToken(call.ID); err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = detail
+				return Message{}, rejection, err
+			}
+		} else {
+			if detail, err = validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = detail
+				return Message{}, rejection, err
+			}
+			if detail, err = validateSchemaTextDetailed(ctx, turn, call.Name); err != nil {
+				rejection.field = "tool_call_name"
+				rejection.detail = detail
+				return Message{}, rejection, err
+			}
 		}
-		protected, err := protectToolCallArguments(ctx, turn, call)
+		var diagnostic *privacyArgumentsDiagnostic
+		if collectDiagnostic {
+			diagnostic = newPrivacyArgumentsDiagnostic()
+		}
+		protected, argumentDetail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
 		if err != nil {
-			return Message{}, err
+			rejection.field = "tool_call_arguments"
+			rejection.detail = argumentDetail
+			if diagnostic != nil {
+				rejection.numericKind = diagnostic.numericKind
+				rejection.numericShape = diagnostic.numericShape
+				rejection.digitBucket = diagnostic.digitBucket
+				rejection.preorderPosition = diagnostic.rejectedPosition
+				rejection.preorderDepth = diagnostic.rejectedDepth
+				rejection.topLevelArgCount = diagnostic.topLevelArgCount
+			}
+			return Message{}, rejection, err
 		}
 		message.ToolCalls[index] = protected
 	}
-	return message, nil
+	return message, newPrivacyRejection(len(message.ToolCalls)), nil
 }
 
-func protectAssistantMessage(ctx context.Context, turn *pii.Turn, message AssistantMessage) (AssistantMessage, error) {
-	protected, err := ProtectMessage(ctx, turn, Message{Content: message.Content, ToolCalls: message.ToolCalls})
+func PrivacyProtectionFailureReason(err error) string {
+	return privacyProtectionFailureReason(err)
+}
+
+func protectAssistantMessageDetailed(ctx context.Context, turn *pii.Turn, message AssistantMessage, offeredTools []Tool) (AssistantMessage, privacyRejection, error) {
+	protected, rejection, err := protectMessageDetailed(ctx, turn, Message{Content: message.Content, ToolCalls: message.ToolCalls}, offeredTools, true)
 	if err != nil {
-		return AssistantMessage{}, err
+		return AssistantMessage{}, rejection, err
 	}
 	message.Content = protected.Content
 	message.ToolCalls = protected.ToolCalls
-	return message, nil
+	return message, rejection, nil
 }
 
-func logAssistantProtectionFailure(err error) {
-	log.Printf("pii_protection_failed stage=assistant_response reason=%s", privacyProtectionFailureReason(err))
-}
-
-func privacyProtectionFailureReason(err error) string {
-	switch {
-	case errors.Is(err, pii.ErrPlaceholder):
-		return "placeholder_conflict"
-	case errors.Is(err, pii.ErrObserver):
-		return "dictionary_observer"
-	case errors.Is(err, pii.ErrClaim), errors.Is(err, pii.ErrInvalidClaim):
-		return "dictionary_claim"
-	case errors.Is(err, pii.ErrRevision), errors.Is(err, pii.ErrDictionaryConflict), errors.Is(err, pii.ErrForkConflict):
-		return "dictionary_revision"
-	case errors.Is(err, pii.ErrCorrupt), errors.Is(err, pii.ErrInvalidDictionary), errors.Is(err, pii.ErrInvalidKey), errors.Is(err, pii.ErrDictionaryLimit):
-		return "dictionary_corrupt"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "analyzer_timeout"
-	case errors.Is(err, pii.ErrBusy):
-		return "analyzer_busy"
-	case errors.Is(err, pii.ErrUnavailable), errors.Is(err, pii.ErrTransport), errors.Is(err, pii.ErrStatus), errors.Is(err, pii.ErrUnauthorized), errors.Is(err, pii.ErrPinnedTransportRequired):
-		return "analyzer_unavailable"
-	case errors.Is(err, pii.ErrInvalidResponse), errors.Is(err, pii.ErrResponseTooLarge):
-		return "invalid_response"
-	case errors.Is(err, pii.ErrUnsupportedJSON):
-		return "unsupported_json"
-	case errors.Is(err, pii.ErrInvalidText):
-		return "invalid_text"
-	case errors.Is(err, pii.ErrRequestTooLarge):
-		return "analyzer_request_too_large"
-	default:
-		return "unknown"
+func (p *privacyProvider) finishAssistantMessageDetailed(ctx context.Context, offeredApproved map[string]struct{}, offeredTools []Tool, message AssistantMessage) (AssistantMessage, privacyRejection, error) {
+	if displayApprovedForTurn(ctx, p.turn) {
+		return validateAssistantMessageForDisplayDetailed(ctx, p.turn, offeredApproved, offeredTools, message)
 	}
+	return protectAssistantMessageDetailed(ctx, p.turn, message, offeredTools)
+}
+
+func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.Turn, offeredApproved map[string]struct{}, offeredTools []Tool, message AssistantMessage) (AssistantMessage, privacyRejection, error) {
+	rejection := newPrivacyRejection(len(message.ToolCalls))
+	if err := validateAssistantDisplayText(message.Content); err != nil {
+		rejection.field = "content"
+		rejection.detail = displayContentRejectionDetail(message.Content)
+		return AssistantMessage{}, rejection, err
+	}
+	validatedCalls := append([]ToolCall(nil), message.ToolCalls...)
+	binding, bindingApproved := approvedToolBinding(ctx, turn)
+	seenCallIDs := make(map[string]struct{}, len(message.ToolCalls))
+	for index, call := range message.ToolCalls {
+		rejection.rejectedCallIndex = index
+		rejection.toolName, rejection.toolCategory = classifyPrivacyToolCall(call.Name, offeredTools)
+		if call.ID != "" {
+			if _, duplicate := seenCallIDs[call.ID]; duplicate {
+				rejection.field = "tool_call_id"
+				rejection.detail = "duplicate_tool_call_id"
+				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			}
+			seenCallIDs[call.ID] = struct{}{}
+		}
+		_, approvedOffered := offeredApproved[call.Name]
+		if bindingApproved && approvedOffered {
+			if detail, err := validateSupportedProviderToolCallID(call.ID); err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = detail
+				return AssistantMessage{}, rejection, err
+			}
+			if turn == nil || turn.Claim().TurnID == "" {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			}
+			if topLevelArgCount, err := validateApprovedToolArgumentsDetailed(turn, call.Name, call.Arguments); err != nil {
+				rejection.field = "tool_call_arguments"
+				rejection.topLevelArgCount = topLevelArgCount
+				if errors.Is(err, pii.ErrUnsupportedJSON) {
+					rejection.detail = "unsupported_json"
+				}
+				return AssistantMessage{}, rejection, err
+			}
+			correlationID, err := mintApprovedCorrelationToken()
+			if err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			}
+			call.ID = correlationID
+			call.approvedMark = newApprovedToolCallMark(binding.projectID, turn.Claim().TurnID, correlationID, call.Name, call.Arguments)
+			validatedCalls[index] = call
+			continue
+		}
+		if detail, err := validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
+			rejection.field = "tool_call_id"
+			rejection.detail = detail
+			return AssistantMessage{}, rejection, err
+		}
+		if detail, err := validateSchemaTextDetailed(ctx, turn, call.Name); err != nil {
+			rejection.field = "tool_call_name"
+			rejection.detail = detail
+			return AssistantMessage{}, rejection, err
+		}
+		diagnostic := newPrivacyArgumentsDiagnostic()
+		protected, argumentDetail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
+		if err != nil {
+			rejection.field = "tool_call_arguments"
+			rejection.detail = argumentDetail
+			rejection.numericKind = diagnostic.numericKind
+			rejection.numericShape = diagnostic.numericShape
+			rejection.digitBucket = diagnostic.digitBucket
+			rejection.preorderPosition = diagnostic.rejectedPosition
+			rejection.preorderDepth = diagnostic.rejectedDepth
+			rejection.topLevelArgCount = diagnostic.topLevelArgCount
+			return AssistantMessage{}, rejection, err
+		}
+		validatedCalls[index] = protected
+	}
+	message.ToolCalls = validatedCalls
+	return message, newPrivacyRejection(len(message.ToolCalls)), nil
+}
+
+func displayContentRejectionDetail(value string) string {
+	if pii.ContainsDataURI(value) {
+		return "data_uri"
+	}
+	if len(value) >= 128 && isBase64Value(value) {
+		return "base64_like_text"
+	}
+	return ""
 }
 
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
+	protected, _, err := protectToolCallArgumentsDetailed(ctx, turn, call, nil)
+	return protected, err
+}
+
+func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic) (ToolCall, string, error) {
 	if strings.TrimSpace(call.Arguments) == "" {
-		return ToolCall{}, pii.ErrUnsupportedJSON
+		return ToolCall{}, "empty_arguments", pii.ErrUnsupportedJSON
 	}
 	value, err := decodeJSONValue(call.Arguments)
 	if err != nil {
-		return ToolCall{}, pii.ErrUnsupportedJSON
+		return ToolCall{}, "json_decode_or_validation_failed", pii.ErrUnsupportedJSON
 	}
 	object, ok := value.(map[string]any)
 	if !ok {
-		return ToolCall{}, pii.ErrUnsupportedJSON
+		return ToolCall{}, "json_not_object", pii.ErrUnsupportedJSON
 	}
-	protected, err := protectDataValue(ctx, turn, object)
-	if err != nil {
-		return ToolCall{}, err
+	if diagnostic != nil {
+		diagnostic.topLevelArgCount = len(object)
+	}
+	var protected any
+	approvedBinding, approved := approvedToolBinding(ctx, turn)
+	useApprovedMark := approved && foregroundPrivacyApproval(ctx, turn) && call.approvedMark != nil && call.approvedMark.projectID == approvedBinding.projectID && call.approvedMark.turnID != "" && call.approvedMark.turnID == turn.Claim().TurnID && call.approvedMark.correlationID == call.ID && call.approvedMark.toolName == call.Name && call.approvedMark.argumentsDigest == approvedArgumentsDigest(call.Arguments) && approvedShapeIsValid(call.Name, object)
+	if useApprovedMark {
+		if _, err := validateOpaqueCorrelationToken(call.ID); err != nil {
+			useApprovedMark = false
+		}
+	}
+	if useApprovedMark {
+		privacyNextPosition(diagnostic)
+		protectedObject := make(map[string]any, len(object))
+		keys := make([]string, 0, len(object))
+		for key := range object {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			privacyNextPosition(diagnostic)
+			if isApprovedPagingField(call.Name, key) {
+				privacyNextPosition(diagnostic)
+				protectedObject[key] = object[key]
+				continue
+			}
+			protectedValue, detail, protectErr := protectDataValueDetailed(ctx, turn, object[key], 1, diagnostic)
+			if protectErr != nil {
+				return ToolCall{}, detail, protectErr
+			}
+			protectedObject[key] = protectedValue
+		}
+		protected = protectedObject
+	} else {
+		var detail string
+		protected, detail, err = protectDataValueDetailed(ctx, turn, object, 0, diagnostic)
+		if err != nil {
+			return ToolCall{}, detail, err
+		}
 	}
 	encoded, err := json.Marshal(protected)
 	if err != nil {
-		return ToolCall{}, pii.ErrUnsupportedJSON
+		return ToolCall{}, "", pii.ErrUnsupportedJSON
 	}
 	call.Arguments = string(encoded)
-	return call, nil
+	if useApprovedMark {
+		call.approvedMark = newApprovedToolCallMark(approvedBinding.projectID, call.approvedMark.turnID, call.approvedMark.correlationID, call.Name, call.Arguments)
+	}
+	return call, "", nil
 }
 
 func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error) {
@@ -345,19 +578,25 @@ func decodeJSONToken(decoder *json.Decoder) (any, error) {
 }
 
 func protectText(ctx context.Context, turn *pii.Turn, value string) (string, error) {
+	protected, _, err := protectTextDetailed(ctx, turn, value)
+	return protected, err
+}
+
+func protectTextDetailed(ctx context.Context, turn *pii.Turn, value string) (string, string, error) {
 	if !utf8.ValidString(value) {
-		return "", pii.ErrInvalidText
+		return "", "", pii.ErrInvalidText
 	}
 	if strings.TrimSpace(value) == "" {
-		return value, nil
+		return value, "", nil
 	}
 	if pii.ContainsDataURI(value) {
-		return "", pii.ErrUnsupportedJSON
+		return "", "data_uri", pii.ErrUnsupportedJSON
 	}
 	if len(value) >= 128 && isBase64Value(value) {
-		return "", pii.ErrUnsupportedJSON
+		return "", "base64_like_text", pii.ErrUnsupportedJSON
 	}
-	return turn.Text(ctx, value)
+	protected, err := turn.Text(ctx, value)
+	return protected, "", err
 }
 
 func isBase64Value(value string) bool {
@@ -371,35 +610,57 @@ func isBase64Value(value string) bool {
 }
 
 func protectDataValue(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	protected, _, err := protectDataValueDetailed(ctx, turn, value, 0, nil)
+	return protected, err
+}
+
+func protectDataValueDetailed(ctx context.Context, turn *pii.Turn, value any, depth int, diagnostic *privacyArgumentsDiagnostic) (any, string, error) {
+	position := -1
+	if diagnostic != nil {
+		position = diagnostic.nextPosition
+		diagnostic.nextPosition++
+	}
+	protected, detail, err := protectDataValueAt(ctx, turn, value, depth, diagnostic)
+	if err != nil {
+		markPrivacyRejection(diagnostic, position, depth)
+	}
+	return protected, detail, err
+}
+
+func protectDataValueAt(ctx context.Context, turn *pii.Turn, value any, depth int, diagnostic *privacyArgumentsDiagnostic) (any, string, error) {
 	switch typed := value.(type) {
 	case nil, bool:
-		return value, nil
+		return value, "", nil
 	case string:
-		return protectText(ctx, turn, typed)
+		return protectTextDetailed(ctx, turn, typed)
 	case json.Number:
-		if err := protectNumber(ctx, turn, typed.String()); err != nil {
-			return nil, err
+		numeric, detail, err := protectNumberDetailed(ctx, turn, typed.String())
+		if err != nil {
+			markPrivacyNumericDiagnostic(diagnostic, numeric)
+			return nil, detail, err
 		}
-		return typed, nil
+		return typed, "", nil
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		raw, err := marshalJSONNumber(value)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		if err := protectNumber(ctx, turn, raw); err != nil {
-			return nil, err
+		numeric, detail, err := protectNumberDetailed(ctx, turn, raw)
+		if err != nil {
+			markPrivacyNumericDiagnostic(diagnostic, numeric)
+			return nil, detail, err
 		}
-		return value, nil
+		return value, "", nil
 	case []any:
 		result := make([]any, len(typed))
 		for index, item := range typed {
-			protected, err := protectDataValue(ctx, turn, item)
+			protected, detail, err := protectDataValueDetailed(ctx, turn, item, depth+1, diagnostic)
 			if err != nil {
-				return nil, err
+				return nil, detail, err
 			}
 			result[index] = protected
 		}
-		return result, nil
+		return result, "", nil
 	case map[string]any:
 		result := make(map[string]any, len(typed))
 		keys := make([]string, 0, len(typed))
@@ -408,20 +669,23 @@ func protectDataValue(ctx context.Context, turn *pii.Turn, value any) (any, erro
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			protectedKey, err := protectText(ctx, turn, key)
+			keyPosition := privacyNextPosition(diagnostic)
+			protectedKey, detail, err := protectTextDetailed(ctx, turn, key)
 			if err != nil {
-				return nil, err
+				markPrivacyRejection(diagnostic, keyPosition, depth+1)
+				return nil, detail, err
 			}
 			if _, exists := result[protectedKey]; exists {
-				return nil, pii.ErrUnsupportedJSON
+				markPrivacyRejection(diagnostic, keyPosition, depth+1)
+				return nil, "normalized_key_collision", pii.ErrUnsupportedJSON
 			}
-			protectedValue, err := protectDataValue(ctx, turn, typed[key])
+			protectedValue, detail, err := protectDataValueDetailed(ctx, turn, typed[key], depth+1, diagnostic)
 			if err != nil {
-				return nil, err
+				return nil, detail, err
 			}
 			result[protectedKey] = protectedValue
 		}
-		return result, nil
+		return result, "", nil
 	case map[string]string:
 		result := make(map[string]string, len(typed))
 		keys := make([]string, 0, len(typed))
@@ -430,47 +694,59 @@ func protectDataValue(ctx context.Context, turn *pii.Turn, value any) (any, erro
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			protectedKey, err := protectText(ctx, turn, key)
+			keyPosition := privacyNextPosition(diagnostic)
+			protectedKey, detail, err := protectTextDetailed(ctx, turn, key)
 			if err != nil {
-				return nil, err
+				markPrivacyRejection(diagnostic, keyPosition, depth+1)
+				return nil, detail, err
 			}
 			if _, exists := result[protectedKey]; exists {
-				return nil, pii.ErrUnsupportedJSON
+				markPrivacyRejection(diagnostic, keyPosition, depth+1)
+				return nil, "normalized_key_collision", pii.ErrUnsupportedJSON
 			}
-			protectedValue, err := protectText(ctx, turn, typed[key])
+			valuePosition := privacyNextPosition(diagnostic)
+			protectedValue, detail, err := protectTextDetailed(ctx, turn, typed[key])
 			if err != nil {
-				return nil, err
+				markPrivacyRejection(diagnostic, valuePosition, depth+1)
+				return nil, detail, err
 			}
 			result[protectedKey] = protectedValue
 		}
-		return result, nil
+		return result, "", nil
 	case []string:
 		result := make([]string, len(typed))
 		for index, item := range typed {
-			protected, err := protectText(ctx, turn, item)
+			elementPosition := privacyNextPosition(diagnostic)
+			protected, detail, err := protectTextDetailed(ctx, turn, item)
 			if err != nil {
-				return nil, err
+				markPrivacyRejection(diagnostic, elementPosition, depth+1)
+				return nil, detail, err
 			}
 			result[index] = protected
 		}
-		return result, nil
+		return result, "", nil
 	default:
-		return nil, pii.ErrUnsupportedJSON
+		return nil, "", pii.ErrUnsupportedJSON
 	}
 }
 
 func protectNumber(ctx context.Context, turn *pii.Turn, number string) error {
+	_, _, err := protectNumberDetailed(ctx, turn, number)
+	return err
+}
+
+func protectNumberDetailed(ctx context.Context, turn *pii.Turn, number string) (privacyNumericDiagnostic, string, error) {
 	if longDigitSequence(number) {
-		return pii.ErrUnsupportedJSON
+		return privacyNumericDiagnostic{kind: "long_digit_sequence", shape: privacyNumericShape(number), bucket: privacyDigitBucket(number)}, "rejected_numeric_value", pii.ErrUnsupportedJSON
 	}
-	protected, err := protectText(ctx, turn, number)
+	protected, detail, err := protectTextDetailed(ctx, turn, number)
 	if err != nil {
-		return err
+		return privacyNumericDiagnostic{}, detail, err
 	}
 	if protected != number {
-		return pii.ErrUnsupportedJSON
+		return privacyNumericDiagnostic{kind: "rewritten_numeric", shape: privacyNumericShape(number), bucket: privacyDigitBucket(number)}, "rejected_numeric_value", pii.ErrUnsupportedJSON
 	}
-	return nil
+	return privacyNumericDiagnostic{}, "", nil
 }
 
 func marshalJSONNumber(value any) (string, error) {
@@ -702,15 +978,115 @@ func sortedSchemaKeys(schema map[string]any) []string {
 	return keys
 }
 
-func validateSchemaText(ctx context.Context, turn *pii.Turn, text string) error {
-	protected, err := protectText(ctx, turn, text)
+var supportedProviderToolCallIDPattern = regexp.MustCompile(`\A(?:call|toolu)_[A-Za-z0-9]{8,64}\z`)
+
+var opaqueCorrelationTokenPattern = regexp.MustCompile(`\Actok_[A-Za-z0-9_-]{22}\z`)
+
+func validateSupportedProviderToolCallID(id string) (string, error) {
+	if !utf8.ValidString(id) {
+		return "malformed_tool_call_id", pii.ErrInvalidText
+	}
+	if !supportedProviderToolCallIDPattern.MatchString(id) {
+		return "malformed_tool_call_id", pii.ErrUnsupportedJSON
+	}
+	return "", nil
+}
+
+func validateOpaqueCorrelationToken(id string) (string, error) {
+	if !utf8.ValidString(id) {
+		return "malformed_tool_call_id", pii.ErrInvalidText
+	}
+	if !opaqueCorrelationTokenPattern.MatchString(id) {
+		return "malformed_tool_call_id", pii.ErrUnsupportedJSON
+	}
+	return "", nil
+}
+
+func mintApprovedCorrelationToken() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return "ctok_" + base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+func approvedArgumentsDigest(arguments string) [32]byte {
+	return sha256.Sum256([]byte(arguments))
+}
+
+func newApprovedToolCallMark(projectID string, turnID string, correlationID string, toolName string, arguments string) *approvedToolCallMark {
+	return &approvedToolCallMark{projectID: projectID, turnID: turnID, correlationID: correlationID, toolName: toolName, argumentsDigest: approvedArgumentsDigest(arguments)}
+}
+
+func approvedCallProvenanceValid(ctx context.Context, turn *pii.Turn, call ToolCall) bool {
+	binding, approved := approvedToolBinding(ctx, turn)
+	if !approved || !foregroundPrivacyApproval(ctx, turn) || call.approvedMark == nil || turn == nil {
+		return false
+	}
+	mark := call.approvedMark
+	turnID := turn.Claim().TurnID
+	if turnID == "" || mark.projectID != binding.projectID || mark.turnID != turnID || mark.correlationID != call.ID || mark.toolName != call.Name {
+		return false
+	}
+	if _, ok := approvedBudgetMindTools[call.Name]; !ok {
+		return false
+	}
+	if _, err := validateOpaqueCorrelationToken(call.ID); err != nil {
+		return false
+	}
+	if mark.argumentsDigest != approvedArgumentsDigest(call.Arguments) {
+		return false
+	}
+	value, err := decodeJSONValue(call.Arguments)
 	if err != nil {
-		return err
+		return false
+	}
+	object, ok := value.(map[string]any)
+	return ok && approvedShapeIsValid(call.Name, object)
+}
+
+func approvedResultProvenanceValid(ctx context.Context, turn *pii.Turn, message Message) bool {
+	if message.Role != "tool" || message.approvedResultMark == nil || turn == nil {
+		return false
+	}
+	binding, approved := approvedToolBinding(ctx, turn)
+	if !approved || !foregroundPrivacyApproval(ctx, turn) {
+		return false
+	}
+	mark := message.approvedResultMark
+	turnID := turn.Claim().TurnID
+	if turnID == "" || mark.projectID != binding.projectID || mark.turnID != turnID || mark.correlationID != message.ToolCallID {
+		return false
+	}
+	if _, ok := approvedBudgetMindTools[mark.toolName]; !ok {
+		return false
+	}
+	_, err := validateOpaqueCorrelationToken(message.ToolCallID)
+	return err == nil
+}
+
+func approvedToolResultMessage(call ToolCall, content string) Message {
+	message := Message{Role: "tool", Content: content, ToolCallID: call.ID}
+	if call.approvedMark != nil {
+		message.approvedResultMark = &approvedToolResultMark{projectID: call.approvedMark.projectID, turnID: call.approvedMark.turnID, correlationID: call.approvedMark.correlationID, toolName: call.approvedMark.toolName}
+	}
+	return message
+}
+
+func validateSchemaText(ctx context.Context, turn *pii.Turn, text string) error {
+	_, err := validateSchemaTextDetailed(ctx, turn, text)
+	return err
+}
+
+func validateSchemaTextDetailed(ctx context.Context, turn *pii.Turn, text string) (string, error) {
+	protected, detail, err := protectTextDetailed(ctx, turn, text)
+	if err != nil {
+		return detail, err
 	}
 	if protected != text {
-		return pii.ErrUnsupportedJSON
+		return "schema_text_rewritten", pii.ErrUnsupportedJSON
 	}
-	return nil
+	return "", nil
 }
 
 func protectSchemaNumber(ctx context.Context, turn *pii.Turn, value any) (any, error) {
@@ -1038,6 +1414,17 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 		}
 		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" {
 			result.Payload[key] = value
+			continue
+		}
+		if event.displayTextProvenance && foregroundPrivacyApproval(ctx, turn) && ((event.Type == EventAgentTextDelta && key == "delta") || (event.Type == EventAgentTextDone && key == "text")) {
+			text, ok := value.(string)
+			if !ok {
+				return Event{}, pii.ErrUnsupportedJSON
+			}
+			if err := validateDisplayFragment(text); err != nil {
+				return Event{}, err
+			}
+			result.Payload[key] = text
 			continue
 		}
 		protected, err := protectDataValue(ctx, turn, value)

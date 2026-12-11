@@ -115,7 +115,7 @@ func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 		}
 	}
 	finishCost := usage.BeginCost(st.ctx)
-	res, err := st.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
+	res, err := st.provider.Chat(usage.WithPurpose(withoutForegroundPrivacyApproval(st.ctx), "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
 	finishCost(providerCostObservation(res, err))
 	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	if err != nil {

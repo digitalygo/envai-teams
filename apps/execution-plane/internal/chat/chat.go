@@ -617,13 +617,14 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 
 	go func() {
 		var finalText string
+		var historyFinalText string
 		var terminalType string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
 			var appendErr error
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
 				terminalType = e.Type
-				c.appendTerminalTurn(e, finalText, true, turnID)
+				c.appendTerminalTurn(e, historyFinalText, true, turnID)
 			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
 				terminalType = e.Type
 				c.appendTerminalEvent(e, turnID)
@@ -640,6 +641,11 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 					return err
 				}
 				e = protected
+				if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
+					if text, _ := e.Payload["text"].(string); text != "" {
+						historyFinalText = c.protectedHistoryFinalText(text, turnID)
+					}
+				}
 				appendErr = c.appendEventForTurn(e, turnID)
 			}
 			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
@@ -652,7 +658,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
 		if c.manager.rt.HasJournal() {
-			if recovered := c.recoverTerminal(req, finalText); recovered != "" {
+			if recovered := c.recoverTerminal(req, historyFinalText); recovered != "" {
 				terminalType = recovered
 			}
 		} else {
@@ -680,7 +686,7 @@ func (c *Chat) appendRuntimeHistory(turnID string, messages []orchestrator.Messa
 	c.persistContext(snapshot)
 }
 
-func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool, turnID string) {
+func (c *Chat) appendTerminalTurn(e orchestrator.Event, historyText string, completed bool, turnID string) {
 	c.mu.Lock()
 	if c.invalidated || !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
@@ -688,8 +694,8 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 	}
 	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
-	if completed && finalText != "" {
-		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
+	if completed && historyText != "" {
+		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: historyText})
 	}
 	c.accumulateLocked(e)
 	wireEvent := cloneEvent(e)

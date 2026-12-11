@@ -931,9 +931,12 @@ func TestProtectedCompactionKeepsContextMasked(t *testing.T) {
 	}
 }
 
-func TestProviderResponseDictionaryDeltaPrecedesDependentText(t *testing.T) {
+func TestProviderResponseDictionaryDeltaPrecedesDisplayText(t *testing.T) {
 	provider := &chatPrivacyProvider{}
-	_, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
+	manager, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
+	if err := manager.rt.SetApprovedBudgetMindProjectID(testProjectID); err != nil {
+		t.Fatal(err)
+	}
 	if err := currentChat.StartAnonymizedTurn(testAuthContext(), "hello", nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -960,8 +963,15 @@ func TestProviderResponseDictionaryDeltaPrecedesDependentText(t *testing.T) {
 	if delta := events[allocatedDelta].Payload["dictionary_delta"].(map[string]string); delta["[EMAIL_1]"] != "alice@example.test" {
 		t.Fatalf("allocated delta=%v", delta)
 	}
-	if strings.Contains(events[dependentText].Payload["text"].(string), "alice@example.test") {
-		t.Fatalf("dependent output was not protected: %+v", events[dependentText].Payload)
+	if events[dependentText].Payload["text"].(string) != "Contact alice@example.test" {
+		t.Fatalf("dependent display output = %+v, want authenticated display text", events[dependentText].Payload)
+	}
+	currentChat.mu.Lock()
+	history := append([]orchestrator.Message(nil), currentChat.history...)
+	currentChat.mu.Unlock()
+	last := history[len(history)-1]
+	if last.Role != "assistant" || last.Content != "Contact [EMAIL_1]" {
+		t.Fatalf("persisted history assistant = %+v, want protected copy", last)
 	}
 }
 
