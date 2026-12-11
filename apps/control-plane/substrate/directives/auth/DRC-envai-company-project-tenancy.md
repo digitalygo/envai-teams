@@ -198,6 +198,19 @@ Table and column names below are indicative. The invariants are normative.
 - Existing data is not migrated. A reset of any existing database requires a specific environment, target, and operational consent, and this directive neither prescribes nor authorizes `migrate:fresh` or a `FLUSHALL` on shared Redis, nor deleting S3 or fake filesystem data. A spool created for old tenants is never reused with recreated tenants.
 - No intermediate phase of the rollout is deployable. Edge routing keeps streaming bytes out of PHP and sends session and tenancy paths to Laravel.
 
+### Original source staging without managed Wiki
+
+Project-scoped staging of original source files is a narrow surface independent of managed Wiki. It is governed here because it reuses workspace ownership, project authorization, and private object storage, and adds no principal, role, schema, or financial right.
+
+- `WIKI_ORIGINAL_SOURCES_ENABLED` is read by Laravel (`config('wiki.original_sources_enabled')`) and by the Go gateway (capability advertisement `wiki_original_sources`). It defaults to `false` in `.env.example`, `compose.yaml`, and `config/wiki.php`. Setting `WIKI_ENABLED=true` keeps the full managed Wiki semantics unchanged.
+- Staging mode is active only when `WIKI_ENABLED` is false and the flag is true. It exposes exactly two existing endpoints: `POST /api/v1/workspaces/{workspace_id}/files/sources` with required `processing=original`, and `GET /api/v1/workspaces/{workspace_id}/files/sources/{file_id}`.
+- `POST` keeps the existing `Idempotency-Key`, size, type, workspace, and project-context checks and the private `WIKI_SOURCE_DISK` storage. A missing or `convert` `processing` value returns 422 and stages nothing.
+- `GET` returns only metadata of a staged original in that workspace: `metadata.processing` is `original`, an accepted original upload intent exists, and the source is neither withdrawn, deleted, nor in `deleting` or `deleted` lifecycle. Any other source in that workspace, or any other workspace or project, returns 404.
+- Staging never exposes the stored binary. No endpoint, signed URL, or workspace file projection returns the staged bytes, and the object stays private.
+- Storage alone never starts anything. With staging only, the managed Wiki endpoints, worker, queue, conversion, OCR, PII anonymization, and every paid operation stay disabled, and staging creates no conversion job and no automatic analysis. Conversion status is `not_required`.
+- With both flags false, both endpoints return 403 before any storage access.
+- The protected chat path, chat attachments, and `CHAT_ATTACHMENTS_ENABLED` are unchanged and independent of this flag.
+
 ### Unchanged boundaries
 
 - ATP v3 stays under `/api/v1/atp/v3/*` with `X-Envai-Contract-Version: 3`. Legacy `/v1` paths are rejected without alias or redirect.
@@ -269,6 +282,12 @@ Table and column names below are indicative. The invariants are normative.
 - [ ] `/admin` is reachable only by super admins and no user-scoped key UI remains.
 - [ ] No new migration contains DML, a backfill, or a default project, the targeted legacy seed migrations (including the catalog `INSERT` of `2026_08_11_000005_create_models_table.php`) keep their DDL and lose only their seed DML, demo seeding is local only, and the model catalog has an explicit bootstrap.
 - [ ] No fallback or default team exists, no user-scoped tool registry remains normative, ATP v3 stays under `/api/v1/atp/v3`, and no `/v1` alias exists.
+- [ ] With both `WIKI_ENABLED` and `WIKI_ORIGINAL_SOURCES_ENABLED` false (the defaults), `POST` and `GET` on `files/sources` return 403 and no object is written.
+- [ ] With only `WIKI_ORIGINAL_SOURCES_ENABLED=true`, `POST` with `processing=original` is accepted and stores a private object with conversion status `not_required`, while a missing or `convert` `processing` returns 422.
+- [ ] In that mode `GET` returns metadata only for a staged original of the addressed workspace, returns 404 for non-original, withdrawn, deleted, or foreign-workspace and foreign-project sources, and returns no binary or signed URL.
+- [ ] In that mode no other managed Wiki endpoint answers, and no conversion job, worker run, OCR, PII anonymization, or paid operation is created.
+- [ ] Go capabilities advertise `wiki_original_sources` when either flag is true and omit it when both are false.
+- [ ] With `WIKI_ENABLED=true` the existing Wiki upload, read, conversion, and chat attachment behavior is unchanged.
 
 ## Constraints / non-goals
 
