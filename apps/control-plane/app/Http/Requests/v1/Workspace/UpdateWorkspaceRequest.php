@@ -26,6 +26,8 @@ final class UpdateWorkspaceRequest extends FormRequest
             'name' => ['required_without_all:metadata', 'string', 'min:1', 'max:255'],
             'metadata' => ['required_without_all:name', 'array'],
             'team_id' => ['prohibited'],
+            'project_id' => ['prohibited'],
+            'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

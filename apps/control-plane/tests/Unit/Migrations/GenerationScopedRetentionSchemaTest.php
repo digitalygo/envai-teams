@@ -2,18 +2,31 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
+use App\Models\Project;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+
+function retentionProvenance(): array
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+
+    return [
+        'project_id' => (string) $project->getKey(),
+        'api_key_id' => (string) $apiKey->getKey(),
+    ];
+}
 
 function retentionMigration(): object
 {
@@ -27,7 +40,7 @@ function retentionMigration(): object
 function retentionForeignKey(string $table, string $column): ?array
 {
     foreach (Schema::getForeignKeys($table) as $foreignKey) {
-        if ($foreignKey['columns'] === [$column]) {
+        if (in_array($column, $foreignKey['columns'], true)) {
             return $foreignKey;
         }
     }
@@ -65,7 +78,8 @@ describe('generation-scoped retention schema', function (): void {
 
         expect($foreignKey)->not->toBeNull();
         expect($foreignKey['foreign_table'])->toBe('image_generation_requests');
-        expect($foreignKey['foreign_columns'])->toBe(['id']);
+        expect($foreignKey['columns'])->toBe(['request_id', 'project_id']);
+        expect($foreignKey['foreign_columns'])->toBe(['id', 'project_id']);
         expect($foreignKey['on_delete'])->toBe('cascade');
     });
 
@@ -198,6 +212,7 @@ describe('generation deadline invariant', function (): void {
 
         expect(fn () => DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
         ]))->toThrow(QueryException::class);
@@ -208,6 +223,7 @@ describe('generation deadline invariant', function (): void {
 
         expect(fn () => DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => null,
             'updated_at' => now(),
             'expires_at' => now()->addHours(2),
@@ -219,6 +235,7 @@ describe('generation deadline invariant', function (): void {
 
         expect(fn () => DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => null,
             'updated_at' => null,
             'expires_at' => null,
@@ -231,6 +248,7 @@ describe('generation deadline invariant', function (): void {
 
         expect(fn () => DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
             'expires_at' => $createdAt->copy()->addHour(),
@@ -243,6 +261,7 @@ describe('generation deadline invariant', function (): void {
 
         DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
             'expires_at' => $createdAt->copy()->addHours(2),
@@ -289,6 +308,7 @@ describe('generation deadline invariant', function (): void {
 
         DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
             'expires_at' => $createdAt->copy()->addHour(),
@@ -310,7 +330,11 @@ describe('generation-scoped retention cascades', function (): void {
         $attempt->request_id = $request->getKey();
         $attempt->save();
 
-        $upload = ImageUploadRecord::factory()->create(['request_id' => $request->getKey()]);
+        $upload = ImageUploadRecord::factory()->create([
+            'project_id' => $request->project_id,
+            'api_key_id' => $request->api_key_id,
+            'request_id' => $request->getKey(),
+        ]);
 
         $providerEvent = new ImageGenerationProviderEvent;
         $providerEvent->request_id = $request->getKey();
@@ -418,6 +442,7 @@ describe('generation-scoped retention fail-closed guard', function (): void {
 
         DB::table('image_generation_requests')->insert([
             'id' => $id,
+            ...retentionProvenance(),
             'model' => 'test/model',
             'status' => 'accepted',
             'expires_at' => null,
@@ -488,6 +513,7 @@ describe('generation-scoped retention fail-closed guard', function (): void {
 
         DB::table('image_generation_requests')->insert([
             'id' => $requestId,
+            ...retentionProvenance(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
             'expires_at' => $createdAt->copy()->addHours(2),
@@ -592,5 +618,13 @@ describe('generation-scoped retention reversal', function (): void {
 
 function retentionRollback(): void
 {
+    $compositeForeignKey = collect(Schema::getForeignKeys('image_uploads'))
+        ->firstWhere('columns', ['request_id', 'project_id']);
+
+    if ($compositeForeignKey !== null) {
+        DB::statement('ALTER TABLE "image_uploads" DROP CONSTRAINT "'.$compositeForeignKey['name'].'"');
+        DB::statement('ALTER TABLE "image_uploads" ADD CONSTRAINT image_uploads_request_id_foreign FOREIGN KEY (request_id) REFERENCES image_generation_requests (id) ON DELETE CASCADE');
+    }
+
     retentionMigration()->down();
 }

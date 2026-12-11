@@ -18,7 +18,7 @@ final class ResolveChatAttachmentAction
     public function handle(Collection $data): array
     {
         if ($data->has('content')) {
-            return app(AcceptedInputStore::class)->read(['user_id' => $data['user_id'], 'workspace_id' => $data['workspace_id'], 'chat_id' => $data['chat_id']], $data['content']);
+            return app(AcceptedInputStore::class)->read($data->only(['project_id', 'api_key_id', 'workspace_id', 'chat_id'])->all(), $data['content']);
         }
 
         return app(MessagePreparation::class)->prepare($data->all());

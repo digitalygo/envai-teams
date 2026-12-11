@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\Team;
 
 use App\Models\Team;
-use App\Rules\PrimaryAgentOwnedByUser;
+use App\Rules\PrimaryAgentInProject;
 use App\Rules\RequiredWithAnyUpdatableField;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -28,20 +29,23 @@ final class UpdateTeamRequest extends FormRequest
      */
     public function rules(): array
     {
-        $user = $this->user();
+        $projectId = app(ProjectContext::class)->projectId();
         $team = $this->route('team');
         $gate = new RequiredWithAnyUpdatableField(fn (): bool => $this->hasUpdatableField());
 
         return [
-            'name' => [$gate, 'string', 'min:1', 'max:255', Rule::unique('teams', 'name')->where('user_id', $user->getKey())->ignore($team)],
+            'name' => [$gate, 'string', 'min:1', 'max:255', Rule::unique('teams', 'name')->where('project_id', $projectId)->ignore($team)],
             'description' => [$gate, 'nullable', 'string', 'max:65535'],
-            'orchestrator_id' => [$gate, 'string', new PrimaryAgentOwnedByUser($user)],
+            'orchestrator_id' => [$gate, 'string', new PrimaryAgentInProject(app(ProjectContext::class))],
             'members' => ['sometimes', 'array'],
             'members.*' => ['array'],
-            'members.*.agent_definition_id' => ['required', 'string', 'distinct', Rule::exists('agent_definitions', 'id')->where('user_id', $user->getKey())],
+            'members.*.agent_definition_id' => ['required', 'string', 'distinct', Rule::exists('agent_definitions', 'id')->where('project_id', $projectId)->whereNull('deleted_at')],
             'members.*.role' => ['nullable', 'string', 'max:255'],
             'members.*.position' => ['prohibited'],
+            'members.*.project_id' => ['prohibited'],
             'members.*.user_id' => ['prohibited'],
+            'project_id' => ['prohibited'],
+            'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

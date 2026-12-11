@@ -7,7 +7,7 @@ namespace App\Actions\v1\Agent;
 use App\Http\Requests\v1\Agent\StoreAgentRequest;
 use App\Http\Resources\v1\Agent\AgentResource;
 use App\Models\AgentDefinition;
-use App\Models\User;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -16,7 +16,7 @@ final class StoreAgentAction
 {
     use AsAction;
 
-    public function handle(Collection $data, User $user): AgentDefinition
+    public function handle(Collection $data, ProjectContext $context): AgentDefinition
     {
         $agent = new AgentDefinition($data->only([
             'name',
@@ -31,15 +31,17 @@ final class StoreAgentAction
             'can_write_skills',
             'config',
         ])->all());
-        $agent->owner()->associate($user);
-        $agent->save();
+        $agent->forceFill([
+            'project_id' => $context->projectId(),
+            'created_by_user_id' => $context->actorUserId(),
+        ])->save();
 
         return $agent;
     }
 
-    public function asController(StoreAgentRequest $request): JsonResponse
+    public function asController(StoreAgentRequest $request, ProjectContext $context): JsonResponse
     {
-        $agent = $this->handle(collect($request->validated()), $request->user());
+        $agent = $this->handle(collect($request->validated()), $context);
 
         return (new AgentResource($agent))
             ->response()

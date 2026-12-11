@@ -22,6 +22,7 @@ A chat is always associated with a team chosen at creation time. There is no fal
 - **No implicit default team**: The product never substitutes a default team when none is chosen.
 - **Clear rejection**: An attempt to start a chat without a team is rejected with a clear, actionable error.
 - **Stable binding**: The team is fixed at chat creation and does not change per message or completion.
+- **Scheduled work keeps an explicit team**: a scheduled wakeup that starts a new conversation binds it at creation to the team explicitly inherited from its schedule origin, never to an implicit or platform default.
 - **Protected teams in use**: A team that still has chats cannot be deleted until those chats are reassigned or removed.
 
 ### User segments
@@ -35,6 +36,7 @@ A chat is always associated with a team chosen at creation time. There is no fal
 - [ ] Every chat reports the team it is bound to.
 - [ ] Deleting a team that still has chats is rejected, and the team remains intact.
 - [ ] No chat ever runs under an implicit or platform default team.
+- [ ] A conversation started by a scheduled wakeup carries the explicitly inherited team of its schedule origin and never runs under an implicit or platform default.
 
 ## Out of Scope
 

@@ -66,6 +66,6 @@ final class MistralOcrRenderer
             fclose($output);
         }
 
-        return new ConvertedDocument($path, ['converter' => 'mistral_ocr', 'version' => '1', 'complete' => true, 'requested_model' => 'mistral-ocr-latest', 'resolved_model' => $response['model'] ?? null, 'pages' => count($pages), 'images_embedded' => $imageCount, 'image_policy' => 'embedded_data_uri', 'first_page_index' => $firstIndex], array_intersect_key($usage, array_flip(['pages_processed', 'doc_size_bytes'])));
+        return new ConvertedDocument($path, ['converter' => 'mistral_ocr', 'version' => '1', 'complete' => true, 'requested_model' => 'mistral-ocr-4-1', 'resolved_model' => $response['model'] ?? null, 'pages' => count($pages), 'images_embedded' => $imageCount, 'image_policy' => 'embedded_data_uri', 'first_page_index' => $firstIndex], array_intersect_key($usage, array_flip(['pages_processed', 'doc_size_bytes'])));
     }
 }

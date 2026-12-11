@@ -60,6 +60,8 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractReplicateImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a Replicate image model driver.',

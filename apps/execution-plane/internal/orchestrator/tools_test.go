@@ -55,16 +55,16 @@ func TestBuildSubagentToolsGating(t *testing.T) {
 		def     AgentDefinition
 		want    string
 	}{
-		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, execute, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
+		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, execute, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
 		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, wiki_read, skill_read"},
-		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, execute, wiki_write, skill_write"},
-		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
+		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, delete_artifact, execute, wiki_write, skill_write"},
+		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
 		{"false values denied", subagent.PermissionSet{"read": false, "execute": true}, AgentDefinition{}, "execute"},
 		{"empty set", subagent.PermissionSet{}, AgentDefinition{}, ""},
 		{"nil set", nil, AgentDefinition{}, ""},
-		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write"},
-		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, wiki_write"},
-		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, skill_write"},
+		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write, delete_artifact"},
+		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, delete_artifact, wiki_write"},
+		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, delete_artifact, skill_write"},
 		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, wiki_read, skill_read"},
 	}
 	for _, tt := range cases {
@@ -89,12 +89,12 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 	tools := buildSubagentTools(nil, nil, subagent.PermissionSet{
 		"read": true, "list": true, "stat": true, "write": true, "execute": true,
 	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, nil)
-	if len(tools) != 11 {
-		t.Fatalf("tool count = %d, want 11", len(tools))
+	if len(tools) != 12 {
+		t.Fatalf("tool count = %d, want 12", len(tools))
 	}
 	wantKinds := map[string]string{
 		"read": ToolKindKnowledge, "list": ToolKindKnowledge,
-		"stat": ToolKindKnowledge, "write": ToolKindKnowledge,
+		"stat": ToolKindKnowledge, "write": ToolKindKnowledge, "delete_artifact": ToolKindServer,
 		"execute":   ToolKindCode,
 		"wiki_read": ToolKindKnowledge, "wiki_ls": ToolKindKnowledge, "wiki_write": ToolKindKnowledge,
 		"skill_read": ToolKindKnowledge, "skill_list": ToolKindKnowledge, "skill_write": ToolKindKnowledge,

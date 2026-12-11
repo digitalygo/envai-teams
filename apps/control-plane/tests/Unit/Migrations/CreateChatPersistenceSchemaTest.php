@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\Chat;
+use App\Models\Project;
+use App\Models\Workspace;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,6 +18,8 @@ function createChatEventRow(Chat $chat, array $overrides = []): void
 {
     DB::table('chat_events')->insert([
         'id' => 'evt_'.(string) Str::ulid(),
+        'project_id' => $chat->project_id,
+        'api_key_id' => ApiKey::factory()->create(['project_id' => $chat->project_id])->getKey(),
         'chat_id' => $chat->getKey(),
         'workspace_id' => $chat->workspace_id,
         'seq' => DB::table('chat_events')->where('chat_id', $chat->getKey())->count() + 1,
@@ -81,9 +86,13 @@ describe('chat persistence schema', function (): void {
     });
 
     it('rejects a chat context referencing a missing chat', function (): void {
+        $project = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+
         expect(fn () => DB::table('chat_contexts')->insert([
             'chat_id' => 'cht_doesnotexist',
-            'workspace_id' => 'wsp_doesnotexist',
+            'project_id' => $project->getKey(),
+            'workspace_id' => $workspace->getKey(),
             'context' => json_encode([], JSON_THROW_ON_ERROR),
         ]))->toThrow(QueryException::class);
     });
@@ -111,7 +120,7 @@ describe('chat persistence schema', function (): void {
 
         createChatEventRow($chat);
 
-        $chat->delete();
+        $chat->forceDelete();
 
         expect(DB::table('chat_events')->count())->toBe(0);
     });
@@ -121,12 +130,13 @@ describe('chat persistence schema', function (): void {
 
         DB::table('chat_contexts')->insert([
             'chat_id' => $chat->getKey(),
+            'project_id' => $chat->project_id,
             'workspace_id' => $chat->workspace_id,
             'context' => json_encode(['compact' => [], 'messages' => []], JSON_THROW_ON_ERROR),
             'compact_at_seq' => 5,
         ]);
 
-        $chat->delete();
+        $chat->forceDelete();
 
         expect(DB::table('chat_contexts')->count())->toBe(0);
     });

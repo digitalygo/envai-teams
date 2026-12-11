@@ -36,6 +36,13 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"fork unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/fork", http.StatusUnauthorized},
 		{"restore unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/restore", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
+		{"delivery unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/deliveries", http.StatusUnauthorized},
+		{"delegation unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/delegations", http.StatusUnauthorized},
+		{"task status unauthenticated", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/tasks/task_x", http.StatusUnauthorized},
+		{"task cancel unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/tasks/task_x/cancel", http.StatusUnauthorized},
+		{"independent job unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/jobs", http.StatusUnauthorized},
+		{"choice classification unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/classify-choice", http.StatusUnauthorized},
+		{"classification unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/classify-phase", http.StatusUnauthorized},
 		{"health", http.MethodGet, "/health", http.StatusOK},
 		{"legacy chat completions", http.MethodPost, "/v1/chat/completions", http.StatusNotFound},
 		{"removed canonical chat completions", http.MethodPost, "/api/v1/chat/completions", http.StatusNotFound},
@@ -112,6 +119,27 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 				t.Errorf("%s %s body = %q, want %q", tt.method, tt.path, body, wantBody)
 			}
 		})
+	}
+}
+
+func TestCronDeliveryRouteIsPrivateAndHMACOnly(t *testing.T) {
+	t.Setenv("CRON_CONTROL_PLANE_URL", "http://control-plane")
+	t.Setenv("ENVAI_CRON_SERVICE_SECRET", "")
+	h, _, err := NewRouter(context.Background())
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
+	}
+	private := httptest.NewRequest(http.MethodPost, "/internal/v1/crons/occurrences/occ_01J5ABCDEFGHJKMNPQRSTVWXYZ/deliver", strings.NewReader(`{"lease_token":"0123456789abcdef0123456789abcdef"}`))
+	privateResponse := httptest.NewRecorder()
+	h.ServeHTTP(privateResponse, private)
+	if privateResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unsigned private delivery status = %d, want 503 when signing is disabled", privateResponse.Code)
+	}
+	public := httptest.NewRequest(http.MethodPost, "/api/v1/crons/occurrences/occ_01J5ABCDEFGHJKMNPQRSTVWXYZ/deliver", strings.NewReader(`{"lease_token":"0123456789abcdef0123456789abcdef"}`))
+	publicResponse := httptest.NewRecorder()
+	h.ServeHTTP(publicResponse, public)
+	if publicResponse.Code != http.StatusNotFound {
+		t.Fatalf("public delivery alias status = %d, want 404", publicResponse.Code)
 	}
 }
 
@@ -220,4 +248,11 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	server.Close()
 	os.Exit(code)
+}
+
+func TestRouterRequiresProvider(t *testing.T) {
+	handler, manager, err := newRouter(context.Background(), nil, scenarioRouter)
+	if err == nil || handler != nil || manager != nil {
+		t.Fatalf("newRouter(nil) = %v, %v, %v", handler, manager, err)
+	}
 }

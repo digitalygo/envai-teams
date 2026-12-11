@@ -3,14 +3,20 @@
 declare(strict_types=1);
 
 use App\Console\Commands\RefreshImageRoutingSnapshots;
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Support\Facades\Cache;
 
 function createRequestRecord(): ImageGenerationRequestRecord
 {
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
     $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
     $record->model = 'test/model';
     $record->callback_token = '';
     $record->provider = 'replicate';

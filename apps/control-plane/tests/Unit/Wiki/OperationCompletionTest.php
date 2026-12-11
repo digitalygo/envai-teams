@@ -26,7 +26,7 @@ it('preserves functional terminal when cost is reconciled later', function (): v
     $workspace = Workspace::factory()->create();
     $operation = WikiFixtures::operation($workspace);
     $usage = app(UsageRecorder::class);
-    $invocation = $usage->prepare(['logical_request_id' => 'classification', 'user_id' => $workspace->user_id, 'workspace_id' => $workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $operation->id, 'purpose' => 'classification', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'openai/gpt-6-luna-decisions']);
+    $invocation = $usage->prepare(['logical_request_id' => 'classification', 'project_id' => $operation->project_id, 'api_key_id' => $operation->api_key_id, 'workspace_id' => $workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $operation->id, 'purpose' => 'classification', 'provider' => 'openrouter', 'provider_account' => 'default', 'requested_model' => 'openai/gpt-6-luna-decisions']);
     $usage->mark($invocation->id, 'completed');
     $result = app(OperationCompletion::class)->finish(WikiFixtures::actor($operation), ['status' => 'failed', 'phases' => ['inbox' => ['status' => 'failed']]]);
     expect($result['status'])->toBe('failed')->and($result['usage_cost']['status'])->toBe('pending');

@@ -54,6 +54,8 @@ func (p *KnowledgePolicy) AuthorizeWrite(actor Actor, path string) error {
 		return err
 	}
 	switch {
+	case strings.HasPrefix(np, ArtifactDir+"/"):
+		return nil
 	case np == MemoryPath:
 		return nil
 	case np == WikiDir || strings.HasPrefix(np, WikiDir+"/"):
@@ -116,6 +118,31 @@ func (w *PolicyFS) Write(ctx context.Context, p string, data []byte) error {
 		return err
 	}
 	return w.fs.Write(ctx, p, data)
+}
+
+func (w *PolicyFS) WriteWithReceipt(ctx context.Context, p string, data []byte) (MutationReceipt, bool, error) {
+	if err := w.policy.AuthorizeWrite(w.actor, p); err != nil {
+		return MutationReceipt{}, false, err
+	}
+	mutating, ok := w.fs.(MutationFilesystem)
+	if !ok {
+		if err := w.fs.Write(ctx, p, data); err != nil {
+			return MutationReceipt{}, false, err
+		}
+		return MutationReceipt{}, false, nil
+	}
+	return mutating.WriteWithReceipt(ctx, p, data)
+}
+
+func (w *PolicyFS) DeleteFile(ctx context.Context, p string) (MutationReceipt, error) {
+	if err := w.policy.AuthorizeWrite(w.actor, p); err != nil {
+		return MutationReceipt{}, err
+	}
+	mutating, ok := w.fs.(MutationFilesystem)
+	if !ok {
+		return MutationReceipt{}, ErrMutationUnsupported
+	}
+	return mutating.DeleteFile(ctx, p)
 }
 
 func (w *PolicyFS) List(ctx context.Context, dir string) ([]Entry, error) {

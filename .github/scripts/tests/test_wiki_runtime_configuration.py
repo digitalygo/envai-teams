@@ -116,13 +116,24 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIn("apps/execution-plane/README.md", example)
         self.assertIn("apps/execution-plane/docs/scaledown-classifier-validation.md", example)
 
-    def test_sensitive_provider_configuration_is_empty_and_gated(self):
+    def test_sensitive_provider_configuration_is_empty(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("MISTRAL_API_KEY", "ELEVENLABS_API_KEY", "WIKI_ELEVENLABS_WEBHOOK_SECRET", "WIKI_FFS_SERVICE_TOKEN"):
             self.assertIn(f"{name}=\n", example)
-        for provider in ("MISTRAL", "ELEVENLABS"):
-            self.assertIn(f"WIKI_{provider}_LIMITS_VERIFIED=false\n", example)
         self.assertIn("WIKI_FFS_DOCUMENT_MAX_BYTES=67108864\n", example)
+
+    def test_manual_limit_attestations_are_absent_from_runtime(self):
+        example = (ROOT / ".env.example").read_text(encoding="utf-8")
+        config = (APP / "config" / "wiki_conversion.php").read_text(encoding="utf-8")
+        self.assertNotRegex(example, r"(?i)limits_verified")
+        self.assertNotRegex(config, r"(?i)limits_verified")
+        for relative in (
+            "app/Services/Wiki/Conversion/MistralOcrProvider.php",
+            "app/Services/Wiki/Conversion/ElevenLabsProvider.php",
+        ):
+            with self.subTest(runtime=relative):
+                runtime = (APP / relative).read_text(encoding="utf-8")
+                self.assertNotRegex(runtime, r"(?i)limits_verified")
 
     def test_wiki_callback_keys_and_service_dispatch_route_to_control_plane(self):
         edge = (ROOT / "infra/edge/Caddyfile").read_text(encoding="utf-8")

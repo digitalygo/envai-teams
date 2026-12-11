@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Auth;
 
 use App\Models\ApiKey;
+use App\Models\Project;
 use App\Models\User;
 use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Carbon;
@@ -21,16 +22,24 @@ final class ApiKeyService
      * @param  list<string>|null  $scopes
      * @return array{0: ApiKey, 1: string}
      */
-    public function create(User $user, string $name, ?array $scopes = null, ?string $expiresIn = null): array
-    {
+    public function createForProject(
+        Project $project,
+        ?User $creator,
+        string $name,
+        ?array $scopes = null,
+        ?string $expiresIn = null,
+    ): array {
         $apiKey = new ApiKey([
             'name' => $name,
-            'scopes' => $scopes ?? ['completions:write'],
+            'scopes' => $scopes ?? [(string) config('envai.api_keys.required_scope')],
             'kid' => $this->signingKeys->ensureActive()->id,
             'expires_at' => $this->resolveExpiration($expiresIn),
         ]);
         $apiKey->id = ApiKey::prefix().'_'.(string) Str::ulid();
-        $apiKey->owner()->associate($user);
+        $apiKey->forceFill([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $creator?->getKey(),
+        ]);
 
         $jwt = $this->signingKeys->sign($apiKey, $apiKey->expires_at);
         $apiKey->forceFill(['token_hash' => hash('sha256', $jwt)])->save();
@@ -62,6 +71,7 @@ final class ApiKeyService
     private function resolveExpiration(?string $expiresIn): ?Carbon
     {
         return match ($expiresIn) {
+            '1h' => now()->addHour(),
             '30d' => now()->addDays(30),
             '90d' => now()->addDays(90),
             '1y' => now()->addYear(),

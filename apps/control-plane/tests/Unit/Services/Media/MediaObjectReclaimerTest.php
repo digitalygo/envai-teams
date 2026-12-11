@@ -8,6 +8,8 @@ use App\Models\MediaStorageObject;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectReclaimer;
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 beforeEach(function (): void {
@@ -78,16 +80,20 @@ it('does not reclaim a fresh pending reservation inside its write lease', functi
 
 it('reclaims a pending reservation only after the lease plus safe grace has passed', function (): void {
     Storage::disk('local')->put('media/v1/local/generated/object.enc', 'ciphertext');
+    $now = Carbon::parse('2026-10-20 10:00:00 UTC');
+    DB::statement("create or replace function public.clock_timestamp() returns timestamptz language sql immutable as \$body\$ select timestamptz '2026-10-20 10:00:00+00' \$body\$");
+    DB::statement('set local search_path = public, pg_catalog');
+
     managedJournal([
         'delete_state' => MediaObjectJournal::STATE_PENDING,
         'write_token' => 'token',
-        'write_expires_at' => now()->subSeconds(899),
+        'write_expires_at' => $now->copy()->subSeconds(899),
         'written_at' => null,
     ]);
 
     expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(0);
 
-    MediaStorageObject::query()->update(['write_expires_at' => now()->subSeconds(901)]);
+    MediaStorageObject::query()->update(['write_expires_at' => $now->copy()->subSeconds(901)]);
 
     expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
     expect(MediaStorageObject::query()->count())->toBe(0);
@@ -150,7 +156,9 @@ it('reclaims a written staged upload whose upload record was purged', function (
 it('does not reclaim a written staged upload bound to an active generation', function (): void {
     $request = ImageGenerationRequestRecord::factory()->expiringAt(now()->addHour())->create();
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
+        'project_id' => $request->project_id,
+        'api_key_id' => $request->api_key_id,
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/bound/original.enc',
         'mime_type' => 'image/png',
@@ -177,7 +185,9 @@ it('does not reclaim a written staged upload bound to an active generation', fun
 it('does not reclaim a written staged upload bound to an active generation when the journal link lagged', function (): void {
     $request = ImageGenerationRequestRecord::factory()->expiringAt(now()->addHour())->create();
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
+        'project_id' => $request->project_id,
+        'api_key_id' => $request->api_key_id,
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/lagging/original.enc',
         'mime_type' => 'image/png',
@@ -218,7 +228,7 @@ it('never reclaims a pending reservation bound to an active generation even afte
 });
 
 it('never reclaims a pending staged upload journal row while the upload is active', function (): void {
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/live/original.enc',
         'mime_type' => 'image/png',
@@ -244,7 +254,7 @@ it('never reclaims a pending staged upload journal row while the upload is activ
 it('reclaims a pending staged upload journal row once the upload expires', function (): void {
     Storage::disk('local')->put('media/v1/local/uploads/dead/original.enc', 'ciphertext');
 
-    $upload = ImageUploadRecord::query()->create([
+    $upload = ImageUploadRecord::factory()->create([
         'disk' => 'local',
         'file_path' => 'media/v1/local/uploads/dead/original.enc',
         'mime_type' => 'image/png',

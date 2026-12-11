@@ -10,6 +10,9 @@ function demoTeamSeedTableCounts(): array
 {
     return [
         'users' => DB::table('users')->count(),
+        'companies' => DB::table('companies')->count(),
+        'company_memberships' => DB::table('company_memberships')->count(),
+        'projects' => DB::table('projects')->count(),
         'agent_definitions' => DB::table('agent_definitions')->count(),
         'teams' => DB::table('teams')->count(),
         'team_agents' => DB::table('team_agents')->count(),
@@ -38,7 +41,7 @@ it('does not seed demo rows outside the local environment', function (string $en
         ->and(DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->exists())->toBeFalse();
 })->with(['production', 'staging', 'testing', 'build']);
 
-it('seeds the same demo fixture idempotently in the local environment', function (): void {
+it('seeds the project-aware demo fixture idempotently in the local environment', function (): void {
     $this->app['env'] = 'local';
 
     runDemoTeamSeeder();
@@ -48,6 +51,9 @@ it('seeds the same demo fixture idempotently in the local environment', function
 
     expect($first)->toBe([
         'users' => 1,
+        'companies' => 1,
+        'company_memberships' => 1,
+        'projects' => 1,
         'agent_definitions' => 4,
         'teams' => 1,
         'team_agents' => 3,
@@ -60,19 +66,22 @@ it('seeds the same demo fixture idempotently in the local environment', function
             DemoTeamSeeder::RESEARCHER_ID,
         ])->count())->toBe(4)
         ->and(DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->value('name'))->toBe('Demo Team')
+        ->and(DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->value('project_id'))->toBe(DB::table('projects')->value('id'))
         ->and(DB::table('team_agents')->where('team_id', DemoTeamSeeder::TEAM_ID)->count())->toBe(3);
 });
 
-it('preserves existing demo and unrelated rows when the local seeder runs again', function (): void {
+it('preserves existing demo and unrelated project rows when the local seeder runs again', function (): void {
     $this->app['env'] = 'local';
 
     runDemoTeamSeeder();
 
     DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->update(['name' => 'Local Demo Renamed']);
+    $projectId = DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->value('project_id');
 
     DB::table('teams')->insert([
         'id' => 'team_01M0SEED000000000000000099',
-        'user_id' => DemoTeamSeeder::USER_ID,
+        'project_id' => $projectId,
+        'created_by_user_id' => null,
         'name' => 'Unrelated Local Team',
         'description' => 'Preserve this row',
         'orchestrator_id' => DemoTeamSeeder::ORCHESTRATOR_ID,
@@ -85,7 +94,10 @@ it('preserves existing demo and unrelated rows when the local seeder runs again'
     expect(DB::table('teams')->where('id', DemoTeamSeeder::TEAM_ID)->value('name'))->toBe('Local Demo Renamed')
         ->and(DB::table('teams')->where('id', 'team_01M0SEED000000000000000099')->exists())->toBeTrue()
         ->and(DB::table('users')->count())->toBe(1)
+        ->and(DB::table('companies')->count())->toBe(1)
+        ->and(DB::table('projects')->count())->toBe(1)
         ->and(DB::table('agent_definitions')->count())->toBe(4)
+        ->and(DB::table('teams')->count())->toBe(2)
         ->and(DB::table('team_agents')->count())->toBe(3);
 });
 
@@ -117,6 +129,9 @@ it('does not insert demo rows through the historical migration on an empty datab
 
     expect(demoTeamSeedTableCounts())->toBe([
         'users' => 0,
+        'companies' => 0,
+        'company_memberships' => 0,
+        'projects' => 0,
         'agent_definitions' => 0,
         'teams' => 0,
         'team_agents' => 0,
@@ -131,7 +146,10 @@ it('keeps the default database seeder local-only', function (string $environment
     expect(DB::table('users')->count())->toBe($expectedUsers);
 
     if ($expectedUsers === 1) {
-        expect(DB::table('users')->value('email'))->toBe('test@example.com');
+        expect(DB::table('users')->value('email'))->toBe('demo@envai.local')
+            ->and(DB::table('companies')->count())->toBe(1)
+            ->and(DB::table('projects')->count())->toBe(1)
+            ->and(DB::table('teams')->count())->toBe(1);
     }
 })->with([
     'local' => ['local', 1],

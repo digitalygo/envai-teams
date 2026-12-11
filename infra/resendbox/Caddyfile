@@ -1,0 +1,10 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+	http_port 8080
+}
+
+:8080 {
+	reverse_proxy resendbox:4657
+}

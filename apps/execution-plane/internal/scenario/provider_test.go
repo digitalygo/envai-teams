@@ -60,7 +60,7 @@ func TestUnexpectedCallsLatchFirstFailure(t *testing.T) {
 		{name: "model", code: "input_mismatch", mutate: func(b *Binding) { b.Scenario.Turns[0].Lanes[0].Steps[0].Expect = &Expectation{Model: "wanted"} }},
 		{name: "empty tools", code: "input_mismatch", mutate: func(b *Binding) { b.Scenario.Turns[0].Lanes[0].Steps[0].Expect = &Expectation{Tools: []string{}} }, tools: []orchestrator.Tool{{Name: "extra"}}},
 		{name: "identity", code: "missing_identity", context: func(b Binding) context.Context {
-			return usage.WithScope(context.Background(), usage.Scope{UserID: b.UserID, WorkspaceID: b.WorkspaceID, ChatID: b.ChatID, OriginType: "turn", OriginID: "turn", Purpose: PurposeOrchestrator})
+			return usage.WithScope(context.Background(), usage.Scope{ProjectID: b.ProjectID, APIKeyID: b.APIKeyID, WorkspaceID: b.WorkspaceID, ChatID: b.ChatID, OriginType: "turn", OriginID: "turn", Purpose: PurposeOrchestrator})
 		}},
 		{name: "wrong origin type", code: "missing_identity", context: func(b Binding) context.Context {
 			ctx := rootContext(b)
@@ -131,7 +131,7 @@ func TestMissingScopeAndForeignOwnersDoNotConsumeOrFailRun(t *testing.T) {
 		foreign := binding
 		switch field {
 		case "user":
-			foreign.UserID = "foreign"
+			foreign.ProjectID = "foreign"
 		case "workspace":
 			foreign.WorkspaceID = "foreign"
 		case "chat":
@@ -409,7 +409,7 @@ func TestCompletedUsageUsesMatchingTurnScope(t *testing.T) {
 	}
 	intent := recorder.intents[0]
 	observation := recorder.observations[0]
-	if intent.Scope.UserID != "user" || intent.Scope.WorkspaceID != "workspace" || intent.Scope.ChatID != "chat" || intent.Scope.OriginID != "turn" || intent.Scope.Purpose != PurposeOrchestrator || intent.LogicalRequestID != response.RequestID || intent.ID != response.InvocationID {
+	if intent.Scope.ProjectID != "prj_test" || intent.Scope.APIKeyID != "key_test" || intent.Scope.WorkspaceID != "workspace" || intent.Scope.ChatID != "chat" || intent.Scope.OriginID != "turn" || intent.Scope.Purpose != PurposeOrchestrator || intent.LogicalRequestID != response.RequestID || intent.ID != response.InvocationID {
 		t.Fatalf("usage scope: %+v", intent)
 	}
 	if observation.Status != "completed" || observation.ErrorCode != "" || observation.RequestID != response.RequestID || observation.Model != "model" || observation.FinishedAt.IsZero() || observation.Cost == nil || *observation.Cost != "0.000000000000" || observation.InputTokens == nil || *observation.InputTokens != 0 || observation.OutputTokens == nil || *observation.OutputTokens != 0 {

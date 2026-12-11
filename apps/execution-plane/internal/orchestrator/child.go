@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -14,6 +15,9 @@ import (
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	if err := child.st.reauthorizeAdmission(); err != nil {
+		return "", err
+	}
 	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	ctx = usage.WithCostObserver(ctx, &child.costs)
@@ -26,21 +30,42 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	// shares the same Sprite sandbox.
 	ce := rt.CodeExecutor()
 	sessionActive := false
+	var sessionIntent usage.Intent
+	var sessionReservation billing.Reservation
 	if sc, ok := ce.(SessionCodeExecutor); ok {
-		if sess, err := sc.StartSession(ctx); err == nil {
+		var sessionErr error
+		sessionIntent, sessionReservation, sessionErr = rt.reserveSpriteSession(ctx)
+		if sessionErr != nil {
+			return "", mapBillingError(sessionErr)
+		}
+		if ctx.Err() != nil {
+			return "", errors.Join(errChildCancelled, rt.releaseNotSubmittedSpriteSession(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID))
+		}
+		runCtx := ctx
+		spriteGrace := 5 * time.Second
+		if window, bounded := sessionReservation.ToolLimits.ExecutionWindow(); bounded {
+			var runCancel context.CancelFunc
+			runCtx, runCancel = context.WithTimeout(ctx, window)
+			defer runCancel()
+			spriteGrace = time.Duration(sessionReservation.ToolLimits.CleanupGraceMS) * time.Millisecond
+		}
+		ctx = runCtx
+		sess, startErr := sc.StartSession(ctx)
+		if startErr != nil {
+			rt.recordUnknownSpriteSessionOutcome(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID)
+		} else {
 			ce = sess
 			sessionActive = true
-			// Close runs on a fresh background context with its own timeout:
-			// the child context may already be cancelled, but the sandbox
-			// must still be destroyed. Billing counts the session sandbox's
-			// powered-on wall time (create -> Close), so the powered-on ms
-			// are accumulated right after Close completes, exactly once.
 			defer func() {
-				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				closeCtx, cancel := context.WithTimeout(context.Background(), spriteGrace)
 				defer cancel()
-				_ = sess.Close(closeCtx)
+				if closeErr := sess.Close(closeCtx); closeErr != nil {
+					rt.recordUnknownSpriteSessionOutcome(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID)
+					return
+				}
 				powered := sess.PoweredMS()
 				child.addSpriteUsage(powered, powered*512/1024)
+				rt.settleSpriteSession(context.WithoutCancel(ctx), sessionIntent, sessionReservation.ReservationID, powered, powered*512/1024)
 			}()
 		}
 		// A StartSession error falls back to the shared executor: the child
@@ -59,18 +84,20 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			childFiles = append(childFiles, message)
 		}
 	}
-	if hasAttachments && len(prompt)+16384 > rt.compactionConfig().ContextWindowTokens {
-		return "", errors.New("attachment_context_limit_exceeded")
+	if hasAttachments {
+		window, err := rt.attachmentWindow(ctx, c.Model)
+		if err != nil {
+			return "", err
+		}
+		if len(prompt)+16384 > window {
+			return "", errors.New("attachment_context_limit_exceeded")
+		}
 	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
-	// The child's client tools are the intersection of its
-	// external_tools_enabled names with the user registry, in the
-	// authorized order (DRC client tools §permission model: no derived
-	// restrictions apply to client tools).
 	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
 	logClientToolWarnings(member.Agent.Name, warnings)
 	childClientToolByName := make(map[string]clienttools.Definition, len(childClientTools))
@@ -132,6 +159,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
+			if noticeErr := child.st.emitBillingFailure(err); noticeErr != nil {
+				return "", noticeErr
+			}
+			return "", err
+		}
+		if err := child.st.emitBillingSettlement(res.SettlementNotices); err != nil {
 			return "", err
 		}
 		if ctx.Err() != nil {
@@ -150,8 +183,17 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if len(res.Message.ToolCalls) > 0 {
 			for _, tc := range res.Message.ToolCalls {
+				if err := child.st.reauthorizeAdmission(); err != nil {
+					return "", err
+				}
 				if !allowedTools[tc.Name] {
-					history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+					if tc.Name == cronToolName {
+						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
+						child.addToolCall()
+						history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					} else {
+						history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+					}
 					continue
 				}
 				fp := toolFingerprint(tc.Name, tc.Arguments)
@@ -165,6 +207,30 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					toolFPs = nil
 					break
 				}
+				if tc.Name == "generate_image" || tc.Name == "register_artifact" || isArtifactWriteCall(tc) {
+					var output string
+					var err error
+					switch tc.Name {
+					case "generate_image":
+						output, _, err = rt.executeChildImageTool(ctx, child, tc)
+					case "register_artifact":
+						output, _, err = rt.executeChildRegisterArtifactTool(ctx, child, tc)
+					default:
+						output, _, err = rt.executeChildArtifactWriteTool(ctx, child, tc)
+					}
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
+				if tc.Name == cronToolName {
+					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					continue
+				}
 				// Client tools are delegated to the per-turn broker (the
 				// static switch below never sees them): the broker signs the
 				// request, emits agent.tool.request and agent.tool.result and
@@ -172,6 +238,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				// client tools §events on the stream).
 				if def, ok := childClientToolByName[tc.Name]; ok {
 					output, _, err := rt.executeChildClientTool(ctx, child, tc, def)
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					continue
+				}
+				if tc.Name == deleteArtifactToolName {
+					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
 					if err != nil {
 						return "", err
 					}

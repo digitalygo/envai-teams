@@ -81,7 +81,7 @@ func TestOrdinaryWikiSourceAndManagedOutboxArtifactResultsAreProjectedCopies(t *
 		return nil
 	})
 	service := &wiki.Service{Domain: domain, Filesystem: func(wiki.Actor) (wiki.ManagedFS, error) { return filesystem, nil }}
-	actor := wiki.Actor{UserID: "user_1", WorkspaceID: "wsp_1", ChatID: "chat", TurnID: "turn", ClaimToken: "liveclaim", Fence: 7}
+	actor := wiki.Actor{ProjectID: "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV", APIKeyID: "key_01ARZ3NDEKTSV4RRFFQ69G5FAV", WorkspaceID: "wsp_1", ChatID: "chat", TurnID: "turn", ClaimToken: "liveclaim", Fence: 7}
 	canonicalSource, err := service.ReadSource(context.Background(), actor, map[string]any{"file_id": "source_exact"})
 	if err != nil || canonicalSource.Content != sourceContent || canonicalSource.Checksum != sourceChecksum {
 		t.Fatalf("canonical source read=%+v error=%v", canonicalSource, err)

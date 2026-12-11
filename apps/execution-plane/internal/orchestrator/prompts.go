@@ -43,6 +43,7 @@ func DelegateTaskTool(availableTypes []string, memberDescriptions string) Tool {
 				"subagent_type": map[string]any{"type": "string", "description": "One of " + types},
 				"task_id":       map[string]any{"type": "string", "description": "Optional existing running task to receive additional context."},
 				"background":    map[string]any{"type": "boolean", "default": false},
+				"scheduling":    map[string]any{"type": "string", "enum": []string{"parallel", "sequential"}, "default": "parallel", "description": "Detached background scheduling. Sequential tasks run one at a time; parallel tasks use the shared concurrency limit. Foreground behavior is unchanged."},
 			},
 		},
 	}
@@ -54,7 +55,11 @@ func DelegateTaskTool(availableTypes []string, memberDescriptions string) Tool {
 func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 	tmpl := def.SystemPrompt
 	if tmpl == "" {
-		tmpl = orchestratorSystemPrompt
+		if len(memberNames) == 0 {
+			tmpl = orchestratorSystemPromptNoSubagents
+		} else {
+			tmpl = orchestratorSystemPrompt
+		}
 	}
 	return replacePlaceholders(tmpl, map[string]string{
 		"{{member_names}}": strings.Join(memberNames, ", "),

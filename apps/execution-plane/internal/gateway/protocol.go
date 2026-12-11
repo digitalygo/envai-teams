@@ -19,6 +19,7 @@ func negotiate(w http.ResponseWriter, r *http.Request, mutation bool) (int, bool
 		return 0, false
 	}
 	protocol.Acknowledge(w, version)
+	protocol.AcknowledgeExtensions(w, protocol.NativeTasksRequested(r, version))
 	return version, true
 }
 

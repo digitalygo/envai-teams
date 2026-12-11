@@ -54,14 +54,12 @@ function makeRecraftRequest(array $overrides = []): ImageGenerationRequestData
 
 function makeRecraftRecordWithPayload(string $model, array $effectivePayload, int $imageCount = 1): ImageGenerationRequestRecord
 {
-    $record = new ImageGenerationRequestRecord;
-    $record->model = $model;
-    $record->webhook_url = 'https://example.com/webhook';
-    $record->callback_token = 'test-token';
-    $record->effective_payload = $effectivePayload;
-    $record->save();
-
-    return $record;
+    return ImageGenerationRequestRecord::factory()->create([
+        'model' => $model,
+        'webhook_url' => 'https://example.com/webhook',
+        'callback_token' => 'test-token',
+        'effective_payload' => $effectivePayload,
+    ]);
 }
 
 function makeRecraftResponse(int $imageCount, bool $isVector = false): ImageGenerationResponseData
@@ -150,7 +148,7 @@ describe('RecraftProviderDriver registration', function (): void {
             ], 400),
         ]);
 
-        $record = new ImageGenerationRequestRecord;
+        $record = ImageGenerationRequestRecord::factory()->make();
         $record->model = 'recraft-ai/recraft-v4.1-pro-vector';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'recraft';

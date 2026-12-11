@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../../../Support/ConversionFixtures.php';
+
 use App\Jobs\Wiki\ConvertWikiSource;
 use App\Services\Wiki\Conversion\AudioPreparer;
 use App\Services\Wiki\Conversion\ConversionException;
@@ -39,7 +41,7 @@ it('checks original PDF page count and refuses an incomplete otherwise successfu
     Queue::fake();
     $filesystem = new ConversionTestFilesystem;
     app()->instance(ManagedFilesystem::class, $filesystem);
-    config(['wiki_conversion.mistral.api_key' => 'ocr-key', 'wiki_conversion.mistral.account_id' => 'ocr-account', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['wiki_conversion.mistral.api_key' => 'ocr-key', 'wiki_conversion.mistral.account_id' => 'ocr-account']);
     $pdf = conversionPdf();
     $path = conversionFixture($pdf);
     expect(app(PdfPageInspector::class)->pages($path))->toBe(2)
@@ -91,7 +93,7 @@ it('rejects silent containers without an audio stream and corrupt media', functi
 });
 
 it('bounds provider response memory and never retries a rejected or ambiguous OCR submission', function () {
-    config(['wiki_conversion.mistral.api_key' => 'ocr-key', 'wiki_conversion.mistral.account_id' => 'ocr-account', 'wiki_conversion.mistral.limits_verified' => true, 'wiki_conversion.provider_response_max_bytes' => 4]);
+    config(['wiki_conversion.mistral.api_key' => 'ocr-key', 'wiki_conversion.mistral.account_id' => 'ocr-account', 'wiki_conversion.provider_response_max_bytes' => 4]);
     Http::fake(['api.mistral.ai/*' => Http::sequence()->push(['oversized' => 'response'])->push([], 503)->push([], 422)]);
     expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/private', 10))->toThrow(ConversionException::class, 'provider_response_resource_limit');
     Http::assertSentCount(1);
@@ -99,16 +101,16 @@ it('bounds provider response memory and never retries a rejected or ambiguous OC
     expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/private', 10))->toThrow(ConversionException::class, 'mistral_ocr_http_422');
 });
 
-it('rejects unverified OCR configuration provider size limits and unencrypted signed URLs', function () {
+it('rejects incomplete OCR configuration provider size limits and unencrypted signed URLs', function () {
     config(['wiki_conversion.mistral.api_key' => null]);
     expect(fn () => app(MistralOcrProvider::class)->assertConfigured(10))->toThrow(ConversionException::class, 'mistral_configuration_unverified');
-    config(['wiki_conversion.mistral.api_key' => 'test', 'wiki_conversion.mistral.account_id' => 'account', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['wiki_conversion.mistral.api_key' => 'test', 'wiki_conversion.mistral.account_id' => 'account']);
     expect(fn () => app(MistralOcrProvider::class)->assertConfigured(50000001))->toThrow(ConversionException::class, 'provider_limit_exceeded')
         ->and(fn () => app(MistralOcrProvider::class)->submit('http://insecure.example', 1))->toThrow(ConversionException::class, 'ocr_private_document_url_invalid');
 });
 
 it('rejects malformed provider JSON without classifying a partial payload as complete', function (string $body) {
-    config(['wiki_conversion.mistral.api_key' => 'test', 'wiki_conversion.mistral.account_id' => 'account', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['wiki_conversion.mistral.api_key' => 'test', 'wiki_conversion.mistral.account_id' => 'account']);
     Http::fake(['api.mistral.ai/*' => Http::response($body, 200)]);
     expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/file', 1))->toThrow(ConversionException::class, 'provider_submission_outcome_unknown');
 })->with(['{broken', 'null']);

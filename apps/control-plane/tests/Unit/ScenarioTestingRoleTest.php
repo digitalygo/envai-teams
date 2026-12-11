@@ -14,8 +14,31 @@ it('provisions an idempotent runtime role with only required privileges', functi
     $privileges = DB::selectOne(<<<'SQL'
         SELECT
             has_table_privilege('scenario_gateway', 'teams', 'SELECT') AS can_read_teams,
+            has_table_privilege('scenario_gateway', 'project_skills', 'SELECT') AS can_read_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'INSERT') AS can_insert_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'UPDATE') AS can_update_project_skills,
+            has_table_privilege('scenario_gateway', 'project_skills', 'DELETE') AS can_delete_project_skills,
             has_table_privilege('scenario_gateway', 'completions', 'INSERT') AS can_insert_completions,
             has_table_privilege('scenario_gateway', 'chat_contexts', 'UPDATE') AS can_update_context,
+            has_table_privilege('scenario_gateway', 'chat_events', 'INSERT') AS can_insert_events,
+            has_table_privilege('scenario_gateway', 'wiki_operation_files', 'SELECT') AS can_read_operation_files,
+            has_table_privilege('scenario_gateway', 'wiki_operation_files', 'INSERT') AS can_insert_operation_files,
+            has_table_privilege('scenario_gateway', 'wiki_operation_files', 'UPDATE') AS can_update_operation_files,
+            has_table_privilege('scenario_gateway', 'wiki_operation_files', 'DELETE') AS can_delete_operation_files,
+            has_table_privilege('scenario_gateway', 'wiki_file_attempts', 'SELECT') AS can_read_file_attempts,
+            has_table_privilege('scenario_gateway', 'wiki_file_attempts', 'INSERT') AS can_insert_file_attempts,
+            has_table_privilege('scenario_gateway', 'wiki_file_attempts', 'UPDATE') AS can_update_file_attempts,
+            has_table_privilege('scenario_gateway', 'wiki_file_attempts', 'DELETE') AS can_delete_file_attempts,
+            has_table_privilege('scenario_gateway', 'wiki_workspace_state', 'SELECT') AS can_read_workspace_state,
+            has_table_privilege('scenario_gateway', 'wiki_workspace_state', 'INSERT') AS can_insert_workspace_state,
+            has_table_privilege('scenario_gateway', 'wiki_workspace_state', 'UPDATE') AS can_update_workspace_state,
+            has_table_privilege('scenario_gateway', 'wiki_workspace_state', 'DELETE') AS can_delete_workspace_state,
+            has_table_privilege('scenario_gateway', 'wiki_classifications', 'SELECT') AS can_read_classifications,
+            has_table_privilege('scenario_gateway', 'wiki_classifications', 'INSERT') AS can_insert_classifications,
+            has_table_privilege('scenario_gateway', 'wiki_classifications', 'UPDATE') AS can_update_classifications,
+            has_table_privilege('scenario_gateway', 'wiki_classifications', 'DELETE') AS can_delete_classifications,
+            has_table_privilege('scenario_gateway', 'workspaces', 'UPDATE') AS can_update_workspaces,
+            has_table_privilege('scenario_gateway', 'chats', 'UPDATE') AS can_update_chats,
             has_column_privilege('scenario_gateway', 'signing_keys', 'execution_private_key_envelope', 'SELECT') AS can_read_envelope,
             has_column_privilege('scenario_gateway', 'signing_keys', 'private_key', 'SELECT') AS can_read_laravel_key,
             has_column_privilege('scenario_gateway', 'chats', 'title', 'UPDATE') AS can_update_title,
@@ -27,8 +50,31 @@ it('provisions an idempotent runtime role with only required privileges', functi
     $role = DB::selectOne("SELECT rolsuper, rolcreatedb, rolcreaterole, rolcanlogin FROM pg_roles WHERE rolname = 'scenario_gateway'");
 
     expect($privileges->can_read_teams)->toBeTrue()
+        ->and($privileges->can_read_project_skills)->toBeTrue()
+        ->and($privileges->can_insert_project_skills)->toBeFalse()
+        ->and($privileges->can_update_project_skills)->toBeFalse()
+        ->and($privileges->can_delete_project_skills)->toBeFalse()
         ->and($privileges->can_insert_completions)->toBeTrue()
         ->and($privileges->can_update_context)->toBeTrue()
+        ->and($privileges->can_insert_events)->toBeTrue()
+        ->and($privileges->can_read_operation_files)->toBeTrue()
+        ->and($privileges->can_insert_operation_files)->toBeTrue()
+        ->and($privileges->can_update_operation_files)->toBeTrue()
+        ->and($privileges->can_delete_operation_files)->toBeFalse()
+        ->and($privileges->can_read_file_attempts)->toBeTrue()
+        ->and($privileges->can_insert_file_attempts)->toBeTrue()
+        ->and($privileges->can_update_file_attempts)->toBeTrue()
+        ->and($privileges->can_delete_file_attempts)->toBeFalse()
+        ->and($privileges->can_read_workspace_state)->toBeTrue()
+        ->and($privileges->can_update_workspace_state)->toBeTrue()
+        ->and($privileges->can_insert_workspace_state)->toBeFalse()
+        ->and($privileges->can_delete_workspace_state)->toBeFalse()
+        ->and($privileges->can_read_classifications)->toBeTrue()
+        ->and($privileges->can_insert_classifications)->toBeTrue()
+        ->and($privileges->can_update_classifications)->toBeFalse()
+        ->and($privileges->can_delete_classifications)->toBeFalse()
+        ->and($privileges->can_update_workspaces)->toBeFalse()
+        ->and($privileges->can_update_chats)->toBeFalse()
         ->and($privileges->can_read_envelope)->toBeTrue()
         ->and($privileges->can_read_laravel_key)->toBeFalse()
         ->and($privileges->can_update_title)->toBeTrue()

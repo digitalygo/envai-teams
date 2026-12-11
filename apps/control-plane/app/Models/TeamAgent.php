@@ -14,6 +14,7 @@ class TeamAgent extends Pivot
      * @var list<string>
      */
     protected $fillable = [
+        'project_id',
         'position',
         'role',
     ];

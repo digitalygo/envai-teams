@@ -1,0 +1,16 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Resources\v1\Project;
+
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\ResourceCollection;
+
+final class LogsCollection extends ResourceCollection
+{
+    public function toArray(Request $request): array
+    {
+        return $this->collection->all();
+    }
+}

@@ -50,7 +50,7 @@ func newScenarioHandlerFixture(t *testing.T, manifest scenario.Scenario) *scenar
 		t.Fatal(err)
 	}
 	engine := scenario.NewEngine()
-	if _, err := engine.Register(scenario.Binding{RunID: "run_http", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", Scenario: parsed}); err != nil {
+	if _, err := engine.Register(scenario.Binding{RunID: "run_http", ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "wsp_1", ChatID: "cht_1", Scenario: parsed}); err != nil {
 		t.Fatal(err)
 	}
 	team := gwTeam()
@@ -77,7 +77,7 @@ func newScenarioHandlerFixture(t *testing.T, manifest scenario.Scenario) *scenar
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", api.toolOutputChat)
 	router.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", api.cancelChat)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		router.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{UserID: "usr_1"})))
+		router.ServeHTTP(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"})))
 	}))
 	server.Client().Timeout = 5 * time.Second
 	t.Cleanup(func() {
@@ -502,7 +502,7 @@ func TestScenarioHTTPCancelledRunCanBeDeletedAndChatRebound(t *testing.T) {
 	scanner, stream := fixture.events(t, 0)
 	scenarioEventsUntil(t, scanner, orchestrator.EventAgentTextDelta)
 	scenarioControllerRequest(t, controller, http.MethodDelete, "/runs/run_http", nil, http.StatusConflict)
-	replacement := scenario.Binding{RunID: "run_http", UserID: "usr_1", WorkspaceID: "wsp_1", ChatID: "cht_1", Scenario: scenario.Scenario{Version: 1, Turns: []scenario.Turn{{
+	replacement := scenario.Binding{RunID: "run_http", ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "wsp_1", ChatID: "cht_1", Scenario: scenario.Scenario{Version: 1, Turns: []scenario.Turn{{
 		Message: "Restart", Lanes: []scenario.Lane{{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{{Chunks: []string{"fresh run complete"}}}}},
 	}}}}
 	scenarioControllerRequest(t, controller, http.MethodPost, "/runs", replacement, http.StatusConflict)

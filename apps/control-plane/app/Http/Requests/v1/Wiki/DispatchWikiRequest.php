@@ -11,8 +11,10 @@ final class DispatchWikiRequest extends FormRequest
     public function authorize(): bool
     {
         $token = (string) config('wiki.service_token');
+        $bearer = (string) $this->bearerToken();
+        $projectKeyPrefix = (string) config('envai.api_keys.token_prefix', 'envai_sk_');
 
-        return config('wiki.enabled', false) && $token !== '' && hash_equals($token, (string) $this->bearerToken());
+        return config('wiki.enabled', false) && $token !== '' && ! str_starts_with($bearer, $projectKeyPrefix) && hash_equals($token, $bearer);
     }
 
     public function rules(): array
@@ -33,7 +35,7 @@ final class DispatchWikiRequest extends FormRequest
             'finish_operation' => ['status', 'phases'],
             default => [],
         };
-        $rules = ['user_id' => ['required', 'string', 'max:40'], 'workspace_id' => ['required', 'string', 'max:40'], 'actor' => ['required', 'array:operation_id,claim_token,fence,phase,chat_id,turn_id,file_id,attempt_id,attempt_fence'], 'action' => ['required', 'string'], 'arguments' => ['present', 'array']];
+        $rules = ['project_id' => ['required', 'string', 'max:30'], 'api_key_id' => ['required', 'string', 'max:30'], 'workspace_id' => ['required', 'string', 'max:40'], 'user_id' => ['prohibited'], 'actor' => ['required', 'array:operation_id,claim_token,fence,phase,chat_id,turn_id,file_id,attempt_id,attempt_fence'], 'action' => ['required', 'string'], 'arguments' => ['present', 'array']];
         foreach (['file_id', 'path', 'category_id', 'name', 'description', 'entry_description', 'mutation_id', 'operation', 'payload_hash', 'artifact_id', 'ffs_handle', 'status', 'owner_nonce', 'source_checksum', 'model', 'prompt_version', 'invocation_id', 'error_code'] as $field) {
             $rules['arguments.'.$field] = ['sometimes', 'nullable', 'string'];
         }

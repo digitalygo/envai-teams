@@ -4,33 +4,37 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Auth\ProjectKeyPrincipal;
 use App\Models\Chat;
 use App\Models\User;
+use App\Services\Tenancy\ProjectContext;
 
 class ChatPolicy
 {
-    public function viewAny(User $user): bool
+    public function __construct(private readonly ProjectContext $context) {}
+
+    public function viewAny(User|ProjectKeyPrincipal $principal): bool
     {
-        return true;
+        return $this->context->projectIdOrNull() !== null;
     }
 
-    public function view(User $user, Chat $chat): bool
+    public function view(User|ProjectKeyPrincipal $principal, Chat $chat): bool
     {
-        return $chat->user_id === $user->getKey();
+        return $this->context->projectIdOrNull() === $chat->project_id;
     }
 
-    public function create(User $user): bool
+    public function create(User|ProjectKeyPrincipal $principal): bool
     {
-        return true;
+        return $this->context->projectIdOrNull() !== null;
     }
 
-    public function update(User $user, Chat $chat): bool
+    public function update(User|ProjectKeyPrincipal $principal, Chat $chat): bool
     {
-        return $chat->user_id === $user->getKey();
+        return $this->context->projectIdOrNull() === $chat->project_id;
     }
 
-    public function delete(User $user, Chat $chat): bool
+    public function delete(User|ProjectKeyPrincipal $principal, Chat $chat): bool
     {
-        return $chat->user_id === $user->getKey();
+        return $this->context->projectIdOrNull() === $chat->project_id;
     }
 }

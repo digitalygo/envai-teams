@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -66,6 +67,79 @@ func TestAttachmentContextUsesSmallestMemberWindowAndRejectsWithoutTruncation(t 
 		t.Fatal("unbounded context allowed")
 	}
 }
+
+type exactAttachmentResolver struct {
+	*attachmentResolver
+	rootCalls      int
+	windowsSeen    []string
+	modalitiesSeen []string
+	parents        []string
+	rootErr        error
+}
+
+func (r *exactAttachmentResolver) ResolveOrchestratorModel(context.Context, string, AgentDefinition) (string, error) {
+	r.rootCalls++
+	return "fallback", r.rootErr
+}
+
+func (r *exactAttachmentResolver) ResolveMemberModel(ctx context.Context, member AgentDefinition, parent string) (string, error) {
+	r.parents = append(r.parents, parent)
+	return r.fakeResolver.ResolveMemberModel(ctx, member, parent)
+}
+
+func (r *exactAttachmentResolver) ModelContextWindow(ctx context.Context, model string) (int, error) {
+	r.windowsSeen = append(r.windowsSeen, model)
+	return r.attachmentResolver.ModelContextWindow(ctx, model)
+}
+
+func (r *exactAttachmentResolver) ModelInputModalities(ctx context.Context, model string) ([]string, error) {
+	r.modalitiesSeen = append(r.modalitiesSeen, model)
+	return r.attachmentResolver.ModelInputModalities(ctx, model)
+}
+
+func TestSelectedAttachmentContextUsesExactRootAndChildCascade(t *testing.T) {
+	team := testTeam(nil, member("inherited", nil), member("configured", nil))
+	team.Orchestrator.Model = "fallback"
+	team.Members[1].Agent.Model = "child"
+	resolver := &exactAttachmentResolver{attachmentResolver: &attachmentResolver{
+		fakeResolver: &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "fallback"}},
+		windows:      map[string]int{"selected": 128000, "child": 128000, "fallback": 128000},
+		modalities:   map[string][]string{"selected": {"image"}, "child": {"image"}, "fallback": {"text"}},
+	}}
+	rt := newTestRuntime(resolver, nil)
+	rt.SetCompaction(CompactionConfig{ContextWindowTokens: 128000, Threshold: .8})
+	history := []Message{{Role: "user", Files: []attachments.NativeFile{nativeTestFile([]byte("image"), "image/png")}}}
+	if err := rt.ValidateSelectedModelAttachmentContext(context.Background(), "u", "w", "c", "selected", history); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.rootCalls != 0 || strings.Join(resolver.windowsSeen, ",") != "selected,selected,child" || strings.Join(resolver.modalitiesSeen, ",") != "selected,selected,child" || strings.Join(resolver.parents, ",") != "selected,selected" {
+		t.Fatalf("root=%d windows=%v modalities=%v parents=%v", resolver.rootCalls, resolver.windowsSeen, resolver.modalitiesSeen, resolver.parents)
+	}
+	resolver.modalities["selected"] = []string{"text"}
+	if err := rt.ValidateSelectedModelAttachmentContext(context.Background(), "u", "w", "c", "selected", history); !errors.Is(err, ErrModelIncompatible) {
+		t.Fatalf("incompatible root: %v", err)
+	}
+	resolver.modalities["selected"] = []string{"image"}
+	resolver.modalities["child"] = []string{"text"}
+	if err := rt.ValidateSelectedModelAttachmentContext(context.Background(), "u", "w", "c", "selected", history); err == nil || errors.Is(err, ErrModelIncompatible) {
+		t.Fatalf("child guard changed: %v", err)
+	}
+	resolver.modalityErr = errors.New("catalog offline")
+	if err := rt.ValidateSelectedModelAttachmentContext(context.Background(), "u", "w", "c", "selected", history); !errors.Is(err, ErrModelCatalogUnavailable) {
+		t.Fatalf("capability outage: %v", err)
+	}
+	resolver.modalityErr = nil
+	resolver.windowErr = errors.New("catalog offline")
+	if err := rt.ValidateSelectedModelAttachmentContext(context.Background(), "u", "w", "c", "selected", history); !errors.Is(err, ErrModelCatalogUnavailable) {
+		t.Fatalf("window outage: %v", err)
+	}
+	resolver.windowErr = nil
+	resolver.rootErr = errors.New("default unavailable")
+	if err := rt.ValidateAttachmentContext(context.Background(), "u", "w", "c", "", history); err == nil {
+		t.Fatal("legacy resolver failure ignored")
+	}
+}
+
 func TestAttachmentProviderBudgetIncludesToolDefinitions(t *testing.T) {
 	resolver := &attachmentResolver{fakeResolver: &fakeResolver{}, windows: map[string]int{"parent": 10000}}
 	rt := newTestRuntime(resolver, nil)
@@ -107,6 +181,26 @@ func TestModelCatalogContextLengthMustBePositiveAndAvailable(t *testing.T) {
 	}
 }
 
+func TestModelContextAndModalitiesRequireTextOutputWithoutSunsetFilter(t *testing.T) {
+	const availability = `upstream_available = true AND (architecture IS NULL OR NOT jsonb_exists(architecture, 'output_modalities') OR jsonb_exists(architecture->'output_modalities', 'text'))`
+
+	mock := newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT context_length FROM models WHERE id=$1 AND ` + availability)).
+		WithArgs("openai/gpt-6-luna-decisions").
+		WillReturnError(pgx.ErrNoRows)
+	if _, err := NewStore(mock).ModelContextWindow(context.Background(), "openai/gpt-6-luna-decisions"); err == nil {
+		t.Fatal("decisions-only model supplied a chat context window")
+	}
+
+	mock = newStoreMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT architecture FROM models WHERE id=$1 AND ` + availability)).
+		WithArgs("openai/gpt-6-luna-decisions").
+		WillReturnError(pgx.ErrNoRows)
+	if _, err := NewStore(mock).ModelInputModalities(context.Background(), "openai/gpt-6-luna-decisions"); err == nil {
+		t.Fatal("decisions-only model supplied chat input modalities")
+	}
+}
+
 func TestDelegatedAttachmentContextReachesChildWithoutReadingMutableParentHistory(t *testing.T) {
 	team := testTeam(nil, member("reader", nil))
 	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "parent", RoleSubagent: "child"}}
@@ -128,7 +222,7 @@ func TestDelegatedAttachmentContextReachesChildWithoutReadingMutableParentHistor
 
 func nativeTestFile(data []byte, mime string) attachments.NativeFile {
 	sum := sha256.Sum256(data)
-	return attachments.NativeFile{UserID: "u", WorkspaceID: "w", ChatID: "c", InputID: "cmi", AttachmentID: "catt", Name: "file.bin", MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
+	return attachments.NativeFile{ProjectID: "prj_test", OriginAPIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", InputID: "cmi", AttachmentID: "catt", Name: "file.bin", MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
 }
 
 func TestNativeFileCapabilityAndByteLimitsFailBeforeProviderTransport(t *testing.T) {

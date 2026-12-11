@@ -8,6 +8,8 @@ use App\Models\ChatAttachment;
 use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
+use App\Services\Billing\BillingException;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Wiki\UsageRecorder;
 use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +33,7 @@ final class ConversionRunner
         private PdfPageInspector $pdf,
         private UsageRecorder $usage,
         private OriginalSourceStorage $originals,
+        private BillingIntegrationService $billing,
     ) {}
 
     public function run(string $jobId): void
@@ -114,6 +117,24 @@ final class ConversionRunner
                 throw new ConversionException('unsupported_source_format');
             }
             $this->submitAudio($source, $claim, $inputPath, $format);
+        } catch (BillingException $exception) {
+            $attempt = $this->attempts->latest($claim);
+
+            if ($attempt !== null && $attempt->status !== 'prepared') {
+                throw $exception;
+            }
+
+            if ($exception->status === 402) {
+                $this->billing->recordDenial(
+                    $exception,
+                    (string) $source->project_id,
+                    (string) $source->api_key_id,
+                    (string) $source->workspace_id,
+                    $source instanceof ChatAttachment ? (string) $source->chat_id : null,
+                    null,
+                );
+            }
+            $this->fail($source, $claim, new ConversionException($exception->errorCode));
         } catch (ConversionException|WikiException $exception) {
             $this->fail($source, $claim, $exception);
         } catch (\Throwable $exception) {

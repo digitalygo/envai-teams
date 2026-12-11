@@ -1,0 +1,146 @@
+{
+  "title": "Chat di test",
+  "description": "Prova il comportamento del team nel suo workspace, seguendo risposte, strumenti e agenti in tempo reale.",
+  "back": "Torna al team",
+  "loading": "Caricamento del team e dei workspace…",
+  "selectTeam": "Scegli un team dalla pagina Team per iniziare.",
+  "members": "Orchestratore e {count, plural, =0 {nessun membro} one {# membro} other {# membri}}",
+  "workspace": "Workspace",
+  "workspaceHint": "Il team può usare e modificare la conoscenza di questo workspace durante il test.",
+  "chooseWorkspace": "Scegli un workspace",
+  "noWorkspace": "Nessun workspace disponibile",
+  "noWorkspaceBody": "Crea un workspace nel progetto prima di aprire una chat di test.",
+  "connecting": "Connessione…",
+  "credential": {
+    "title": "Apri la chat di test",
+    "description": "All'apertura viene creata automaticamente una chiave temporanea del progetto, valida un'ora e usata solo da questa chat. Non serve inserire o incollare alcuna chiave. Aprire la chat non invia messaggi al modello.",
+    "connect": "Apri chat di test"
+  },
+  "phase": {
+    "idle": "Pronto per aprire la chat di test",
+    "connecting": "Creazione della chiave temporanea e apertura della chat…",
+    "ready": "Connesso · pronto per il messaggio",
+    "sending": "Invio in corso…",
+    "running": "Il team sta lavorando",
+    "stopping": "Interruzione richiesta · attendo conferma dal team",
+    "disconnected": "Connessione interrotta · l’esecuzione potrebbe continuare",
+    "error": "La chat richiede attenzione"
+  },
+  "close": "Chiudi chat",
+  "closeTitle": "Chiudere questa chat di test?",
+  "closeBody": "La conversazione visibile viene rimossa da questa pagina; la chat resta nel workspace. Chiudere non interrompe un'esecuzione: usa prima Interrompi e attendi la conferma. La chiave temporanea non viene più usata e scade entro un'ora.",
+  "closeConfirm": "Chiudi la chat di test",
+  "keepOpen": "Resta nella chat",
+  "leaveWarning": "Lasciando questa chat perderai la chiave temporanea, la bozza e la conversazione visibile. Un’esecuzione attiva non viene interrotta: usa prima Interrompi se vuoi fermarla. Continuare?",
+  "errors": {
+    "unauthenticated": "Chiave temporanea scaduta o non valida. Chiudi la chat e riaprila: ne verrà creata automaticamente una nuova, senza inserire o incollare chiavi.",
+    "forbidden": "La chiave o la sessione non autorizzano questo progetto.",
+    "notFound": "Team, workspace o chat non più disponibili in questo progetto.",
+    "conflict": "Il messaggio è stato rifiutato perché un’altra esecuzione era attiva. La bozza è rimasta disponibile.",
+    "validation": "La richiesta non è valida. Controlla il messaggio e la selezione del progetto.",
+    "rateLimit": "Limite di richieste raggiunto. Attendi prima di riprovare.",
+    "unavailable": "Il servizio di esecuzione non è disponibile.",
+    "server": "Il servizio non ha completato la richiesta.",
+    "network": "Connessione con il servizio interrotta.",
+    "protocol": "La risposta non rispetta il protocollo ATP v3 richiesto.",
+    "aborted": "Connessione interrotta.",
+    "billing": "L'invio è stato rifiutato per credito o tetto di spesa. La bozza resta disponibile: leggi l'avviso qui sotto."
+  },
+  "billing": {
+    "scope": {
+      "company": "credito aziendale",
+      "project": "progetto",
+      "apiKey": "chiave API"
+    },
+    "reasons": {
+      "limit_reached": {
+        "title": "Tetto di spesa raggiunto",
+        "body": "Il tetto di spesa di questo {scope} è arrivato a zero: nessun nuovo lavoro a pagamento può iniziare finché non viene azzerato o alzato."
+      },
+      "limit_insufficient": {
+        "title": "Residuo del tetto insufficiente",
+        "body": "Il residuo del tetto di questo {scope} è positivo ma non copre il costo del prossimo passo: il lavoro non è stato autorizzato."
+      },
+      "limit_reserved": {
+        "title": "Fondi del tetto impegnati",
+        "body": "Il tetto di questo {scope} ha fondi impegnati da esecuzioni in corso: non è un tetto a zero, ma i nuovi passi a pagamento restano bloccati finché non si libera credito."
+      },
+      "credit_exhausted": {
+        "title": "Credito aziendale esaurito",
+        "body": "Il credito aziendale è esaurito: nessun nuovo lavoro a pagamento può iniziare finché l'azienda non ricarica."
+      },
+      "credit_reserved": {
+        "title": "Credito aziendale interamente impegnato",
+        "body": "Il credito disponibile è interamente impegnato da esecuzioni in corso: non è un saldo a zero, ma non copre nuovi passi a pagamento finché non si libera."
+      },
+      "credit_insufficient": {
+        "title": "Credito aziendale insufficiente",
+        "body": "Il credito aziendale disponibile è positivo ma non copre il costo del prossimo passo: il lavoro non è stato autorizzato."
+      },
+      "credit_unavailable": {
+        "title": "Credito aziendale non disponibile",
+        "body": "Il credito aziendale non consente nuovi passi a pagamento in questo momento. Lo stato finanziario dell'azienda non viene mostrato in chat."
+      },
+      "financial_review_required": {
+        "title": "Verifica amministrativa del credito richiesta",
+        "body": "Il credito aziendale richiede un intervento amministrativo prima di nuovi lavori a pagamento. In chat non vengono mai richiesti dati di pagamento."
+      },
+      "unknown": {
+        "title": "Avviso di fatturazione",
+        "body": "Un controllo di credito o tetto di spesa ha bloccato un nuovo lavoro a pagamento su questo {scope}."
+      }
+    },
+    "limitAmount": "Tetto: {amount}",
+    "limitRemaining": "Residuo: {remaining}",
+    "resetAt": "Il tetto si azzera il {reset} (ora UTC).",
+    "resetNone": "Nessun ripristino automatico previsto per questo tetto.",
+    "action": {
+      "company": "Per ricaricare o verificare il credito, un amministratore aziendale può usare la sezione credito della console.",
+      "project": "Un amministratore può gestire il tetto di questo progetto nelle impostazioni del progetto.",
+      "apiKey": "Un amministratore può gestire il tetto di questa chiave nelle impostazioni della chiave."
+    },
+    "manualResend": "Il messaggio rifiutato non viene ritrasmesso automaticamente: potrai inviarlo di nuovo tu quando credito e tetto lo consentono."
+  },
+  "unknownOutcome": "Non è possibile confermare l’esito della richiesta. Non inviarla di nuovo: ricollega lo stream per verificare.",
+  "partialHistory": "Alcuni eventi non sono disponibili. Questa conversazione è parziale e non rappresenta necessariamente tutto il lavoro del team.",
+  "reconnect": "Ricollega lo stream",
+  "liveWarning": "Ambiente reale: inviare un messaggio esegue il team e può generare costi e modifiche al workspace.",
+  "conversation": "Conversazione con il team",
+  "you": "Tu",
+  "scheduledMessage": "Messaggio pianificato",
+  "responseFrom": "Risposta di {name}",
+  "inputUnavailable": "Messaggio non disponibile nello stream recuperato.",
+  "activity": "Attività · {count}",
+  "thinking": "Il team sta elaborando…",
+  "noResponse": "Nessuna risposta testuale disponibile.",
+  "completed": "Risposta completata",
+  "emptyTitle": "Metti alla prova {name}",
+  "emptyBody": "Scrivi una richiesta concreta. Qui vedrai la risposta del team e le attività degli agenti, senza esporre i payload degli strumenti.",
+  "sending": "Invio in corso…",
+  "latest": "Vai agli ultimi messaggi",
+  "message": "Messaggio al team",
+  "placeholder": "Cosa vuoi far provare al team?",
+  "send": "Invia messaggio",
+  "stop": "Interrompi",
+  "composerHint": "Invio per inviare · Maiusc + Invio per andare a capo. Le risposte possono contenere errori.",
+  "externalTool": "Il team attende uno strumento client. Questa chat non esegue strumenti esterni: serve un client autorizzato oppure puoi interrompere il turno.",
+  "turnStatus": {
+    "running": "In corso",
+    "stopping": "Interruzione…",
+    "completed": "Completato",
+    "cancelled": "Interrotto",
+    "failed": "Non riuscito"
+  },
+  "agentStatus": {
+    "running": "Al lavoro",
+    "done": "Terminato",
+    "failed": "Non riuscito"
+  },
+  "toolStatus": {
+    "running": "In esecuzione",
+    "waiting": "Attende il client",
+    "completed": "Completato",
+    "failed": "Non riuscito"
+  },
+  "activityIncomplete": "Esito non osservato"
+}

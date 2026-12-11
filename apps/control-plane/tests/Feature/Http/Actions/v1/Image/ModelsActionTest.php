@@ -2,14 +2,16 @@
 
 declare(strict_types=1);
 
-use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\InteractsWithMediaTenancy;
 
 uses(RefreshDatabase::class);
 
+uses(InteractsWithMediaTenancy::class);
+
 beforeEach(function (): void {
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject();
 });
 
 describe('Image Models endpoint', function (): void {
@@ -158,15 +160,15 @@ describe('Image Models endpoint', function (): void {
         expect($priceKeys)->toContain('quality_high');
     });
 
-    it('does not depend on database for model catalog', function (): void {
-        $queryCount = 0;
-        DB::listen(function () use (&$queryCount): void {
-            $queryCount++;
+    it('does not query database-backed model catalog data', function (): void {
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = $query->sql;
         });
 
         $this->getJson('/api/v1/images/models')->assertSuccessful();
 
-        expect($queryCount)->toBe(0);
+        expect(collect($queries)->contains(fn (string $sql): bool => str_contains(mb_strtolower($sql), 'models')))->toBeFalse();
     });
 
     it('includes flat price class for flux-2-pro', function (): void {

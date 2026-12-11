@@ -15,6 +15,9 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\InMemoryMediaKeyStore;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Storage::fake('local');
@@ -26,7 +29,7 @@ beforeEach(function (): void {
     app()->instance(MediaKeyStore::class, $this->keys);
 
     $this->user = User::factory()->create();
-    $this->actingAs($this->user);
+    $this->prepareMediaProject($this->user);
 });
 
 it('stores upload ciphertext under a generated managed key and never plaintext', function (): void {

@@ -72,7 +72,7 @@ func seedReportedProblemRawEntry(t *testing.T, q *Queue, op *Operation, file Ass
 	t.Helper()
 	pool := q.DB.(*pgxpool.Pool)
 	categoryID := usage.ID("wcat_")
-	mustExec(t, pool, `INSERT INTO wiki_categories(id,workspace_id,user_id,name,description,created_at,updated_at) VALUES($1,$2,$3,'Fixture','Fixture category',clock_timestamp(),clock_timestamp())`, categoryID, op.Actor.WorkspaceID, op.Actor.UserID)
+	mustExec(t, pool, `INSERT INTO wiki_categories(id,workspace_id,created_by_user_id,name,description,created_at,updated_at) VALUES($1,$2,NULL,'Fixture','Fixture category',clock_timestamp(),clock_timestamp())`, categoryID, op.Actor.WorkspaceID)
 	mustExec(t, pool, `INSERT INTO wiki_category_entries(id,workspace_id,category_id,type,target_id,canonical_path,description,inserted_at,created_at,updated_at) VALUES($1,$2,$3,'raw',$4,$5,'Fixture description',clock_timestamp(),clock_timestamp(),clock_timestamp())`, usage.ID("wce_"), op.Actor.WorkspaceID, categoryID, file.ID, file.Path)
 }
 

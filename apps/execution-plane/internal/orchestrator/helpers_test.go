@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 // providerCall records one Chat invocation for assertions.
@@ -25,17 +26,13 @@ type providerCall struct {
 // can observe ctx.Done.
 type providerHandler func(ctx context.Context, call providerCall) (ProviderResponse, error)
 
-// fakeProvider is a scripted Provider for runtime tests: no network, no
-// Postgres. Parent calls (offered the delegate tool) and child calls
-// (knowledge/code tools or none) have SEPARATE FIFO handler queues, so a
-// background child goroutine never races the parent's continued turn for a
-// scripted response.
 type fakeProvider struct {
 	mu             sync.Mutex
 	calls          []providerCall
 	parentHandlers []providerHandler
 	childHandlers  []providerHandler
 	titleHandlers  []providerHandler
+	scopes         []usage.Scope
 }
 
 // newFakeProvider returns a provider serving the given parent and child
@@ -49,11 +46,14 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 	f.mu.Lock()
 	call := providerCall{
 		model:    model,
-		messages: append([]Message(nil), messages...),
+		messages: cloneMessages(messages),
 		tools:    append([]Tool(nil), tools...),
 		ctxDone:  ctx.Err() != nil,
 	}
 	f.calls = append(f.calls, call)
+	if scope, ok := usage.FromContext(ctx); ok {
+		f.scopes = append(f.scopes, scope)
+	}
 	var queue *[]providerHandler
 	switch {
 	case isTitleCall(call):
@@ -84,12 +84,9 @@ func isTitleCall(call providerCall) bool {
 		call.messages[1].Role == "user"
 }
 
-// isParentTools reports whether the offered tools belong to the
-// orchestrator, which always receives the delegate_task tool; subagents
-// receive knowledge/code tools or none.
 func isParentTools(tools []Tool) bool {
 	for _, t := range tools {
-		if t.Name == "delegate_task" {
+		if t.Name == "set_chat_title" {
 			return true
 		}
 	}
@@ -100,10 +97,26 @@ func isParentTools(tools []Tool) bool {
 func (f *fakeProvider) Calls() []providerCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]providerCall(nil), f.calls...)
+	out := append([]providerCall(nil), f.calls...)
+	for i := range out {
+		out[i].messages = cloneMessages(out[i].messages)
+	}
+	return out
 }
 
 // CallCount returns the number of recorded calls.
+func (f *fakeProvider) ScopesByPurpose(purpose string) []usage.Scope {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]usage.Scope, 0)
+	for _, scope := range f.scopes {
+		if scope.Purpose == purpose {
+			out = append(out, scope)
+		}
+	}
+	return out
+}
+
 func (f *fakeProvider) CallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,8 +145,6 @@ func (f *fakeProvider) TitleCalls() []providerCall {
 	return out
 }
 
-// ChildCalls returns the recorded child calls (no delegate tool offered), in
-// order.
 func (f *fakeProvider) ChildCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
@@ -250,9 +261,10 @@ func taskIDFromMessages(messages []Message, re *regexp.Regexp) string {
 // implements the request > config > default model cascade without
 // availability checks (the real availability behavior lives in Store).
 type fakeResolver struct {
-	team     TeamDefinition
-	defaults map[string]string
-	teamErr  error
+	contextWindow int
+	team          TeamDefinition
+	defaults      map[string]string
+	teamErr       error
 }
 
 // ResolveTeam implements TeamResolver.
@@ -280,6 +292,13 @@ func (r *fakeResolver) ResolveMemberModel(_ context.Context, member AgentDefinit
 		return parentEffective, nil
 	}
 	return r.defaults[RoleSubagent], nil
+}
+
+func (r *fakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	if r.contextWindow > 0 {
+		return r.contextWindow, nil
+	}
+	return 128000, nil
 }
 
 func (r *fakeResolver) ModelInputModalities(context.Context, string) ([]string, error) {
@@ -319,7 +338,8 @@ func member(name string, perms PermissionSet) Member {
 // testRequest builds a completion request for chatID with the given messages.
 func testRequest(chatID string, messages ...Message) CompletionRequest {
 	return CompletionRequest{
-		UserID:      "user_1",
+		ProjectID:   "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		APIKeyID:    "key_01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		WorkspaceID: "wsp_1",
 		ChatID:      chatID,
 		Messages:    messages,

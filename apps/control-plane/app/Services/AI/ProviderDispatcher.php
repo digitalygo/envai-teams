@@ -10,12 +10,14 @@ use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Data\Internal\ResolvedDriverPairData;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
 use App\Services\AI\Exceptions\UnknownModelException;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use Illuminate\Http\Request;
 
 final class ProviderDispatcher
 {
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
+        private readonly ProviderReadinessService $providerReadiness,
     ) {}
 
     public function submitImage(
@@ -27,6 +29,10 @@ final class ProviderDispatcher
 
         $normalized = $modelDriver->normalizeRequest($request);
         $payload = $modelDriver->buildProviderPayload($normalized);
+
+        $this->providerReadiness->assertReady($pair->providerDriver->key());
+
+        app(BillingIntegrationService::class)->assertImageGenerationReserved($record);
 
         return $pair->providerDriver->submit($record, $modelDriver, $payload);
     }

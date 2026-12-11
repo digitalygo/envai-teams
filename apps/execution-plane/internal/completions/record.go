@@ -37,10 +37,11 @@ type Usage struct {
 type Record struct {
 	ProtocolVersion   int `json:"protocol_version,omitempty"`
 	ID                string
+	ProjectID         string
+	APIKeyID          string
 	WorkspaceID       string
 	ChatID            string
 	TeamID            string
-	UserID            string
 	ModelOrchestrator string
 	ModelsSubagents   []string
 	StartedAt         time.Time

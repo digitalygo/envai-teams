@@ -124,7 +124,7 @@ Authorization: Bearer envai_sk_...
 
 Il dashboard può usare una sessione Laravel, ma gli SDK ufficiali devono privilegiare il bearer token. Il costruttore del client deve accettare la chiave esplicitamente o tramite una configurazione esterna al repository. Non deve leggerla da log, serializzarla nelle eccezioni o includerla nella rappresentazione testuale del client.
 
-La revoca avviene con `DELETE /api/v1/api-keys/{key_id}`. Nella creazione, omettere `expires_at` applica il default corrente `30d`; soltanto il valore esplicito `"never"` produce `expires_at: null` e una chiave valida fino alla revoca. Gli SDK devono distinguere omissione e durata illimitata.
+La revoca avviene con `DELETE /api/v1/api-keys/{key_id}`. Nella creazione, omettere `expires_at` applica il default corrente `30d`; il preset breve `"1h"` produce una scadenza di 3600 secondi; soltanto il valore esplicito `"never"` produce `expires_at: null` e una chiave valida fino alla revoca. Gli SDK devono distinguere omissione e durata illimitata.
 
 `GET /.well-known/jwks.json` è pubblico e fornisce le chiavi Ed25519 necessarie anche per verificare i client tool. Il path JWKS non è sotto `/api/v1`. Lo SDK deve risolverlo rispetto all'origine del `base_url`, non concatenarlo al prefisso API, e deve permettere un `jwks_url` esplicito per deployment con origini separate.
 
@@ -207,15 +207,15 @@ Tutti i path di questa sezione sono relativi al `base_url` che termina con `/api
 | POST | `/chats/{chat_id}/restore` | `chats.restore` | `RestoreChatAccepted` |
 | GET | `/capabilities` | `capabilities.get` | versione protocollo, eventi e feature |
 
-La risposta corrente di `capabilities` annuncia in `features`: `replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools` e `chat_title`; `steer` e `approval` sono assenti. `event_types` elenca esattamente i 18 tipi emessi dal gateway: `ping`, i cinque `turn.*` (incluso `turn.steered`), gli undici `agent.*` realmente emessi (`agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`), il solo `chat.title.updated` per la famiglia `chat` e nessun tipo approvazione. `families` contiene `turn`, `agent` e `chat`.
+La risposta corrente di `capabilities` annuncia in `features`: `replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title` e `cron`; `steer` e `approval` sono assenti. `event_types` elenca esattamente i 19 tipi emessi dal gateway: `ping`, i cinque `turn.*` (incluso `turn.steered`), gli undici `agent.*` realmente emessi (`agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`), `chat.title.updated` e `chat.cron.wakeup` per la famiglia `chat` e nessun tipo approvazione. `families` contiene `turn`, `agent` e `chat`.
 
-Restano quindi due cose distinte: `events.json` dichiara 29 tipi evento e `capabilities.event_types` è la discovery positiva dei 18 tipi emessi adesso. Gli altri tipi (`agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed` e i tre `approval.*`) validano contro lo schema ma lo stream corrente non li emette. Lo SDK deve usare `events.json` per il parsing tipizzato e le capabilities per abilitare le feature opzionali, senza rifiutare un evento valido perché non annunciato.
+Restano quindi due cose distinte: `events.json` dichiara 30 tipi evento e `capabilities.event_types` è la discovery positiva dei 19 tipi emessi adesso. Gli altri tipi (`agent.plan`, `agent.reasoning.delta`, `agent.reasoning.done`, `agent.tool.delta`, `agent.escalate`, `agent.escalation.result`, `agent.artifact`, `agent.failed` e i tre `approval.*`) validano contro lo schema ma lo stream corrente non li emette. Lo SDK deve usare `events.json` per il parsing tipizzato e le capabilities per abilitare le feature opzionali, senza rifiutare un evento valido perché non annunciato. `turn.started` ammette il campo opzionale `source` (`user` o `cron`): assente significa messaggio umano, `cron` indica un turno aperto da un risveglio e l'API pubblica dei messaggi non può impostarlo. `chat.cron.wakeup` è emesso una volta per occorrenza accettata, con `agent` null, `seq` positivo e `dispatch_mode` `turn_started` o `turn_injected`; un risveglio iniettato non emette un secondo `turn.started`.
 
 `POST /chats/{chat_id}/messages` risponde `503 server_error` con code `gateway_draining` mentre il gateway è in drain: nessun turno parte.
 
 `POST /chats/{chat_id}/steer` richiede `text` non vuoto; `target_agent_id` deve essere un `ag_<ulid>` valido quando presente. Ometterlo o passare `null` indirizza l'orchestratore e l'evento `turn.steered` non contiene `target_agent_id`; un valore esplicito malformato o vuoto risponde `422 validation_error`.
 
-### 10.2 Workspace e user tool
+### 10.2 Workspace, user tool e cron
 
 | Metodo | Path | Metodo SDK consigliato |
 | --- | --- | --- |
@@ -228,10 +228,16 @@ Restano quindi due cose distinte: `events.json` dichiara 29 tipi evento e `capab
 | GET | `/tools/{name}` | `tools.get` |
 | PUT | `/tools/{name}` | `tools.update` |
 | DELETE | `/tools/{name}` | `tools.delete` |
+| GET | `/workspaces/{workspace_id}/crons` | `crons.list` |
+| GET | `/workspaces/{workspace_id}/crons/{cron_id}` | `crons.get` |
+| PATCH | `/workspaces/{workspace_id}/crons/{cron_id}` | `crons.update` |
+| DELETE | `/workspaces/{workspace_id}/crons/{cron_id}` | `crons.delete` |
 
 Un user tool è sempre `kind: "client"`. Il nome deve rispettare `^[a-z][a-z0-9_]{0,254}$`, essere unico per utente e non collidere con un tool di piattaforma riservato. `parameters` è un JSON Schema con root `object`. `timeout_seconds` ha default 120 e massimo 600.
 
 La registrazione dell'utente non basta ad autorizzare il tool. `agent.external_tools_enabled` è un array di oggetti `AgentTool`, non un array di stringhe: ogni elemento richiede almeno `{ "name": "send_email" }` e può contenere proprietà aggiuntive. Il nome dell'user tool registrato deve corrispondere al campo `name` di uno di questi oggetti.
+
+Le quattro operazioni cron sono workspace-scoped e riservate al proprietario: l'attore autenticato con sessione o bearer api key, `workspace_id` dal path e id della schedulazione dal path. Il corpo non può impostare `workspace_id`, `user_id`, `origin_chat_id`, `team_id`, `status`, i contatori, `max_until`, `created_at`, `turn_id` o `call_id` (proibiti, `422`). `crons.list` accetta i filtri `origin_chat_id` e `status` (`active` o `completed`), nasconde le schedulazioni cancellate e ordina per creazione. `crons.update` agisce solo su una schedulazione attiva (`409` altrimenti) e solo sulle occorrenze future: gli snapshot già materializzati restano immutabili, l'orizzonte `max_until` non si rinnova e `repeat_count` non scende sotto `scheduled_count` (`repeat_count` conta anche le consegne fallite). `crons.delete` cancella la schedulazione, annulla le occorrenze non ancora ammesse e rilascia le guardie, ma non cancella un turno già ammesso: per quello vale l'API cancel esistente. Il tool nativo `cron` non è un user tool e non passa da `POST /api/v1/tools`: il suo nome è riservato e l'esposizione richiede `tools_enabled` più i permessi derivati. Le route interne di consegna e ammissione (`/internal/v1/crons/*`) non fanno parte del contratto pubblico, non compaiono in OpenAPI e l'edge risponde `404` su `/internal*`. Il deployment e i limiti di affidabilità sono documentati in `docs/envai-aaas-cron.md`.
 
 ### 10.3 Chat e metadata completion
 
@@ -365,7 +371,7 @@ Ogni evento ha questa forma:
 }
 ```
 
-`turn_id` è `null` per `ping`. `agent` è `null` per gli eventi `turn.*`, `ping` e `approval.response`, e per l'evento a livello chat `chat.title.updated`. I valori `seq` positivi sono l'unica autorità di ordinamento e sono monotoni per chat, continui attraverso più turni. Il `ping` wire-only usa `seq: 0` e non partecipa al replay.
+`turn_id` è `null` per `ping`. `agent` è `null` per gli eventi `turn.*`, `ping` e `approval.response`, per gli eventi a livello chat `chat.title.updated` e `chat.cron.wakeup`. I valori `seq` positivi sono l'unica autorità di ordinamento e sono monotoni per chat, continui attraverso più turni. Il `ping` wire-only usa `seq: 0` e non partecipa al replay.
 
 Lo SDK deve controllare `v`. Una versione non supportata deve produrre un errore di protocollo chiaro prima di interpretare il payload.
 
@@ -411,8 +417,11 @@ Gli eventi approvazione sono:
 Gli eventi chat sono:
 
 - `chat.title.updated`
+- `chat.cron.wakeup`
 
-La tassonomia sopra è quella dichiarata da `events.json`, 29 tipi in totale. Il gateway corrente ne emette 18: `ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`, `chat.title.updated`. Gli SDK devono accettare anche i tipi dichiarati ma non emessi, perché additive e già schema-validi.
+La tassonomia sopra è quella dichiarata da `events.json`, 30 tipi in totale. Il gateway corrente ne emette 19: `ping`, `turn.started`, `turn.completed`, `turn.cancelled`, `turn.failed`, `turn.steered`, `agent.started`, `agent.text.delta`, `agent.text.done`, `agent.delegated`, `agent.tool.start`, `agent.tool.complete`, `agent.tool.request`, `agent.tool.result`, `agent.context.compacting`, `agent.context.compacted`, `agent.done`, `chat.title.updated`, `chat.cron.wakeup`. Gli SDK devono accettare anche i tipi dichiarati ma non emessi, perché additive e già schema-validi.
+
+Il payload di `chat.cron.wakeup` è `{ cron_id, occurrence_id, scheduled_at, delivered_at, prompt, target_mode, dispatch_mode }`: `agent` è `null`, `seq` è positivo e `turn_id` è il turno reale della destinazione. `target_mode` è `same_chat` o `new_chat`; `dispatch_mode` è `turn_started` quando il risveglio apre il turno e `turn_injected` quando entra in quello attivo. Gli SDK devono trattare `turn.started` con `source: cron` come turno programmato senza messaggio umano nella history visibile, e non devono aspettarsi un secondo `turn.started` per un risveglio iniettato. Il prompt del risveglio è un campo dello stream: il trace durevole e `completions` restano metadata only e non lo conservano.
 
 Un evento con `type` sconosciuto deve essere restituito come `UnknownEvent` con envelope e JSON `data` intatti. Non deve interrompere lo stream. Nuovi tipi sono additive; una rottura dell'envelope incrementa `v`.
 
@@ -500,6 +509,8 @@ Il campo `kind` distingue il luogo di esecuzione. Gli SDK devono preservare i pa
 Il client conserva l'ultimo `seq` consegnato con successo all'applicazione. Dopo una breve disconnessione, durante la stessa istanza runtime della chat, riapre lo stream con `after=<last_seq>` e riceve gli eventi trattenuti strettamente successivi.
 
 Il replay non è durevole né illimitato nello snapshot `alpha`: il buffer per chat conserva in memoria gli ultimi 10.000 eventi e non viene persistito. Dopo eviction o restart il gateway idrata soltanto il contesto conversazionale, ricrea la chat con `nextSeq: 1` e non segnala un cambio di epoch. Un checkpoint elevato può quindi non ricevere più eventi, mentre uno antico può ricevere una coda incompleta. Il protocollo non espone `cursor_expired`, epoch o ultimo cursore disponibile; nessun algoritmo SDK può garantire resume corretto attraverso eviction o restart.
+
+I risvegli cron seguono la stessa retention: `chat.cron.wakeup` può mancare nel replay dopo eviction o restart. Schedule e contatori restano durevoli sul control plane e il prompt consegnato resta nella history della chat di destinazione, quindi lo SDK può ricostruire lo stato dai dati persistiti, non dal solo stream.
 
 Durante la stessa istanza runtime, ogni subscriber live ha un buffer di 256 eventi e il fan-out scarta silenziosamente un evento quando è pieno. Lo SDK può rilevare un salto verso l'alto e tentare replay, ma non può distinguere in modo affidabile un reset della sequenza dopo reidratazione. La continuità dichiarata vale quindi solo finché la chat runtime rimane residente.
 
@@ -814,7 +825,7 @@ Le fixture JSON ATP devono essere condivise in un package del repository per evi
 
 ## 23. Stato reale di alpha e limitazioni note
 
-Lo snapshot precedente esponeva 52 operazioni HTTP. Il contratto Wiki V1 aggiunge 11 operazioni pubbliche (63 totali), mantiene ATP envelope versione 2 e documenta la migrazione dei costi legacy nullable.
+Lo snapshot precedente esponeva 52 operazioni HTTP. Il contratto Alpha corrente, con Wiki V1, allegati di chat e relative operazioni, espone 71 operazioni pubbliche in `packages/contracts/openapi.yaml`, a cui il cron di chat aggiunge le quattro operazioni di gestione manuale (75 totali nel contratto combinato). L'esecuzione canonica usa ATP envelope versione 3 (`v: 3`) su `/api/v1/atp/v3/*` con `X-Envai-Contract-Version: 3`, `events-v2.json` resta lo schema storico congelato e il contratto documenta la migrazione dei costi legacy nullable.
 
 Sono già presenti:
 
@@ -832,9 +843,12 @@ Sono già presenti:
 - firma EdDSA e JWKS
 - timeout server e risoluzione at-most-once dei client tool, senza deduplicazione automatica degli effetti locali
 - completion metadata-only con usage e costo
+- cron di chat: tool nativo opt-in, API manuali workspace-scoped e ledger di consegna con ricevuta idempotente per occorrenza
 - workspace files e conversione PDF
 
-Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 18 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
+Lo snapshot iniziale analizzato registrava due divergenze oggi risolte: i terminali Go potevano omettere `duration_ms` in `chat_usage` e `GET /capabilities` non elencava in modo completo i tipi emessi. Il runtime corrente emette usage completo e la risposta di capabilities elenca esattamente i 19 tipi emessi, quindi va usata come discovery positiva e non come allowlist del parser: i tipi dichiarati ma non emessi (plan, reasoning, escalation, artifact, approval) restano validi in `events.json`.
+
+Il cron di chat aggiunge quattro operazioni pubbliche (`GET` lista e dettaglio, `PATCH` e `DELETE`) e route interne firmate. Le route `/internal/v1/crons/*` non compaiono nel contratto OpenAPI pubblico e l'edge risponde `404` su `/internal*`. La ricevuta di ammissione è idempotente per occorrenza, con lo stesso `turn_id` e lo stesso `dispatch_mode`, ma non promette exactly-once dell'esecuzione LLM: un crash tra ammissione e lancio del modello lascia un'occorrenza non confermata che fallisce con soli metadata dopo la grace di ammissione, senza replay del provider. `chat.cron.wakeup` è un campo dello stream e il trace durevole conserva identificatori e orari senza prompt, mentre `completions` resta metadata only. Sul contratto Alpha `chat.cron.wakeup` e il campo opzionale `turn.started.source` fanno parte della superficie additiva `v: 3` e il gateway li annuncia con la feature `cron` su `GET /api/v1/atp/v3/capabilities`; il costo provider sconosciuto di un turno cron resta `null` e non diventa mai `0` né fatturazione.
 
 La risoluzione approval è dichiarata dal protocollo ma l'endpoint Go è ancora uno stub `409` e i tipi `approval.*` non sono annunciati. L'attach SSE presenta inoltre una finestra tra replay e registrazione della subscription live; il workaround basato su `ping` riduce la race per i nuovi turni ma non sostituisce una subscribe atomica. Replay, checkpoint e sequence non sopravvivono a eviction o restart.
 
@@ -850,8 +864,8 @@ Prima di iniziare le implementazioni nei diversi linguaggi occorre stabilizzare 
 2. Rendere durevoli epoch, cursore ed eventi oppure specificare e segnalare esplicitamente `cursor_expired` dopo retention, eviction e restart.
 3. Rendere atomici replay e subscribe nel gateway, aggiungendo un test concorrente che impedisca perdite durante l'attach SSE.
 4. Rendere l'idratazione fail-closed quando contesto persistito o JSON non sono leggibili.
-5. (risolto) `GET /capabilities` elenca esattamente i 18 tipi evento emessi e le sette feature disponibili; mantenerlo allineato quando cambia l'unione emessa.
-6. Validare entrambi i file machine-readable in CI, compresi gli external `$ref`; la suite `internal/atp` copre già il lato eventi (jsonschema v6 test-only e `AssertFormat` su `events.json#/$defs/Event`).
+5. (risolto) `GET /capabilities` elenca esattamente i 19 tipi evento emessi e le otto feature disponibili; mantenerlo allineato quando cambia l'unione emessa.
+6. Validare i file machine-readable in CI, compresi gli external `$ref`; la suite `internal/atp` copre già il lato eventi (jsonschema v6 test-only e `AssertFormat` su `events.json#/$defs/Event`) e i vettori HMAC del cron vivono in `packages/contracts/cron-service-signature.json`.
 7. Pubblicare fixture ATP e HTTP condivise.
 8. Definire il comportamento ufficiale della capability approval finché l'endpoint è uno stub.
 9. Scegliere il primo SDK di riferimento e usare i suoi test di conformità come modello, senza copiarne dettagli idiomatici negli altri linguaggi.
@@ -876,3 +890,87 @@ Contratti e fixture condivisi: `packages/contracts/wiki.json`, `packages/contrac
 The existing owner/workspace/chat-scoped completion GET may include `terminal_snapshot`: an immutable object with `event_id`, `occurred_at`, `event_type` (`turn.completed`, `turn.cancelled` or `turn.failed`) and `data`. Legacy records may omit it or return null. The data is terminal metadata only: `turn_id`, usage/cost, optional chat lifetime totals (`chat_usage`, `chat_cost`) and the applicable finish reason, cancellation reason or sanitized failure code/message. The chat totals use ATP usage fields with nullable USD costs and are frozen before the journal write, like the rest of the terminal data. Older crash-recovered snapshots may omit chat totals or have a smaller metadata set. The snapshot is not an ATP replay envelope and does not contain or recover assistant response text, input text or streamed deltas.
 
 Late provider-cost reconciliation can advance the completion's current `usage_cost.revision` and `cost_usd` without altering snapshot identity, occurrence time or data. Read current costs from the completion, not from the immutable historical snapshot. For a tracked scope, legacy `cost_usd` is populated only for a complete USD-only total, or zero for a closed scope with no invocations; pending and non-USD/mixed-currency totals remain null. Historical records without a tracked scope preserve their existing legacy value. No currency conversion or customer charge is implied.
+
+## Native background and workflow integration in contract 3
+
+SDKs should discover `detached_background`, `native_deliveries`,
+`cross_team_delegation`, `delegated_job_lifecycle`, `delegation_notify_origin` and
+`phase_classification` before
+using the new surface. Require `delegated_job_lifecycle` before enabling workflows
+that rely on complete-job outcomes; `cross_team_delegation` alone is insufficient.
+This feature remains within contract version 3.
+The exact route and type summary is
+[`packages/contracts/smidja-native.json`](../packages/contracts/smidja-native.json).
+Additive wrappers should expose `deliverResult`, `delegateToTeam`, `getTask`,
+`cancelTask` and `classifyPhase` while preserving contract-version negotiation and
+existing owner-scoped bearer authentication. These method names are SDK guidance,
+not a claim that external SDK packages have already shipped them.
+
+Parse `task.*` events independently of turn state. A null envelope `turn_id` is
+valid for task and delivery events. Preserve `origin_turn_id` as correlation and
+`delivery_turn_id` as a distinct new turn. Route a `task.event` whose `event_type`
+is `agent.tool.request` through the normal signed client-tool handling using
+`event_payload`, even after the parent turn completes. Preserve the full task
+output rather than deriving it from text deltas on the terminated parent turn.
+
+A caller must supply stable IDs and retain receipts. Delivery and delegation
+idempotency lasts only for the resident chat lifetime; after restart or eviction,
+unknown status must be surfaced without replaying paid work. Classification
+admission uses durable `request_id` deduplication and returns 409 for an admitted
+request even when the response was lost. Do not automatically retry it with a new
+ID. Keep technical uncertainty distinct from the two successful classification
+values `BLOCKED` and `NOT BLOCKED`.
+
+Delivery receipts distinguish `queued`, `delivered`, `cancelled` and `failed`, with
+optional `error` for delivery-turn admission failure. Task snapshots can include
+`delivery_error` independently of task output. Cancelling a terminal task can remove
+its still-queued notification; clients must not assume completed output guarantees
+that the parent was notified.
+
+For cross-team delegation, model the returned `task_id` as a job spanning the
+initial coordinator turn, detached child cohorts and synthesis turns. Receipt
+`turn_id` identifies only the initial coordinator. An initial acknowledgment
+`turn.completed` is not a phase result while children continue. Envai batches each
+completed cohort into one synthesis turn; further delegation keeps the job open
+until a coordinator completes with no pending children or results. Wait for origin
+`task.completed` or origin GET task terminal status, and preserve optional
+`result_turn_id` as the final coordinator turn. Keep target-chat SSE subscribed
+through the job terminal for all tools and send results to that target chat.
+Target tool events are not forwarded to the origin stream.
+
+Use terminal `task.output` as the full final job output and optional
+`task.result_turn_id` as its final coordinator turn. Neither should be inferred
+from the receipt’s initial `turn_id` or its acknowledgment text. A new delegation
+can attach to a delegated job only while its referenced coordinator turn is the
+current active turn. A new request referencing a past coordinator returns 422
+`validation_error`; exact duplicates still replay their previously accepted receipt.
+
+Expose optional boolean `notify_origin` on delegation requests only when the
+server advertises `delegation_notify_origin`. It defaults to true. False suppresses
+only automatic origin result delivery and model wake, preserving task terminal
+events, GET status, complete `task.output` and `result_turn_id`. Target child
+cohorts and synthesis are unaffected. Treat omitted and explicit true as the same
+idempotency payload; changing the effective boolean on a retry returns 409.
+
+Require the `strict_model` capability before requesting `strict_model: true` on
+messages or delegations. False remains the legacy fallback default. True fails
+with 422 `strict_model_unavailable` before inference or tools when the configured
+root coordinator model is unavailable or cannot be verified; child model policy
+is unchanged. Preserve the flag on retries: changed policy conflicts with durable
+message idempotency and delegation event-ID deduplication, with omitted and false
+equivalent. Surface `agent.started.model` and root `agent.done.requested_model` as
+requested selection, and optional root `agent.done.model` as provider-reported
+actual model. Provider aliases and suffixes are valid; never invent the actual ID
+when the provider omits it.
+
+### Native task extension negotiation
+
+Native clients should send `X-Envai-Extensions: native-tasks-v1` together with contract version 3 on all execution-plane requests, including message writes, capability discovery and every SSE connection, reconnect and replay. Message writes use the extension to select detached background execution; without it, background children retain the legacy parent-bound lifecycle. Explicit delegation endpoints select native job semantics. Every ATP request that passes contract negotiation acknowledges supported extensions in `X-Envai-Extensions`; `Vary` includes that header. Parsing is case-sensitive: comma-separated tokens across repeated header values are trimmed, and only the exact token `native-tasks-v1` enables the extension. Unknown tokens are ignored. Contract 2 never enables it and remains historical-read-only. Missing opt-in adds no error to explicitly native delegation, delivery, task or classification routes. Check the acknowledgment before using native tasks.
+
+Without this opt-in, discovery retains the `turn`, `agent`, and `chat` families and omits native task features and event types. SSE projects `task.*` and `chat.delivery.*` to ignorable `chat.extension` events with empty data and null agent/turn, and removes `requested_model` and `model` from `agent.done`. With the extension, discovery and SSE expose the full native job surface and model diagnostics. Existing background consumers must opt in to receive detached results and client tool requests.
+
+Projection is per connection for both retained replay and live events. The canonical log is unchanged; original sequence numbers and IDs are retained, including placeholders, preserving cursor continuity. Resume using the last received positive sequence. Switching extension mode requires an earlier replay cursor to recover previously projected events. Advance the cursor for unknown events as required by ATP.
+
+`strict_model: true` admission is enforced independently of the extension header. To observe selected and provider-reported model diagnostics, opt in on SSE. Without opt-in the diagnostics remain available in the canonical retained log for a subsequent opted-in replay; they are not silently discarded. No additional capability response fields are introduced for old clients.
+
+Completion HTTP resources retain detached task accounting metadata but expose `terminal_snapshot` only for turn journal records. Use the native task endpoint and events for task outcomes.

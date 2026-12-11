@@ -26,7 +26,7 @@ func (f resolverFunc) Resolve(ctx context.Context, file attachments.NativeFile) 
 
 func nativeFile(data []byte, mime, name string) (attachments.NativeFile, func(context.Context, attachments.NativeFile) ([]byte, error)) {
 	sum := sha256.Sum256(data)
-	file := attachments.NativeFile{UserID: "usr", WorkspaceID: "wsp", ChatID: "cht", InputID: "cmi", AttachmentID: "catt", Name: name, MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
+	file := attachments.NativeFile{ProjectID: "prj_test", OriginAPIKeyID: "key_test", WorkspaceID: "wsp", ChatID: "cht", InputID: "cmi", AttachmentID: "catt", Name: name, MIME: mime, SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
 	return file, func(context.Context, attachments.NativeFile) ([]byte, error) { return data, nil }
 }
 
@@ -257,7 +257,7 @@ func TestOpenRouterNativePDFHonorsCallerPolicyAndKeepsPrivacy(t *testing.T) {
 func TestProviderErrorsRedactNativeBytes(t *testing.T) {
 	data := []byte(strings.Repeat("binary", 200))
 	sum := sha256.Sum256(data)
-	file := attachments.NativeFile{UserID: "usr", WorkspaceID: "wsp", ChatID: "cht", InputID: "cmi", AttachmentID: "catt", Name: "document.pdf", MIME: "application/pdf", SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
+	file := attachments.NativeFile{ProjectID: "prj_test", OriginAPIKeyID: "key_test", WorkspaceID: "wsp", ChatID: "cht", InputID: "cmi", AttachmentID: "catt", Name: "document.pdf", MIME: "application/pdf", SHA256: hex.EncodeToString(sum[:]), Revision: 1, Bytes: int64(len(data))}
 	encoded := base64.StdEncoding.EncodeToString(data)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)

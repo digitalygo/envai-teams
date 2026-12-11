@@ -4,7 +4,7 @@ A workspace (`wsp_<ulid>`) owns knowledge that is durable and shared across its 
 
 Depending on how your deployment is configured, you can work with workspace knowledge through two HTTP surfaces:
 
-1. **Workspace files API** (`/api/v1/workspaces/{workspace_id}/files*`) for direct CRUD, binary download, and Markdown-to-PDF conversion of `/MEMORY.md`, `/skills/*`, and unmanaged `/wiki/*` files.
+1. **Workspace files API** (`/api/v1/workspaces/{workspace_id}/files*`) for direct CRUD, binary download, and Markdown-to-PDF conversion of `/MEMORY.md`, workspace `/skills/*`, and unmanaged `/wiki/*` files. (For shared, read-only skills defined once at the project level across all workspaces in a project, see [Shared project skills](project-skills.md).)
 2. **Managed Wiki V1 pipeline** (`/api/v1/workspaces/{workspace_id}/files/sources*` and `/api/v1/workspaces/{workspace_id}/wiki/*`) for asynchronous document upload, OCR or audio transcription conversion, inbox and outbox runs, deterministic category indexing, and signed outgoing webhooks when Wiki V1 is enabled on the server.
 
 This guide applies to both hosted users ([Hosted quickstart](../getting-started/hosted.md)) and self-hosted users ([Self-hosted overview](../getting-started/self-hosted.md)). Before running the examples below, export `BASE_URL`, `ENVAI_API_KEY`, and a `WORKSPACE_ID` created via `POST /api/v1/workspaces`.

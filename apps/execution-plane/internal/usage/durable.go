@@ -22,6 +22,15 @@ type observationEnvelope struct {
 func NewDurableRecorder(db DB, spool *Spool) *DurableRecorder {
 	return &DurableRecorder{PGRecorder: &PGRecorder{DB: db}, Spool: spool, active: map[string]Intent{}}
 }
+
+func validOriginType(originType string) bool {
+	switch originType {
+	case "turn", "wiki_operation", "upload":
+		return true
+	default:
+		return false
+	}
+}
 func (r *DurableRecorder) Begin(ctx context.Context, intent Intent) error {
 	if err := r.Spool.Put(ctx, "invocation_"+intent.ID, observationEnvelope{Intent: intent}); err != nil {
 		return err
@@ -59,7 +68,7 @@ func (r *DurableRecorder) Recover(ctx context.Context) error {
 	entries, failures := r.Spool.Entries(ctx, "invocation")
 	for key, data := range entries {
 		var e observationEnvelope
-		if err := json.Unmarshal(data, &e); err != nil || key != "invocation_"+e.Intent.ID || e.Intent.OwnerToken == "" || e.Intent.Scope.UserID == "" || e.Intent.Scope.WorkspaceID == "" || e.Intent.Scope.OriginID == "" {
+		if err := json.Unmarshal(data, &e); err != nil || key != "invocation_"+e.Intent.ID || e.Intent.OwnerToken == "" || e.Intent.Scope.ProjectID == "" || e.Intent.Scope.APIKeyID == "" || e.Intent.Scope.WorkspaceID == "" || !validOriginType(e.Intent.Scope.OriginType) || e.Intent.Scope.OriginID == "" {
 			failures = errors.Join(failures, errors.New("usage: corrupt observation quarantined"), r.Spool.Quarantine(ctx, key, data))
 			continue
 		}
@@ -104,7 +113,7 @@ func (r *DurableRecorder) Renew(ctx context.Context) error {
 			return err
 		}
 		var id string
-		err = tx.QueryRow(ctx, `SELECT id FROM ai_invocations WHERE id=$1 AND owner_token=$2 AND status IN ('submitting','running') FOR UPDATE`, intent.ID, intent.OwnerToken).Scan(&id)
+		err = tx.QueryRow(ctx, `SELECT id FROM ai_invocations WHERE id=$1 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 AND owner_token=$2 AND status IN ('submitting','running') FOR UPDATE`, intent.ID, intent.OwnerToken, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID).Scan(&id)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			r.mu.Lock()
@@ -113,7 +122,7 @@ func (r *DurableRecorder) Renew(ctx context.Context) error {
 			return ErrUntracked
 		}
 		var live bool
-		err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM ai_invocations WHERE id=$1`, intent.ID).Scan(&live)
+		err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4`, intent.ID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID).Scan(&live)
 		if err != nil || !live {
 			_ = tx.Rollback(ctx)
 			r.mu.Lock()
@@ -121,7 +130,7 @@ func (r *DurableRecorder) Renew(ctx context.Context) error {
 			r.mu.Unlock()
 			return ErrUntracked
 		}
-		_, err = tx.Exec(ctx, `UPDATE ai_invocations SET lease_expires_at=clock_timestamp()+interval '90 seconds' WHERE id=$1 AND owner_token=$2`, intent.ID, intent.OwnerToken)
+		_, err = tx.Exec(ctx, `UPDATE ai_invocations SET lease_expires_at=clock_timestamp()+interval '90 seconds' WHERE id=$1 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 AND owner_token=$2`, intent.ID, intent.OwnerToken, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID)
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return err

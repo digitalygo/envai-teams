@@ -19,7 +19,7 @@ final class IndexChatAttachmentAction
 
     public function handle(Collection $data, Chat $chat, ?ChatAttachment $source = null): array
     {
-        return ['attachments' => ChatAttachment::query()->where('chat_id', $chat->id)->where('user_id', $chat->user_id)->where('workspace_id', $chat->workspace_id)->where('lifecycle', '!=', 'deleted')->orderBy('id')->get()->map(fn (ChatAttachment $file): array => app(AttachmentService::class)->describe($file))->all()];
+        return ['attachments' => ChatAttachment::query()->where('project_id', $chat->project_id)->where('chat_id', $chat->id)->where('workspace_id', $chat->workspace_id)->where('lifecycle', '!=', 'deleted')->orderBy('id')->get()->map(fn (ChatAttachment $file): array => app(AttachmentService::class)->describe($file))->all()];
     }
 
     public function asController(IndexChatAttachmentRequest $request, Workspace $workspace, Chat $chat): JsonResponse

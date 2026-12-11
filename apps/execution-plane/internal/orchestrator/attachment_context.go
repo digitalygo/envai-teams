@@ -25,16 +25,16 @@ type modelModalityResolver interface {
 }
 
 func (rt *Runtime) attachmentWindow(ctx context.Context, model string) (int, error) {
-	window := rt.compactionConfig().ContextWindowTokens
-	if window <= 0 {
-		return 0, errors.New("context window unavailable")
+	resolver, ok := rt.resolver.(modelWindowResolver)
+	if !ok {
+		return 0, errors.New("model context window resolver unavailable")
 	}
-	if resolver, ok := rt.resolver.(modelWindowResolver); ok {
-		actual, err := resolver.ModelContextWindow(ctx, model)
-		if err != nil {
-			return 0, err
-		}
-		window = min(window, actual)
+	window, err := resolver.ModelContextWindow(ctx, model)
+	if err != nil {
+		return 0, err
+	}
+	if window <= 0 {
+		return 0, errors.New("model context window unavailable")
 	}
 	return window, nil
 }

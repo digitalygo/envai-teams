@@ -27,7 +27,8 @@ class Completion extends Model
         'workspace_id',
         'chat_id',
         'team_id',
-        'user_id',
+        'project_id',
+        'api_key_id',
         'model_orchestrator',
         'models_subagents',
         'started_at',
@@ -54,9 +55,19 @@ class Completion extends Model
         ];
     }
 
-    public function owner(): BelongsTo
+    public function project(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'user_id');
+        return $this->belongsTo(Project::class);
+    }
+
+    public function apiKey(): BelongsTo
+    {
+        return $this->belongsTo(ApiKey::class);
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by_user_id');
     }
 
     public function workspace(): BelongsTo

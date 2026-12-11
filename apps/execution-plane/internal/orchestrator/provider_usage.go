@@ -7,17 +7,63 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/openrouter"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 func (c *OpenRouterClient) beginUsage(ctx context.Context, model string) (usage.Intent, error) {
 	if c.recorder == nil {
+		if c.billing != nil && c.billing.Enabled() {
+			return usage.Intent{}, usage.ErrUntracked
+		}
 		return usage.Intent{}, nil
 	}
-	return usage.Prepare(ctx, c.recorder, "openrouter", c.providerAccount, model, "")
+	logicalModel := model
+	var metadata usage.RouteMetadata
+	if route, ok := ModelRouteFromContext(ctx); ok {
+		logicalModel = route.LogicalModel
+		if route.UpstreamModel != route.LogicalModel || route.ProviderKey != OpenRouterAdapter {
+			metadata = usage.RouteMetadata{ProviderKey: route.ProviderKey, UpstreamModel: route.UpstreamModel}
+		}
+	}
+	return usage.Prepare(usage.WithRouteMetadata(ctx, metadata), c.recorder, "openrouter", c.providerAccount, logicalModel, "")
 }
 
-func (c *OpenRouterClient) finishUsage(ctx context.Context, intent usage.Intent, response *ProviderResponse, callErr *error) {
+func (c *OpenRouterClient) reserveFor(ctx context.Context, intent usage.Intent) (billing.Reservation, error) {
+	if c.billing == nil || !c.billing.Enabled() {
+		return billing.Reservation{}, nil
+	}
+	operation := intent.Scope.Phase
+	if operation == "" {
+		operation = intent.Scope.Purpose
+	}
+	return c.billing.Reserve(ctx, intent, operation)
+}
+
+func (c *OpenRouterClient) recordDeniedCall(ctx context.Context, intent usage.Intent, resErr error, response *ProviderResponse) {
+	if intent.ID == "" || c.recorder == nil {
+		return
+	}
+	response.InvocationID = intent.ID
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = usage.Complete(finishCtx, c.recorder, intent, deniedObservation(resErr))
+}
+
+func (c *OpenRouterClient) releaseNoCallReservation(ctx context.Context, intent usage.Intent, reservation billing.Reservation, response *ProviderResponse) error {
+	response.InvocationID = intent.ID
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := usage.Complete(finishCtx, c.recorder, intent, usage.NoCallObservation()); err != nil {
+		return err
+	}
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return c.billing.Release(releaseCtx, intent, reservation.ReservationID)
+}
+
+func (c *OpenRouterClient) finishUsage(ctx context.Context, intent usage.Intent, reservation billing.Reservation, response *ProviderResponse, callErr *error) {
 	if c.recorder == nil || intent.ID == "" {
 		return
 	}
@@ -40,7 +86,58 @@ func (c *OpenRouterClient) finishUsage(ctx context.Context, intent usage.Intent,
 	if err := usage.Complete(ctx, c.recorder, intent, observation); err != nil {
 		*callErr = errors.Join(*callErr, err)
 	}
+	c.settleCall(ctx, intent, reservation, response, callErr)
 }
+
+func (c *OpenRouterClient) settleCall(ctx context.Context, intent usage.Intent, reservation billing.Reservation, response *ProviderResponse, callErr *error) {
+	if reservation.ReservationID == "" || c.billing == nil {
+		return
+	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, notices, err := c.billing.Settle(settleCtx, intent, reservation.ReservationID)
+	if err != nil {
+		*callErr = errors.Join(*callErr, err)
+		return
+	}
+	if len(notices) > 0 {
+		response.SettlementNotices = append(response.SettlementNotices, notices...)
+	}
+}
+
+func (c *OpenRouterClient) SetBillingLedger(ledger BillingLedger) {
+	c.billing = ledger
+}
+
+func (c *OpenRouterClient) billingEnabled() bool {
+	return c.billing != nil && c.billing.Enabled()
+}
+
+func applySpendBounds(wire *wireChatRequest, reservation billing.Reservation) error {
+	if reservation.ReservationID == "" {
+		return nil
+	}
+	rates, err := reservation.MaxPrice.Rates()
+	if err != nil {
+		return errBillingBound
+	}
+	if !rates.Empty() && (rates.Prompt.Empty() || rates.Completion.Empty() || rates.Request.Empty()) {
+		return errBillingBound
+	}
+	if wire.Provider == nil {
+		wire.Provider = &openrouter.ProviderRouting{}
+	}
+	if rates.Empty() {
+		wire.Provider.MaxPrice = nil
+	} else {
+		wire.Provider.MaxPrice = rates.ProviderMaxPrice()
+	}
+	require := true
+	wire.Provider.RequireParameters = &require
+	return nil
+}
+
+var errBillingBound = errors.New("provider: invalid spend bound from billing reservation")
 
 func (c *OpenRouterClient) SetUsageRecorder(recorder usage.Recorder, account string) {
 	c.recorder = recorder

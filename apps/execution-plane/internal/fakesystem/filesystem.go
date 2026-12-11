@@ -2,7 +2,9 @@ package fakesystem
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -25,6 +27,10 @@ var (
 	// write is attempted. No read-only wrapper ships in M5; the sentinel
 	// is reserved for milestone M7.
 	ErrReadOnly = errors.New("fakesystem: read-only")
+
+	ErrInvalidMutationReceipt = errors.New("fakesystem: invalid mutation receipt")
+
+	ErrMutationUnsupported = errors.New("fakesystem: mutation unsupported")
 )
 
 // Canonical layout of the workspace fake filesystem. The workspace state
@@ -32,7 +38,8 @@ var (
 // hold additional files, but agents rely on this layout.
 const (
 	// WikiDir is the canonical directory for workspace wiki files.
-	WikiDir = "/wiki"
+	WikiDir     = "/wiki"
+	ArtifactDir = "/artifact"
 
 	// SkillsDir is the canonical directory for workspace skill files.
 	SkillsDir = "/skills"
@@ -82,4 +89,34 @@ type Filesystem interface {
 	// In-memory adapters have no external state to provision and may
 	// return nil unconditionally.
 	EnsureWorkspace(ctx context.Context) error
+}
+
+type MutationReceipt struct {
+	Kind   string
+	Path   string
+	FileID string
+}
+
+type MutationFilesystem interface {
+	WriteWithReceipt(ctx context.Context, path string, data []byte) (MutationReceipt, bool, error)
+	DeleteFile(ctx context.Context, path string) (MutationReceipt, error)
+}
+
+func ValidFileIdentity(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func IsArtifactDescendant(p string) bool {
+	if !strings.HasPrefix(p, "/artifact/") || strings.ContainsAny(p, "\\\x00\r\n") {
+		return false
+	}
+	np, err := normalizePath(p)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(np, "/artifact/")
 }

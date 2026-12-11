@@ -105,7 +105,7 @@ func (e *Engine) claim(ctx context.Context, model string, messages []orchestrato
 	if !ok {
 		return invocation{}, fmt.Errorf("%w: usage scope is required", ErrInvalid)
 	}
-	run := e.owners[owner{scope.UserID, scope.WorkspaceID, scope.ChatID}]
+	run := e.owners[owner{scope.ProjectID, scope.WorkspaceID, scope.ChatID}]
 	if run == nil {
 		return invocation{}, fmt.Errorf("%w: chat is not registered", ErrNotFound)
 	}

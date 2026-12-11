@@ -3,34 +3,32 @@
 declare(strict_types=1);
 
 use App\Models\User;
-use App\Models\Workspace;
-use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
+use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
     config()->set('envai.fake_filesystem.api_url', 'http://vfs.test');
 });
 
 describe('Index workspace file endpoint', function (): void {
-    it('lists a wiki directory with entry descriptors', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+    it('lists an ordinary directory with entry descriptors', function (): void {
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake(
             [
-                $prefix.'/wiki/alpha.md' => '# Alpha',
-                $prefix.'/wiki/sub/deep.md' => '# Deep',
+                $prefix.'/docs/alpha.md' => '# Alpha',
+                $prefix.'/docs/sub/deep.md' => '# Deep',
             ],
-            [$prefix, $prefix.'/wiki', $prefix.'/wiki/sub'],
+            [$prefix, $prefix.'/docs', $prefix.'/docs/sub'],
         );
 
-        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki");
+        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs");
 
         $response
             ->assertOk()
-            ->assertJsonPath('data.path', 'wiki')
-            ->assertJsonPath('data.name', 'wiki')
+            ->assertJsonPath('data.path', 'docs')
+            ->assertJsonPath('data.name', 'docs')
             ->assertJsonPath('data.type', 'directory')
             ->assertJsonMissingPath('data.content')
             ->assertJsonCount(2, 'data.entries');
@@ -38,7 +36,7 @@ describe('Index workspace file endpoint', function (): void {
         $entries = $response->json('data.entries');
 
         expect($entries[0]['name'])->toBe('alpha.md');
-        expect($entries[0]['path'])->toBe('wiki/alpha.md');
+        expect($entries[0]['path'])->toBe('docs/alpha.md');
         expect($entries[0]['type'])->toBe('file');
         expect($entries[0]['size'])->toBe(strlen('# Alpha'));
         expect($entries[0]['mime_type'])->toBe('text/markdown');
@@ -50,8 +48,7 @@ describe('Index workspace file endpoint', function (): void {
     });
 
     it('returns the file content for a file path', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
 
@@ -70,8 +67,7 @@ describe('Index workspace file endpoint', function (): void {
     });
 
     it('lists the workspace root via allowRoot', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake(
             [$prefix.'/MEMORY.md' => 'facts', $prefix.'/wiki/a.md' => 'a'],
@@ -91,8 +87,7 @@ describe('Index workspace file endpoint', function (): void {
     });
 
     it('rejects a path without a leading slash', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=wiki")
@@ -101,8 +96,7 @@ describe('Index workspace file endpoint', function (): void {
     });
 
     it('rejects traversal and malformed paths', function (string $path): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=".urlencode($path))
@@ -111,8 +105,7 @@ describe('Index workspace file endpoint', function (): void {
     })->with(['../wiki', '/wiki/../a.md', '/wiki/', '/wiki//a.md']);
 
     it('requires the path query parameter', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files")
@@ -121,8 +114,7 @@ describe('Index workspace file endpoint', function (): void {
     });
 
     it('maps a missing file to 404', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/absent")
@@ -133,17 +125,15 @@ describe('Index workspace file endpoint', function (): void {
     it('returns 401 for unauthenticated requests', function (): void {
         new FakeFilesystemHttpFake;
 
-        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki')
+        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs')
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 
     it('is accessible with a bearer api key', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => 'facts'], [$prefix]);
-        [, $token] = app(ApiKeyService::class)->create($user, 'CI token');
 
         $this->withToken($token)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/MEMORY.md")
             ->assertOk()
@@ -152,13 +142,13 @@ describe('Index workspace file endpoint', function (): void {
 
     it('returns 403 for a foreign workspace without vfs calls', function (): void {
         $owner = User::factory()->create();
+        $workspace = WikiFixtures::humanTenant($owner)[1];
         $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki")
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied');
+        $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs")
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
 
         expect($fake->payloads('ls'))->toBeEmpty();
         expect($fake->payloads('get_file_metadata'))->toBeEmpty();
@@ -168,7 +158,7 @@ describe('Index workspace file endpoint', function (): void {
         $user = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($user)->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki')
+        $this->actingAs($user)->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs')
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 

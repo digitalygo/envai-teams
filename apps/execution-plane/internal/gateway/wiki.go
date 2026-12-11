@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"math"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/vfsguard"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -137,20 +139,46 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	return config, nil
 }
 
-func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool) (func(), error) {
+type wikiChatModelCatalog interface {
+	ModelChatCapable(context.Context, string) (bool, error)
+}
+
+func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (func(), error) {
+	_, stop, err := wireWikiWithUsage(ctx, rt, provider, pool, contentGuard, billing)
+	return stop, err
+}
+
+func wireWikiWithModelCatalog(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger, modelCatalog wikiChatModelCatalog) (func(), error) {
+	_, stop, err := wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, contentGuard, billing, modelCatalog)
+	return stop, err
+}
+
+func wireWikiWithUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger) (*usage.DurableRecorder, func(), error) {
+	return wireWikiWithUsageAndModelCatalog(ctx, rt, provider, pool, contentGuard, billing, orchestrator.NewStore(pool))
+}
+
+func wireWikiWithUsageAndModelCatalog(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, contentGuard vfsguard.Locker, billing *billingLedger, modelCatalog wikiChatModelCatalog) (*usage.DurableRecorder, func(), error) {
 	config, err := wikiConfigFromEnv()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount)
+	recorder, stopRecovery, err := wireUsage(ctx, rt, provider, pool, config.ProviderAccount, billing)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !config.Enabled {
-		return stopRecovery, nil
+		return recorder, stopRecovery, nil
 	}
-	classifier := &wiki.Classifier{Provider: decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder), MaxInputBytes: config.MaxInputBytes}
-	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Classifier: classifier, QueryThreshold: config.QueryThreshold}
+	if contentGuard == nil {
+		stopRecovery()
+		return nil, nil, errors.New("wiki enabled without a workspace content guard")
+	}
+	if err := validateWikiChatModels(ctx, config, modelCatalog); err != nil {
+		stopRecovery()
+		return nil, nil, err
+	}
+	classifier := &wiki.Classifier{Provider: newDecisionsClient(config, recorder, billing), MaxInputBytes: config.MaxInputBytes}
+	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Guard: contentGuard, Classifier: classifier, QueryThreshold: config.QueryThreshold}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		token := config.RetrievalToken
 		if actor.Role() == "outbox" {
@@ -165,7 +193,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
-	return func() {
+	return recorder, func() {
 		defer stopRecovery()
 		cancel()
 		select {
@@ -176,7 +204,7 @@ func wireWiki(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPro
 	}, nil
 }
 
-func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, providerAccount string) (*usage.DurableRecorder, func(), error) {
+func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredProvider, pool *pgxpool.Pool, providerAccount string, billing *billingLedger) (*usage.DurableRecorder, func(), error) {
 	redisClient, err := auth.NewRedisClient(auth.ConfigFromEnv())
 	if err != nil {
 		return nil, nil, err
@@ -191,6 +219,7 @@ func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPr
 	recorder := usage.NewDurableRecorder(pool, spool)
 	journal := &completions.Journal{DB: pool, Spool: spool}
 	rt.SetJournal(journal)
+	rt.SetMetering(recorder, billing, providerAccount)
 	recoveryCtx, recoveryCancel := context.WithCancel(ctx)
 	recoveryDone := make(chan struct{})
 	go func() {
@@ -232,4 +261,36 @@ func wireUsage(ctx context.Context, rt *orchestrator.Runtime, provider MeteredPr
 	provider.SetUsageRecorder(recorder, providerAccount)
 	rt.SetUsageReporter(recorder)
 	return recorder, stopRecovery, nil
+}
+
+func validateWikiChatModels(ctx context.Context, config wikiConfig, modelCatalog wikiChatModelCatalog) error {
+	if modelCatalog == nil {
+		return errors.New("wiki chat model capability catalog is not configured")
+	}
+	models := []string{config.SupervisorModel, config.SubagentModel, config.FallbackSubagentModel, config.SummaryModel}
+	models = append(models, config.InboxProposerModels[:]...)
+	checked := make(map[string]struct{}, len(models))
+	for _, model := range models {
+		if model == "" {
+			continue
+		}
+		if _, exists := checked[model]; exists {
+			continue
+		}
+		checked[model] = struct{}{}
+		capable, err := modelCatalog.ModelChatCapable(ctx, model)
+		if err != nil {
+			return errors.New("wiki has no chat provider because model capability could not be verified")
+		}
+		if !capable {
+			return fmt.Errorf("wiki has no chat provider for configured model %q", model)
+		}
+	}
+	return nil
+}
+
+func newDecisionsClient(config wikiConfig, recorder usage.Recorder, billing *billingLedger) *decisions.Client {
+	client := decisions.NewClient(os.Getenv("OPENROUTER_API_KEY"), config.DecisionsURL, config.ProviderAccount, config.DecisionsModel, recorder)
+	client.Billing = billing
+	return client
 }

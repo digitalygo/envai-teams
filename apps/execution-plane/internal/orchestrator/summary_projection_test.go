@@ -25,7 +25,7 @@ func TestSummaryRunnerVerifiesOriginalBindingThenProjectsProviderText(t *testing
 		}
 		return ProviderResponse{Model: request.Model, InvocationID: "summary-final-invocation", Message: AssistantMessage{Content: "Exact prepared summary output."}}, nil
 	})}
-	result, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 3, Phase: "inbox"}, request)
+	result, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 3, Phase: "inbox"}, request)
 	if err != nil || result.Description != "Exact prepared summary output." || result.InvocationID != "summary-final-invocation" || result.Model != request.Model || calls != 1 {
 		t.Fatalf("summary=%+v error=%v calls=%d", result, err, calls)
 	}
@@ -43,7 +43,7 @@ func TestSummaryRunnerRejectsChecksumOfProjectedTextBeforeProvider(t *testing.T)
 		return ProviderResponse{}, nil
 	})}
 	request := wiki.SummaryRequest{FileID: "source", SourceChecksum: summaryChecksum(projected), SourceRevision: 5, Content: source, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
-	if _, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request); wiki.ErrorCode(err) != "summary_source_changed" || calls != 0 {
+	if _, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request); wiki.ErrorCode(err) != "summary_source_changed" || calls != 0 {
 		t.Fatalf("forged projected checksum error=%v calls=%d", err, calls)
 	}
 }
@@ -57,7 +57,7 @@ func TestSummaryRunnerRejectsOversizedProjectedTextWithoutTruncation(t *testing.
 		return ProviderResponse{}, nil
 	})}
 	request := wiki.SummaryRequest{FileID: "source", SourceChecksum: summaryChecksum(source), SourceRevision: 3, Content: source, Model: "scaledown/summarize", PromptVersion: "wiki-summary-v1"}
-	if _, err := runner.Summarize(context.Background(), wiki.Actor{UserID: "user", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request); wiki.ErrorCode(err) != "summary_input_too_large" || calls != 0 {
+	if _, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "workspace", OperationID: "operation", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, request); wiki.ErrorCode(err) != "summary_input_too_large" || calls != 0 {
 		t.Fatalf("oversized transcription error=%v calls=%d", err, calls)
 	}
 	if !strings.HasSuffix(projected, strings.Repeat("長い文章", 80)) || !strings.HasPrefix(projected, "prefix [image omitted: visual content was not analyzed] transcribed text ") {

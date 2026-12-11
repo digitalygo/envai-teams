@@ -35,7 +35,7 @@ final class ModelCatalogSnapshotFactory
             $created = $this->requireCreated($raw);
             $architecture = $this->requireArchitecture($raw);
 
-            if (! in_array('text', $architecture['output_modalities'], true)) {
+            if (! $this->supportsCatalogOutput($architecture['output_modalities'])) {
                 continue;
             }
 
@@ -133,6 +133,12 @@ final class ModelCatalogSnapshotFactory
         }
 
         return $value;
+    }
+
+    private function supportsCatalogOutput(array $modalities): bool
+    {
+        return in_array('text', $modalities, true)
+            || in_array('decisions', $modalities, true);
     }
 
     /**

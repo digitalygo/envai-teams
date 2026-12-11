@@ -17,11 +17,11 @@ it('enforces atomic queue capacity after idempotency and preserves persisted def
     $workspace = Workspace::factory()->create();
     $service = app(OperationService::class);
     config(['wiki.waiting_capacity' => 2, 'wiki.inbox_batch_size' => 25, 'wiki.outbox_batch_size' => 10]);
-    $first = $service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one');
-    $service->accept($workspace, 'sync', 'https://hooks.example/b', 'two');
-    expect($service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one')->id)->toBe($first->id);
-    expect(fn () => $service->accept($workspace, 'outbox', 'https://hooks.example/c', 'three'))->toThrow(WikiException::class, 'The workspace wiki queue is full');
-    expect(fn () => $service->accept($workspace, 'other', 'https://hooks.example/c', 'four'))->toThrow(WikiException::class);
+    $first = $service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one', WikiFixtures::context($workspace));
+    $service->accept($workspace, 'sync', 'https://hooks.example/b', 'two', WikiFixtures::context($workspace));
+    expect($service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one', WikiFixtures::context($workspace))->id)->toBe($first->id);
+    expect(fn () => $service->accept($workspace, 'outbox', 'https://hooks.example/c', 'three', WikiFixtures::context($workspace)))->toThrow(WikiException::class, 'The workspace wiki queue is full');
+    expect(fn () => $service->accept($workspace, 'other', 'https://hooks.example/c', 'four', WikiFixtures::context($workspace)))->toThrow(WikiException::class);
     config(['wiki.inbox_batch_size' => 99]);
     expect($first->fresh()->inbox_batch_size)->toBe(25)->and(WikiOperation::query()->orderBy('queue_sequence')->pluck('queue_sequence')->all())->toBe([1, 2]);
 });
@@ -63,7 +63,7 @@ it('preserves categories with artifact entries and invalidates ordinal pages on 
     $source = WikiFixtures::source($workspace, ['lifecycle' => 'raw']);
     $catalog = app(CatalogService::class);
     $category = $catalog->createWithRaw($workspace->id, $source->id, 'Topic', 'Topic details', 'Source');
-    $artifact = WikiArtifact::query()->create(['workspace_id' => $workspace->id, 'user_id' => $workspace->user_id, 'ffs_handle' => 'artifact-a', 'path' => 'artifacts/a.md', 'revision' => 1, 'checksum' => hash('sha256', 'a')]);
+    $artifact = WikiArtifact::query()->create(['workspace_id' => $workspace->id, 'created_by_user_id' => null, 'ffs_handle' => 'artifact-a', 'path' => 'artifacts/a.md', 'revision' => 1, 'checksum' => hash('sha256', 'a')]);
     WikiCategoryEntry::query()->create(['workspace_id' => $workspace->id, 'category_id' => $category['category_id'], 'type' => 'artifact', 'target_id' => $artifact->id, 'canonical_path' => $artifact->path, 'description' => 'Artifact', 'inserted_at' => now()]);
     $index = $catalog->index($workspace->id, $category['category_id'], ['all' => true]);
     expect($index['total_count'])->toBe(2)->and($catalog->index($workspace->id, $category['category_id'], ['type' => 'artifact'])['total_count'])->toBe(1);

@@ -9,6 +9,7 @@ use App\Models\Chat;
 use App\Models\ChatAttachment;
 use App\Models\Workspace;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -19,7 +20,7 @@ final class UploadChatAttachmentAction
 
     public function handle(Collection $data, Chat $chat, ?ChatAttachment $source = null): array
     {
-        return app(AttachmentService::class)->describe(app(AttachmentService::class)->accept($chat, $data['file'], $data['idempotency_key']));
+        return app(AttachmentService::class)->describe(app(AttachmentService::class)->accept($chat, $data['file'], $data['idempotency_key'], app(ProjectContext::class)));
     }
 
     public function asController(UploadChatAttachmentRequest $request, Workspace $workspace, Chat $chat): JsonResponse
