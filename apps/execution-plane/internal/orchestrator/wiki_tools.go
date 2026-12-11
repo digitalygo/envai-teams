@@ -2,11 +2,12 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
+
+const wikiTextProjectionNotice = "Model-facing wiki text replaces inline image payloads with an omission marker; visual contents were not analyzed. Any returned checksum remains bound to the canonical stored content, not this projected text."
 
 func WikiTools(role string) []Tool {
 	definitions := []struct {
@@ -44,7 +45,7 @@ func WikiTools(role string) []Tool {
 		if len(definition.Required) > 0 {
 			parameters["required"] = definition.Required
 		}
-		out = append(out, Tool{Name: definition.Name, Kind: ToolKindKnowledge, Description: definition.Description, Parameters: parameters})
+		out = append(out, Tool{Name: definition.Name, Kind: ToolKindKnowledge, Description: definition.Description + " " + wikiTextProjectionNotice, Parameters: parameters})
 	}
 	return out
 }
@@ -69,7 +70,7 @@ func (rt *Runtime) SetWiki(service *wiki.Service) {
 }
 func (rt *Runtime) wikiService() *wiki.Service { rt.mu.Lock(); defer rt.mu.Unlock(); return rt.wiki }
 func (st *turnState) wikiActor() wiki.Actor {
-	actor := wiki.Actor{UserID: st.req.UserID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
+	actor := wiki.Actor{ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, TurnID: st.turnID}
 	if st.req.Claim != nil {
 		actor.ClaimToken = st.req.Claim.Token
 		actor.Fence = st.req.Claim.Fence
@@ -89,11 +90,11 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	if err != nil {
 		return StructuredToolError(wiki.ErrorCode(err), err.Error()), true
 	}
-	encoded, err := json.Marshal(result)
+	encoded, err := marshalWikiModelResult(result)
 	if err != nil {
 		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
 	}
-	return string(encoded), false
+	return encoded, false
 }
 func reservedTool(name string) bool {
 	if name == setChatTitleToolName || name == "delegate_task" || strings.HasPrefix(name, "wiki_") {

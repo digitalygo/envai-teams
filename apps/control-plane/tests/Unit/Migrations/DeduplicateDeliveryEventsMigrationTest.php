@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationDeliveryEvent;
+use App\Models\Project;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use Illuminate\Support\Facades\DB;
 
@@ -44,11 +46,16 @@ function addUniqueConstraint(): void
 beforeEach(function (): void {
     dropUniqueConstraint();
 
+    $this->dedupProject = Project::factory()->create();
+    $this->dedupApiKey = ApiKey::factory()->for($this->dedupProject)->create();
+
     foreach (DEDUP_REQUEST_IDS as $requestId) {
         $createdAt = now()->startOfSecond();
 
         DB::table('image_generation_requests')->insertOrIgnore([
             'id' => $requestId,
+            'project_id' => (string) $this->dedupProject->getKey(),
+            'api_key_id' => (string) $this->dedupApiKey->getKey(),
             'created_at' => $createdAt,
             'updated_at' => $createdAt,
             'expires_at' => $createdAt->copy()->addHours(2),

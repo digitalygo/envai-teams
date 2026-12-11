@@ -3,21 +3,81 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONTEXT_DIR="${REPO_ROOT}/infra/edge"
+CONSOLE_CONTEXT_DIR="${REPO_ROOT}/apps/console"
 SUFFIX="${EDGE_TEST_SUFFIX:-$$-$(date +%s)}"
 IMAGE="envai-edge-test:${SUFFIX}"
+CONSOLE_IMAGE="envai-console-test:${SUFFIX}"
 MOCK_IMAGE="envai-edge-test-mock:${SUFFIX}"
 NET="envai-edge-test-${SUFFIX}"
 EDGE_DEFAULT="envai-edge-test-default-${SUFFIX}"
 EDGE_SWARM="envai-edge-test-swarm-${SUFFIX}"
+EDGE_TRUSTED="envai-edge-test-trusted-${SUFFIX}"
+EDGE_UNTRUSTED="envai-edge-test-untrusted-${SUFFIX}"
+CONSOLE_CONTAINER="envai-console-test-runtime-${SUFFIX}"
 CONTROL_MOCK="envai-edge-test-control-${SUFFIX}"
 EXECUTION_MOCK="envai-edge-test-execution-${SUFFIX}"
-WORKDIR="$(mktemp -d)"
+
+podman_network_dns_available() {
+    [ "$(podman info --format '{{.Host.NetworkBackend}}' 2>/dev/null || true)" != netavark ] || command -v aardvark-dns >/dev/null 2>&1
+}
+
+if [ -z "${CONTAINER_RUNTIME:-}" ]; then
+    if command -v podman >/dev/null 2>&1 \
+        && podman info --format '{{.Host.Security.Rootless}}' >/dev/null 2>&1 \
+        && podman_network_dns_available; then
+        CONTAINER_RUNTIME=podman
+    elif command -v docker >/dev/null 2>&1 && docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+        CONTAINER_RUNTIME=docker
+        if command -v podman >/dev/null 2>&1 && podman info --format '{{.Host.NetworkBackend}}' 2>/dev/null | grep -qx netavark; then
+            printf '%s\n' 'Podman network-alias compatibility unavailable because aardvark-dns is missing; using Docker.'
+        fi
+    else
+        printf '%s\n' 'FAIL: no compatible Podman or Docker runtime is available' >&2
+        exit 1
+    fi
+fi
+
+case "$CONTAINER_RUNTIME" in
+    podman|docker)
+        command -v "$CONTAINER_RUNTIME" >/dev/null 2>&1 || {
+            printf 'FAIL: requested container runtime %s is not installed\n' "$CONTAINER_RUNTIME" >&2
+            exit 1
+        }
+        if [ "$CONTAINER_RUNTIME" = podman ]; then
+            podman info --format '{{.Host.Security.Rootless}}' >/dev/null 2>&1 \
+                && podman_network_dns_available || {
+                printf '%s\n' 'FAIL: requested Podman runtime lacks network-alias support' >&2
+                exit 1
+            }
+        else
+            docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 || {
+                printf '%s\n' 'FAIL: requested Docker runtime is not available' >&2
+                exit 1
+            }
+        fi
+        ;;
+    *)
+        printf 'FAIL: unsupported CONTAINER_RUNTIME %s\n' "$CONTAINER_RUNTIME" >&2
+        exit 1
+        ;;
+esac
+
+docker() {
+    if [ "$CONTAINER_RUNTIME" = podman ] && [ "${1:-}" = build ]; then
+        shift
+        podman build --format docker "$@"
+    else
+        command "$CONTAINER_RUNTIME" "$@"
+    fi
+}
+
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/envai-edge-test-${SUFFIX}.XXXXXX")"
 
 cleanup() {
     local status=$?
-    docker rm -f "${EDGE_DEFAULT}" "${EDGE_SWARM}" "${CONTROL_MOCK}" "${EXECUTION_MOCK}" >/dev/null 2>&1 || true
+    docker rm -f "${EDGE_DEFAULT}" "${EDGE_SWARM}" "${EDGE_TRUSTED}" "${EDGE_UNTRUSTED}" "${CONTROL_MOCK}" "${EXECUTION_MOCK}" "${CONSOLE_CONTAINER}" >/dev/null 2>&1 || true
     docker network rm "${NET}" >/dev/null 2>&1 || true
-    docker image rm -f "${MOCK_IMAGE}" "${IMAGE}" >/dev/null 2>&1 || true
+    docker image rm -f "${MOCK_IMAGE}" "${IMAGE}" "${CONSOLE_IMAGE}" >/dev/null 2>&1 || true
     rm -rf "${WORKDIR}"
     exit "${status}"
 }
@@ -44,6 +104,13 @@ require_contains() {
     case "$1" in
         *"$2"*) pass "$3" ;;
         *) fail "$3 (missing '$2')" ;;
+    esac
+}
+
+require_not_contains() {
+    case "$1" in
+        *"$2"*) fail "$3 (unexpected '$2')" ;;
+        *) pass "$3" ;;
     esac
 }
 
@@ -82,9 +149,20 @@ edge_body() {
     curl -s --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" || true
 }
 
+edge_body_with_headers() {
+    local port="$1"
+    shift
+    curl -s --max-time 15 "$@" "http://127.0.0.1:${port}/api/v1/models" || true
+}
+
 edge_status() {
     local port="$1" method="$2" path="$3"
     curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" || true
+}
+
+edge_header() {
+    local port="$1" method="$2" path="$3" header="$4"
+    curl -sD - -o /dev/null --max-time 15 -X "${method}" "http://127.0.0.1:${port}${path}" | awk -v header="${header}" 'tolower($1) == tolower(header ":") { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }'
 }
 
 assert_routed() {
@@ -110,7 +188,6 @@ wait_for_health() {
         fi
         sleep 0.5
     done
-    docker logs "${name}" >&2 2>&1 || true
     fail "edge ${name} healthz never became ready"
 }
 
@@ -156,6 +233,27 @@ wait_for_healthy() {
     printf '%s' "${status}"
 }
 
+log "using ${CONTAINER_RUNTIME} for isolated runtime tests"
+log "build console static runtime from narrow context"
+[ -f "${CONSOLE_CONTEXT_DIR}/package.json" ] || fail "console package.json is missing"
+[ -f "${CONSOLE_CONTEXT_DIR}/bun.lock" ] || fail "console bun.lock is missing"
+[ -f "${CONSOLE_CONTEXT_DIR}/out/index.html" ] || fail "console export is missing; use make test-edge"
+docker build \
+    --build-context "console-export=${CONSOLE_CONTEXT_DIR}/out" \
+    --file "${REPO_ROOT}/Dockerfile.console" \
+    --target console-runtime-prebuilt \
+    --tag "${CONSOLE_IMAGE}" \
+    "${CONSOLE_CONTEXT_DIR}"
+
+require_eq "$(docker image inspect --format '{{.Config.User}}' "${CONSOLE_IMAGE}")" "65534:65534" "console runtime user is 65534:65534"
+require_eq "$(docker run --rm --entrypoint sh "${CONSOLE_IMAGE}" -c 'test -f /srv/index.html && test -d /srv/_next/static && echo root')" "root" "console export is copied to the static web root"
+require_eq "$(docker run --rm --entrypoint sh "${CONSOLE_IMAGE}" -c 'command -v node >/dev/null 2>&1 && echo present || echo absent')" "absent" "console runtime contains no Node.js"
+require_eq "$(docker run --rm --entrypoint sh "${CONSOLE_IMAGE}" -c 'stat -c "%a %u:%g" /etc/caddy/Caddyfile')" "444 0:0" "console Caddyfile is root-owned and read-only"
+asset_path="$(docker run --rm --entrypoint sh "${CONSOLE_IMAGE}" -c 'find /srv/_next/static -type f -print -quit' | sed 's#^/srv/##')"
+[ -n "${asset_path}" ] || fail "console export contains no Next.js static asset"
+docker run --rm --entrypoint caddy "${CONSOLE_IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+pass "console Caddy configuration validates"
+
 log "build edge image from narrow context"
 docker build --file "${REPO_ROOT}/Dockerfile.edge" --tag "${IMAGE}" "${CONTEXT_DIR}"
 
@@ -185,6 +283,13 @@ docker run --rm \
     -e EXECUTION_UPSTREAM=execution-plane:8081 \
     --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
 pass "caddy validates with default and swarm settings"
+docker run --rm \
+    -e EDGE_TRUSTED_PROXIES= \
+    --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker run --rm \
+    -e EDGE_TRUSTED_PROXIES="10.0.0.0/8 192.168.0.0/16 203.0.113.10" \
+    --entrypoint caddy "${IMAGE}" validate --config /etc/caddy/Caddyfile --adapter caddyfile
+pass "caddy validates with empty and explicit trusted proxy lists"
 
 log "first-party caddy build provenance"
 expected_go="$(gomod_entry "${CONTEXT_DIR}/go.mod" go go)" || fail "cannot derive expected go toolchain from infra/edge/go.mod"
@@ -199,7 +304,7 @@ module_version() { printf '%s\n' "${build_info}" | awk -v m="$1" '$1=="dep" && $
 require_eq "$(module_version github.com/caddyserver/caddy/v2)" "${expected_caddy}" "caddy module version matches infra/edge/go.mod (${expected_caddy})"
 require_ge "$(module_version github.com/go-jose/go-jose/v4)" "v4.1.6" "go-jose/v4 is not older than v4.1.6"
 require_ge "$(module_version golang.org/x/crypto)" "v0.55.0" "x/crypto is not older than v0.55.0"
-require_ge "$(module_version golang.org/x/net)" "v0.60.0" "x/net is not older than v0.60.0"
+require_ge "$(module_version golang.org/x/net)" "v0.62.0" "x/net is not older than v0.62.0"
 require_ge "$(module_version golang.org/x/text)" "v0.39.0" "x/text is not older than v0.39.0"
 require_ge "$(module_version google.golang.org/grpc)" "v1.83.2" "grpc is not older than v1.83.2"
 
@@ -232,12 +337,66 @@ mkdir -p "${WORKDIR}/mock"
 cat > "${WORKDIR}/mock/control-handler.sh" <<'MOCK'
 #!/bin/sh
 read -r request_line || true
+csrf_header=""
+xsrf_header=""
+host_header="<absent>"
+xfproto_header="<absent>"
+xfport_header="<absent>"
+xff_header="<absent>"
+xfhost_header="<absent>"
+forwarded_header="<absent>"
 while IFS= read -r line; do
-	[ -z "$(printf '%s' "$line" | tr -d '\r')" ] && break
+	line="$(printf '%s' "${line}" | tr -d '\r')"
+	[ -z "${line}" ] && break
+	line_lower="$(printf '%s' "${line}" | tr '[:upper:]' '[:lower:]')"
+	case "${line_lower}" in
+		x-csrf-token:*)
+			csrf_header="${line#*:}"
+			csrf_header="${csrf_header# }"
+			;;
+		x-xsrf-token:*)
+			xsrf_header="${line#*:}"
+			xsrf_header="${xsrf_header# }"
+			;;
+		host:*)
+			host_header="${line#*:}"
+			host_header="${host_header# }"
+			;;
+		x-forwarded-proto:*)
+			xfproto_header="${line#*:}"
+			xfproto_header="${xfproto_header# }"
+			;;
+		x-forwarded-port:*)
+			xfport_header="${line#*:}"
+			xfport_header="${xfport_header# }"
+			;;
+		x-forwarded-for:*)
+			xff_header="${line#*:}"
+			xff_header="${xff_header# }"
+			;;
+		x-forwarded-host:*)
+			xfhost_header="${line#*:}"
+			xfhost_header="${xfhost_header# }"
+			;;
+		forwarded:*)
+			forwarded_header="${line#*:}"
+			forwarded_header="${forwarded_header# }"
+			;;
+	esac
 done
 request_line="$(printf '%s' "${request_line}" | tr -d '\r')"
-body="control ${request_line}"
-printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
+body="control ${request_line} x-csrf-token=${csrf_header} x-xsrf-token=${xsrf_header} host=${host_header} xfp=${xfproto_header} xfport=${xfport_header} xff=${xff_header} xfh=${xfhost_header} forwarded=${forwarded_header}"
+case "${request_line}" in
+	*" /api/v1/auth/csrf "*)
+		printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
+		;;
+	*" /api/v1/auth "*|*" /api/v1/auth/"*)
+		printf 'HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nCache-Control: public, max-age=600\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
+		;;
+	*)
+		printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
+		;;
+esac
 MOCK
 cat > "${WORKDIR}/mock/execution-handler.sh" <<'MOCK'
 #!/bin/sh
@@ -282,8 +441,9 @@ docker run -d --name "${EDGE_DEFAULT}" \
     --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges \
     --tmpfs /tmp:rw,noexec,nosuid,size=8m \
-    --tmpfs /data:rw,noexec,nosuid,size=8m,mode=0700,uid=65534,gid=65534 \
-    --tmpfs /config:rw,noexec,nosuid,size=8m,mode=0700,uid=65534,gid=65534 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
     --publish 127.0.0.1::80 \
     "${IMAGE}" >/dev/null
 DEFAULT_PORT="$(docker port "${EDGE_DEFAULT}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
@@ -298,8 +458,19 @@ docker run -d --name "${CONTROL_MOCK}" --network "${NET}" --network-alias contro
     --entrypoint sh "${MOCK_IMAGE}" /mock/control-listener.sh >/dev/null
 docker run -d --name "${EXECUTION_MOCK}" --network "${NET}" --network-alias gateway --network-alias execution-plane \
     --entrypoint sh "${MOCK_IMAGE}" /mock/execution-listener.sh >/dev/null
+docker run -d --name "${CONSOLE_CONTAINER}" --network "${NET}" --network-alias console \
+    --user 65534:65534 \
+    --read-only \
+    --cap-drop ALL \
+    --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+    --memory 256m \
+    --cpus 0.5 \
+    "${CONSOLE_IMAGE}" >/dev/null
 wait_for_upstream "${DEFAULT_PORT}" "/api/v1/models" "control"
 wait_for_upstream "${DEFAULT_PORT}" "/api/v1/chats" "execution"
+wait_for_upstream "${DEFAULT_PORT}" "/console/" "<!DOCTYPE"
+require_eq "$(wait_for_healthy "${CONSOLE_CONTAINER}")" "healthy" "console Docker healthcheck reports healthy"
 
 log "routing with local defaults"
 assert_routed "${DEFAULT_PORT}" "/api/v1/chats" "execution"
@@ -315,10 +486,42 @@ assert_routed "${DEFAULT_PORT}" "/api/v1/images" "control"
 assert_routed "${DEFAULT_PORT}" "/api/v1/models" "control"
 assert_routed "${DEFAULT_PORT}" "/.well-known/jwks.json" "control"
 assert_routed "${DEFAULT_PORT}" "/up" "control"
+
+log "console static paths, assets, and response headers"
+assert_status "${DEFAULT_PORT}" "/console" "308" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/console" "Location")" "/console/" "console root redirects to the base path with trailing slash"
+assert_status "${DEFAULT_PORT}" "/console/" "200" "GET"
+require_contains "$(edge_body "${DEFAULT_PORT}" "GET" "/console/")" "<!DOCTYPE" "console root serves the generated HTML"
+assert_status "${DEFAULT_PORT}" "/console/login" "308" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/console/login" "Location")" "/console/login/" "nested console pages redirect to trailing slash"
+assert_status "${DEFAULT_PORT}" "/console/login/" "200" "GET"
+assert_status "${DEFAULT_PORT}" "/console/dashboard" "308" "GET"
+assert_status "${DEFAULT_PORT}" "/console/dashboard/" "200" "GET"
+assert_status "${DEFAULT_PORT}" "/console/${asset_path}" "200" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/console/${asset_path}" "X-Content-Type-Options")" "nosniff" "console assets carry nosniff"
+assert_status "${DEFAULT_PORT}" "/console/__console_missing__/" "404" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/console/__console_missing__/" "X-Content-Type-Options")" "nosniff" "console 404 carries nosniff"
+assert_routed "${DEFAULT_PORT}" "/consolefoo" "control"
+
+log "auth response cache policy"
+assert_status "${DEFAULT_PORT}" "/api/v1/auth" "401" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/api/v1/auth" "Cache-Control")" "no-store" "exact auth route forces no-store"
+assert_status "${DEFAULT_PORT}" "/api/v1/auth/login" "401" "POST"
+require_eq "$(edge_header "${DEFAULT_PORT}" "POST" "/api/v1/auth/login" "Cache-Control")" "no-store" "nested auth route forces no-store"
+assert_status "${DEFAULT_PORT}" "/api/v1/authentic" "200" "GET"
+require_eq "$(edge_header "${DEFAULT_PORT}" "GET" "/api/v1/authentic" "Cache-Control")" "" "auth prefix neighbor does not get no-store"
 assert_status "${DEFAULT_PORT}" "/v1" "404" "GET"
 assert_status "${DEFAULT_PORT}" "/v1/anything" "404" "GET"
 assert_status "${DEFAULT_PORT}" "/v1" "404" "POST"
 assert_status "${DEFAULT_PORT}" "/v1/chats" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal" "404" "GET"
+assert_status "${DEFAULT_PORT}" "/internal/v1/crons/tool" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/billing/admissions/check" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/billing/reservations" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/billing/reservations/bres_test/settle" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/crons/occurrences/occ_test/resolve" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/crons/occurrences/occ_test/admit" "404" "POST"
+assert_status "${DEFAULT_PORT}" "/internal/v1/crons/occurrences/occ_test/deliver" "404" "POST"
 
 log "streaming flush"
 stream_out="${WORKDIR}/stream.out"
@@ -348,9 +551,10 @@ docker run -d --name "${EDGE_SWARM}" \
     --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges \
     --tmpfs /tmp:rw,noexec,nosuid,size=8m \
-    --tmpfs /data:rw,noexec,nosuid,size=8m,mode=0700,uid=65534,gid=65534 \
-    --tmpfs /config:rw,noexec,nosuid,size=8m,mode=0700,uid=65534,gid=65534 \
     --publish 127.0.0.1::8080 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
     -e EDGE_ADDRESS=:8080 \
     -e CONTROL_UPSTREAM=control-plane:80 \
     -e EXECUTION_UPSTREAM=execution-plane:8081 \
@@ -367,8 +571,108 @@ assert_routed "${SWARM_PORT}" "/api/v1/atp/v3/chats/abc/messages" "execution"
 assert_routed "${SWARM_PORT}" "/api/v1/chats" "execution"
 assert_routed "${SWARM_PORT}" "/api/v1/workspaces/1/chats" "control"
 assert_status "${SWARM_PORT}" "/v1/foo" "404" "GET"
+assert_status "${SWARM_PORT}" "/internal/v1/crons/tool" "404" "POST"
+assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/resolve" "404" "POST"
+assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/admit" "404" "POST"
+assert_status "${SWARM_PORT}" "/internal/v1/crons/occurrences/occ_test/deliver" "404" "POST"
 
-log "query redaction and upstream forwarding"
+log "trusted proxy forwarded headers"
+PEER_IP="$(docker logs "${EDGE_DEFAULT}" 2>&1 | grep -o '"remote_ip":"[^"]*"' | tail -n 1 | cut -d'"' -f4)"
+[ -n "${PEER_IP}" ] || fail "could not discover immediate tcp peer from edge access logs"
+pass "discovered immediate tcp peer ${PEER_IP}"
+docker run -d --name "${EDGE_TRUSTED}" \
+    --network "${NET}" \
+    --user 65534:65534 \
+    --read-only \
+    --cap-drop ALL \
+    --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+    --publish 127.0.0.1::80 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
+    -e "EDGE_TRUSTED_PROXIES=${PEER_IP} 203.0.113.10" \
+    "${IMAGE}" >/dev/null
+TRUSTED_PORT="$(docker port "${EDGE_TRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+wait_for_health "${EDGE_TRUSTED}" "${TRUSTED_PORT}"
+assert_routed "${TRUSTED_PORT}" "/api/v1/models" "control"
+trusted_body="$(edge_body_with_headers "${TRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example; proto=https")"
+require_contains "${trusted_body}" "xfp=https" "trusted peer forwarded proto https reaches upstream"
+require_contains "${trusted_body}" "xfport=443" "trusted peer forwarded port 443 reaches upstream"
+require_contains "${trusted_body}" "xff=${PEER_IP} " "trusted peer forwarded for is synthesized from the immediate peer"
+require_not_contains "${trusted_body}" "203.0.113.9" "trusted peer cannot supply forwarded for"
+require_contains "${trusted_body}" "xfh=example.com " "trusted peer forwarded host is synthesized from the host header"
+require_not_contains "${trusted_body}" "public.example" "trusted peer cannot supply forwarded host"
+require_contains "${trusted_body}" "forwarded=<absent>" "trusted peer cannot supply forwarded header"
+require_contains "${trusted_body}" "host=example.com " "trusted peer leaves the request host unchanged"
+trusted_port_body="$(edge_body_with_headers "${TRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 8443")"
+require_contains "${trusted_port_body}" "xfport=8443" "trusted peer nonstandard forwarded port reaches upstream"
+
+docker run -d --name "${EDGE_UNTRUSTED}" \
+    --network "${NET}" \
+    --user 65534:65534 \
+    --read-only \
+    --cap-drop ALL \
+    --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=8m \
+    --publish 127.0.0.1::80 \
+    -e HOME=/tmp \
+    -e XDG_CONFIG_HOME=/tmp/config \
+    -e XDG_DATA_HOME=/tmp/data \
+    -e "EDGE_TRUSTED_PROXIES=203.0.113.10" \
+    "${IMAGE}" >/dev/null
+UNTRUSTED_PORT="$(docker port "${EDGE_UNTRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+wait_for_health "${EDGE_UNTRUSTED}" "${UNTRUSTED_PORT}"
+assert_routed "${UNTRUSTED_PORT}" "/api/v1/models" "control"
+default_body="$(edge_body_with_headers "${DEFAULT_PORT}" \
+    -H "Host: example.com:8443" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example")"
+require_contains "${default_body}" "xfp=http" "default closed edge ignores forwarded proto claims"
+require_contains "${default_body}" "xfport=<absent>" "default closed edge drops forwarded port claims so the host port fallback applies"
+require_contains "${default_body}" "xff=${PEER_IP} " "default closed edge ignores forwarded for claims"
+require_contains "${default_body}" "host=example.com:8443 " "default closed edge leaves the nonstandard host port unchanged"
+require_contains "${default_body}" "xfh=example.com:8443" "default closed edge synthesizes forwarded host from the host header"
+require_not_contains "${default_body}" "xfh=public.example" "default closed edge ignores forwarded host claims"
+require_contains "${default_body}" "forwarded=<absent>" "default closed edge drops forwarded header claims"
+untrusted_body="$(edge_body_with_headers "${UNTRUSTED_PORT}" \
+    -H "Host: example.com:8443" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.9")"
+require_contains "${untrusted_body}" "xfp=http" "untrusted peer forwarded proto claims are ignored"
+require_contains "${untrusted_body}" "xfport=<absent>" "untrusted peer forwarded port claims are ignored"
+require_contains "${untrusted_body}" "xff=${PEER_IP} " "untrusted peer forwarded for claims are ignored"
+require_contains "${untrusted_body}" "host=example.com:8443 " "untrusted peer leaves the nonstandard host port unchanged"
+spoof_body="$(edge_body_with_headers "${UNTRUSTED_PORT}" \
+    -H "Host: example.com" \
+    -H "X-Forwarded-Proto: https" \
+    -H "X-Forwarded-Port: 443" \
+    -H "X-Forwarded-For: 203.0.113.10" \
+    -H "X-Forwarded-Host: public.example" \
+    -H "Forwarded: host=public.example")"
+require_contains "${spoof_body}" "xfp=http" "forwarded for spoofing the whitelisted peer grants no proto trust"
+require_contains "${spoof_body}" "xfport=<absent>" "forwarded for spoofing the whitelisted peer grants no port trust"
+require_contains "${spoof_body}" "xff=${PEER_IP} " "forwarded for spoofing the whitelisted peer is not appended"
+require_contains "${spoof_body}" "xfh=example.com " "forwarded for spoofing the whitelisted peer synthesizes forwarded host from the host header"
+require_not_contains "${spoof_body}" "public.example" "forwarded for spoofing the whitelisted peer cannot supply forwarded host"
+require_contains "${spoof_body}" "forwarded=<absent>" "forwarded for spoofing the whitelisted peer cannot supply forwarded header"
+
+log "query and CSRF header redaction with upstream forwarding"
 QUERY_SUFFIX="$(date +%s)-$$"
 SIG_VALUE="signature_sentinel_${QUERY_SUFFIX}"
 TOKEN_VALUE="callback_token_sentinel_${QUERY_SUFFIX}"
@@ -379,18 +683,47 @@ require_contains "${control_body}" "${SUCCESS_QUERY}" "control mock received ori
 execution_body="$(edge_body "${DEFAULT_PORT}" "GET" "/api/v1/chats?${SUCCESS_QUERY}")"
 require_contains "${execution_body}" "${SUCCESS_QUERY}" "execution mock received original query"
 
+CSRF_HEADER_SENTINEL="csrf_header_sentinel_${QUERY_SUFFIX}"
+XSRF_HEADER_SENTINEL="xsrf_header_sentinel_${QUERY_SUFFIX}"
+AUTHORIZATION_SENTINEL="authorization_sentinel_${QUERY_SUFFIX}"
+COOKIE_SENTINEL="cookie_sentinel_${QUERY_SUFFIX}"
+csrf_body_file="${WORKDIR}/csrf-response"
+csrf_status="$(curl -s -o "${csrf_body_file}" -w '%{http_code}' --max-time 15 \
+    -H "X-CSRF-TOKEN: ${CSRF_HEADER_SENTINEL}" \
+    -H "X-XSRF-TOKEN: ${XSRF_HEADER_SENTINEL}" \
+    -H "Authorization: Bearer ${AUTHORIZATION_SENTINEL}" \
+    -H "Cookie: session=${COOKIE_SENTINEL}" \
+    "http://127.0.0.1:${DEFAULT_PORT}/api/v1/auth/csrf")"
+csrf_body="$(<"${csrf_body_file}")"
+require_eq "${csrf_status}" "200" "CSRF header request succeeds through auth route"
+require_contains "${csrf_body}" "x-csrf-token=${CSRF_HEADER_SENTINEL}" "control upstream receives unchanged X-CSRF-TOKEN"
+require_contains "${csrf_body}" "x-xsrf-token=${XSRF_HEADER_SENTINEL}" "control upstream receives unchanged X-XSRF-TOKEN"
+
 FAIL_SIG_VALUE="signature_failure_${QUERY_SUFFIX}"
 FAIL_TOKEN_VALUE="callback_token_failure_${QUERY_SUFFIX}"
 FAIL_HARMLESS_VALUE="harmless_failure_${QUERY_SUFFIX}"
 FAIL_QUERY="signature=${FAIL_SIG_VALUE}&callback_token=${FAIL_TOKEN_VALUE}&keep=${FAIL_HARMLESS_VALUE}"
+FAIL_CSRF_HEADER_SENTINEL="csrf_failure_sentinel_${QUERY_SUFFIX}"
+FAIL_XSRF_HEADER_SENTINEL="xsrf_failure_sentinel_${QUERY_SUFFIX}"
+FAIL_AUTHORIZATION_SENTINEL="authorization_failure_sentinel_${QUERY_SUFFIX}"
+FAIL_COOKIE_SENTINEL="cookie_failure_sentinel_${QUERY_SUFFIX}"
 docker stop "${CONTROL_MOCK}" >/dev/null
 require_eq "$(edge_status "${DEFAULT_PORT}" "GET" "/api/v1/models?${FAIL_QUERY}")" "502" "upstream failure returns 502"
+FAIL_CSRF_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    -H "X-CSRF-TOKEN: ${FAIL_CSRF_HEADER_SENTINEL}" \
+    -H "X-XSRF-TOKEN: ${FAIL_XSRF_HEADER_SENTINEL}" \
+    -H "Authorization: Bearer ${FAIL_AUTHORIZATION_SENTINEL}" \
+    -H "Cookie: session=${FAIL_COOKIE_SENTINEL}" \
+    "http://127.0.0.1:${DEFAULT_PORT}/api/v1/auth/csrf")"
+require_eq "${FAIL_CSRF_STATUS}" "502" "CSRF header request reports upstream failure"
 
 sleep 1
 access_logs="$(docker logs "${EDGE_DEFAULT}" 2>&1)"
 require_contains "${access_logs}" "${HARMLESS_VALUE}" "success access log keeps unrelated query value"
 require_contains "${access_logs}" "${FAIL_HARMLESS_VALUE}" "failure access log keeps unrelated query value"
-for credential in "${SIG_VALUE}" "${TOKEN_VALUE}" "${FAIL_SIG_VALUE}" "${FAIL_TOKEN_VALUE}"; do
+for credential in "${SIG_VALUE}" "${TOKEN_VALUE}" "${FAIL_SIG_VALUE}" "${FAIL_TOKEN_VALUE}" \
+    "${CSRF_HEADER_SENTINEL}" "${XSRF_HEADER_SENTINEL}" "${FAIL_CSRF_HEADER_SENTINEL}" "${FAIL_XSRF_HEADER_SENTINEL}" \
+    "${AUTHORIZATION_SENTINEL}" "${COOKIE_SENTINEL}" "${FAIL_AUTHORIZATION_SENTINEL}" "${FAIL_COOKIE_SENTINEL}"; do
     case "${access_logs}" in
         *"${credential}"*) fail "access log leaked credential value ${credential}" ;;
         *) pass "access log redacted ${credential}" ;;

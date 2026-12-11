@@ -35,7 +35,7 @@ Docker users omit `COMPOSE` and `DC`. The `Makefile` automatically exports `WWWU
 
 ### Action-first endpoint workflow
 
-As defined in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md) and [AGENTS.md](../../AGENTS.md), the control plane uses an action-first architecture (`lorisleiva/laravel-actions` and `digitalygo/laravel-action-request`) where routes in `apps/control-plane/routes/api.php` bind directly to Action classes without controllers, and each Action corresponds to a YouTrack issue.
+As defined in [.github/CONTRIBUTING.md](../../.github/CONTRIBUTING.md) and [AGENTS.md](../../AGENTS.md), the control plane uses an action-first architecture (`lorisleiva/laravel-actions` and `digitalygo/laravel-action-request`) where routes in `apps/control-plane/routes/api.php` bind directly to Action classes without controllers.
 
 Generate new Actions, versioned Form Requests, and Pest feature tests exclusively with the Artisan generator command via root `make` (creating those files by hand is prohibited by `.github/CONTRIBUTING.md`):
 

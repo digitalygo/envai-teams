@@ -258,20 +258,23 @@ func TestInsertSanitized(t *testing.T) {
 		"status":  "completed",
 	}
 	rec := Record{
-		ID:          id,
-		ChatID:      "cht_1",
-		WorkspaceID: "wsp_1",
-		Seq:         7,
-		TurnID:      &turnID,
-		Type:        "turn.completed",
-		Ts:          ts,
-		Agent:       json.RawMessage(`{"instance_id":"ag_1","name":"orchestrator","role":"orchestrator","parent_id":null}`),
-		Data:        Sanitize(payload),
+		ID:            id,
+		ProjectID:     "prj_1",
+		APIKeyID:      "key_1",
+		ActorAPIKeyID: "key_actor",
+		ChatID:        "cht_1",
+		WorkspaceID:   "wsp_1",
+		Seq:           7,
+		TurnID:        &turnID,
+		Type:          "turn.completed",
+		Ts:            ts,
+		Agent:         json.RawMessage(`{"instance_id":"ag_1","name":"orchestrator","role":"orchestrator","parent_id":null}`),
+		Data:          Sanitize(payload),
 	}
 
 	mock.ExpectExec(regexp.QuoteMeta(insertEvent)).
 		WithArgs(
-			id, "cht_1", "wsp_1", int64(7), &turnID,
+			id, "prj_1", "key_1", "key_actor", "cht_1", "wsp_1", int64(7), &turnID,
 			"turn.completed", ts, json.RawMessage(`{"instance_id":"ag_1","name":"orchestrator","role":"orchestrator","parent_id":null}`),
 			[]byte(`{"cost":0.0001,"status":"completed","usage":{"cost_usd":0.0001,"input_tokens":5,"output_tokens":3}}`),
 		).
@@ -299,6 +302,8 @@ func TestInsertWritesEmptyDataObject(t *testing.T) {
 
 	rec := Record{
 		ID:          "evt_x",
+		ProjectID:   "prj_1",
+		APIKeyID:    "key_1",
 		ChatID:      "cht_1",
 		WorkspaceID: "wsp_1",
 		Seq:         1,
@@ -309,7 +314,7 @@ func TestInsertWritesEmptyDataObject(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(insertEvent)).
 		WithArgs(
-			"evt_x", "cht_1", "wsp_1", int64(1), (*string)(nil),
+			"evt_x", "prj_1", "key_1", "", "cht_1", "wsp_1", int64(1), (*string)(nil),
 			"agent.text.delta", rec.Ts, nil, []byte(`{}`),
 		).
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
@@ -333,9 +338,9 @@ func TestInsertDBError(t *testing.T) {
 	}
 	w := NewPGWriter(mock)
 
-	rec := Record{ID: "evt_x", ChatID: "c", WorkspaceID: "w", Seq: 2, Type: "ping", Ts: time.Now(), Data: map[string]any{}}
+	rec := Record{ID: "evt_x", ProjectID: "prj_1", APIKeyID: "key_1", ChatID: "c", WorkspaceID: "w", Seq: 2, Type: "ping", Ts: time.Now(), Data: map[string]any{}}
 	mock.ExpectExec(regexp.QuoteMeta(insertEvent)).
-		WithArgs("evt_x", "c", "w", int64(2), (*string)(nil), "ping", rec.Ts, nil, []byte(`{}`)).
+		WithArgs("evt_x", "prj_1", "key_1", "", "c", "w", int64(2), (*string)(nil), "ping", rec.Ts, nil, []byte(`{}`)).
 		WillReturnError(context.DeadlineExceeded)
 
 	if err := w.Insert(context.Background(), rec); err == nil {
@@ -356,6 +361,21 @@ func TestInsertRequiresID(t *testing.T) {
 	rec := Record{ChatID: "c", WorkspaceID: "w", Seq: 1, Type: "x", Ts: time.Now(), Data: map[string]any{}}
 	if err := w.Insert(context.Background(), rec); err == nil {
 		t.Fatal("Insert() with empty id error = nil, want an error")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unexpected db calls: %v", err)
+	}
+}
+
+func TestInsertRequiresProjectKeyAttribution(t *testing.T) {
+	t.Parallel()
+	mock, err := pgxmock.NewPool()
+	if err != nil {
+		t.Fatalf("pgxmock.NewPool() error = %v", err)
+	}
+	writer := NewPGWriter(mock)
+	if err := writer.Insert(context.Background(), Record{ID: "evt_test"}); err == nil {
+		t.Fatal("Insert() without project/key attribution succeeded")
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("unexpected db calls: %v", err)

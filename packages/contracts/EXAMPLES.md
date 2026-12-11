@@ -9,7 +9,7 @@ All identifiers in these examples use valid 26-character Crockford base32 ULIDs 
 Every event on `GET /api/v1/atp/v3/chats/{chat_id}/events` (negotiated with `X-Envai-Contract-Version: 3`) uses the ATP v3 envelope:
 
 - `turn_id` is the orchestrator completion ID (`cmpl_<ulid>`) of the turn and is `null` only for `ping`.
-- `agent` is `null` for `turn.*` events, `ping`, `approval.response`, and `chat.title.updated`; it is a non-null `Agent` object (`{instance_id, name, role, parent_id}`) for `agent.*`, `approval.request`, and `approval.expire`.
+- `agent` is `null` for `turn.*` events, `ping`, `approval.response`, `chat.title.updated`, and `chat.cron.wakeup`; it is a non-null `Agent` object (`{instance_id, name, role, parent_id}`) for `agent.*`, `approval.request`, and `approval.expire`.
 - Known event types validate strictly against [`events.json`](events.json); `Usage` accepts extra metric keys, and an unknown dotted `type` validates as a plain envelope for forward compatibility.
 
 ```json
@@ -35,7 +35,7 @@ Each sequence below shows the Server-Sent Events wire format (`data: <json>`) se
 
 Unless a heading says it is a complete simple turn, the sequences below are excerpts with partial lifecycles: they do not show every `agent.done` or terminal event and are not fixed expected sequences. Signatures, hashes, and identifiers in them are synthetic, and the `sig` values are inert 64-byte base64url strings that do not verify against any live JWKS key.
 
-The schema declares 29 event types, of which the current gateway runtime emits and advertises 18. Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
+The schema declares 30 event types, of which the current gateway runtime emits and advertises 19. Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
 
 ### Complete simple turn (emitted runtime events)
 
@@ -130,6 +130,25 @@ data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxa1","seq":1,"ts":"2026-10-15T15:0
 data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxa3","seq":2,"ts":"2026-10-15T15:00:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxa4","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
 data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxa5","seq":3,"ts":"2026-10-15T15:00:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":null,"type":"chat.title.updated","data":{"title":"Weekly traffic summary"}}
 data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxa6","seq":4,"ts":"2026-10-15T15:00:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxa0","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxa2","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxa4","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.delta","data":{"delta":"Here is the weekly traffic breakdown:"}}
+```
+
+### Scheduled wakeup
+
+A `same_chat` cron wakeup that opens a new turn: `turn.started` carries `source: "cron"` and lists the prompt as `input`, `chat.cron.wakeup` follows with the real target IDs, and the turn closes with the usual terminal event. `source` is optional on ATP v3, it is set only when a wakeup opens the turn, and the public messages API cannot set it. The prompt is a stream field only and the durable trace keeps identifiers and times without it. A provider cost that is still unknown would appear as `null` exactly like any other turn and is never defaulted to `0`.
+
+```text
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyK","seq":26,"ts":"2026-10-14T09:30:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":null,"type":"turn.started","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","input":"Summarize today's wiki updates.","source":"cron"}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxy2","seq":27,"ts":"2026-10-14T09:30:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":null,"type":"chat.cron.wakeup","data":{"cron_id":"cron_01j5abcdefghjkmnpqrstvwxyz","occurrence_id":"occ_01j5abcdefghjkmnpqrstvwxyz","scheduled_at":"2026-10-14T09:30:00Z","delivered_at":"2026-10-14T09:30:01Z","prompt":"Summarize today's wiki updates.","target_mode":"same_chat","dispatch_mode":"turn_started"}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyM","seq":28,"ts":"2026-10-14T09:30:02Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyN","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.started","data":{"name":"orchestrator","role":"orchestrator","model":"anthropic/claude-sonnet-4-5","parent_id":null}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyP","seq":29,"ts":"2026-10-14T09:30:04Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyN","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.text.done","data":{"text":"Three wiki updates and no open decisions."}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyQ","seq":30,"ts":"2026-10-14T09:30:04Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxyN","name":"orchestrator","role":"orchestrator","parent_id":null},"type":"agent.done","data":{"status":"completed","summary":"Wiki summary","usage":{"input_tokens":420,"output_tokens":180,"cost_usd":0.11,"duration_ms":3100},"duration_ms":3100}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyR","seq":31,"ts":"2026-10-14T09:30:04Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","agent":null,"type":"turn.completed","data":{"turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyK","usage":{"input_tokens":420,"output_tokens":180,"cost_usd":0.11,"duration_ms":3100},"cost":0.11,"chat_usage":{"input_tokens":420,"output_tokens":180,"cost_usd":0.11,"duration_ms":3100},"chat_cost":0.11,"finish_reason":"completed"}}
+```
+
+When a `same_chat` wakeup arrives during an active turn, it is injected into that turn. Only `chat.cron.wakeup` is emitted with `dispatch_mode: "turn_injected"`, there is no second `turn.started`, and the active turn keeps its own `input` and `source`:
+
+```text
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyW","seq":42,"ts":"2026-10-14T10:00:01Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyX","agent":null,"type":"chat.cron.wakeup","data":{"cron_id":"cron_01j5abcdefghjkmnpqrstvwxyY","occurrence_id":"occ_01j5abcdefghjkmnpqrstvwxyZ","scheduled_at":"2026-10-14T10:00:00Z","delivered_at":"2026-10-14T10:00:01Z","prompt":"Check the new approval requests.","target_mode":"same_chat","dispatch_mode":"turn_injected"}}
 ```
 
 ### Foreground delegation and knowledge tool call
@@ -313,6 +332,7 @@ Response (`200 OK` with `X-Envai-Contract-Version: 3`):
     "ping",
     "turn.started",
     "chat.title.updated",
+    "chat.cron.wakeup",
     "turn.completed",
     "turn.cancelled",
     "turn.failed",
@@ -337,12 +357,17 @@ Response (`200 OK` with `X-Envai-Contract-Version: 3`):
     "ping",
     "background_delegation",
     "client_tools",
-    "chat_title"
+    "chat_title",
+    "cron"
   ]
 }
 ```
 
-## 4. Control-plane client tool registration and agent authorization
+The base feature list is exactly the eight values above. When the corresponding pipelines are enabled, the response also lists `chat_attachments`, `chat_attachment_originals`, and `wiki_original_sources`. `steer` and `approval` are never advertised.
+
+## 4. Control-plane client tools, agent authorization, and chat crons
+
+### Client tool registration and agent authorization
 
 Register a user-scoped client tool on `POST /api/v1/tools`:
 
@@ -368,6 +393,57 @@ Authorize the tool on an agent definition by passing `{ "name": "lookup_order" }
 }
 ```
 
+### Manage chat crons
+
+Chat crons are workspace-scoped and visible only to their owner. There is no public create endpoint: schedules are created by the native `cron` tool from inside a turn, and the control plane exposes only list, detail, update, and delete. These routes sit under `/api/v1/workspaces/{workspace_id}/crons` and do not use the ATP execution header. The body of an update cannot set the workspace, the owner, the origin chat, the team, or any counter, and `repeat_count` cannot drop below `scheduled_count`.
+
+```bash
+curl --fail-with-body "$BASE_URL/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvwxyz/crons?origin_chat_id=cht_01j5abcdefghjkmnpqrstvwxyz&status=active" \
+  -H "Authorization: Bearer $ENVAI_API_KEY"
+```
+
+```json
+{
+  "data": [
+    {
+      "id": "cron_01j5abcdefghjkmnpqrstvwxyz",
+      "workspace_id": "wsp_01j5abcdefghjkmnpqrstvwxyz",
+      "origin_chat_id": "cht_01j5abcdefghjkmnpqrstvwxyz",
+      "team_id": "team_01j5abcdefghjkmnpqrstvwxyz",
+      "target_mode": "same_chat",
+      "prompt": "Summarize today's wiki updates.",
+      "interval_minutes": 1440,
+      "daily_at": null,
+      "timezone": null,
+      "start_at": null,
+      "repeat_count": 7,
+      "until": null,
+      "status": "active",
+      "scheduled_count": 2,
+      "delivery_count": 1,
+      "next_due_at": "2026-10-15T09:30:00+00:00",
+      "max_until": "2026-11-12T09:30:00+00:00",
+      "created_at": "2026-10-13T09:30:00+00:00",
+      "updated_at": "2026-10-14T09:30:02+00:00"
+    }
+  ]
+}
+```
+
+```bash
+curl --fail-with-body -X PATCH "$BASE_URL/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvwxyz/crons/cron_01j5abcdefghjkmnpqrstvwxyz" \
+  -H "Authorization: Bearer $ENVAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Summarize the wiki updates of this week.","repeat_count":8}'
+```
+
+```bash
+curl --fail-with-body -X DELETE "$BASE_URL/api/v1/workspaces/wsp_01j5abcdefghjkmnpqrstvwxyz/crons/cron_01j5abcdefghjkmnpqrstvwxyz" \
+  -H "Authorization: Bearer $ENVAI_API_KEY"
+```
+
+The horizon `max_until` is fixed at creation and never renewed by an update, and an update changes future occurrences only. The delete answers `204` and fences the occurrences not yet admitted; it never cancels a turn already admitted, which stays under the chat cancel API. The private delivery and admission routes (`/internal/v1/crons/*`) are HMAC-signed, are not part of this contract, and the edge answers `404` on `/internal*`.
+
 ## 5. Repository fixtures
 
 For additional schema-validated examples, inspect the JSON fixtures in [`fixtures/`](fixtures/):
@@ -380,16 +456,17 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 
 ## 6. Event type index
 
-`events.json` declares 29 event types; the `Emitted` column shows the 18 types emitted and advertised by the current gateway runtime.
+`events.json` declares 30 event types; the `Emitted` column shows the 19 types emitted and advertised by the current gateway runtime.
 
 | Family | Type | Key data fields | Emitted |
 | --- | --- | --- | --- |
-| Turn | `turn.started` | `turn_id`, `input` | yes |
+| Turn | `turn.started` | `turn_id`, `input`, `source?` | yes |
 | Turn | `turn.completed` | `turn_id`, `usage`, `cost`, `chat_usage`, `chat_cost`, `finish_reason`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.failed` | `turn_id`, `code`, `message`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.steered` | `turn_id`, `text`, `target_agent_id?` | yes |
 | Chat | `chat.title.updated` | `title` | yes |
+| Chat | `chat.cron.wakeup` | `cron_id`, `occurrence_id`, `scheduled_at`, `delivered_at`, `prompt`, `target_mode`, `dispatch_mode` | yes |
 | System | `ping` | none | yes |
 | Agent | `agent.started` | `name`, `role`, `model`, `parent_id` | yes |
 | Agent | `agent.plan` | `plan` | no |
@@ -406,6 +483,7 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 | Agent | `agent.escalate` | `escalation_id`, `agent_id`, `reason`, `tool_name`, `args` | no |
 | Agent | `agent.escalation.result` | `escalation_id`, `approve`, `reason` | no |
 | Agent | `agent.artifact` | `artifact_id`, `name`, `media_type`, `size` | no |
+| Agent | `agent.artifact.mutation` | `artifact_id`, `path`, `operation` | no |
 | Agent | `agent.context.compacting` | optional `turn_id`, `reason`, `context_tokens`, `threshold_tokens`, `window_tokens`, `threshold` | yes |
 | Agent | `agent.context.compacted` | `new_context`, optional `turn_id`, `context_tokens` | yes |
 | Agent | `agent.done` | `status`, `summary`, `usage`, `duration_ms` | yes |

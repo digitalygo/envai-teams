@@ -107,13 +107,17 @@ func (r *blockingResolver) ResolveMemberModel(context.Context, AgentDefinition, 
 	return "model_sub", nil
 }
 
+func (r *blockingResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 type gatedClientToolsRegistry struct {
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
 }
 
-func (r *gatedClientToolsRegistry) ForUser(context.Context, string) ([]clienttools.Definition, error) {
+func (r *gatedClientToolsRegistry) ForProject(context.Context, string) ([]clienttools.Definition, error) {
 	r.once.Do(func() { close(r.entered) })
 	<-r.release
 	return nil, nil
@@ -135,6 +139,10 @@ func (r *cancellingResolver) ResolveOrchestratorModel(context.Context, string, A
 
 func (r *cancellingResolver) ResolveMemberModel(context.Context, AgentDefinition, string) (string, error) {
 	return "model_sub", nil
+}
+
+func (r *cancellingResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
 }
 
 type countingWriter struct {

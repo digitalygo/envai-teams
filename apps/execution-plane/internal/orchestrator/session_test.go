@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 )
@@ -15,11 +16,16 @@ import (
 // opened; Exec records calls on the shared executor, which is the fallback
 // path when StartSession errors.
 type sessionCapableExecutor struct {
-	mu        sync.Mutex
-	shared    *fakeCodeExecutor
-	startErr  error
-	poweredMS int64
-	sessions  []*fakeCodeSession
+	mu         sync.Mutex
+	shared     *fakeCodeExecutor
+	startErr   error
+	poweredMS  int64
+	sessions   []*fakeCodeSession
+	startCalls int
+	orderLog   *billingOrderLog
+	startCtxs  []context.Context
+	closeErr   error
+	closeHangs bool
 }
 
 func newSessionCapableExecutor(res sprites.ExecResult, poweredMS int64) *sessionCapableExecutor {
@@ -30,15 +36,32 @@ func (e *sessionCapableExecutor) Exec(ctx context.Context, req sprites.ExecReque
 	return e.shared.Exec(ctx, req)
 }
 
-func (e *sessionCapableExecutor) StartSession(context.Context) (CodeSession, error) {
+func (e *sessionCapableExecutor) StartSession(ctx context.Context) (CodeSession, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.startCalls++
+	e.startCtxs = append(e.startCtxs, ctx)
+	if e.orderLog != nil {
+		e.orderLog.add("start")
+	}
 	if e.startErr != nil {
 		return nil, e.startErr
 	}
-	s := &fakeCodeSession{res: e.shared.res, poweredMS: e.poweredMS}
+	s := &fakeCodeSession{res: e.shared.res, poweredMS: e.poweredMS, closeErr: e.closeErr, closeHangs: e.closeHangs}
 	e.sessions = append(e.sessions, s)
 	return s, nil
+}
+
+func (e *sessionCapableExecutor) StartCtxs() []context.Context {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]context.Context(nil), e.startCtxs...)
+}
+
+func (e *sessionCapableExecutor) StartCalls() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.startCalls
 }
 
 func (e *sessionCapableExecutor) setStartErr(err error) {
@@ -62,18 +85,29 @@ func (e *sessionCapableExecutor) Sessions() []*fakeCodeSession {
 // fakeCodeSession is a scripted CodeSession recording every ExecRequest and
 // the Close invocations, reporting a fixed powered-on ms for billing.
 type fakeCodeSession struct {
-	mu        sync.Mutex
-	res       sprites.ExecResult
-	poweredMS int64
-	execs     []sprites.ExecRequest
-	closed    int
+	mu            sync.Mutex
+	res           sprites.ExecResult
+	poweredMS     int64
+	execs         []sprites.ExecRequest
+	closed        int
+	closeErr      error
+	closeHangs    bool
+	execDeadlines []time.Time
 }
 
-func (s *fakeCodeSession) Exec(_ context.Context, req sprites.ExecRequest) (sprites.ExecResult, error) {
+func (s *fakeCodeSession) Exec(ctx context.Context, req sprites.ExecRequest) (sprites.ExecResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	deadline, _ := ctx.Deadline()
+	s.execDeadlines = append(s.execDeadlines, deadline)
 	s.execs = append(s.execs, req)
 	return s.res, nil
+}
+
+func (s *fakeCodeSession) ExecDeadlines() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]time.Time(nil), s.execDeadlines...)
 }
 
 func (s *fakeCodeSession) PoweredMS() int64 {
@@ -82,10 +116,19 @@ func (s *fakeCodeSession) PoweredMS() int64 {
 	return s.poweredMS
 }
 
-func (s *fakeCodeSession) Close(context.Context) error {
+func (s *fakeCodeSession) Close(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed++
+	closeErr := s.closeErr
+	hangs := s.closeHangs
+	s.mu.Unlock()
+	if hangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if closeErr != nil {
+		return closeErr
+	}
 	return nil
 }
 

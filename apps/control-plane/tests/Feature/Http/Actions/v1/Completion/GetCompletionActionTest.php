@@ -4,21 +4,22 @@ declare(strict_types=1);
 
 use App\Models\Chat;
 use App\Models\Completion;
-use App\Models\User;
+use App\Models\Project;
 use App\Models\Workspace;
 
 describe('Get Completion endpoint', function (): void {
     it('returns the completion metadata for the owner', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $completion = Completion::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'chat_id' => $chat->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'status' => 'running',
             'finish_reason' => null,
             'model_orchestrator' => 'anthropic/claude-sonnet-4',
@@ -33,7 +34,7 @@ describe('Get Completion endpoint', function (): void {
             'content_hash' => 'abc123',
         ]);
 
-        $response = $this->actingAs($user)
+        $response = $this->withToken($token)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/{$completion->getKey()}");
 
         $response
@@ -41,7 +42,7 @@ describe('Get Completion endpoint', function (): void {
             ->assertJsonPath('data.id', $completion->getKey())
             ->assertJsonPath('data.workspace_id', $workspace->getKey())
             ->assertJsonPath('data.chat_id', $chat->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.model_orchestrator', 'anthropic/claude-sonnet-4')
             ->assertJsonPath('data.models_subagents', ['openai/gpt-4o'])
             ->assertJsonPath('data.duration_ms', $completion->duration_ms)
@@ -55,37 +56,39 @@ describe('Get Completion endpoint', function (): void {
             ->assertJsonPath('data.content_hash', 'abc123');
     });
 
-    it('returns 403 for a completion owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
+    it('returns 404 for a completion of another project', function (): void {
+        $owner = Project::factory()->create();
+        $intruder = Project::factory()->create();
+        $intruderToken = projectToken($intruder);
+        $workspace = Workspace::factory()->create(['project_id' => $owner->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
         ]);
         $completion = Completion::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'chat_id' => $chat->getKey(),
-            'user_id' => $owner->getKey(),
+            'project_id' => $owner->getKey(),
         ]);
 
-        $response = $this->actingAs($intruder)
+        $response = $this->withToken($intruderToken)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/{$completion->getKey()}");
 
         $response
-            ->assertStatus(403)
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
     });
 
     it('returns 404 for a non-existent completion', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
 
-        $response = $this->actingAs($user)
+        $response = $this->withToken($token)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/cmpl_doesnotexist");
 
         $response
@@ -94,23 +97,24 @@ describe('Get Completion endpoint', function (): void {
     });
 
     it('returns 404 when the completion belongs to another chat', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $otherChat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $completion = Completion::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'chat_id' => $otherChat->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
 
-        $response = $this->actingAs($user)
+        $response = $this->withToken($token)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/{$completion->getKey()}");
 
         $response
@@ -119,19 +123,20 @@ describe('Get Completion endpoint', function (): void {
     });
 
     it('never exposes content-like fields in the payload', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $completion = Completion::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'chat_id' => $chat->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
 
-        $response = $this->actingAs($user)
+        $response = $this->withToken($token)
             ->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/{$completion->getKey()}");
 
         $keys = function (array $value) use (&$keys): array {
@@ -154,16 +159,17 @@ describe('Get Completion endpoint', function (): void {
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
         $chat = Chat::factory()->create([
             'workspace_id' => $workspace->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $completion = Completion::factory()->create([
             'workspace_id' => $workspace->getKey(),
             'chat_id' => $chat->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
 
         $response = $this->getJson("/api/v1/workspaces/{$workspace->getKey()}/chats/{$chat->getKey()}/completions/{$completion->getKey()}");

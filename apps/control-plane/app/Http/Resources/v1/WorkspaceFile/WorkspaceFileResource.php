@@ -43,6 +43,6 @@ final class WorkspaceFileResource extends JsonResource
             );
         }
 
-        return $data;
+        return array_merge($data, $this->resource->extra);
     }
 }

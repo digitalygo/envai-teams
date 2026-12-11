@@ -2,7 +2,7 @@
 
 Envai Teams exposes a combined HTTP and Server-Sent Events (SSE) surface across two runtime planes:
 
-- The **control plane** (Laravel 13) serves CRUD operations for API keys, models, agent definitions, teams, client tools, workspaces, workspace files, managed Wiki V1 resources, chats, completion metadata, image generations, and public JWKS documents.
+- The **control plane** (Laravel 13) serves human session authentication, company and project tenancy, API key management, the model catalog, and project-scoped CRUD operations for agent definitions, teams, shared project skills, client tools, workspaces, workspace files, managed Wiki V1 resources, chats, completion metadata, usage and logs, image generations, and public JWKS documents.
 - The **execution plane** (Go gateway) serves the Agent Team Protocol (ATP) chat execution and streaming endpoints. Streaming bytes never pass through the PHP control plane.
 
 The authoritative machine-readable specification for both planes is [`packages/contracts/openapi.yaml`](../../packages/contracts/openapi.yaml) (`docs/openapi.yaml` is maintained as a byte-identical compatibility mirror).
@@ -32,11 +32,11 @@ X-Envai-Contract-Version: 3
 3. Omitting the header defaults to legacy version `2`, which is rejected with `426 Upgrade Required` (`error.code: "contract_upgrade_required"`, header `X-Envai-Required-Contract-Version: 3`) on all `/api/v1/atp/v3/*` routes, all legacy `/api/v1/chats/{chat_id}/*` mutations, all authenticated Wiki V1 routes, and any completion page or legacy event tail containing nullable or non-USD costs.
 4. Sending a malformed, duplicate, or unsupported header value (anything other than a single `2` or `3`) returns `400 Bad Request` (`error.code: "unsupported_contract_version"`).
 
-Unrelated control-plane CRUD endpoints (`/api/v1/workspaces`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/tools`, `/api/v1/models`, `/api/v1/api-keys`, `/api/v1/images/*`) and the public `/.well-known/*` endpoints do not require `X-Envai-Contract-Version`.
+Unrelated control-plane CRUD endpoints (`/api/v1/auth/*`, `/api/v1/companies*`, `/api/v1/projects*`, `/api/v1/invitations/*`, `/api/v1/users*`, `/api/v1/workspaces`, `/api/v1/agents`, `/api/v1/teams`, `/api/v1/tools`, `/api/v1/models`, `/api/v1/api-keys`, `/api/v1/images/*`) and the public `/.well-known/*` endpoints do not require `X-Envai-Contract-Version`.
 
 ## Combined OpenAPI operations by resource group
 
-The tables below list every operation defined in [`packages/contracts/openapi.yaml`](../../packages/contracts/openapi.yaml), showing the full request path relative to `$BASE_URL`.
+The tables below list every operation defined in [`packages/contracts/openapi.yaml`](../../packages/contracts/openapi.yaml), showing the full request path relative to `$BASE_URL`. For authentication rules, CSRF, and `X-Envai-Project-Id` project context resolution, see [Authentication reference](authentication.md) and [Companies, projects, and principals](../concepts/tenancy.md).
 
 ### System and public JWKS
 
@@ -46,15 +46,66 @@ The tables below list every operation defined in [`packages/contracts/openapi.ya
 | `GET` | `/.well-known/jwks.json` | `getJwks` | Control | None | Public Ed25519 signing keys (`kid: sig_<ulid>`) for API key JWTs and client tool signatures. |
 | `GET` | `/.well-known/wiki-webhook-jwks.json` | `getWikiWebhookJwks` | Control | None | Public Ed25519 signing keys for outgoing Wiki V1 webhook verification. |
 
-### API keys
+### Human authentication and invitations
 
-See [Authentication reference](authentication.md) for token format, scopes, and revocation details.
+These routes reject `Authorization` headers (`401`). State-changing session endpoints require a valid CSRF token (`X-CSRF-TOKEN`).
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Bearer or session | Create an API key (`30d`, `90d`, `1y`, or `never`); returns one-time `data.token`. |
-| `GET` | `/api/v1/api-keys` | `listApiKeys` | Control | Bearer or session | List API key metadata owned by the caller (never returns `token`). |
-| `DELETE` | `/api/v1/api-keys/{key_id}` | `deleteApiKey` | Control | Bearer or session | Revoke an API key (`204 No Content`). |
+| `GET` | `/api/v1/auth/csrf` | `getAuthCsrf` | Control | Session cookie | Issue or refresh session cookie and return `data.csrf_token`. |
+| `POST` | `/api/v1/auth/register` | `registerUser` | Control | Public + CSRF | Register user, create initial company and `admin` membership, and send verification email without logging in (`201 Created`). |
+| `POST` | `/api/v1/auth/register-from-invitation` | `registerFromInvitation` | Control | Public + CSRF | Register user from a pending company invitation without creating an extra company. |
+| `POST` | `/api/v1/auth/login` | `login` | Control | Public + CSRF | Authenticate email and password and regenerate session ID. |
+| `DELETE` | `/api/v1/auth/session` | `logout` | Control | Session + CSRF | Log out and invalidate session and CSRF token (`204 No Content`). |
+| `GET` | `/api/v1/auth/me` | `getAuthenticatedUser` | Control | Session | Return the authenticated `UserResource`. |
+| `POST` | `/api/v1/auth/email/verification-notification` | `sendEmailVerification` | Control | Session + CSRF | Resend the email verification link for the authenticated user (`202 Accepted`). |
+| `GET` | `/api/v1/auth/email/verify/{id}/{hash}` | `verifyEmail` | Control | Signed URL (guest or session) | Verify target email address using 60-minute signed URL parameters without requiring an authenticated session or changing any authenticated identity (`{"data":{"email_verified":true}}`). |
+| `POST` | `/api/v1/auth/password/forgot` | `forgotPassword` | Control | Public + CSRF | Request a password reset link (`202 Accepted`). |
+| `POST` | `/api/v1/auth/password/reset` | `resetPassword` | Control | Public + CSRF | Reset password using reset token and invalidate other browser sessions. |
+| `POST` | `/api/v1/invitations/accept` | `acceptInvitation` | Control | Session + CSRF | Accept a company invitation as an authenticated existing user. |
+
+### Companies, projects, memberships, usage, and platform users
+
+All routes below require a verified human session (`verified.human`), except `GET /api/v1/projects/{project_id}/usage` and `GET /api/v1/projects/{project_id}/logs`, which accept either a verified human session or a project API key belonging to `{project_id}`.
+
+| Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/companies` | `listCompanies` | Control | Verified session | List companies visible to the authenticated user. |
+| `POST` | `/api/v1/companies` | `createCompany` | Control | Verified session + CSRF | Create a new company and become its `admin`. |
+| `GET` | `/api/v1/companies/{company_id}` | `getCompany` | Control | Verified session | Get a visible company. |
+| `PUT` | `/api/v1/companies/{company_id}` | `updateCompany` | Control | Verified session + CSRF | Rename a company (`admin` or `super admin`). |
+| `DELETE` | `/api/v1/companies/{company_id}` | `deleteCompany` | Control | Verified session + CSRF | Delete a company, cut access, and enqueue content cleanup (`CleanupResource`). |
+| `GET` | `/api/v1/companies/{company_id}/usage` | `getCompanyUsage` | Control | Verified session | Read paginated daily usage aggregated across a company (`admin` or `super admin`). |
+| `GET` | `/api/v1/companies/{company_id}/members` | `listCompanyMembers` | Control | Verified session | List company memberships (`admin` or `super admin`). |
+| `PUT` | `/api/v1/companies/{company_id}/members/{user_id}` | `updateCompanyMember` | Control | Verified session + CSRF | Update a member's company role (`user` or `admin`; protects last `admin` with `409`). |
+| `DELETE` | `/api/v1/companies/{company_id}/members/{user_id}` | `deleteCompanyMember` | Control | Verified session + CSRF | Remove a company member and their project assignments in that company (protects last `admin` with `409`). |
+| `GET` | `/api/v1/companies/{company_id}/invitations` | `listCompanyInvitations` | Control | Verified session | List company invitations without exposing token secrets (`admin` or `super admin`; optional `?exclude_accepted=1` excludes accepted rows before pagination, default `0`, other values return `422`). |
+| `POST` | `/api/v1/companies/{company_id}/invitations` | `inviteCompanyMember` | Control | Verified session + CSRF | Create and queue a company invitation (`admin` or `super admin`). |
+| `DELETE` | `/api/v1/companies/{company_id}/invitations/{invitation_id}` | `deleteCompanyInvitation` | Control | Verified session + CSRF | Revoke a pending company invitation (`204 No Content`). |
+| `POST` | `/api/v1/companies/{company_id}/invitations/{invitation_id}/resend` | `resendCompanyInvitation` | Control | Verified session + CSRF | Rotate secret hash, extend expiry, and resend a pending invitation. |
+| `GET` | `/api/v1/companies/{company_id}/projects` | `listCompanyProjects` | Control | Verified session | List projects in a company visible to the user. |
+| `POST` | `/api/v1/companies/{company_id}/projects` | `createProject` | Control | Verified session + CSRF | Create a project in a company (`admin` or `super admin`). |
+| `GET` | `/api/v1/projects/{project_id}` | `getProject` | Control | Verified session | Get a visible project. |
+| `PUT` | `/api/v1/projects/{project_id}` | `updateProject` | Control | Verified session + CSRF | Update project `name` or `description` (`admin` or `super admin`). |
+| `DELETE` | `/api/v1/projects/{project_id}` | `deleteProject` | Control | Verified session + CSRF | Delete a project, revoke its keys, and enqueue content cleanup (`CleanupResource`). |
+| `GET` | `/api/v1/projects/{project_id}/members` | `listProjectMembers` | Control | Verified session | List explicit project member assignments (`admin` or `super admin`). |
+| `PUT` | `/api/v1/projects/{project_id}/members/{user_id}` | `assignProjectMember` | Control | Verified session + CSRF | Assign a company member to a project (`admin` or `super admin`). |
+| `DELETE` | `/api/v1/projects/{project_id}/members/{user_id}` | `unassignProjectMember` | Control | Verified session + CSRF | Remove a project member assignment (`204 No Content`). |
+| `GET` | `/api/v1/projects/{project_id}/usage` | `getProjectUsage` | Control | Bearer or verified session | Read paginated daily usage and per-key/media breakdowns for the project. |
+| `GET` | `/api/v1/projects/{project_id}/logs` | `getProjectLogs` | Control | Bearer or verified session | Read paginated sanitized `chat_events` metadata for the project. |
+| `GET` | `/api/v1/users` | `listUsers` | Control | Verified session (`super admin`) | List platform user identities (`super admin` only). |
+| `GET` | `/api/v1/users/{user_id}` | `getUser` | Control | Verified session (`super admin`) | Get a platform user identity (`super admin` only). |
+| `PUT` | `/api/v1/users/{user_id}/platform-role` | `updateUserPlatformRole` | Control | Verified session + CSRF (`super admin`) | Update `is_super_admin` (protects last global `super admin` with `409`). |
+
+### API keys
+
+See [Authentication reference](authentication.md) for token format, claims, and revocation details. API key endpoints require a verified human session (`Authorization` headers are rejected with `401`) and `X-Envai-Project-Id` on root collection calls.
+
+| Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Verified session + CSRF | Create a project API key (`1h`, `30d`, `90d`, `1y`, or `never`); returns one-time `data.token`. |
+| `GET` | `/api/v1/api-keys` | `listApiKeys` | Control | Verified session | List API key metadata for the project in `X-Envai-Project-Id` (never returns `token`). |
+| `DELETE` | `/api/v1/api-keys/{key_id}` | `deleteApiKey` | Control | Verified session + CSRF | Revoke a project API key (`204 No Content`). |
 
 ### Models
 
@@ -62,60 +113,77 @@ See [Models reference](models.md) for catalog filtering, role defaults, and fall
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/models` | `listModels` | Control | Bearer or session | List available LLM catalog entries (`type: "llm"`), caller teams (`type: "team"`), and platform role defaults. |
+| `GET` | `/api/v1/models` | `listModels` | Control | Bearer or verified session | List available LLM catalog entries (`type: "llm"`), project teams (`type: "team"`, when project context is present), and platform role defaults. |
 
 ### Agents
 
+Human session requests on `/api/v1/agents` require `X-Envai-Project-Id: prj_<ulid>`.
+
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/agents` | `createAgent` | Control | Bearer or session | Create an agent definition (`agt_<ulid>`, `mode: "primary" \| "subagent"`). |
-| `GET` | `/api/v1/agents` | `listAgents` | Control | Bearer or session | List agent definitions owned by the caller. |
-| `GET` | `/api/v1/agents/{agent_id}` | `getAgent` | Control | Bearer or session | Get an agent definition. |
-| `PUT` | `/api/v1/agents/{agent_id}` | `updateAgent` | Control | Bearer or session | Update an agent definition (`config.max_tokens` is prohibited). |
-| `DELETE` | `/api/v1/agents/{agent_id}` | `deleteAgent` | Control | Bearer or session | Delete an agent definition (`204 No Content`). |
+| `POST` | `/api/v1/agents` | `createAgent` | Control | Bearer or verified session | Create a project agent definition (`agt_<ulid>`, `mode: "primary" \| "subagent"`). |
+| `GET` | `/api/v1/agents` | `listAgents` | Control | Bearer or verified session | List agent definitions in the project. |
+| `GET` | `/api/v1/agents/{agent_id}` | `getAgent` | Control | Bearer or verified session | Get an agent definition in the project. |
+| `PUT` | `/api/v1/agents/{agent_id}` | `updateAgent` | Control | Bearer or verified session | Update an agent definition (`config.max_tokens` is prohibited). |
+| `DELETE` | `/api/v1/agents/{agent_id}` | `deleteAgent` | Control | Bearer or verified session | Delete an agent definition (`204 No Content`). |
 
 ### Teams
 
+Human session requests on `/api/v1/teams` require `X-Envai-Project-Id: prj_<ulid>`.
+
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/teams` | `createTeam` | Control | Bearer or session | Create a team (`team_<ulid>`) with `orchestrator_id` and `members`. |
-| `GET` | `/api/v1/teams` | `listTeams` | Control | Bearer or session | List teams owned by the caller. |
-| `GET` | `/api/v1/teams/{team_id}` | `getTeam` | Control | Bearer or session | Get a team and its ordered members. |
-| `PUT` | `/api/v1/teams/{team_id}` | `updateTeam` | Control | Bearer or session | Update a team's metadata, orchestrator, or members. |
-| `DELETE` | `/api/v1/teams/{team_id}` | `deleteTeam` | Control | Bearer or session | Delete a team (`204 No Content`; returns `422` if chats still reference the team). |
+| `POST` | `/api/v1/teams` | `createTeam` | Control | Bearer or verified session | Create a project team (`team_<ulid>`) with `orchestrator_id` and `members`. |
+| `GET` | `/api/v1/teams` | `listTeams` | Control | Bearer or verified session | List teams in the project. |
+| `GET` | `/api/v1/teams/{team_id}` | `getTeam` | Control | Bearer or verified session | Get a team and its ordered members. |
+| `PUT` | `/api/v1/teams/{team_id}` | `updateTeam` | Control | Bearer or verified session | Update a team's metadata, orchestrator, or members. |
+| `DELETE` | `/api/v1/teams/{team_id}` | `deleteTeam` | Control | Bearer or verified session | Delete a team (`204 No Content`; returns `422` if active chats still reference the team). |
 
 ### Client tools
 
-See [Client tools](../guides/client-tools.md) for registration, agent authorization, and signature verification.
+See [Client tools](../guides/client-tools.md) for registration, agent authorization, and signature verification. Human session requests on `/api/v1/tools` require `X-Envai-Project-Id: prj_<ulid>`.
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/tools` | `createUserTool` | Control | Bearer or session | Register a user-scoped client tool (`twl_<ulid>`). |
-| `GET` | `/api/v1/tools` | `listUserTools` | Control | Bearer or session | List the caller's registered client tools. |
-| `GET` | `/api/v1/tools/{name}` | `getUserTool` | Control | Bearer or session | Get a single client tool by `name`. |
-| `PUT` | `/api/v1/tools/{name}` | `updateUserTool` | Control | Bearer or session | Update `description`, `parameters`, or `timeout_seconds` of a client tool. |
-| `DELETE` | `/api/v1/tools/{name}` | `deleteUserTool` | Control | Bearer or session | Delete a client tool (`204 No Content`). |
+| `POST` | `/api/v1/tools` | `createProjectTool` | Control | Bearer or verified session | Register a project-scoped client tool (`twl_<ulid>`). |
+| `GET` | `/api/v1/tools` | `listProjectTools` | Control | Bearer or verified session | List registered client tools in the project. |
+| `GET` | `/api/v1/tools/{name}` | `getProjectTool` | Control | Bearer or verified session | Get a single client tool in the project by `name`. |
+| `PUT` | `/api/v1/tools/{name}` | `updateProjectTool` | Control | Bearer or verified session | Update `description`, `parameters`, or `timeout_seconds` of a client tool. |
+| `DELETE` | `/api/v1/tools/{name}` | `deleteProjectTool` | Control | Bearer or verified session | Delete a client tool (`204 No Content`). |
+
+### Project skills
+
+See [Shared project skills](../guides/project-skills.md) for validation rules and runtime read-only behavior at `/skills/<name>`. Routes are project-scoped via `{project_id}` and accept either a project API key (`Bearer`) or a verified human session authorized on `{project_id}` (with CSRF on `POST`, `PUT`, and `DELETE`).
+
+| Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `GET` | `/api/v1/projects/{project_id}/skills` | `listProjectSkills` | Control | Bearer or verified session | List shared skills in the project ordered by `name` and `id`. |
+| `POST` | `/api/v1/projects/{project_id}/skills` | `createProjectSkill` | Control | Bearer or verified session | Create a shared project skill (`psk_<ulid>`, `201 Created`). |
+| `GET` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `getProjectSkill` | Control | Bearer or verified session | Get a shared project skill in `{project_id}` (`404` across projects). |
+| `PUT` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `updateProjectSkill` | Control | Bearer or verified session | Partially update a shared project skill's `name`, `description`, or `content`. |
+| `DELETE` | `/api/v1/projects/{project_id}/skills/{skill_id}` | `deleteProjectSkill` | Control | Bearer or verified session | Hard-delete a shared project skill (`204 No Content`). |
 
 ### Workspaces and workspace files
 
-See [Workspace knowledge](../guides/workspace-knowledge.md) for `/wiki`, `/skills`, and `/MEMORY.md` usage.
+See [Workspace knowledge](../guides/workspace-knowledge.md) for `/wiki`, `/skills`, and `/MEMORY.md` usage. Human session requests on `/api/v1/workspaces` require `X-Envai-Project-Id: prj_<ulid>`, and `POST .../files/convert-to-pdf` requires a project API key (`Bearer`).
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/workspaces` | `createWorkspace` | Control | Bearer or session | Create a workspace (`wsp_<ulid>`; `team_id` is prohibited). |
-| `GET` | `/api/v1/workspaces` | `listWorkspaces` | Control | Bearer or session | List workspaces owned by the caller. |
-| `GET` | `/api/v1/workspaces/{workspace_id}` | `getWorkspace` | Control | Bearer or session | Get a workspace. |
-| `PUT` | `/api/v1/workspaces/{workspace_id}` | `updateWorkspace` | Control | Bearer or session | Update a workspace's `name` or `metadata`. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/files` | `indexWorkspaceFiles` | Control | Bearer or session | Read a file or list a directory (`?path=/...`). |
-| `POST` | `/api/v1/workspaces/{workspace_id}/files` | `createWorkspaceFile` | Control | Bearer or session | Create a workspace file (`path`, `content`). |
-| `PUT` | `/api/v1/workspaces/{workspace_id}/files` | `updateWorkspaceFile` | Control | Bearer or session | Overwrite an existing workspace file (`path`, `content`). |
-| `DELETE` | `/api/v1/workspaces/{workspace_id}/files` | `deleteWorkspaceFile` | Control | Bearer or session | Delete a workspace file or directory (`?path=/...&recursive=false`). |
-| `GET` | `/api/v1/workspaces/{workspace_id}/files/download` | `downloadWorkspaceFile` | Control | Bearer or session | Download raw bytes of a workspace file (`?path=/...`). |
-| `POST` | `/api/v1/workspaces/{workspace_id}/files/convert-to-pdf` | `convertWorkspaceFileToPdf` | Control | Bearer or session | Convert a `.md`, `.markdown`, or `.txt` file to PDF (`path`). |
+| `POST` | `/api/v1/workspaces` | `createWorkspace` | Control | Bearer or verified session | Create a project workspace (`wsp_<ulid>`; `team_id` is prohibited). |
+| `GET` | `/api/v1/workspaces` | `listWorkspaces` | Control | Bearer or verified session | List workspaces in the project. |
+| `GET` | `/api/v1/workspaces/{workspace_id}` | `getWorkspace` | Control | Bearer or verified session | Get a workspace. |
+| `PUT` | `/api/v1/workspaces/{workspace_id}` | `updateWorkspace` | Control | Bearer or verified session | Update a workspace's `name` or `metadata`. |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}` | `deleteWorkspace` | Control | Bearer or verified session | Delete a workspace, cut access, and enqueue content cleanup (`CleanupResource`). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/files` | `indexWorkspaceFiles` | Control | Bearer or verified session | Read a file or list a directory (`?path=/...`). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/files` | `createWorkspaceFile` | Control | Bearer or verified session | Create a workspace file (`path`, `content`). |
+| `PUT` | `/api/v1/workspaces/{workspace_id}/files` | `updateWorkspaceFile` | Control | Bearer or verified session | Overwrite an existing workspace file (`path`, `content`). |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/files` | `deleteWorkspaceFile` | Control | Bearer or verified session | Delete a workspace file or directory (`?path=/...&recursive=false`). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/files/download` | `downloadWorkspaceFile` | Control | Bearer or verified session | Download raw bytes of a workspace file (`?path=/...`). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/files/convert-to-pdf` | `convertWorkspaceFileToPdf` | Control | Bearer (project key) | Convert a `.md`, `.markdown`, or `.txt` file to PDF (`path`). |
 
 ### Chat attachments
 
-These control-plane routes require authentication, `X-Envai-Contract-Version: 3`, and an enabled `chat_attachments` capability. Upload and retry require separate `Idempotency-Key` values. See [chat attachments](../guides/chat-attachments.md).
+These control-plane routes require authentication, `X-Envai-Contract-Version: 3`, and an enabled `chat_attachments` capability. Upload and retry require a project API key (`Bearer`) and separate `Idempotency-Key` values; verified human sessions cannot start paid work. See [chat attachments](../guides/chat-attachments.md).
 
 | Method | Path from `$BASE_URL` | `operationId` | Summary |
 | --- | --- | --- | --- |
@@ -130,20 +198,20 @@ Send ready ordered `attachment_ids` with the message and a stable message `Idemp
 
 ### Managed Wiki V1
 
-All authenticated routes in this table require `X-Envai-Contract-Version: 3`. See [Workspace knowledge](../guides/workspace-knowledge.md) and [Wiki V1 integration](../wiki.md).
+All authenticated routes in this table require `X-Envai-Contract-Version: 3`. Upload, outbox staging, and inbox/outbox/sync runs require a project API key (`Bearer`). See [Workspace knowledge](../guides/workspace-knowledge.md) and [Wiki V1 integration](../wiki.md).
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/workspaces/{workspace_id}/files/sources` | `uploadWikiSource` | Control | Bearer or session | Upload a source document (`multipart/form-data`, `Idempotency-Key` required; optional `processing=convert|original`). |
-| `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}` | `getWikiSource` | Control | Bearer or session | Get source conversion, lifecycle, indexing, and `usage_cost` metadata. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` | `downloadWikiSource` | Control | Bearer or session | Download the original uploaded source while in RAW visibility. |
-| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/outbox/files` | `withdrawWikiSource` | Control | Bearer or session | Withdraw a source to the outbox (`file_id`). |
-| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/inbox/runs` | `createWikiInboxRun` | Control | Bearer or session | Queue an inbox operation (`webhook_url`, `Idempotency-Key` required). |
-| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/outbox/runs` | `createWikiOutboxRun` | Control | Bearer or session | Queue an outbox operation (`webhook_url`, `Idempotency-Key` required). |
-| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/syncs` | `createWikiSyncRun` | Control | Bearer or session | Queue a combined inbox-then-outbox sync operation (`webhook_url`, `Idempotency-Key` required). |
-| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/operations/{operation_id}` | `getWikiOperation` | Control | Bearer or session | Get operation status, phase outcomes, and `usage_cost`. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/categories` | `listWikiCategories` | Control | Bearer or session | List workspace wiki categories and `catalog_revision`. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/categories/{category_id}/index` | `getWikiCategoryIndex` | Control | Bearer or session | Read deterministic category index entries (`all=true` or `from`/`to`, optional `type` and `catalog_revision`). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/files/sources` | `uploadWikiSource` | Control | Bearer (project key) | Upload a source document (`multipart/form-data`, `Idempotency-Key` required; optional `processing` of `convert` or `original`). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}` | `getWikiSource` | Control | Bearer or verified session | Get source conversion, lifecycle, indexing, and `usage_cost` metadata. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/files/sources/{file_id}/download` | `downloadWikiSource` | Control | Bearer or verified session | Download the original uploaded source while in RAW visibility. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/outbox/files` | `withdrawWikiSource` | Control | Bearer (project key) | Withdraw a source to the outbox (`file_id`). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/inbox/runs` | `createWikiInboxRun` | Control | Bearer (project key) | Queue an inbox operation (`webhook_url`, `Idempotency-Key` required). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/outbox/runs` | `createWikiOutboxRun` | Control | Bearer (project key) | Queue an outbox operation (`webhook_url`, `Idempotency-Key` required). |
+| `POST` | `/api/v1/workspaces/{workspace_id}/wiki/syncs` | `createWikiSyncRun` | Control | Bearer (project key) | Queue a combined inbox-then-outbox sync operation (`webhook_url`, `Idempotency-Key` required). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/operations/{operation_id}` | `getWikiOperation` | Control | Bearer or verified session | Get operation status, phase outcomes, and `usage_cost`. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/categories` | `listWikiCategories` | Control | Bearer or verified session | List workspace wiki categories and `catalog_revision`. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/wiki/categories/{category_id}/index` | `getWikiCategoryIndex` | Control | Bearer or verified session | Read deterministic category index entries (`all=true` or `from`/`to`, optional `type` and `catalog_revision`). |
 
 ### Chats and completion metadata
 
@@ -151,11 +219,13 @@ Completion endpoints support contract negotiation (`X-Envai-Contract-Version: 3`
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/workspaces/{workspace_id}/chats` | `createChat` | Control | Bearer or session | Create a chat (`cht_<ulid>`) bound to a mandatory `team_id`. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/chats` | `listChats` | Control | Bearer or session | List chats in a workspace. |
-| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}` | `getChat` | Control | Bearer or session | Get a chat record (including server-managed nullable `title`). |
-| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` | `listCompletions` | Control | Bearer or session | List turn completion metadata records (no message content). |
-| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` | `getCompletion` | Control | Bearer or session | Get a single completion metadata record and optional `terminal_snapshot`. |
+| `POST` | `/api/v1/workspaces/{workspace_id}/chats` | `createChat` | Control | Bearer or verified session | Create a chat (`cht_<ulid>`) bound to a mandatory `team_id` in the same project. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats` | `listChats` | Control | Bearer or verified session | List chats in a workspace. |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}` | `getChat` | Control | Bearer or verified session | Get a chat record (including server-managed nullable `title`). |
+| `PUT` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}` | `updateChat` | Control | Bearer or verified session | Update a chat's `title` (`team_id`, `workspace_id`, and `project_id` are immutable). |
+| `DELETE` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}` | `deleteChat` | Control | Bearer or verified session | Delete a chat, cut access, and enqueue content cleanup (`CleanupResource`). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions` | `listCompletions` | Control | Bearer or verified session | List turn completion metadata records (no message content). |
+| `GET` | `/api/v1/workspaces/{workspace_id}/chats/{chat_id}/completions/{completion_id}` | `getCompletion` | Control | Bearer or verified session | Get a single completion metadata record and optional `terminal_snapshot`. |
 
 ### Chat execution and capabilities (ATP)
 
@@ -180,22 +250,27 @@ Execution-plane endpoints require `Authorization: Bearer envai_sk_...` (web sess
 
 ### Images, artifacts, webhooks, and local test routes
 
-See [Image generation](../guides/image-generation.md) for the client workflow.
+See [Image generation](../guides/image-generation.md) for the client workflow. `POST /api/v1/images/uploads` and `POST /api/v1/images/generations` require a project API key (`Bearer`).
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `GET` | `/api/v1/images/models` | `listImageModels` | Control | Bearer or session | List the canonical image model catalog, providers, price classes, and `model_settings`. |
-| `POST` | `/api/v1/images/uploads` | `uploadImage` | Control | Bearer or session | Upload a staged input image (`upl_<ulid>`, 2-hour staging window, single-generation binding). |
-| `POST` | `/api/v1/images/generations` | `createImageGeneration` | Control | Bearer or session | Start an asynchronous image generation (`igr_<ulid>`, `202 Accepted`, 2-hour retention window). |
-| `GET` | `/api/v1/images/generations/{record}` | `getImageGeneration` | Control | Bearer or session | Get image generation lifecycle status, normalized result, and signed artifact download URLs. |
+| `GET` | `/api/v1/images/models` | `listImageModels` | Control | Bearer or verified session | List the canonical image model catalog, providers, price classes, and `model_settings`. |
+| `POST` | `/api/v1/images/uploads` | `uploadImage` | Control | Bearer (project key) | Upload a staged input image (`upl_<ulid>`, 2-hour staging window, single-generation binding). |
+| `POST` | `/api/v1/images/generations` | `createImageGeneration` | Control | Bearer (project key) | Start an asynchronous image generation (`igr_<ulid>`, `202 Accepted`, 2-hour retention window, optional `Idempotency-Key`). |
+| `GET` | `/api/v1/images/generations/{record}` | `getImageGeneration` | Control | Bearer or verified session | Get image generation lifecycle status, normalized result, and signed artifact download URLs. |
 | `GET` | `/api/v1/artifacts/download` | `downloadArtifact` | Control | Signed URL query | Download a generated artifact before `expires_at` (`generation`, `artifact`, `expires`, `signature`). |
 | `POST` | `/api/v1/webhooks/providers/{provider}` | `handleProviderWebhook` | Control | Provider signature | Inbound callback endpoint for upstream image providers (`fal`, `replicate`, `bfl`, etc.). |
 | `POST` | `/api/v1/tests/images/generate` | `testGenerateImage` | Control | Local/testing only | Bootstrap dry-run test route restricted to `local` and `testing` environments (`404` elsewhere). |
 
-In addition to the OpenAPI operations above, `apps/control-plane/routes/api.php` registers two internal or provider-specific wiki routes that use independent authentication contracts rather than caller bearer tokens:
+### Internal service and provider callback routes
 
-- `POST /api/v1/internal/wiki/dispatch` (internal service-to-service wiki dispatch between Go and Laravel)
-- `POST /api/v1/wiki/providers/elevenlabs/callback` (inbound ElevenLabs HMAC callback for audio transcription; see [Wiki document conversion](../wiki-conversion.md))
+`apps/control-plane/routes/api.php` also registers internal service-to-service and provider callback routes that use constant-time service token or HMAC verification rather than caller project API keys:
+
+| Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
+| --- | --- | --- | --- | --- | --- |
+| `POST` | `/api/v1/internal/wiki/dispatch` | `internalWikiDispatch` | Control | `WIKI_SERVICE_TOKEN` + provenance proof | Internal wiki dispatch between Go and Laravel. |
+| `POST` | `/api/v1/internal/chat-attachments/resolve` | `internalChatAttachmentResolve` | Control | `CHAT_ATTACHMENTS_SERVICE_TOKEN` + provenance proof | Internal chat attachment preparation and idempotent message resolution. |
+| `POST` | `/api/v1/wiki/providers/elevenlabs/callback` | `receiveElevenLabsCallback` | Control | ElevenLabs HMAC signature | Inbound ElevenLabs webhook callback for audio transcription. |
 
 ## Authoritative schemas and fixtures
 

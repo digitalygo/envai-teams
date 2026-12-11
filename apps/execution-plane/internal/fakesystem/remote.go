@@ -2,9 +2,11 @@ package fakesystem
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"regexp"
@@ -12,15 +14,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
 	commandLS              = "ls"
 	commandReadFile        = "read_file"
 	commandWriteFile       = "write_file"
+	commandRmFile          = "rm_file"
 	commandMkdir           = "mkdir"
 	commandGetFileMetadata = "get_file_metadata"
+	maxMutationBodyBytes   = 4 << 20
 )
+
+type mutationWire struct {
+	Kind   string `json:"kind"`
+	Path   string `json:"path"`
+	FileID string `json:"file_id"`
+}
 
 type envelope struct {
 	Response  string `json:"response"`
@@ -42,6 +53,8 @@ type Remote struct {
 }
 
 var _ Filesystem = (*Remote)(nil)
+
+var _ MutationFilesystem = (*Remote)(nil)
 
 func NewRemote(workspaceID string, cfg Config) *Remote {
 	return &Remote{
@@ -72,7 +85,7 @@ func (r *Remote) EnsureWorkspace(ctx context.Context) error {
 	if !r.managedWiki {
 		directories = append(directories, path.Join(vfsRoot, WikiDir))
 	}
-	directories = append(directories, path.Join(vfsRoot, SkillsDir))
+	directories = append(directories, path.Join(vfsRoot, SkillsDir), path.Join(vfsRoot, ArtifactDir))
 	for _, dir := range directories {
 		if err := r.mkdirAll(ctx, dir); err != nil {
 			return err
@@ -104,22 +117,153 @@ func (r *Remote) Read(ctx context.Context, p string) ([]byte, error) {
 // created first with mkdir (parents:true) because write_file never creates
 // them, then the file is written with overwrite:true.
 func (r *Remote) Write(ctx context.Context, p string, data []byte) error {
-	_, vfsPath, err := r.mapPath(p)
+	_, _, err := r.write(ctx, p, data, false)
+	return err
+}
+
+func (r *Remote) WriteWithReceipt(ctx context.Context, p string, data []byte) (MutationReceipt, bool, error) {
+	return r.write(ctx, p, data, true)
+}
+
+func (r *Remote) write(ctx context.Context, p string, data []byte, wantReceipt bool) (MutationReceipt, bool, error) {
+	np, vfsPath, err := r.mapPath(p)
 	if err != nil {
-		return err
+		return MutationReceipt{}, false, err
 	}
 	if err := r.mkdirAll(ctx, path.Dir(vfsPath)); err != nil {
-		return err
+		return MutationReceipt{}, false, err
 	}
-	env, err := r.doCommand(ctx, commandWriteFile, vfsWriteRequest{
+	request := vfsWriteRequest{
 		Path:        vfsPath,
 		ContentText: string(data),
 		Overwrite:   true,
-	})
-	if err != nil {
-		return err
 	}
-	return checkVFSResponse(commandWriteFile, env.Response)
+	if !wantReceipt {
+		env, err := r.doCommand(ctx, commandWriteFile, request)
+		if err != nil {
+			return MutationReceipt{}, false, err
+		}
+		return MutationReceipt{}, false, checkVFSResponse(commandWriteFile, env.Response)
+	}
+	wire, err := r.doMutationCommand(ctx, commandWriteFile, request)
+	if err != nil || wire == nil {
+		return MutationReceipt{}, false, err
+	}
+	receipt, err := checkedMutation(wire, vfsPath, "created", "updated")
+	if err != nil {
+		return MutationReceipt{}, false, err
+	}
+	receipt.Path = np
+	return receipt, true, nil
+}
+
+func (r *Remote) DeleteFile(ctx context.Context, p string) (MutationReceipt, error) {
+	np, vfsPath, err := r.mapPath(p)
+	if err != nil {
+		return MutationReceipt{}, err
+	}
+	if !IsArtifactDescendant(np) || strings.ContainsAny(p, "\\\x00\r\n") {
+		return MutationReceipt{}, ErrInvalidPath
+	}
+	wire, err := r.doMutationCommand(ctx, commandRmFile, vfsReadRequest{Path: vfsPath})
+	if err != nil {
+		return MutationReceipt{}, err
+	}
+	receipt, err := checkedMutation(wire, vfsPath, "deleted")
+	if err != nil {
+		return MutationReceipt{}, err
+	}
+	receipt.Path = np
+	return receipt, nil
+}
+
+func decodeMutationEnvelope(command string, body []byte) (*mutationWire, error) {
+	var fields receiptFields
+	if !utf8.Valid(body) || json.Unmarshal(body, &fields) != nil || fields.hasAliases("response", "truncated", "mutation") {
+		return nil, ErrInvalidMutationReceipt
+	}
+	var response string
+	if !fields.readString("response", &response) {
+		return nil, ErrInvalidMutationReceipt
+	}
+	if err := checkVFSResponse(command, response); err != nil {
+		return nil, err
+	}
+	var truncated *bool
+	if raw := fields["truncated"]; raw != nil && (json.Unmarshal(raw, &truncated) != nil || truncated == nil) {
+		return nil, ErrInvalidMutationReceipt
+	}
+	mutation := fields["mutation"]
+	if mutation == nil {
+		return nil, nil
+	}
+	if response != "" || (truncated != nil && *truncated) {
+		return nil, ErrInvalidMutationReceipt
+	}
+
+	var receipt receiptFields
+	var wire mutationWire
+	if json.Unmarshal(mutation, &receipt) != nil || receipt.hasAliases("kind", "path", "file_id") ||
+		!receipt.readString("kind", &wire.Kind) || !receipt.readString("path", &wire.Path) || !receipt.readString("file_id", &wire.FileID) {
+		return nil, ErrInvalidMutationReceipt
+	}
+	return &wire, nil
+}
+
+type receiptFields map[string]json.RawMessage
+
+func (fields *receiptFields) UnmarshalJSON(body []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if opening, err := decoder.Token(); err != nil || opening != json.Delim('{') {
+		return ErrInvalidMutationReceipt
+	}
+	result := make(receiptFields)
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		key, ok := keyToken.(string)
+		if err != nil || !ok || result[key] != nil {
+			return ErrInvalidMutationReceipt
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		result[key] = value
+	}
+	*fields = result
+	return nil
+}
+
+func (fields receiptFields) hasAliases(keys ...string) bool {
+	for key := range fields {
+		for _, exact := range keys {
+			if key != exact && strings.EqualFold(key, exact) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (fields receiptFields) readString(key string, target *string) bool {
+	raw := fields[key]
+	return len(raw) != 0 && raw[0] == '"' && json.Unmarshal(raw, target) == nil
+}
+
+func checkedMutation(wire *mutationWire, expectedPath string, kinds ...string) (MutationReceipt, error) {
+	if wire == nil || wire.Path != expectedPath || !ValidFileIdentity(wire.FileID) {
+		return MutationReceipt{}, fmt.Errorf("fakesystem: mutation: %w", ErrInvalidMutationReceipt)
+	}
+	allowed := false
+	for _, kind := range kinds {
+		if wire.Kind == kind {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return MutationReceipt{}, fmt.Errorf("fakesystem: mutation: %w", ErrInvalidMutationReceipt)
+	}
+	return MutationReceipt{Kind: wire.Kind, Path: wire.Path, FileID: wire.FileID}, nil
 }
 
 // List returns the entries of the directory at dir, sorted by name. Each
@@ -212,40 +356,65 @@ func (r *Remote) getMetadata(ctx context.Context, vfsPath string) (vfsMetadata, 
 	return parseMetadata(commandGetFileMetadata, env.Response)
 }
 
-func (r *Remote) doCommand(ctx context.Context, command string, body any) (envelope, error) {
+func (r *Remote) doCommand(ctx context.Context, command string, request any) (envelope, error) {
 	var env envelope
+	body, err := r.commandBody(ctx, command, request)
+	if err != nil {
+		return env, err
+	}
+	defer func() { _ = body.Close() }()
+	if err := json.NewDecoder(body).Decode(&env); err != nil {
+		return env, fmt.Errorf("fakesystem: %s: decode response: %w", command, err)
+	}
+	return env, nil
+}
+
+func (r *Remote) doMutationCommand(ctx context.Context, command string, request any) (*mutationWire, error) {
+	body, err := r.commandBody(ctx, command, request)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(body, maxMutationBodyBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("fakesystem: %s: read response: %w", command, err)
+	}
+	if len(data) > maxMutationBodyBytes {
+		return nil, fmt.Errorf("fakesystem: %s: response exceeds %d bytes: %w", command, maxMutationBodyBytes, ErrInvalidMutationReceipt)
+	}
+	return decodeMutationEnvelope(command, data)
+}
+
+func (r *Remote) commandBody(ctx context.Context, command string, request any) (io.ReadCloser, error) {
 	if r.baseURL == "" {
-		return env, fmt.Errorf("fakesystem: %s: FAKESYSTEM_API_URL is not configured", command)
+		return nil, fmt.Errorf("fakesystem: %s: FAKESYSTEM_API_URL is not configured", command)
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var sb strings.Builder
-	if err := json.NewEncoder(&sb).Encode(body); err != nil {
-		return env, fmt.Errorf("fakesystem: %s: encode request: %w", command, err)
+	if err := json.NewEncoder(&sb).Encode(request); err != nil {
+		return nil, fmt.Errorf("fakesystem: %s: encode request: %w", command, err)
 	}
 	url := r.baseURL + "/v1/filesystem/commands/" + command
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(sb.String()))
 	if err != nil {
-		return env, fmt.Errorf("fakesystem: %s: build request: %w", command, err)
+		return nil, fmt.Errorf("fakesystem: %s: build request: %w", command, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return env, fmt.Errorf("fakesystem: %s: vfs call failed: %w", command, err)
+		return nil, fmt.Errorf("fakesystem: %s: vfs call failed: %w", command, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		defer func() { _ = resp.Body.Close() }()
 		snippet := strings.TrimSpace(readLimited(bufio.NewReader(resp.Body), 200))
 		if snippet != "" {
-			return env, fmt.Errorf("fakesystem: %s: vfs transport error: HTTP %d: %s", command, resp.StatusCode, snippet)
+			return nil, fmt.Errorf("fakesystem: %s: vfs transport error: HTTP %d: %s", command, resp.StatusCode, snippet)
 		}
-		return env, fmt.Errorf("fakesystem: %s: vfs transport error: HTTP %d", command, resp.StatusCode)
+		return nil, fmt.Errorf("fakesystem: %s: vfs transport error: HTTP %d", command, resp.StatusCode)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
-		return env, fmt.Errorf("fakesystem: %s: decode response: %w", command, err)
-	}
-	return env, nil
+	return resp.Body, nil
 }
 
 func readLimited(br *bufio.Reader, limit int) string {

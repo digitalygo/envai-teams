@@ -22,14 +22,27 @@ func (r *PGRecorder) Begin(ctx context.Context, intent Intent) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	s := intent.Scope
+	var active bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=$1 AND w.project_id=$2 AND w.deleted_at IS NULL AND ($3='' OR EXISTS(SELECT 1 FROM chats c WHERE c.id=$3 AND c.workspace_id=w.id AND c.project_id=w.project_id AND c.deleted_at IS NULL)))`, s.WorkspaceID, s.ProjectID, s.ChatID).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return ErrUntracked
+	}
 	if err = checkScopeClaim(ctx, tx, s, true); err != nil {
 		return err
 	}
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL)`, s.APIKeyID, s.ProjectID).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return ErrUntracked
+	}
 
-	var existingID, userID, workspaceID, originType, originID, model, provider string
-	err = tx.QueryRow(ctx, `SELECT id,user_id,workspace_id,origin_type,origin_id,requested_model,provider FROM ai_invocations WHERE attempt_id=$1`, intent.AttemptID).Scan(&existingID, &userID, &workspaceID, &originType, &originID, &model, &provider)
+	var existingID, projectID, apiKeyID, workspaceID, originType, originID, model, provider string
+	err = tx.QueryRow(ctx, `SELECT id,project_id,api_key_id,workspace_id,origin_type,origin_id,requested_model,provider FROM ai_invocations WHERE attempt_id=$1`, intent.AttemptID).Scan(&existingID, &projectID, &apiKeyID, &workspaceID, &originType, &originID, &model, &provider)
 	if err == nil {
-		if existingID != intent.ID || userID != s.UserID || workspaceID != s.WorkspaceID || originType != s.OriginType || originID != s.OriginID || model != intent.Model || provider != intent.Provider {
+		if existingID != intent.ID || projectID != s.ProjectID || apiKeyID != s.APIKeyID || workspaceID != s.WorkspaceID || originType != s.OriginType || originID != s.OriginID || model != intent.Model || provider != intent.Provider {
 			return ErrUntracked
 		}
 		return tx.Commit(ctx)
@@ -38,15 +51,15 @@ func (r *PGRecorder) Begin(ctx context.Context, intent Intent) error {
 		return err
 	}
 
-	scopeTag, err := tx.Exec(ctx, `INSERT INTO ai_usage_scopes (id,user_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),'open',1,clock_timestamp(),clock_timestamp()) ON CONFLICT (origin_type,origin_id) DO UPDATE SET status='open',revision=ai_usage_scopes.revision+1,updated_at=clock_timestamp() WHERE ai_usage_scopes.user_id=excluded.user_id AND ai_usage_scopes.workspace_id=excluded.workspace_id AND ai_usage_scopes.close_requested_at IS NULL AND ai_usage_scopes.chat_id IS NOT DISTINCT FROM EXCLUDED.chat_id`, ID("usc_"), s.UserID, s.WorkspaceID, s.OriginType, s.OriginID, s.ChatID)
+	scopeTag, err := tx.Exec(ctx, `INSERT INTO ai_usage_scopes (id,project_id,api_key_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,''),'open',1,clock_timestamp(),clock_timestamp()) ON CONFLICT (origin_type,origin_id) DO UPDATE SET status='open',revision=ai_usage_scopes.revision+1,updated_at=clock_timestamp() WHERE ai_usage_scopes.project_id=excluded.project_id AND ai_usage_scopes.api_key_id=excluded.api_key_id AND ai_usage_scopes.workspace_id=excluded.workspace_id AND ai_usage_scopes.close_requested_at IS NULL AND ai_usage_scopes.chat_id IS NOT DISTINCT FROM EXCLUDED.chat_id`, ID("usc_"), s.ProjectID, s.APIKeyID, s.WorkspaceID, s.OriginType, s.OriginID, s.ChatID)
 	if err != nil {
 		return err
 	}
 	if scopeTag.RowsAffected() != 1 {
 		return ErrUntracked
 	}
-	metadata, _ := json.Marshal(map[string]string{"agent_id": s.AgentID, "file_attempt_id": s.FileAttemptID, "file_id": s.FileID})
-	_, err = tx.Exec(ctx, `INSERT INTO ai_invocations (id,attempt_id,logical_request_id,user_id,workspace_id,origin_type,origin_id,phase,purpose,provider,provider_account,requested_model,status,usage,metadata,started_at,owner_token,lease_expires_at,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9,$10,$11,$12,'submitting','{}',$13,$14,$15,clock_timestamp()+interval '90 seconds',1,clock_timestamp(),clock_timestamp())`, intent.ID, intent.AttemptID, intent.LogicalRequestID, s.UserID, s.WorkspaceID, s.OriginType, s.OriginID, s.Phase, s.Purpose, intent.Provider, intent.Account, intent.Model, metadata, intent.StartedAt, intent.OwnerToken)
+	metadata := invocationMetadata(intent)
+	_, err = tx.Exec(ctx, `INSERT INTO ai_invocations (id,attempt_id,logical_request_id,project_id,api_key_id,workspace_id,origin_type,origin_id,phase,purpose,provider,provider_account,requested_model,status,usage,metadata,started_at,owner_token,lease_expires_at,revision,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,''),$10,$11,$12,$13,'submitting','{}',$14,$15,$16,clock_timestamp()+interval '90 seconds',1,clock_timestamp(),clock_timestamp())`, intent.ID, intent.AttemptID, intent.LogicalRequestID, s.ProjectID, s.APIKeyID, s.WorkspaceID, s.OriginType, s.OriginID, s.Phase, s.Purpose, intent.Provider, intent.Account, intent.Model, metadata, intent.StartedAt, intent.OwnerToken)
 	if err != nil {
 		return err
 	}
@@ -63,11 +76,11 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var lockedScope string
-	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4 FOR UPDATE`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.UserID, intent.Scope.WorkspaceID).Scan(&lockedScope); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID).Scan(&lockedScope); err != nil {
 		return err
 	}
-	var lockedInvocation string
-	if err = tx.QueryRow(ctx, `SELECT id FROM ai_invocations WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND origin_type=$4 AND origin_id=$5 AND attempt_id=$6 AND provider=$7 AND provider_account=$8 AND requested_model=$9 FOR UPDATE`, intent.ID, intent.Scope.UserID, intent.Scope.WorkspaceID, intent.Scope.OriginType, intent.Scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).Scan(&lockedInvocation); err != nil {
+	var lockedInvocation, lockedStatus, lockedErrorCode, lockedRequestID string
+	if err = tx.QueryRow(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`, intent.ID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID, intent.Scope.OriginType, intent.Scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).Scan(&lockedInvocation, &lockedStatus, &lockedErrorCode, &lockedRequestID); err != nil {
 		return err
 	}
 	payload, err := json.Marshal(observed)
@@ -79,6 +92,9 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	var existing string
 	err = tx.QueryRow(ctx, `SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`, intent.ID).Scan(&existing)
 	if err == nil {
+		if observed.NoCall() {
+			return ErrNoCallConflict
+		}
 		if existing != hash {
 			return ErrObservationConflict
 		}
@@ -87,14 +103,39 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	if err != pgx.ErrNoRows {
 		return err
 	}
-	units, _ := json.Marshal(map[string]*int{"input_tokens": observed.InputTokens, "output_tokens": observed.OutputTokens})
+	if observed.NoCall() {
+		if lockedRequestID != "" || lockedStatus == "completed" || lockedStatus == "failed" || lockedStatus == "outcome_unknown" {
+			return ErrNoCallConflict
+		}
+		if lockedStatus != observed.Status || lockedErrorCode != observed.ErrorCode {
+			tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET status=$2,error_code=NULLIF($3,''),finished_at=$4,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$5 AND api_key_id=$6 AND workspace_id=$7`, intent.ID, observed.Status, observed.ErrorCode, observed.FinishedAt, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrUntracked
+			}
+		}
+		if err := closeScopeAfterFinish(ctx, tx, intent.Scope); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	status := observed.Status
 	switch status {
 	case "completed", "failed", "cancelled", "outcome_unknown":
 	default:
 		return fmt.Errorf("usage: invalid invocation status")
 	}
-	tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND user_id=$8 AND workspace_id=$9`, intent.ID, status, observed.RequestID, observed.Model, units, observed.ErrorCode, observed.FinishedAt, intent.Scope.UserID, intent.Scope.WorkspaceID)
+	units := observed.Units
+	if units == nil {
+		units = map[string]any{"input_tokens": observed.InputTokens, "output_tokens": observed.OutputTokens}
+	}
+	unitsPayload, unitsErr := json.Marshal(units)
+	if unitsErr != nil {
+		unitsPayload = []byte("{}")
+	}
+	tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$8 AND api_key_id=$9 AND workspace_id=$10`, intent.ID, status, observed.RequestID, observed.Model, unitsPayload, observed.ErrorCode, observed.FinishedAt, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -105,15 +146,29 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	if observed.Cost != nil {
 		provenance, reason = "provider_reported", ""
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO usage_cost_observations (id,invocation_id,observation_key,payload_hash,provenance,currency,amount,units,formula,reason,observed_at,created_at,updated_at) VALUES ($1,$2,'response',$3,$4,NULLIF($5,''),$6,$7,'{}',NULLIF($8,''),$9,clock_timestamp(),clock_timestamp())`, ID("ucob_"), intent.ID, hash, provenance, observed.Currency, observed.Cost, units, reason, observed.FinishedAt)
+	_, err = tx.Exec(ctx, `INSERT INTO usage_cost_observations (id,invocation_id,observation_key,payload_hash,provenance,currency,amount,units,formula,reason,observed_at,created_at,updated_at) VALUES ($1,$2,'response',$3,$4,NULLIF($5,''),$6,$7,'{}',NULLIF($8,''),$9,clock_timestamp(),clock_timestamp())`, ID("ucob_"), intent.ID, hash, provenance, observed.Currency, observed.Cost, unitsPayload, reason, observed.FinishedAt)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND user_id=$3 AND workspace_id=$4`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.UserID, intent.Scope.WorkspaceID)
-	if err != nil {
+	if err := closeScopeAfterFinish(ctx, tx, intent.Scope); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func invocationMetadata(intent Intent) []byte {
+	metadata := map[string]string{"agent_id": intent.Scope.AgentID, "file_attempt_id": intent.Scope.FileAttemptID, "file_id": intent.Scope.FileID}
+	if intent.RouteProvider != "" && intent.UpstreamModel != "" && intent.UpstreamModel != intent.Model {
+		metadata["route_provider"] = intent.RouteProvider
+		metadata["upstream_model"] = intent.UpstreamModel
+	}
+	payload, _ := json.Marshal(metadata)
+	return payload
+}
+
+func closeScopeAfterFinish(ctx context.Context, tx pgx.Tx, s Scope) error {
+	_, err := tx.Exec(ctx, `UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`, s.OriginType, s.OriginID, s.ProjectID, s.APIKeyID, s.WorkspaceID)
+	return err
 }
 
 func checkScopeClaim(ctx context.Context, tx pgx.Tx, s Scope, lock bool) error {
@@ -127,11 +182,11 @@ func checkScopeClaim(ctx context.Context, tx pgx.Tx, s Scope, lock bool) error {
 	var args []any
 	switch s.OriginType {
 	case "turn":
-		query = `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND status='running'`
-		args = []any{s.OriginID, s.UserID, s.WorkspaceID, s.ChatID}
+		query = `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND status='running'`
+		args = []any{s.OriginID, s.ProjectID, s.APIKeyID, s.WorkspaceID, s.ChatID}
 	case "wiki_operation":
-		query = `SELECT claim_token,fence FROM wiki_operations WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND phase=$4 AND status='running'`
-		args = []any{s.OriginID, s.UserID, s.WorkspaceID, s.Phase}
+		query = `SELECT claim_token,fence FROM wiki_operations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND phase=$5 AND status='running'`
+		args = []any{s.OriginID, s.ProjectID, s.APIKeyID, s.WorkspaceID, s.Phase}
 	default:
 		return ErrUntracked
 	}

@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Actions\v1\WorkspaceFile\DownloadWorkspaceFileAction;
 use App\Models\User;
-use App\Models\Workspace;
-use App\Services\Auth\ApiKeyService;
 use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
+use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
     config()->set('envai.fake_filesystem.api_url', 'http://vfs.test');
@@ -14,8 +14,7 @@ beforeEach(function (): void {
 
 describe('Download workspace file endpoint', function (): void {
     it('downloads a markdown file with attachment headers', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = "# Guide\n\nSome markdown body.";
         $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => $content], [$prefix, $prefix.'/wiki']);
@@ -36,8 +35,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('downloads a plain text file as text/plain', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = 'hello plain text';
         new FakeFilesystemHttpFake([$prefix.'/notes/readme.txt' => $content], [$prefix, $prefix.'/notes']);
@@ -53,8 +51,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('falls back to octet-stream for an unknown extension', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = "\x00\x01\x02\x03";
         new FakeFilesystemHttpFake([$prefix.'/data/blob.xyz' => $content], [$prefix, $prefix.'/data']);
@@ -70,8 +67,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('sanitizes unsafe characters from the attachment filename', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         new FakeFilesystemHttpFake([$prefix.'/wiki/we"ird.md' => '# Weird'], [$prefix, $prefix.'/wiki']);
 
@@ -81,8 +77,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('maps a missing file to 404', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/absent.md")
@@ -91,16 +86,15 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('maps a directory to 409 without reading content', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/docs']);
 
-        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki")
+        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/docs")
             ->assertStatus(409)
             ->assertJsonPath('error.type', 'file_conflict');
 
-        $fake->assertCommandSent('get_file_metadata', ['path' => $prefix.'/wiki']);
+        $fake->assertCommandSent('get_file_metadata', ['path' => $prefix.'/docs']);
         $fake->assertCommandNotSent('read_file');
         expect($fake->binaryRequests())->toBeEmpty();
     });
@@ -108,8 +102,7 @@ describe('Download workspace file endpoint', function (): void {
     it('rejects a download that exceeds the binary size cap', function (): void {
         config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
 
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = str_repeat('x', 64);
         new FakeFilesystemHttpFake([$prefix.'/big.txt' => $content], [$prefix]);
@@ -120,8 +113,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('rejects traversal and malformed paths', function (string $path): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=".urlencode($path))
@@ -130,8 +122,7 @@ describe('Download workspace file endpoint', function (): void {
     })->with(['../wiki', '/wiki/../a.md', '/wiki/', '/wiki//a.md', 'wiki']);
 
     it('rejects the filesystem root', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=".urlencode('/'))
@@ -140,8 +131,7 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('requires the path query parameter', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download")
@@ -158,12 +148,10 @@ describe('Download workspace file endpoint', function (): void {
     });
 
     it('is accessible with a bearer api key', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = 'secret facts';
         new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => $content], [$prefix]);
-        [, $token] = app(ApiKeyService::class)->create($user, 'CI token');
 
         $response = $this->withToken($token)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/MEMORY.md");
 
@@ -176,13 +164,13 @@ describe('Download workspace file endpoint', function (): void {
 
     it('returns 403 for a foreign workspace without vfs calls', function (): void {
         $owner = User::factory()->create();
+        $workspace = WikiFixtures::humanTenant($owner)[1];
         $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
         $fake = new FakeFilesystemHttpFake;
 
         $this->actingAs($intruder)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki/page.md")
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied');
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found');
 
         expect($fake->payloads('read_file'))->toBeEmpty();
         expect($fake->payloads('get_file_metadata'))->toBeEmpty();
@@ -198,4 +186,16 @@ describe('Download workspace file endpoint', function (): void {
 
         expect($fake->payloads('get_file_metadata'))->toBeEmpty();
     });
+});
+
+it('falls back to a generic attachment name when every filename character is unsafe', function (): void {
+    $method = new ReflectionMethod(DownloadWorkspaceFileAction::class, 'safeFilename');
+
+    expect($method->invoke(new DownloadWorkspaceFileAction, "\x01\x02\x7f"))->toBe('download');
+});
+
+it('detects a fallback content type when the filesystem supplies none', function (): void {
+    $method = new ReflectionMethod(DownloadWorkspaceFileAction::class, 'contentType');
+
+    expect($method->invoke(new DownloadWorkspaceFileAction, 'plain text', null, ''))->toBe('text/plain');
 });

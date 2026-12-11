@@ -138,9 +138,12 @@ func requestExa(ctx context.Context, path string, body map[string]any) (map[stri
 	}
 
 	var record map[string]any
-	if err := json.Unmarshal(responseText, &record); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(responseText))
+	decoder.UseNumber()
+	if err := decoder.Decode(&record); err != nil {
 		record = nil
 	}
+	captureExaCost(ctx, record)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, exaHTTPError(resp.StatusCode, resp.Status, record, responseText)
 	}
@@ -450,8 +453,8 @@ func formatSearchResponse(payload map[string]any, query string, numResults int) 
 	if id, ok := asString(payload["requestId"]); ok {
 		footerParts = append(footerParts, "Request ID: "+id)
 	}
-	if cost, ok := payload["costDollars"].(float64); ok {
-		footerParts = append(footerParts, "Cost: $"+strconv.FormatFloat(cost, 'f', 4, 64))
+	if cost, ok := exaCostDollars(payload["costDollars"]); ok {
+		footerParts = append(footerParts, "Cost: $"+cost)
 	}
 	footer := strings.Join(footerParts, " | ")
 
@@ -464,6 +467,22 @@ func formatSearchResponse(payload map[string]any, query string, numResults int) 
 
 // formatSearchResult renders one search result: numbered title, URL, date,
 // author, score, highlights, full text and summary.
+func exaCostDollars(value any) (string, bool) {
+	return exaNumeric(value, 4)
+}
+
+func exaNumeric(value any, precision int) (string, bool) {
+	switch number := value.(type) {
+	case json.Number:
+		if parsed, err := number.Float64(); err == nil {
+			return strconv.FormatFloat(parsed, 'f', precision, 64), true
+		}
+	case float64:
+		return strconv.FormatFloat(number, 'f', precision, 64), true
+	}
+	return "", false
+}
+
 func formatSearchResult(rawItem any, index int) string {
 	item, ok := asRecord(rawItem)
 	if !ok {
@@ -483,8 +502,8 @@ func formatSearchResult(rawItem any, index int) string {
 	if a, ok := singleLine(item["author"]); ok {
 		lines = append(lines, "Author: "+a)
 	}
-	if score, ok := item["score"].(float64); ok {
-		lines = append(lines, "Score: "+strconv.FormatFloat(score, 'f', 3, 64))
+	if score, ok := exaNumeric(item["score"], 3); ok {
+		lines = append(lines, "Score: "+score)
 	}
 	if rawHighlights, ok := item["highlights"].([]any); ok {
 		for _, raw := range rawHighlights {

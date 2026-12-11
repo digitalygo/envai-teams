@@ -18,6 +18,7 @@ FROM alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec4
 
 ARG VERSION=dev
 ARG REVISION=local
+ARG DIGITALYGO_CONTAINER_VERSION=${VERSION}
 
 LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams" \
     org.opencontainers.image.revision="${REVISION}" \
@@ -43,7 +44,8 @@ RUN mkdir -p /data/caddy /config/caddy \
 
 ENV HOME=/tmp \
     XDG_CONFIG_HOME=/config \
-    XDG_DATA_HOME=/data
+    XDG_DATA_HOME=/data \
+    DIGITALYGO_CONTAINER_VERSION="${DIGITALYGO_CONTAINER_VERSION}"
 
 USER 65534:65534
 

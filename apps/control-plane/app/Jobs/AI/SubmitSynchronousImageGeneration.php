@@ -10,6 +10,8 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Enums\PreSubmissionConfigurationResult;
+use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
 use App\Services\AI\Exceptions\UploadRehydrationException;
@@ -20,11 +22,18 @@ use App\Services\AI\Lifecycle\FallbackOrchestrator;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
+use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
+use App\Services\Billing\BillingException;
+use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\Exceptions\MediaKeyStoreException;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\ProjectContext;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Support\Facades\DB;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Throwable;
 
 final class SubmitSynchronousImageGeneration implements ShouldQueue
@@ -44,9 +53,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         StateTransitionService $stateTransitionService,
         ProviderEventRecorder $eventRecorder,
         ?GenerationRetentionGuard $guard = null,
+        ?ProjectAccess $projectAccess = null,
     ): void {
         try {
-            $this->execute($providerRegistry, $dtoRehydrationHelper, $resultFinalizer, $fallbackOrchestrator, $stateTransitionService, $eventRecorder, $guard);
+            $this->execute($providerRegistry, $dtoRehydrationHelper, $resultFinalizer, $fallbackOrchestrator, $stateTransitionService, $eventRecorder, $guard, $projectAccess ?? app(ProjectAccess::class));
         } catch (MediaPipelineException $e) {
             throw $e;
         } catch (Throwable) {
@@ -61,7 +71,8 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         FallbackOrchestrator $fallbackOrchestrator,
         StateTransitionService $stateTransitionService,
         ProviderEventRecorder $eventRecorder,
-        ?GenerationRetentionGuard $guard = null,
+        ?GenerationRetentionGuard $guard,
+        ProjectAccess $projectAccess,
     ): void {
         $guard ??= app(GenerationRetentionGuard::class);
 
@@ -75,6 +86,10 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
         }
 
         if ($record->status instanceof GenerationStatus && $record->status->isTerminal()) {
+            return;
+        }
+
+        if (! $this->hasActiveProjectKey($record, $projectAccess)) {
             return;
         }
 
@@ -100,6 +115,43 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
         if ($attempt->superseded_at !== null) {
             return;
+        }
+
+        if ($attempt->submitted_at === null) {
+            try {
+                app(ProviderReadinessService::class)->assertReady((string) $attempt->provider);
+            } catch (ProviderConfigurationException $exception) {
+                $failure = new NormalizedFailureData(
+                    code: $exception->errorCode(),
+                    message: $exception->getMessage(),
+                    meta: ['error_type' => $exception->errorCode()],
+                );
+
+                $result = $this->finalizeUnsubmittedConfigurationFailure($record, $attempt, $failure, $resultFinalizer);
+
+                if ($result === PreSubmissionConfigurationResult::CurrentAttemptFailed) {
+                    $attempt = $attempt->fresh() ?? $attempt;
+                    $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt);
+                }
+
+                return;
+            }
+
+            try {
+                app(BillingIntegrationService::class)->assertImageGenerationReserved($record);
+            } catch (BillingException $exception) {
+                $failure = new NormalizedFailureData(
+                    code: $exception->errorCode,
+                    message: 'Billing admission is unavailable for this generation.',
+                );
+                $attempt = $resultFinalizer->finalizeAttempt(
+                    $attempt,
+                    new LifecycleUpdateData(status: GenerationStatus::Failed, failure: $failure),
+                );
+                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+
+                return;
+            }
         }
 
         $claimed = DB::transaction(function () use ($record, $guard): bool {
@@ -200,6 +252,12 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 return;
             }
 
+            if (! $this->hasActiveProjectKey($record, $projectAccess)) {
+                $this->releaseUnsubmittedClaim();
+
+                return;
+            }
+
             $submission = $pair->providerDriver->submit($record, $pair->modelDriver, $payload);
 
             if (! $guard->isActive($record->expires_at)) {
@@ -217,6 +275,24 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
                 providerJobId: $submission->providerJobId,
                 payload: $eventPayload,
             );
+        } catch (ProviderConfigurationException $e) {
+            if (! $guard->isActive($record->expires_at)) {
+                return;
+            }
+
+            $failure = new NormalizedFailureData(
+                code: $e->errorCode(),
+                message: $e->getMessage(),
+                meta: ['error_type' => $e->errorCode()],
+            );
+            $result = $this->finalizeUnsubmittedConfigurationFailure($record, $attempt, $failure, $resultFinalizer, true);
+
+            if ($result === PreSubmissionConfigurationResult::CurrentAttemptFailed) {
+                $attempt = $attempt->fresh() ?? $attempt;
+                $resultFinalizer->finalizeRequestFromAttempt($record->fresh() ?? $record, $attempt);
+            }
+
+            return;
         } catch (ProviderResponseException $e) {
             if (! $guard->isActive($record->expires_at)) {
                 return;
@@ -319,6 +395,52 @@ final class SubmitSynchronousImageGeneration implements ShouldQueue
 
         $attempt = $stateTransitionService->applyAttemptSubmission($attempt, $submission);
         $stateTransitionService->projectAttemptToRequest($record->fresh() ?? $record, $attempt->fresh() ?? $attempt);
+    }
+
+    private function finalizeUnsubmittedConfigurationFailure(
+        ImageGenerationRequestRecord $record,
+        ImageGenerationAttemptRecord $attempt,
+        NormalizedFailureData $failure,
+        ResultFinalizer $resultFinalizer,
+        bool $claimed = false,
+    ): PreSubmissionConfigurationResult {
+        return $resultFinalizer->finalizePreSubmissionCancellation($record, $attempt, $failure, $claimed);
+    }
+
+    private function hasActiveProjectKey(ImageGenerationRequestRecord $record, ProjectAccess $projectAccess): bool
+    {
+        if (! is_string($record->project_id) || $record->project_id === '' || ! is_string($record->api_key_id) || $record->api_key_id === '') {
+            return false;
+        }
+
+        try {
+            $projectAccess->assertPaidBoundary(ProjectContext::forJob(
+                $record->project_id,
+                $record->api_key_id,
+                $record->created_by_user_id,
+            ));
+
+            return true;
+        } catch (AuthenticationException|AccessDeniedHttpException) {
+            return false;
+        }
+    }
+
+    private function releaseUnsubmittedClaim(): void
+    {
+        DB::transaction(function (): void {
+            ImageGenerationAttemptRecord::query()
+                ->whereKey($this->attemptId)
+                ->where('request_id', $this->requestId)
+                ->where('status', GenerationStatus::Submitted->value)
+                ->whereNull('superseded_at')
+                ->update([
+                    'status' => GenerationStatus::Accepted->value,
+                    'submitted_at' => null,
+                    'next_poll_at' => null,
+                    'updated_at' => now(),
+                ]);
+        });
     }
 
     private function recoverTerminalAttempt(

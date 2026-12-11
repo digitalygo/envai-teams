@@ -49,7 +49,7 @@ func TestCoordinateShutdownDrainsAndCloses(t *testing.T) {
 	mgr := chat.NewManager(rt, resolver, chat.Config{})
 	t.Cleanup(mgr.Close)
 
-	c, err := mgr.GetOrCreate(context.Background(), "usr_1", "wsp_1", "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
+	c, err := mgr.GetOrCreate(context.Background(), "prj_1", "wsp_1", "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ")
 	if err != nil {
 		t.Fatalf("GetOrCreate() error = %v", err)
 	}

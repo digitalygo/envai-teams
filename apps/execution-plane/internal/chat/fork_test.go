@@ -61,7 +61,7 @@ func (p *recProvider) Messages(call int) []orchestrator.Message {
 func turnOn(t *testing.T, c *Chat, message string) {
 	t.Helper()
 	after := lastBufferedSeq(c)
-	if err := c.StartTurn(context.Background(), message); err != nil {
+	if err := c.StartTurn(testAuthContext(), message); err != nil {
 		t.Fatalf("StartTurn(%q) error = %v", message, err)
 	}
 	waitForTerminalAfter(t, c, after)
@@ -105,12 +105,12 @@ func TestForkCopiesHistory(t *testing.T) {
 	turnOn(t, src, "turn one")
 	turnOn(t, src, "turn two")
 
-	dst, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_fork")
+	dst, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_fork")
 	if err != nil {
 		t.Fatalf("GetOrCreate(destination) error = %v", err)
 	}
 
-	if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_fork"); err != nil {
+	if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_fork"); err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
 
@@ -156,6 +156,22 @@ func TestForkCopiesHistory(t *testing.T) {
 
 // TestForkDivergence verifies the two chats evolve independently after the
 // fork: a new message on each side produces different histories.
+func TestForkRejectsInvalidatedChatPointer(t *testing.T) {
+	mgr, _ := newTestManager(t, newOKProvider(), Config{})
+	t.Cleanup(mgr.Close)
+	source := getTestChat(t, mgr)
+	if _, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_destination"); err != nil {
+		t.Fatal(err)
+	}
+	source.mu.Lock()
+	source.invalidated = true
+	source.mu.Unlock()
+
+	if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_destination"); !errors.Is(err, ErrChatNotFound) {
+		t.Fatalf("Fork() error = %v, want ErrChatNotFound", err)
+	}
+}
+
 func TestForkDivergence(t *testing.T) {
 	t.Parallel()
 
@@ -164,11 +180,11 @@ func TestForkDivergence(t *testing.T) {
 	src := getTestChat(t, mgr)
 	turnOn(t, src, "shared")
 
-	dst, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_div")
+	dst, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_div")
 	if err != nil {
 		t.Fatalf("GetOrCreate(destination) error = %v", err)
 	}
-	if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_div"); err != nil {
+	if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_div"); err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
 
@@ -215,7 +231,7 @@ func TestForkValidation(t *testing.T) {
 		// an invalid fork destination.
 		resolver.teamErr = orchestrator.ErrChatNotFound
 
-		err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_missing")
+		err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_missing")
 		if !errors.Is(err, ErrChatNotFound) && !errors.Is(err, orchestrator.ErrChatNotFound) {
 			t.Errorf("Fork(missing destination) error = %v, want a chat-not-found failure", err)
 		}
@@ -225,13 +241,13 @@ func TestForkValidation(t *testing.T) {
 		mgr, _ := newTestManager(t, newRecProvider(), DefaultConfig())
 		src := getTestChat(t, mgr)
 		turnOn(t, src, "one")
-		dst, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_busy")
+		dst, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_busy")
 		if err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
 		turnOn(t, dst, "own history")
 
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_busy"); !errors.Is(err, ErrInvalidForkDestination) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_busy"); !errors.Is(err, ErrInvalidForkDestination) {
 			t.Errorf("Fork(destination with history) error = %v, want ErrInvalidForkDestination", err)
 		}
 	})
@@ -241,10 +257,10 @@ func TestForkValidation(t *testing.T) {
 		src := getTestChat(t, mgr)
 		turnOn(t, src, "one")
 
-		if _, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_twice"); err != nil {
+		if _, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_twice"); err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_twice"); err != nil {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_twice"); err != nil {
 			t.Fatalf("first Fork() error = %v", err)
 		}
 		// Clear history without clearing the flag: the flag alone must reject.
@@ -255,7 +271,7 @@ func TestForkValidation(t *testing.T) {
 		dst.history = nil
 		dst.mu.Unlock()
 
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_twice"); !errors.Is(err, ErrInvalidForkDestination) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_twice"); !errors.Is(err, ErrInvalidForkDestination) {
 			t.Errorf("second Fork() error = %v, want ErrInvalidForkDestination", err)
 		}
 	})
@@ -264,17 +280,17 @@ func TestForkValidation(t *testing.T) {
 		provider := newBlockingProvider()
 		mgr, _ := newTestManager(t, provider, DefaultConfig())
 		getTestChat(t, mgr)
-		dst, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_active")
+		dst, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_active")
 		if err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
-		if err := dst.StartTurn(context.Background(), "running"); err != nil {
+		if err := dst.StartTurn(testAuthContext(), "running"); err != nil {
 			t.Fatalf("StartTurn error = %v", err)
 		}
 		waitForCall(t, provider, 1)
 		t.Cleanup(func() { close(provider.release) })
 
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_active"); !errors.Is(err, ErrInvalidForkDestination) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_active"); !errors.Is(err, ErrInvalidForkDestination) {
 			t.Errorf("Fork(destination with active turn) error = %v, want ErrInvalidForkDestination", err)
 		}
 	})
@@ -283,16 +299,16 @@ func TestForkValidation(t *testing.T) {
 		provider := newBlockingProvider()
 		mgr, _ := newTestManager(t, provider, DefaultConfig())
 		src := getTestChat(t, mgr)
-		if _, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_srcbusy"); err != nil {
+		if _, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_srcbusy"); err != nil {
 			t.Fatalf("GetOrCreate error = %v", err)
 		}
-		if err := src.StartTurn(context.Background(), "running"); err != nil {
+		if err := src.StartTurn(testAuthContext(), "running"); err != nil {
 			t.Fatalf("StartTurn error = %v", err)
 		}
 		waitForCall(t, provider, 1)
 		t.Cleanup(func() { close(provider.release) })
 
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_srcbusy"); !errors.Is(err, ErrTurnInProgress) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_srcbusy"); !errors.Is(err, ErrTurnInProgress) {
 			t.Errorf("Fork(source with active turn) error = %v, want ErrTurnInProgress", err)
 		}
 	})
@@ -300,7 +316,7 @@ func TestForkValidation(t *testing.T) {
 	t.Run("cross workspace destination", func(t *testing.T) {
 		mgr, _ := newTestManager(t, newRecProvider(), DefaultConfig())
 		getTestChat(t, mgr) // source chat in wsp_1
-		dst, err := mgr.GetOrCreate(context.Background(), testUserID, "wsp_other", "cht_ws")
+		dst, err := mgr.GetOrCreate(context.Background(), testProjectID, "wsp_other", "cht_ws")
 		if err != nil {
 			t.Fatalf("GetOrCreate(cross workspace) error = %v", err)
 		}
@@ -308,7 +324,7 @@ func TestForkValidation(t *testing.T) {
 			t.Fatalf("destination workspace = %q, want wsp_other", dst.WorkspaceID())
 		}
 
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_ws"); !errors.Is(err, ErrWorkspaceMismatch) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_ws"); !errors.Is(err, ErrWorkspaceMismatch) {
 			t.Errorf("Fork(cross workspace) error = %v, want ErrWorkspaceMismatch", err)
 		}
 	})
@@ -316,7 +332,7 @@ func TestForkValidation(t *testing.T) {
 	t.Run("source equals destination", func(t *testing.T) {
 		mgr, _ := newTestManager(t, newRecProvider(), DefaultConfig())
 		src := getTestChat(t, mgr)
-		if err := mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, testChatID); !errors.Is(err, ErrInvalidForkDestination) {
+		if err := mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, testChatID); !errors.Is(err, ErrInvalidForkDestination) {
 			t.Errorf("Fork(self) error = %v, want ErrInvalidForkDestination", err)
 		}
 		if src.TurnInProgress() {
@@ -335,7 +351,7 @@ func TestForkConcurrentSingleWinner(t *testing.T) {
 	src := getTestChat(t, mgr)
 	turnOn(t, src, "shared context")
 
-	if _, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_race"); err != nil {
+	if _, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_race"); err != nil {
 		t.Fatalf("GetOrCreate error = %v", err)
 	}
 
@@ -346,7 +362,7 @@ func TestForkConcurrentSingleWinner(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = mgr.Fork(context.Background(), testUserID, testWSPID, testChatID, "cht_race")
+			errs[i] = mgr.Fork(context.Background(), testProjectID, testWSPID, testChatID, "cht_race")
 		}(i)
 	}
 	wg.Wait()
@@ -380,7 +396,7 @@ func TestNoGeneratedExecutionID(t *testing.T) {
 
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
@@ -404,7 +420,7 @@ func TestInterruptActiveTurns(t *testing.T) {
 	provider := newBlockingProvider()
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Vai"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
@@ -450,7 +466,7 @@ func TestInterruptActiveTurns(t *testing.T) {
 	}
 
 	// The chat accepts new work after the interruption.
-	if err := c.StartTurn(context.Background(), "Di nuovo"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Di nuovo"); err != nil {
 		t.Errorf("StartTurn() after interrupt error = %v, want nil", err)
 	}
 	close(provider.release)

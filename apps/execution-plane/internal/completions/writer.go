@@ -33,17 +33,18 @@ func NewPGWriter(db DBTX) *PGWriter {
 }
 
 const upsertCompletion = `INSERT INTO completions (
-	id, workspace_id, chat_id, team_id, user_id, model_orchestrator,
+	id, project_id, api_key_id, workspace_id, chat_id, team_id, model_orchestrator,
 	models_subagents, started_at, finished_at, duration_ms, usage,
 	cost_usd, status, finish_reason, content_hash
 ) VALUES (
-	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+	$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
 )
 ON CONFLICT (id) DO UPDATE SET
+	project_id = EXCLUDED.project_id,
+	api_key_id = EXCLUDED.api_key_id,
 	workspace_id = EXCLUDED.workspace_id,
 	chat_id = EXCLUDED.chat_id,
 	team_id = EXCLUDED.team_id,
-	user_id = EXCLUDED.user_id,
 	model_orchestrator = EXCLUDED.model_orchestrator,
 	models_subagents = EXCLUDED.models_subagents,
 	started_at = EXCLUDED.started_at,
@@ -54,7 +55,7 @@ ON CONFLICT (id) DO UPDATE SET
 	status = EXCLUDED.status,
 	finish_reason = EXCLUDED.finish_reason,
 	content_hash = EXCLUDED.content_hash
-WHERE completions.user_id=EXCLUDED.user_id AND completions.workspace_id=EXCLUDED.workspace_id AND completions.chat_id=EXCLUDED.chat_id AND completions.team_id=EXCLUDED.team_id`
+WHERE completions.project_id=EXCLUDED.project_id AND completions.api_key_id=EXCLUDED.api_key_id AND completions.workspace_id=EXCLUDED.workspace_id AND completions.chat_id=EXCLUDED.chat_id AND completions.team_id=EXCLUDED.team_id`
 
 type usagePayload struct {
 	PromptTokens     int   `json:"prompt_tokens"`
@@ -64,6 +65,9 @@ type usagePayload struct {
 }
 
 func (w *PGWriter) Write(ctx context.Context, r Record) error {
+	if r.ProjectID == "" || r.APIKeyID == "" {
+		return ErrTurnClaim
+	}
 	models := r.ModelsSubagents
 	if models == nil {
 		models = []string{}
@@ -83,7 +87,7 @@ func (w *PGWriter) Write(ctx context.Context, r Record) error {
 	}
 
 	tag, err := w.db.Exec(ctx, upsertCompletion,
-		r.ID, r.WorkspaceID, r.ChatID, r.TeamID, r.UserID,
+		r.ID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ChatID, r.TeamID,
 		nullableString(r.ModelOrchestrator), modelsJSON, r.StartedAt,
 		r.FinishedAt, r.DurationMs, usageJSON, nullableCost(r), r.Status,
 		nullableString(r.FinishReason), r.ContentHash,

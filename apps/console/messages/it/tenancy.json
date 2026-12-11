@@ -1,0 +1,42 @@
+{
+  "selectors": {
+    "company": "Azienda",
+    "project": "Progetto",
+    "companyPlaceholder": "Seleziona un'azienda",
+    "projectPlaceholder": "Seleziona un progetto"
+  },
+  "states": {
+    "loadingTitle": "Caricamento del contesto in corso…",
+    "emptyCompaniesTitle": "Nessuna azienda disponibile",
+    "emptyCompaniesBody": "Il tuo account non ha aziende assegnate. Contatta un amministratore dell'azienda per ricevere l'accesso a un progetto.",
+    "companyNotFoundTitle": "Azienda non disponibile",
+    "companyNotFoundBody": "L'azienda richiesta non esiste o non è più disponibile per il tuo account. Seleziona un'altra azienda per continuare.",
+    "noProjectsTitle": "Nessun progetto disponibile",
+    "noProjectsBody": "L'azienda selezionata non ha progetti assegnati al tuo account. Contatta un amministratore dell'azienda.",
+    "projectNotFoundTitle": "Progetto non disponibile",
+    "projectNotFoundBody": "Il progetto richiesto non esiste o non è più disponibile per il tuo account. Seleziona un altro progetto per continuare."
+  },
+  "createProject": {
+    "action": "Nuovo progetto",
+    "title": "Nuovo progetto",
+    "intro": "Il progetto viene creato nell'azienda indicata qui sotto. Team, agenti, workspace e chiavi API non vengono creati in automatico.",
+    "company": "Azienda di destinazione",
+    "name": "Nome del progetto",
+    "nameHint": "Obbligatorio, fino a 255 caratteri.",
+    "description": "Descrizione",
+    "descriptionHint": "Facoltativa, fino a 5000 caratteri.",
+    "submit": "Crea progetto",
+    "pending": "Creazione in corso…",
+    "cancel": "Annulla",
+    "back": "Torna alla panoramica",
+    "leaveWarning": "Le modifiche non salvate andranno perse. Vuoi lasciare la pagina?",
+    "unauthorizedTitle": "Non puoi creare progetti",
+    "unauthorizedBody": "Solo gli amministratori dell'azienda o i super amministratori globali possono creare progetti. Contatta un amministratore dell'azienda.",
+    "errors": {
+      "nameRequired": "Inserisci un nome per il progetto.",
+      "nameTooLong": "Il nome non può superare i 255 caratteri.",
+      "descriptionTooLong": "La descrizione non può superare i 5000 caratteri.",
+      "summary": "Correggi i campi evidenziati prima di salvare."
+    }
+  }
+}

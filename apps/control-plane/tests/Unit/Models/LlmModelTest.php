@@ -60,6 +60,58 @@ describe('LlmModel', function (): void {
         expect($ids)->toBe(['vendor/available', 'vendor/future']);
     });
 
+    it('treats legacy rows without architecture as chat capable', function (): void {
+        $model = LlmModel::factory()->create(['architecture' => null]);
+
+        expect($model->isChatCapable())->toBeTrue()
+            ->and($model->isChatAvailable())->toBeTrue();
+    });
+
+    it('derives chat capability from the text output modality', function (array $architecture, bool $expected): void {
+        $model = LlmModel::factory()->create(['architecture' => $architecture]);
+
+        expect($model->isChatCapable())->toBe($expected)
+            ->and($model->isChatAvailable())->toBe($expected);
+    })->with([
+        'text output' => [['output_modalities' => ['text']], true],
+        'text and image output' => [['output_modalities' => ['text', 'image']], true],
+        'architecture without output modalities' => [['input_modalities' => ['text']], true],
+        'decisions output' => [['output_modalities' => ['decisions']], false],
+        'image output' => [['output_modalities' => ['image']], false],
+        'audio output' => [['output_modalities' => ['audio']], false],
+        'malformed output modalities' => [['output_modalities' => 'text'], false],
+    ]);
+
+    it('scopes chat availability to text output without changing purpose general availability', function (): void {
+        ModelDefault::query()->delete();
+        LlmModel::query()->delete();
+
+        LlmModel::factory()->create(['id' => 'vendor/text']);
+        LlmModel::factory()->create([
+            'id' => 'vendor/decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/image',
+            'architecture' => ['output_modalities' => ['image']],
+        ]);
+        LlmModel::factory()->removed()->create([
+            'id' => 'vendor/sunset',
+            'architecture' => ['output_modalities' => ['text']],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/offline',
+            'architecture' => ['output_modalities' => ['text']],
+            'upstream_available' => false,
+        ]);
+
+        $ids = LlmModel::query()->chatAvailable()->orderBy('id')->pluck('id')->all();
+
+        expect($ids)->toBe(['vendor/text'])
+            ->and(LlmModel::query()->findOrFail('vendor/decisions')->isAvailable())->toBeTrue()
+            ->and(LlmModel::query()->findOrFail('vendor/image')->isAvailable())->toBeTrue();
+    });
+
     it('casts the openrouter metadata columns', function (): void {
         $model = LlmModel::factory()->create([
             'description' => 'Catalog description',
@@ -153,4 +205,38 @@ describe('LlmModel', function (): void {
         expect($model->defaults)->toHaveCount(1);
         expect($model->defaults->first())->toBeInstanceOf(ModelDefault::class);
     });
+
+    it('is selectable with known base text tools context and no price', function (): void {
+        $model = LlmModel::factory()->deprecated()->create([
+            'context_length' => 128_000,
+            'pricing' => null,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ]);
+
+        expect($model->isAvailable())->toBeTrue()
+            ->and($model->isDeprecated())->toBeTrue()
+            ->and($model->isSelectable())->toBeTrue();
+    });
+
+    it('is not selectable when runtime or base capabilities are missing', function (array $overrides): void {
+        $model = LlmModel::factory()->create(array_merge([
+            'context_length' => 128_000,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ], $overrides));
+
+        expect($model->isSelectable())->toBeFalse();
+    })->with([
+        'upstream unavailable' => [['upstream_available' => false]],
+        'past sunset' => [['sunset_at' => now()->subDay()]],
+        'missing context' => [['context_length' => null]],
+        'zero context' => [['context_length' => 0]],
+        'missing architecture' => [['architecture' => null]],
+        'missing input modalities' => [['architecture' => ['output_modalities' => ['text']]]],
+        'missing text output' => [['architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['image']]]],
+        'missing text input' => [['architecture' => ['input_modalities' => ['image'], 'output_modalities' => ['text']]]],
+        'missing parameters' => [['supported_parameters' => null]],
+        'missing tools' => [['supported_parameters' => ['temperature']]],
+    ]);
 });

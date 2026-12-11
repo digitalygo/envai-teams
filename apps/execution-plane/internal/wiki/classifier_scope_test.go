@@ -8,13 +8,15 @@ import (
 
 func TestClassifierContextPreservesOnlyMatchingAgentAttribution(t *testing.T) {
 	a := actor("retrieval")
-	for _, change := range []string{"matching", "user", "workspace", "origin_type", "origin_id", "absent"} {
+	for _, change := range []string{"matching", "project", "api_key", "workspace", "origin_type", "origin_id", "absent"} {
 		t.Run(change, func(t *testing.T) {
 			current := a.Scope("subagent")
 			current.AgentID = "agent-child"
 			switch change {
-			case "user":
-				current.UserID = "another"
+			case "project":
+				current.ProjectID = "another"
+			case "api_key":
+				current.APIKeyID = "another"
 			case "workspace":
 				current.WorkspaceID = "another"
 			case "origin_type":

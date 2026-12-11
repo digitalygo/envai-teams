@@ -9,12 +9,13 @@ use App\Http\Requests\v1\Image\UploadRequest;
 use App\Http\Resources\v1\Image\ImageUploadResource;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
-use App\Models\User;
 use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use App\Services\Media\ManagedMediaObjectKey;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\StagedUploadService;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -34,14 +35,16 @@ final class Upload
         private readonly StagedUploadService $stagedUploads,
         private readonly MediaObjectJournal $journal,
         private readonly MediaClock $clock,
+        private readonly ProjectContext $projectContext,
+        private readonly ProjectAccess $projectAccess,
     ) {}
 
-    public function handle(UploadedFile $file, ?User $user = null): ImageUploadRecord
+    public function handle(UploadedFile $file, ProjectContext $context): ImageUploadRecord
     {
-        $userId = $user?->getAuthIdentifier();
-        $userId = $userId !== null ? (string) $userId : null;
-
-        [$record, $journal] = $this->reserve($file, $userId);
+        $apiKeyId = $this->projectAccess->assertPaidBoundary($context);
+        $projectId = $context->projectId();
+        $actorUserId = $context->actorUserId();
+        [$record, $journal] = $this->reserve($file, $projectId, $apiKeyId, $actorUserId);
 
         return $this->persist($file, $record, $journal);
     }
@@ -51,12 +54,12 @@ final class Upload
         $file = $request->file('file');
         assert($file instanceof UploadedFile);
 
-        $record = $this->handle($file, $request->user());
+        $record = $this->handle($file, $this->projectContext);
 
         return new ImageUploadResource($record);
     }
 
-    private function reserve(UploadedFile $file, ?string $userId): array
+    private function reserve(UploadedFile $file, string $projectId, string $apiKeyId, ?string $actorUserId): array
     {
         $size = (int) $file->getSize();
         $quotaBytes = (int) config('envai.images.upload_quota_bytes');
@@ -69,22 +72,22 @@ final class Upload
         $mimeType = $file->getMimeType() ?? 'application/octet-stream';
         $filename = $file->getClientOriginalName();
 
-        return DB::transaction(function () use ($userId, $size, $quotaBytes, $encrypted, $disk, $uploadId, $objectKey, $mimeType, $filename): array {
-            if ($userId !== null) {
-                DB::select('select pg_advisory_xact_lock(hashtext(?)::bigint)', [$userId]);
+        return DB::transaction(function () use ($projectId, $apiKeyId, $actorUserId, $size, $quotaBytes, $encrypted, $disk, $uploadId, $objectKey, $mimeType, $filename): array {
+            DB::select('select pg_advisory_xact_lock(hashtext(?)::bigint)', ['media-upload-quota:'.$projectId]);
 
-                if ($this->activeQuotaBytes($userId) + $size > $quotaBytes) {
-                    throw ValidationException::withMessages([
-                        'file' => ['The upload storage quota has been exceeded.'],
-                    ]);
-                }
+            if ($this->activeQuotaBytes($projectId) + $size > $quotaBytes) {
+                throw ValidationException::withMessages([
+                    'file' => ['The upload storage quota has been exceeded.'],
+                ]);
             }
 
             [$t0, $expiresAt] = $this->clock->deadline((int) config('envai.media.staging_seconds'));
 
             $record = new ImageUploadRecord;
             $record->id = $uploadId;
-            $record->user_id = $userId;
+            $record->project_id = $projectId;
+            $record->api_key_id = $apiKeyId;
+            $record->created_by_user_id = $actorUserId;
             $record->disk = $disk;
             $record->file_path = $objectKey;
             $record->mime_type = $mimeType;
@@ -101,18 +104,19 @@ final class Upload
         });
     }
 
-    private function activeQuotaBytes(string $userId): int
+    private function activeQuotaBytes(string $projectId): int
     {
         $now = $this->clock->now();
 
         return (int) ImageUploadRecord::query()
-            ->where('user_id', $userId)
+            ->where('project_id', $projectId)
             ->whereIn('status', [ImageUploadRecord::STATUS_UPLOADING, ImageUploadRecord::STATUS_READY])
-            ->where(function ($query) use ($now): void {
+            ->where(function ($query) use ($now, $projectId): void {
                 $query->where(function ($query) use ($now): void {
                     $query->whereNull('request_id')->where('expires_at', '>', $now);
-                })->orWhereHas('request', function ($query) use ($now): void {
-                    $query->where('expires_at', '>', $now);
+                })->orWhereHas('request', function ($query) use ($now, $projectId): void {
+                    $query->where('project_id', $projectId)
+                        ->where('expires_at', '>', $now);
                 });
             })
             ->sum('size');

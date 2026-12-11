@@ -19,7 +19,8 @@ beforeEach(function (): void {
 function prepareAcceptedInputSnapshotMessage($test, string $key, array $ids, string $message = 'Read the attachment'): array
 {
     return app(MessagePreparation::class)->prepare([
-        'user_id' => $test->chat->user_id,
+        'project_id' => $test->project->id,
+        'api_key_id' => $test->key->id,
         'workspace_id' => $test->workspace->id,
         'chat_id' => $test->chat->id,
         'message' => $message,
@@ -31,7 +32,8 @@ function prepareAcceptedInputSnapshotMessage($test, string $key, array $ids, str
 function acceptedInputContentRequest($test, array $prepared, array $manifest): array
 {
     return [
-        'user_id' => $test->chat->user_id,
+        'project_id' => $test->project->id,
+        'api_key_id' => $test->key->id,
         'workspace_id' => $test->workspace->id,
         'chat_id' => $test->chat->id,
         'content' => [
@@ -79,7 +81,7 @@ it('tracks a copied key after verification failure and resumes idempotently with
         throw new WikiException('simulated_post_put_verification_failure', 503);
     });
     app()->instance(RawObjectStore::class, $store);
-    $body = ['user_id' => $this->chat->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'verify-replay'];
+    $body = ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'verify-replay'];
 
     try {
         app(MessagePreparation::class)->prepare($body);
@@ -109,7 +111,7 @@ it('allows only one active copy claim across concurrent idempotent replays', fun
     $source = uploadChatAttachment($this, 'claim-source', 'One private copy');
     $realStore = app(RawObjectStore::class);
     $store = Mockery::mock(RawObjectStore::class)->makePartial();
-    $body = ['user_id' => $this->chat->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'single-claim'];
+    $body = ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'single-claim'];
     $replayError = null;
     $store->shouldReceive('copy')->once()->andReturnUsing(function (string $disk, string $sourceKey, ?string $sourceVersion, string $targetKey, string $sha256, int $bytes, string $mime) use ($realStore, $body, &$replayError): array {
         try {
@@ -142,7 +144,7 @@ it('keeps copied bytes tracked when database finalization rolls back', function 
             throw new RuntimeException('Simulated database finalization failure');
         }
     });
-    $body = ['user_id' => $this->chat->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'rollback-finalization'];
+    $body = ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'rollback-finalization'];
 
     try {
         app(MessagePreparation::class)->prepare($body);
@@ -168,7 +170,7 @@ it('does not accept pending input when its original expires or is withdrawn', fu
         throw new RuntimeException('Simulated process interruption after object write');
     });
     app()->instance(RawObjectStore::class, $store);
-    $body = ['user_id' => $this->chat->user_id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'source-'.$action];
+    $body = ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'chat_id' => $this->chat->id, 'message' => 'Read the attachment', 'attachment_ids' => [$source->id], 'idempotency_key' => 'source-'.$action];
     try {
         app(MessagePreparation::class)->prepare($body);
         test()->fail('The pending snapshot was accepted');
@@ -329,7 +331,7 @@ it('enforces exact accepted expiry using each input captured retention', functio
     $secondManifest = $second['manifest'][0];
     $firstContent = ['input_id' => $first['input_id'], 'attachment_id' => $firstManifest['attachment_id'], 'revision' => $firstManifest['revision'], 'sha256' => $firstManifest['sha256'], 'bytes' => $firstManifest['bytes']];
     $secondContent = ['input_id' => $second['input_id'], 'attachment_id' => $secondManifest['attachment_id'], 'revision' => $secondManifest['revision'], 'sha256' => $secondManifest['sha256'], 'bytes' => $secondManifest['bytes']];
-    $scope = ['chat_id' => $this->chat->id, 'user_id' => $this->chat->user_id, 'workspace_id' => $this->workspace->id];
+    $scope = ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'chat_id' => $this->chat->id, 'workspace_id' => $this->workspace->id];
     try {
         app(AcceptedInputStore::class)->read($scope, $firstContent);
         test()->fail('Input remained readable at its exact expiry');

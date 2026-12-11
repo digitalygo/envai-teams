@@ -8,6 +8,7 @@ use App\Models\ImageGenerationRequestRecord;
 use App\Services\AI\Data\Internal\ProviderSubmissionResultData;
 use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Exceptions\ProviderTransportException;
+use App\Services\AI\ProviderReadinessService;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Request;
@@ -38,6 +39,11 @@ abstract class AbstractProviderDriver
     abstract public function poll(ImageGenerationRequestRecord $record): ProviderWebhookEnvelopeData;
 
     abstract protected function pendingRequest(): PendingRequest;
+
+    protected function assertReadyForSubmission(): void
+    {
+        app(ProviderReadinessService::class)->assertReady($this->key());
+    }
 
     public function submitsSynchronously(): bool
     {

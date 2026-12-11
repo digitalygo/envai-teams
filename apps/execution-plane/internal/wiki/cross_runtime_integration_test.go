@@ -36,7 +36,8 @@ type crossSource struct {
 type crossState struct {
 	Team      string                 `json:"team_id"`
 	Workspace string                 `json:"workspace_id"`
-	User      string                 `json:"user_id"`
+	Project   string                 `json:"project_id"`
+	APIKey    string                 `json:"api_key_id"`
 	Operation string                 `json:"operation_id"`
 	Chat      string                 `json:"chat_id"`
 	Turn      string                 `json:"turn_id"`
@@ -205,7 +206,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		}
 		if strings.Contains(systemPrompt, "managed inbox category leader") {
 			var metadata crossInboxMetadata
-			if request.Model != "fixture-supervisor" || !crossToolsMatch(request.Tools, "delegate_task", "new_category") || len(request.Messages) < 3 || request.Messages[1].Role != "user" || request.Messages[2].Role != "user" || json.Unmarshal([]byte(request.Messages[1].Content), &metadata) != nil || !crossBoundInboxSource(state, metadata, request.Messages[2].Content) {
+			if request.Model != "fixture-supervisor" || len(request.Messages) < 3 || request.Messages[1].Role != "user" || request.Messages[2].Role != "user" || json.Unmarshal([]byte(request.Messages[1].Content), &metadata) != nil || !crossBoundInboxSource(state, metadata, request.Messages[2].Content) {
 				fail("incorrect inbox leader request")
 				return
 			}
@@ -214,7 +215,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 			leaderCall := inboxLeaderCallsByFile[metadata.FileID]
 			fixtureCallsMu.Unlock()
 			if leaderCall == 1 {
-				if len(request.Messages) != 3 {
+				if len(request.Messages) != 3 || !crossToolsMatch(request.Tools, "delegate_task") {
 					fail("inbox leader did not begin with delegation")
 					return
 				}
@@ -224,7 +225,7 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 				respond(toolResponse("delegate_task", map[string]any{"file_id": metadata.FileID, "background": false}))
 				return
 			}
-			if leaderCall != 2 || len(request.Messages) != 5 || request.Messages[3].Role != "assistant" || len(request.Messages[3].Calls) != 1 || request.Messages[3].Calls[0].Function.Name != "delegate_task" || request.Messages[4].Role != "tool" || request.Messages[4].ToolCallID != request.Messages[3].Calls[0].ID {
+			if leaderCall != 2 || !crossToolsMatch(request.Tools, "new_category", "report_problem") || len(request.Messages) != 5 || request.Messages[3].Role != "assistant" || len(request.Messages[3].Calls) != 1 || request.Messages[3].Calls[0].Function.Name != "delegate_task" || request.Messages[4].Role != "tool" || request.Messages[4].ToolCallID != request.Messages[3].Calls[0].ID {
 				fail("inbox leader did not receive one completed delegation")
 				return
 			}
@@ -466,11 +467,11 @@ func TestCrossRuntimeWikiLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := &completions.Journal{DB: pool, Spool: spool}
-	claim, err := journal.Accept(ctx, completions.Record{ID: state.Turn, UserID: state.User, WorkspaceID: state.Workspace, ChatID: state.Chat, TeamID: state.Team, StartedAt: time.Now().UTC(), Status: completions.StatusRunning, CostUnknown: true})
+	claim, err := journal.Accept(ctx, completions.Record{ID: state.Turn, ProjectID: state.Project, APIKeyID: state.APIKey, WorkspaceID: state.Workspace, ChatID: state.Chat, TeamID: state.Team, StartedAt: time.Now().UTC(), Status: completions.StatusRunning, CostUnknown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	retrieval := wiki.Actor{UserID: state.User, WorkspaceID: state.Workspace, ChatID: state.Chat, TurnID: state.Turn, ClaimToken: claim.Token, Fence: claim.Fence}
+	retrieval := wiki.Actor{ProjectID: state.Project, APIKeyID: state.APIKey, WorkspaceID: state.Workspace, ChatID: state.Chat, TurnID: state.Turn, ClaimToken: claim.Token, Fence: claim.Fence}
 	for _, source := range state.Sources {
 		document, readErr := service.ReadSource(ctx, retrieval, map[string]any{"file_id": source.ID})
 		if readErr != nil || document.Content != source.Content {

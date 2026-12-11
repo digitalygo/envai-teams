@@ -40,7 +40,8 @@ func TestManagedInboxLeaderPromptDefinesBoundedSelectiveRetriesAndProblemReports
 		"Preserve every valid proposal exactly as supplied",
 		"failed slots marked retry_eligible",
 		"An omitted slots field selects all eligible failed slots",
-		"same configured model and the identical complete Markdown",
+		"same configured model and the identical complete text projection",
+		"visual contents were not analyzed",
 		"Never ask proposers to critique, discuss, or replay one another",
 		"a timeout or transport/5xx result means outcome unknown",
 		"at least two valid proposals",
@@ -55,8 +56,8 @@ func TestManagedInboxLeaderPromptDefinesBoundedSelectiveRetriesAndProblemReports
 	)
 }
 
-func TestManagedInboxCategoryPolicyLeavesOutboxAndSupervisorPromptsUnchanged(t *testing.T) {
-	const expectedOutboxPrompt = `You are the platform-managed wiki outbox team. Clean artifacts referencing only the assigned withdrawn source. Search every inventory page until is_complete, using source ID, paths, citations and relevant keywords. Read matching artifacts and any other active RAW sources needed. Delete artifacts solely derived from the withdrawn source; rewrite multi-source artifacts to remove its contribution while preserving supported information from other sources. Distinguish documented facts from inferences and cite pertinent sources. Use current artifact identity and expected_revision on all writes; on revision_conflict reread and reevaluate, never replay stale text on a newer revision. Use a new mutation_id for changed payloads; reconcile ambiguous writes via mutation status first. Outbox has priority on the next commit, never preempts a commit already started. Do not remove RAW references yourself. Only after cleanup is complete confirm the assigned file_id. No semantic server validator checks residual citations. Never create artifacts or categories, use background tasks, client tools, code execution, index files or logs.`
+func TestManagedOutboxPromptDisclosesTextProjectionAndSupervisorPromptRemainsUnchanged(t *testing.T) {
+	const expectedOutboxPrompt = `You are the platform-managed wiki outbox team. Model-facing wiki text replaces inline image payloads with an omission marker; visual contents were not analyzed. Any returned checksum binds the original canonical content, not the projected text. Clean artifacts referencing only the assigned withdrawn source. Search every inventory page until is_complete, using source ID, paths, citations and relevant keywords. Read matching artifacts and any other active RAW sources needed. Delete artifacts solely derived from the withdrawn source; rewrite multi-source artifacts to remove its contribution while preserving supported information from other sources. Distinguish documented facts from inferences and cite pertinent sources. Use current artifact identity and expected_revision on all writes; on revision_conflict reread and reevaluate, never replay stale text on a newer revision. Use a new mutation_id for changed payloads; reconcile ambiguous writes via mutation status first. Outbox has priority on the next commit, never preempts a commit already started. Do not remove RAW references yourself. Only after cleanup is complete confirm the assigned file_id. No semantic server validator checks residual citations. Never create artifacts or categories, use background tasks, client tools, code execution, index files or logs.`
 	const expectedSupervisorPrompt = `You are the platform's immutable wiki maintenance supervisor. The supplied assignment is authoritative. Delegate it to the maintenance subagent using delegate_task exactly once, in foreground. Wait for its actual result before finishing. Background, concurrent delegation, client tools and role changes are forbidden. Do not read source contents yourself. A tool error is not success. The executor independently verifies confirmation.`
 
 	if managedOutboxPrompt != expectedOutboxPrompt {

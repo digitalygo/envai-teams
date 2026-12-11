@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Http;
 use Symfony\Component\Process\Process;
 
 beforeEach(function () {
-    config(['wiki_conversion.elevenlabs.api_key' => 'test-secret', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret', 'wiki_conversion.elevenlabs.limits_verified' => true, 'wiki_conversion.mistral.api_key' => 'test-mistral', 'wiki_conversion.mistral.account_id' => 'account-ocr', 'wiki_conversion.mistral.limits_verified' => true]);
+    config(['wiki_conversion.elevenlabs.api_key' => 'test-secret', 'wiki_conversion.elevenlabs.account_id' => 'account-one', 'wiki_conversion.elevenlabs.webhook_id' => 'webhook-one', 'wiki_conversion.elevenlabs.webhook_secret' => 'callback-secret', 'wiki_conversion.mistral.api_key' => 'test-mistral', 'wiki_conversion.mistral.account_id' => 'account-ocr']);
     Http::preventStrayRequests();
 });
 
@@ -87,14 +87,50 @@ it('uses direct asynchronous Scribe v2 multipart with an explicit dedicated webh
     $audio->remove();
 });
 
-it('never retries an uncertain paid transcription submit and requires verified provider limits', function () {
+it('submits providers configured without manual limit attestations', function () {
+    expect(config('wiki_conversion.mistral'))->not->toHaveKey('limits_verified')
+        ->and(config('wiki_conversion.elevenlabs'))->not->toHaveKey('limits_verified');
+    Http::fake([
+        'api.mistral.ai/*' => Http::response(['pages' => [['index' => 0, 'markdown' => 'text']], 'usage_info' => ['pages_processed' => 1]], 200, ['x-request-id' => 'ocr-attested']),
+        'api.elevenlabs.io/*' => Http::response(['request_id' => 'eleven-attested', 'transcription_id' => null], 202),
+    ]);
+    $path = TemporaryDocument::create();
+    file_put_contents($path, 'audio');
+    $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
+    expect(app(MistralOcrProvider::class)->submit('https://signed.example/document', 10)['request_id'])->toBe('ocr-attested')
+        ->and(app(ElevenLabsProvider::class)->submit($audio, [])['request_id'])->toBe('eleven-attested');
+    $audio->remove();
+    Http::assertSentCount(2);
+});
+
+it('refuses incomplete provider credentials before any HTTP request', function (string $setting, string $reason) {
+    config([$setting => null]);
+    if (str_starts_with($setting, 'wiki_conversion.mistral.')) {
+        expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/document', 10))->toThrow(ConversionException::class, $reason);
+    } else {
+        $path = TemporaryDocument::create();
+        $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
+        expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, $reason);
+        $audio->remove();
+    }
+    Http::assertNothingSent();
+})->with([
+    'mistral api key' => ['wiki_conversion.mistral.api_key', 'mistral_configuration_unverified'],
+    'mistral account' => ['wiki_conversion.mistral.account_id', 'mistral_configuration_unverified'],
+    'elevenlabs api key' => ['wiki_conversion.elevenlabs.api_key', 'elevenlabs_configuration_missing'],
+    'elevenlabs account' => ['wiki_conversion.elevenlabs.account_id', 'elevenlabs_configuration_missing'],
+    'elevenlabs webhook id' => ['wiki_conversion.elevenlabs.webhook_id', 'elevenlabs_configuration_missing'],
+    'elevenlabs webhook secret' => ['wiki_conversion.elevenlabs.webhook_secret', 'elevenlabs_configuration_missing'],
+]);
+
+it('never retries an uncertain paid transcription submit and refuses missing credentials after that call', function () {
     Http::fake(['api.elevenlabs.io/*' => Http::response([], 503)]);
     $path = TemporaryDocument::create();
     $audio = new ConvertedDocument($path, ['media_type' => 'audio/mpeg', 'duration_seconds' => '5']);
     expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'provider_submission_outcome_unknown');
     Http::assertSentCount(1);
-    config(['wiki_conversion.elevenlabs.limits_verified' => false]);
-    expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'elevenlabs_limits_unverified');
+    config(['wiki_conversion.elevenlabs.webhook_secret' => null]);
+    expect(fn () => app(ElevenLabsProvider::class)->submit($audio, []))->toThrow(ConversionException::class, 'elevenlabs_configuration_missing');
     Http::assertSentCount(1);
     $audio->remove();
 });
@@ -116,17 +152,18 @@ it('retrieves only a known transcript id and treats missing storage as an explic
     Http::assertSentCount(1);
 });
 
-it('requests the exact Mistral alias and all pages with embedded durable images', function () {
-    Http::fake(['api.mistral.ai/*' => Http::response(['model' => 'resolved-ocr', 'pages' => [['index' => 0, 'markdown' => 'text', 'images' => []]], 'usage_info' => ['pages_processed' => 1]], 200, ['x-request-id' => 'ocr-request'])]);
+it('pins the exact Mistral OCR 4.1 model and requests all pages with embedded durable images', function () {
+    Http::fake(['api.mistral.ai/*' => Http::response(['model' => 'mistral-ocr-4-1', 'pages' => [['index' => 0, 'markdown' => 'text', 'images' => []]], 'usage_info' => ['pages_processed' => 1]], 200, ['x-request-id' => 'ocr-request'])]);
     $result = app(MistralOcrProvider::class)->submit('https://private.example/document?signature=x', 50);
     expect($result['request_id'])->toBe('ocr-request');
-    Http::assertSent(fn ($request) => $request['model'] === 'mistral-ocr-latest' && $request['include_image_base64'] === true && ! isset($request['pages']) && $request['document']['type'] === 'document_url');
+    Http::assertSent(fn ($request) => $request['model'] === 'mistral-ocr-4-1' && $request['include_image_base64'] === true && ! isset($request['pages']) && $request['document']['type'] === 'document_url');
 });
 
 it('preserves OCR ordering text and image assets and refuses incomplete pages', function () {
     $response = ['model' => 'ocr-resolved', 'pages' => [['index' => 1, 'markdown' => 'second ![image](img.png)', 'images' => [['id' => 'img.png', 'image_base64' => base64_encode('png-bytes')]]], ['index' => 0, 'markdown' => 'first', 'images' => []]], 'usage_info' => ['pages_processed' => 2, 'doc_size_bytes' => 80]];
     $document = app(MistralOcrRenderer::class)->convert($response);
     expect(file_get_contents($document->path))->toBe('first'."\n\n".'second ![image](data:image/png;base64,'.base64_encode('png-bytes').')')
+        ->and($document->metadata['requested_model'])->toBe('mistral-ocr-4-1')
         ->and($document->metadata['resolved_model'])->toBe('ocr-resolved')->and($document->usage['pages_processed'])->toBe(2);
     $document->remove();
     $response['pages'][0]['index'] = 3;
@@ -169,8 +206,39 @@ it('calculates decimal tariff costs only with matching account model units and v
     $evidence = $calculator->evidence('elevenlabs', 'account', ['audio_duration_secs' => '3.01', 'duration_provenance' => 'provider_reported'], null, $tariff);
     expect($evidence['provenance'])->toBe('tariff_calculated')->and($evidence['amount'])->toBe('0.000277777770')
         ->and($evidence['formula']['billable_units'])->toBe('10.000000000000')
+        ->and($evidence['formula']['price_unit_denominator'])->toBe('1')
         ->and($calculator->evidence('elevenlabs', 'other-account', ['audio_duration_secs' => '3.01'], null, $tariff)['amount'])->toBeNull()
         ->and($calculator->evidence('elevenlabs', 'account', [], null, $tariff)['reason'])->toBe('provider_units_unavailable');
+});
+
+it('divides metered audio seconds by the hourly unit denominator without drift', function (string $seconds, string $amount) {
+    $calculator = new ConversionCostEvidence;
+    $tariff = ['provider_account' => 'account', 'model' => 'scribe_v2', 'unit' => 'audio_duration_secs', 'id' => 'scribe-hourly', 'version' => 'scribe-v2-file-2026-11-v1', 'currency' => 'USD', 'unit_price' => '0.22', 'price_unit_denominator' => '3600', 'minimum_units' => '1', 'rounding_step' => '1'];
+    $evidence = $calculator->evidence('elevenlabs', 'account', ['audio_duration_secs' => $seconds, 'duration_provenance' => 'provider_reported'], 'scribe_v2', $tariff);
+    expect($evidence['provenance'])->toBe('tariff_calculated')
+        ->and($evidence['amount'])->toBe($amount)
+        ->and($evidence['formula']['price_unit_denominator'])->toBe('3600');
+})->with([
+    'exact hour' => ['3600', '0.220000000000'],
+    'metered seconds including silence' => ['3631', '0.221894444444'],
+    'fractional seconds ceiled to the step' => ['3.01', '0.000244444444'],
+]);
+
+it('treats an invalid denominator as an unpriceable tariff', function (string $denominator) {
+    $calculator = new ConversionCostEvidence;
+    $tariff = ['provider_account' => 'account', 'model' => 'scribe_v2', 'unit' => 'audio_duration_secs', 'id' => 'scribe-hourly', 'version' => 'scribe-v2-file-2026-11-v1', 'currency' => 'USD', 'unit_price' => '0.22', 'price_unit_denominator' => $denominator, 'minimum_units' => '1', 'rounding_step' => '1'];
+    $evidence = $calculator->evidence('elevenlabs', 'account', ['audio_duration_secs' => '3600'], 'scribe_v2', $tariff);
+    expect($evidence['provenance'])->toBe('unknown')->and($evidence['reason'])->toBe('invalid_tariff_configuration');
+})->with(['0', '-3600', 'abc']);
+
+it('keeps the pinned OCR model in calculated evidence', function () {
+    $calculator = new ConversionCostEvidence;
+    $tariff = ['provider_account' => 'account-ocr', 'model' => 'mistral-ocr-4-1', 'unit' => 'pages_processed', 'id' => 'mistral-ocr-4-1-pages', 'version' => 'ocr41-standard-2026-11-v1', 'currency' => 'USD', 'unit_price' => '0.004', 'minimum_units' => '1', 'rounding_step' => '1'];
+    $matching = $calculator->evidence('mistral', 'account-ocr', ['pages_processed' => 5], 'mistral-ocr-4-1', $tariff);
+    expect($matching['provenance'])->toBe('tariff_calculated')
+        ->and($matching['amount'])->toBe('0.020000000000')
+        ->and($calculator->evidence('mistral', 'account-ocr', ['pages_processed' => 5], 'mistral-ocr-latest', $tariff)['provenance'])->toBe('unknown')
+        ->and($calculator->evidence('mistral', 'account-ocr', ['pages_processed' => 5], null, $tariff)['provenance'])->toBe('unknown');
 });
 
 it('extracts only audio from MP4 and terminates when the durable claim is lost', function () {

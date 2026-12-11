@@ -8,8 +8,161 @@ import (
 	"testing"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
+
+type fakeParentLiveness struct {
+	mu      sync.Mutex
+	active  map[string]bool
+	err     error
+	missing bool
+	checks  int
+}
+
+func newFakeParentLiveness() *fakeParentLiveness {
+	return &fakeParentLiveness{active: map[string]bool{}}
+}
+
+func (f *fakeParentLiveness) CheckChatParents(_ context.Context, targets []auth.ChatTarget) (map[string]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks++
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.missing {
+		return map[string]bool{}, nil
+	}
+	active := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		value, exists := f.active[target.ChatID]
+		active[target.ChatID] = !exists || value
+	}
+	return active, nil
+}
+
+func (f *fakeParentLiveness) setActive(chatID string, active bool) {
+	f.mu.Lock()
+	f.active[chatID] = active
+	f.mu.Unlock()
+}
+
+func (f *fakeParentLiveness) setError(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+func (f *fakeParentLiveness) setMissing(missing bool) {
+	f.mu.Lock()
+	f.missing = missing
+	f.mu.Unlock()
+}
+
+func (f *fakeParentLiveness) checkCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checks
+}
+
+type cutAfterInitialLiveness struct {
+	mu     sync.Mutex
+	checks int
+}
+
+func (l *cutAfterInitialLiveness) CheckChatParents(_ context.Context, targets []auth.ChatTarget) (map[string]bool, error) {
+	active := make(map[string]bool, len(targets))
+	if len(targets) == 0 {
+		return active, nil
+	}
+	l.mu.Lock()
+	l.checks++
+	live := l.checks == 1
+	l.mu.Unlock()
+	for _, target := range targets {
+		active[target.ChatID] = live
+	}
+	return active, nil
+}
+
+func newObservedManager(t *testing.T, provider orchestrator.Provider, cfg Config, liveness *fakeParentLiveness, interval time.Duration) *Manager {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cfg.ParentLiveness = liveness
+	cfg.LifecycleContext = ctx
+	cfg.ParentCheckInterval = interval
+	resolver := &fakeResolver{team: testTeam(), model: testModel}
+	manager := NewManager(orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1}), resolver, cfg)
+	t.Cleanup(func() {
+		manager.Close()
+		cancel()
+	})
+	return manager
+}
+
+func TestGetOrCreateFailsClosedOnParentLivenessErrors(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		setup func(*fakeParentLiveness)
+	}{
+		{name: "database error", setup: func(liveness *fakeParentLiveness) { liveness.setError(errors.New("database unavailable")) }},
+		{name: "incomplete status", setup: func(liveness *fakeParentLiveness) { liveness.setMissing(true) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			liveness := newFakeParentLiveness()
+			test.setup(liveness)
+			manager := newObservedManager(t, newOKProvider(), Config{}, liveness, 10*time.Millisecond)
+			if conversation, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID); err == nil || conversation != nil {
+				t.Fatalf("GetOrCreate() = %v, %v, want fail-closed error", conversation, err)
+			}
+			if _, cached := manager.Get(testChatID); cached {
+				t.Fatal("chat was cached after a failed parent liveness check")
+			}
+		})
+	}
+}
+
+func TestGetOrCreateRejectsParentCutBeforeCachingHydratedContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	liveness := &cutAfterInitialLiveness{}
+	resolver := &fakeResolver{team: testTeam(), model: testModel}
+	store := newFakeContextStore()
+	store.rows[contextScopeKey(testProjectID, testWSPID, testChatID)] = chatcontext.Row{Found: true, Context: []byte(`[{"role":"user","content":"private history"}]`)}
+	manager := NewManager(orchestrator.NewRuntime(resolver, newOKProvider(), subagent.Config{SubagentDepth: 1}), resolver, Config{ContextStore: store, ParentLiveness: liveness, LifecycleContext: ctx})
+	t.Cleanup(func() {
+		manager.Close()
+		cancel()
+	})
+	conversation, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID)
+	if conversation != nil || !errors.Is(err, ErrChatNotFound) {
+		t.Fatalf("GetOrCreate() = %v, %v, want parent cut", conversation, err)
+	}
+	if _, cached := manager.Get(testChatID); cached {
+		t.Fatal("chat was cached after the final parent check failed")
+	}
+}
+
+func TestParentObserverStopsOnManagerClose(t *testing.T) {
+	liveness := newFakeParentLiveness()
+	manager := newObservedManager(t, newOKProvider(), Config{}, liveness, 10*time.Millisecond)
+	getTestChat(t, manager)
+	deadline := time.Now().Add(time.Second)
+	for liveness.checkCount() < 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if liveness.checkCount() < 4 {
+		t.Fatal("parent observer did not poll cached chats")
+	}
+	manager.Close()
+	checksAfterClose := liveness.checkCount()
+	time.Sleep(40 * time.Millisecond)
+	if got := liveness.checkCount(); got != checksAfterClose {
+		t.Fatalf("parent observer checks after Close() = %d, want %d", got, checksAfterClose)
+	}
+}
 
 // TestGetOrCreateCreatesOnce verifies the manager keys chats by chat_id and
 // GetOrCreate returns the same instance on repeated calls (single creation).
@@ -39,9 +192,9 @@ func TestGetOrCreateIdentity(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if c.ChatID() != testChatID || c.UserID() != testUserID || c.WorkspaceID() != testWSPID || c.TeamID() != testTeamID {
+	if c.ChatID() != testChatID || c.ProjectID() != testProjectID || c.WorkspaceID() != testWSPID || c.TeamID() != testTeamID {
 		t.Errorf("chat identity mismatch: chat=%s user=%s wsp=%s team=%s",
-			c.ChatID(), c.UserID(), c.WorkspaceID(), c.TeamID())
+			c.ChatID(), c.ProjectID(), c.WorkspaceID(), c.TeamID())
 	}
 	// The chat resolves the orchestrator model at creation.
 	if c.model != testModel {
@@ -68,7 +221,7 @@ func TestGetOrCreateMissingChatFailsClosed(t *testing.T) {
 	mgr, resolver := newTestManager(t, newOKProvider(), DefaultConfig())
 	resolver.teamErr = orchestrator.ErrChatNotFound
 
-	c, err := mgr.GetOrCreate(context.Background(), testUserID, testWSPID, "cht_ghost")
+	c, err := mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_ghost")
 	if c != nil {
 		t.Errorf("GetOrCreate() chat = %+v, want nil", c)
 	}
@@ -96,7 +249,7 @@ func TestGetOrCreateConcurrentSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			chats[i], errs[i] = mgr.GetOrCreate(context.Background(), testUserID, testWSPID, testChatID)
+			chats[i], errs[i] = mgr.GetOrCreate(context.Background(), testProjectID, testWSPID, testChatID)
 		}(i)
 	}
 	wg.Wait()
@@ -142,13 +295,13 @@ func TestSequentialTurnsShareHistory(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Prima domanda"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Prima domanda"); err != nil {
 		t.Fatalf("StartTurn(1) error = %v", err)
 	}
 	waitForEventType(t, c, orchestrator.EventTurnCompleted)
 	waitState(t, c, false)
 
-	if err := c.StartTurn(context.Background(), "Seconda domanda"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Seconda domanda"); err != nil {
 		t.Fatalf("StartTurn(2) error = %v", err)
 	}
 	done2 := waitForNthTerminal(t, c, 2)
@@ -217,12 +370,12 @@ func TestStartTurnRejectsConcurrentTurn(t *testing.T) {
 	mgr, _ := newTestManager(t, provider, DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Vai"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Vai"); err != nil {
 		t.Fatalf("first StartTurn() error = %v", err)
 	}
 	waitForCall(t, provider, 1)
 
-	if err := c.StartTurn(context.Background(), "Di nuovo"); !errors.Is(err, ErrTurnInProgress) {
+	if err := c.StartTurn(testAuthContext(), "Di nuovo"); !errors.Is(err, ErrTurnInProgress) {
 		t.Errorf("second StartTurn() error = %v, want ErrTurnInProgress", err)
 	}
 
@@ -249,7 +402,7 @@ func TestStartTurnRejectsBlankMessage(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "   "); !errors.Is(err, ErrInvalidMessage) {
+	if err := c.StartTurn(testAuthContext(), "   "); !errors.Is(err, ErrInvalidMessage) {
 		t.Errorf("StartTurn(blank) error = %v, want ErrInvalidMessage", err)
 	}
 	// The rejected message never entered the history.
@@ -282,7 +435,7 @@ func TestTurnIDPersistence(t *testing.T) {
 	mgr, _ := newTestManager(t, newOKProvider(), DefaultConfig())
 	c := getTestChat(t, mgr)
 
-	if err := c.StartTurn(context.Background(), "Ciao"); err != nil {
+	if err := c.StartTurn(testAuthContext(), "Ciao"); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	done := waitForEventType(t, c, orchestrator.EventTurnCompleted)

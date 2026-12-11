@@ -26,6 +26,8 @@ var (
 	// timeout). A transport error that is not a deadline is returned unwrapped
 	// as a Go error.
 	ErrTimeout = errors.New("sprites: execution timed out")
+
+	ErrNotConfigured = errors.New("sprites: credentials not configured")
 )
 
 // DefaultExecTimeout bounds a single Exec when ExecRequest.Timeout is
@@ -102,6 +104,8 @@ type ExecResult struct {
 // calls for one subagent session. Client is safe for concurrent use.
 type Client struct {
 	backend spriteBackend
+
+	missingToken bool
 }
 
 type spriteBackend interface {
@@ -157,13 +161,26 @@ func New(cfg Config) *Client {
 		sprites.WithBaseURL(cfg.APIURL),
 		sprites.WithHTTPClient(httpClient),
 	)
-	return &Client{backend: &sdkBackend{client: sdk}}
+	return &Client{
+		backend:      &sdkBackend{client: sdk},
+		missingToken: strings.TrimSpace(cfg.Token) == "",
+	}
+}
+
+func (c *Client) Ready() error {
+	if c.missingToken {
+		return fmt.Errorf("%w: set SPRITES_TOKEN to enable sandbox execution", ErrNotConfigured)
+	}
+	return nil
 }
 
 // Exec creates a Sprite with a unique name, materializes req.Code, runs the
 // command bound by req.Timeout, captures stdout/stderr and the exit code,
 // and destroys the Sprite before returning (best-effort, even on error).
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (res ExecResult, err error) {
+	if err := c.Ready(); err != nil {
+		return res, err
+	}
 	spec, ok := languageAllowlist[normalizeLanguage(req.Language)]
 	if !ok {
 		return res, fmt.Errorf("%w: %q", ErrUnsupportedLanguage, sanitize(req.Language))

@@ -20,8 +20,12 @@ use App\Services\AI\ProviderRegistry;
 use App\Services\Media\Exceptions\MediaEncryptionException;
 use App\Services\Media\Exceptions\MediaKeyStoreException;
 use App\Services\Media\Exceptions\RetentionWindowClosedException;
+use App\Services\Tenancy\ProjectAccess;
+use App\Services\Tenancy\ProjectContext;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Throwable;
 
 final class PollImageGenerationRequest implements ShouldQueue
@@ -40,9 +44,10 @@ final class PollImageGenerationRequest implements ShouldQueue
         FallbackOrchestrator $fallbackOrchestrator,
         ProviderEventRecorder $eventRecorder,
         ?GenerationRetentionGuard $guard = null,
+        ?ProjectAccess $projectAccess = null,
     ): void {
         try {
-            $this->execute($providerRegistry, $providerDispatcher, $stateTransitionService, $resultFinalizer, $fallbackOrchestrator, $eventRecorder, $guard);
+            $this->execute($providerRegistry, $providerDispatcher, $stateTransitionService, $resultFinalizer, $fallbackOrchestrator, $eventRecorder, $guard, $projectAccess ?? app(ProjectAccess::class));
         } catch (MediaPipelineException $e) {
             throw $e;
         } catch (Throwable) {
@@ -57,7 +62,8 @@ final class PollImageGenerationRequest implements ShouldQueue
         ResultFinalizer $resultFinalizer,
         FallbackOrchestrator $fallbackOrchestrator,
         ProviderEventRecorder $eventRecorder,
-        ?GenerationRetentionGuard $guard = null,
+        ?GenerationRetentionGuard $guard,
+        ProjectAccess $projectAccess,
     ): void {
         $guard ??= app(GenerationRetentionGuard::class);
 
@@ -96,11 +102,15 @@ final class PollImageGenerationRequest implements ShouldQueue
 
         $pair = $providerRegistry->resolveConcrete($attempt->model);
 
-        if (! $guard->isActive($record->expires_at)) {
+        if (! $guard->isActive($record->expires_at) || ! $this->hasActiveProjectKey($record, $projectAccess)) {
             return;
         }
 
         try {
+            if (! $this->hasActiveProjectKey($record, $projectAccess)) {
+                return;
+            }
+
             $envelope = $pair->providerDriver->poll($record);
         } catch (RetentionWindowClosedException) {
             return;
@@ -185,6 +195,25 @@ final class PollImageGenerationRequest implements ShouldQueue
                     $resultFinalizer->finalizeRequestFromAttempt($record, $attempt);
                 }
             }
+        }
+    }
+
+    private function hasActiveProjectKey(ImageGenerationRequestRecord $record, ProjectAccess $projectAccess): bool
+    {
+        if (! is_string($record->project_id) || $record->project_id === '' || ! is_string($record->api_key_id) || $record->api_key_id === '') {
+            return false;
+        }
+
+        try {
+            $projectAccess->assertPaidBoundary(ProjectContext::forJob(
+                $record->project_id,
+                $record->api_key_id,
+                $record->created_by_user_id,
+            ));
+
+            return true;
+        } catch (AuthenticationException|AccessDeniedHttpException) {
+            return false;
         }
     }
 

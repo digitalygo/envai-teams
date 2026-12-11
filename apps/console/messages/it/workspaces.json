@@ -1,0 +1,63 @@
+{
+  "eyebrow": "Progetto",
+  "title": "Workspace",
+  "intro": "Organizza wiki, skill, memoria e file di questo progetto nei workspace condivisi.",
+  "leaveWarning": "Le modifiche non salvate andranno perse. Vuoi continuare?",
+  "states": {
+    "loading": "Caricamento dei workspace",
+    "workspaceLoading": "Caricamento del workspace",
+    "emptyTitle": "Nessun workspace",
+    "emptyBody": "Crea un workspace per iniziare a organizzare i file del progetto.",
+    "workspaceUnavailableTitle": "Workspace non disponibile",
+    "workspaceUnavailableBody": "Questo workspace non è disponibile nel progetto selezionato. Scegline uno dall'elenco.",
+    "emptyCompanies": "Nessun progetto disponibile"
+  },
+  "actions": {
+    "create": "Crea workspace",
+    "cancelCreate": "Annulla creazione",
+    "saveCreate": "Crea workspace",
+    "saveEdit": "Salva modifiche",
+    "saving": "Salvataggio in corso",
+    "reset": "Ripristina",
+    "cancel": "Annulla"
+  },
+  "list": {
+    "title": "Workspace del progetto",
+    "description": "Seleziona un workspace per aprirne i file.",
+    "empty": "Questo progetto non ha ancora workspace.",
+    "noDescription": "Nessuna descrizione"
+  },
+  "form": {
+    "create": {
+      "title": "Crea un workspace",
+      "description": "Il workspace e i suoi file restano separati dagli altri progetti."
+    },
+    "edit": {
+      "title": "Impostazioni del workspace",
+      "description": "Modifica il nome e la descrizione del workspace."
+    },
+    "name": "Nome",
+    "descriptionLabel": "Descrizione"
+  },
+  "feedback": {
+    "created": "Workspace creato.",
+    "saved": "Modifiche salvate."
+  },
+  "errors": {
+    "pending": "Attendi la fine del salvataggio prima di cambiare workspace.",
+    "saveTitle": "Impossibile salvare il workspace",
+    "api": {
+      "unauthenticated": "La sessione non è valida. Accedi di nuovo.",
+      "emailNotVerified": "Verifica l'indirizzo email prima di modificare le risorse del progetto.",
+      "forbidden": "Non hai accesso a questa operazione nel progetto selezionato.",
+      "notFound": "Il workspace non esiste più in questo progetto.",
+      "conflict": "Il workspace è cambiato. Ricarica i dati e riprova.",
+      "csrf": "La sessione è scaduta. Ricarica la pagina e riprova.",
+      "validation": "Controlla il nome e la descrizione inseriti.",
+      "unavailable": "Il servizio non è disponibile. Riprova tra poco.",
+      "rateLimit": "Troppe richieste. Attendi qualche minuto e riprova.",
+      "network": "Connessione non disponibile. Controlla la rete e riprova.",
+      "server": "Impossibile completare l'operazione. Riprova."
+    }
+  }
+}

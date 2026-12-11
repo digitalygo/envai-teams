@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\Project;
 use App\Services\AI\Helpers\ProviderEventRecorder;
 use App\Services\Media\Casts\EncryptedGenerationJson;
 use App\Services\Media\Contracts\MediaKeyStore;
@@ -26,14 +28,28 @@ function putGenerationKey(InMemoryMediaKeyStore $keys, string $requestId, string
     $keys->put('generation:'.$requestId, $key, now()->addHours(2));
 }
 
+function scopedEncryptedGenerationRecord(?string $id = null): ImageGenerationRequestRecord
+{
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $record = new ImageGenerationRequestRecord;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+
+    if ($id !== null) {
+        $record->id = $id;
+    }
+
+    return $record;
+}
+
 it('encrypts request content fields at rest and decrypts through the generation key', function (): void {
     config()->set('envai.media.encryption_enabled', true);
 
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $record = new ImageGenerationRequestRecord;
-    $record->id = $requestId;
+    $record = scopedEncryptedGenerationRecord($requestId);
     $record->model = 'test/model';
     $record->webhook_url = 'https://hooks.example.com/secret-target';
     $record->request_payload = ['prompt' => 'secret-prompt-marker'];
@@ -65,8 +81,7 @@ it('roundtrips a maximum length encrypted webhook target through the widened col
 
     $url = 'https://example.com/'.str_repeat('a', 2048 - strlen('https://example.com/'));
 
-    $record = new ImageGenerationRequestRecord;
-    $record->id = $requestId;
+    $record = scopedEncryptedGenerationRecord($requestId);
     $record->model = 'test/model';
     $record->webhook_url = $url;
     $record->expires_at = now()->addHours(2);
@@ -89,8 +104,7 @@ it('encrypts attempt content under the parent request scope and keeps error_code
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $request = new ImageGenerationRequestRecord;
-    $request->id = $requestId;
+    $request = scopedEncryptedGenerationRecord($requestId);
     $request->model = 'test/model';
     $request->expires_at = now()->addHours(2);
     $request->save();
@@ -124,8 +138,7 @@ it('fails closed when the generation key is missing for encrypted content', func
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $record = new ImageGenerationRequestRecord;
-    $record->id = $requestId;
+    $record = scopedEncryptedGenerationRecord($requestId);
     $record->model = 'test/model';
     $record->request_payload = ['prompt' => 'secret'];
     $record->expires_at = now()->addHours(2);
@@ -140,7 +153,7 @@ it('fails closed when the generation key is missing for encrypted content', func
 it('preserves plaintext casts when encryption is disabled', function (): void {
     config()->set('envai.media.encryption_enabled', false);
 
-    $record = new ImageGenerationRequestRecord;
+    $record = scopedEncryptedGenerationRecord();
     $record->model = 'test/model';
     $record->webhook_url = 'https://hooks.example.com/local-target';
     $record->request_payload = ['prompt' => 'local-prompt'];
@@ -184,8 +197,7 @@ it('rejects a non array generation payload', function (): void {
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $record = new ImageGenerationRequestRecord;
-    $record->id = $requestId;
+    $record = scopedEncryptedGenerationRecord($requestId);
     $record->model = 'test/model';
 
     expect(fn () => $record->request_payload = 'not-an-array')
@@ -198,8 +210,7 @@ it('fails closed when the stored ciphertext is not a string envelope', function 
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $record = new ImageGenerationRequestRecord;
-    $record->id = $requestId;
+    $record = scopedEncryptedGenerationRecord($requestId);
     $record->model = 'test/model';
     $record->expires_at = now()->addHours(2);
     $record->save();
@@ -218,8 +229,7 @@ it('encrypts provider event payloads and keeps lookup metadata plaintext', funct
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $request = new ImageGenerationRequestRecord;
-    $request->id = $requestId;
+    $request = scopedEncryptedGenerationRecord($requestId);
     $request->model = 'test/model';
     $request->expires_at = now()->addHours(2);
     $request->save();
@@ -255,8 +265,7 @@ it('encrypts delivery payloads and target urls and fails closed without the key'
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $request = new ImageGenerationRequestRecord;
-    $request->id = $requestId;
+    $request = scopedEncryptedGenerationRecord($requestId);
     $request->model = 'test/model';
     $request->expires_at = now()->addHours(2);
     $request->save();
@@ -299,7 +308,7 @@ it('does not persist provider events without a matched active attempt', function
 
     expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
 
-    $request = new ImageGenerationRequestRecord;
+    $request = scopedEncryptedGenerationRecord();
     $request->model = 'test/model';
     $request->expires_at = now()->subMinute();
     $request->save();
@@ -328,7 +337,7 @@ it('does not record a provider event at the exact deadline boundary', function (
     $recorder = app(ProviderEventRecorder::class);
     $boundary = app(MediaClock::class)->now();
 
-    $request = new ImageGenerationRequestRecord;
+    $request = scopedEncryptedGenerationRecord();
     $request->model = 'test/model';
     $request->expires_at = $boundary;
     $request->save();
@@ -356,7 +365,7 @@ it('does not record a provider event for a superseded attempt', function (): voi
 
     $recorder = app(ProviderEventRecorder::class);
 
-    $request = new ImageGenerationRequestRecord;
+    $request = scopedEncryptedGenerationRecord();
     $request->model = 'test/model';
     $request->expires_at = now()->addHour();
     $request->save();
@@ -385,7 +394,7 @@ it('returns no payload hash and records nothing when the generation key is lost'
 
     $recorder = app(ProviderEventRecorder::class);
 
-    $request = new ImageGenerationRequestRecord;
+    $request = scopedEncryptedGenerationRecord();
     $request->model = 'test/model';
     $request->expires_at = now()->addHour();
     $request->save();
@@ -416,8 +425,7 @@ it('encrypts provider identifiers at rest and stores deterministic lookup hashes
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $request = new ImageGenerationRequestRecord;
-    $request->id = $requestId;
+    $request = scopedEncryptedGenerationRecord($requestId);
     $request->model = 'test/model';
     $request->callback_token = 'callback-secret-token';
     $request->provider_request_id = 'provider-request-secret';
@@ -480,8 +488,7 @@ it('fails closed without decrypting when the generation key is lost but keeps th
     $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
     putGenerationKey($this->keys, $requestId, random_bytes(32));
 
-    $request = new ImageGenerationRequestRecord;
-    $request->id = $requestId;
+    $request = scopedEncryptedGenerationRecord($requestId);
     $request->model = 'test/model';
     $request->provider_job_id = 'provider-job-secret';
     $request->expires_at = now()->addHours(2);
@@ -497,7 +504,7 @@ it('fails closed without decrypting when the generation key is lost but keeps th
 it('matches attempts through the deterministic lookup hash without exposing the plaintext', function (): void {
     config()->set('envai.media.encryption_enabled', false);
 
-    $request = new ImageGenerationRequestRecord;
+    $request = scopedEncryptedGenerationRecord();
     $request->model = 'test/model';
     $request->expires_at = now()->addHour();
     $request->save();

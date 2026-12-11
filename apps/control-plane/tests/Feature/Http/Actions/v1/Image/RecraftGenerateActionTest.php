@@ -4,17 +4,19 @@ declare(strict_types=1);
 
 use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationRequestRecord;
-use App\Models\User;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake(['https://example.com/webhook' => Http::response('', 204)]);
     config()->set('services.recraft.api_key', 'test-recraft-key');
     config()->set('services.recraft.base_url', 'https://external.api.recraft.ai');
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject();
 });
 
 function fakePngBinary(): string

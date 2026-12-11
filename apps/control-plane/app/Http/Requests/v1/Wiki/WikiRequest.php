@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\Wiki;
 
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
 
 abstract class WikiRequest extends FormRequest
@@ -12,8 +13,12 @@ abstract class WikiRequest extends FormRequest
     public function authorize(): bool
     {
         $workspace = $this->route('workspace');
+        $context = app(ProjectContext::class);
 
-        return config('wiki.enabled', false) && $workspace instanceof Workspace && $this->user()?->getAuthIdentifier() === $workspace->user_id;
+        return config('wiki.enabled', false)
+            && $workspace instanceof Workspace
+            && $context->isResolved()
+            && $context->projectIdOrNull() === $workspace->project_id;
     }
 
     protected function prepareForValidation(): void

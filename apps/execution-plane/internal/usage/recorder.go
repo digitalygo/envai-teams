@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math/big"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
 
 type Scope struct {
@@ -19,7 +21,8 @@ type Scope struct {
 	ClaimToken       string
 	ClaimFence       int64
 	ChatID           string
-	UserID           string
+	ProjectID        string
+	APIKeyID         string
 	WorkspaceID      string
 	OriginType       string
 	OriginID         string
@@ -30,6 +33,13 @@ type Scope struct {
 
 type scopeKey struct{}
 
+type routeMetadataKey struct{}
+
+type RouteMetadata struct {
+	ProviderKey   string `json:"route_provider,omitempty"`
+	UpstreamModel string `json:"upstream_model,omitempty"`
+}
+
 func WithScope(ctx context.Context, scope Scope) context.Context {
 	return context.WithValue(ctx, scopeKey{}, scope)
 }
@@ -37,9 +47,25 @@ func FromContext(ctx context.Context) (Scope, bool) {
 	scope, ok := ctx.Value(scopeKey{}).(Scope)
 	return scope, ok
 }
+func WithRouteMetadata(ctx context.Context, metadata RouteMetadata) context.Context {
+	return context.WithValue(ctx, routeMetadataKey{}, metadata)
+}
+func routeMetadataFromContext(ctx context.Context) RouteMetadata {
+	metadata, _ := ctx.Value(routeMetadataKey{}).(RouteMetadata)
+	return metadata
+}
 func WithPurpose(ctx context.Context, purpose, agent string) context.Context {
 	scope, _ := FromContext(ctx)
 	scope.Purpose, scope.AgentID = purpose, agent
+	return WithScope(ctx, scope)
+}
+
+func WithOperation(ctx context.Context, operation string) context.Context {
+	scope, ok := FromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	scope.Purpose = operation
 	return WithScope(ctx, scope)
 }
 
@@ -52,19 +78,22 @@ type Intent struct {
 	Provider         string
 	Account          string
 	Model            string
+	RouteProvider    string `json:"route_provider,omitempty"`
+	UpstreamModel    string `json:"upstream_model,omitempty"`
 	StartedAt        time.Time
 }
 
 type Observation struct {
-	Status       string    `json:"status"`
-	RequestID    string    `json:"request_id,omitempty"`
-	Model        string    `json:"model,omitempty"`
-	InputTokens  *int      `json:"input_tokens,omitempty"`
-	OutputTokens *int      `json:"output_tokens,omitempty"`
-	Cost         *string   `json:"cost,omitempty"`
-	Currency     string    `json:"currency,omitempty"`
-	ErrorCode    string    `json:"error_code,omitempty"`
-	FinishedAt   time.Time `json:"finished_at"`
+	Status       string         `json:"status"`
+	RequestID    string         `json:"request_id,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	InputTokens  *int           `json:"input_tokens,omitempty"`
+	OutputTokens *int           `json:"output_tokens,omitempty"`
+	Cost         *string        `json:"cost,omitempty"`
+	Currency     string         `json:"currency,omitempty"`
+	ErrorCode    string         `json:"error_code,omitempty"`
+	Units        map[string]any `json:"units,omitempty"`
+	FinishedAt   time.Time      `json:"finished_at"`
 }
 
 type Recorder interface {
@@ -75,6 +104,23 @@ type Recorder interface {
 var ErrUntracked = errors.New("usage: durable invocation could not be recorded")
 var ErrObservationConflict = errors.New("usage: observation conflict")
 var ErrPending = errors.New("usage: provider outcome recorded as pending reconciliation")
+var ErrNoCallConflict = errors.New("usage: no-call completion contradicts an observed provider call")
+
+const (
+	StatusNoCall          = "cancelled"
+	ErrorCodeNotSubmitted = "provider_not_submitted"
+)
+
+func NoCallObservation() Observation {
+	return Observation{Status: StatusNoCall, ErrorCode: ErrorCodeNotSubmitted, FinishedAt: time.Now().UTC()}
+}
+
+func (o Observation) NoCall() bool {
+	return o.Status == StatusNoCall && o.ErrorCode == ErrorCodeNotSubmitted &&
+		o.RequestID == "" && o.Model == "" &&
+		o.InputTokens == nil && o.OutputTokens == nil &&
+		o.Cost == nil && o.Currency == "" && len(o.Units) == 0
+}
 
 func ID(prefix string) string {
 	var bytes [16]byte
@@ -100,13 +146,25 @@ func ID(prefix string) string {
 
 func Prepare(ctx context.Context, recorder Recorder, provider, account, model, logicalID string) (Intent, error) {
 	scope, ok := FromContext(ctx)
-	if recorder == nil || !ok || scope.UserID == "" || scope.WorkspaceID == "" || scope.OriginID == "" || scope.Purpose == "" {
+	if recorder == nil || !ok || scope.ProjectID == "" || scope.APIKeyID == "" || scope.WorkspaceID == "" || scope.OriginID == "" || scope.Purpose == "" {
 		return Intent{}, ErrUntracked
 	}
-	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" {
+	if auth.HasKeyReauthorization(ctx) {
+		var authorizationErr error
+		if identity, exists := auth.IdentityFromContext(ctx); exists && identity.ProjectID == scope.ProjectID && identity.KeyID == scope.APIKeyID {
+			authorizationErr = auth.Reauthorize(ctx)
+		} else {
+			authorizationErr = auth.ReauthorizeKey(ctx, scope.ProjectID, scope.APIKeyID)
+		}
+		if authorizationErr != nil {
+			return Intent{}, fmt.Errorf("%w: %v", ErrUntracked, authorizationErr)
+		}
+	}
+	if scope.OriginType != "turn" && scope.OriginType != "wiki_operation" && scope.OriginType != "upload" && scope.OriginType != "classification" {
 		return Intent{}, ErrUntracked
 	}
-	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, StartedAt: time.Now().UTC()}
+	route := routeMetadataFromContext(ctx)
+	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, RouteProvider: route.ProviderKey, UpstreamModel: route.UpstreamModel, StartedAt: time.Now().UTC()}
 	if intent.LogicalRequestID == "" {
 		intent.LogicalRequestID = intent.ID
 	}

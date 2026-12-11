@@ -31,10 +31,10 @@ type Session struct {
 	closed  time.Time // set by Close when a Sprite was destroyed; zero until then
 }
 
-// StartSession returns a Session bound to c. It performs no network calls:
-// the Sprite is created lazily on the first Exec. The error return is kept
-// for interface symmetry and is always nil.
 func (c *Client) StartSession(context.Context) (*Session, error) {
+	if err := c.Ready(); err != nil {
+		return nil, err
+	}
 	return &Session{client: c, now: time.Now}, nil
 }
 
@@ -44,6 +44,9 @@ func (c *Client) StartSession(context.Context) (*Session, error) {
 // the Sprite is created with a fresh random name; every subsequent call
 // reuses the same Sprite (writeFile + exec only, no create, no destroy).
 func (s *Session) Exec(ctx context.Context, req ExecRequest) (res ExecResult, err error) {
+	if err := s.client.Ready(); err != nil {
+		return res, err
+	}
 	spec, ok := languageAllowlist[normalizeLanguage(req.Language)]
 	if !ok {
 		return res, fmt.Errorf("%w: %q", ErrUnsupportedLanguage, sanitize(req.Language))

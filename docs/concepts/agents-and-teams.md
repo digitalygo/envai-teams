@@ -4,11 +4,12 @@ In Envai Teams, you configure individual agent blueprints (`agent_definition`) a
 
 ## Ownership and isolation
 
-Every `agent_definition` (`agt_<ulid>`) and `team` (`team_<ulid>`) belongs to the user who created it:
+Every `agent_definition` (`agt_<ulid>`) and `team` (`team_<ulid>`) belongs to a project (`prj_<ulid>`), not to the individual user who created it:
 
-- Agent and team `name` values must be unique within your user account.
-- Definitions owned by another user are not accessible. Direct requests for a foreign agent or team are denied by the owner policy (commonly `403 Forbidden`), and foreign IDs referenced in a request body are rejected with `422 Unprocessable Entity`. Execution-plane lookups scoped to a chat or user return `404 Not Found`. See [Errors reference](../reference/errors.md) for the nuances.
-- Deleting an agent definition is rejected only while it is the orchestrator of a team. Deleting a member agent is allowed and removes its team membership rows. Deleting a team is rejected while chats are still bound to it.
+- Agent and team `name` values must be unique within the project.
+- Definitions belonging to another project are isolated: direct requests for a foreign agent or team return `404 Not Found` without leaking existence, and foreign IDs referenced in a request body (`orchestrator_id` or `members[].agent_definition_id`) are rejected with `422 Unprocessable Entity`. See [Companies, projects, and principals](tenancy.md) and [Errors reference](../reference/errors.md).
+- Human session requests on `/api/v1/agents` and `/api/v1/teams` must supply `X-Envai-Project-Id: prj_<ulid>`; project API keys derive the project from the token's `sub` claim.
+- Deleting an agent definition is rejected only while it is the orchestrator of a team. Deleting a member agent is allowed and removes its team membership rows. Deleting a team is rejected while active chats are still bound to it.
 
 ## Agent modes: primary versus subagent
 
@@ -16,7 +17,7 @@ Every agent definition requires a `mode` field (`"primary"` or `"subagent"`):
 
 | Mode | Purpose | Built-in server tools |
 | --- | --- | --- |
-| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` and `set_chat_title` |
+| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (only when the resolved team has an eligible subagent) and `set_chat_title` |
 | `subagent` | Specialist member on a team (`members[]`). Executes a focused task delegated by the orchestrator and returns its final output to the parent loop. | Never receives `delegate_task` (at default depth `1`) or `set_chat_title` |
 
 Agent definitions never expose a `MAX_TOKENS` setting. Context compaction thresholds and loop iteration limits are enforced per turn by the execution plane, not per agent definition.
@@ -40,7 +41,7 @@ A `team` pairs exactly one `primary` agent (`orchestrator_id`) with zero or more
 
 Keep two rules in mind when assembling teams and writing orchestrator prompts:
 
-- Only team members whose agent definition has `mode: "subagent"` are exposed to the orchestrator's `delegate_task` tool. The orchestrator itself cannot appear in `members`.
+- Only team members whose agent definition has `mode: "subagent"` are exposed to the orchestrator's `delegate_task` tool. The orchestrator itself cannot appear in `members`. When the resolved team has no eligible subagent, the orchestrator is not offered `delegate_task` at all and answers directly.
 - When the orchestrator calls `delegate_task(description, prompt, subagent_type, task_id?, background?)`, the gateway resolves `subagent_type` against the member agent definition's exact `name` (for example `starter-writer`), not the member entry's `role` label (`writer`). Use `role` as a human-readable membership label, and reference the member's `name` whenever a prompt instructs the orchestrator which `subagent_type` to call.
 
 ### Foreground and background delegation
@@ -83,9 +84,9 @@ If no root orchestrator candidate is available and no valid platform default exi
 
 ## Tool permissions: built-in intersection versus client tools
 
-Envai Teams applies different authorization rules to built-in platform tools and user-registered client tools:
+Envai Teams applies different authorization rules to built-in platform tools and project-registered client tools:
 
 - Built-in tools (`kind: "server"`, `"knowledge"`, or `"code"`): a delegated subagent's built-in permissions are derived by intersecting the parent orchestrator's permission set with the child subagent's permission set. Primary-only tools (`delegate_task`, `set_chat_title`) are always stripped from subagents, and `todowrite` and `task` are denied unless explicitly enabled on the child. A subagent can never gain broader built-in permissions than its parent.
-- Client tools (`kind: "client"`): authorized directly per `agent_definition` without parent-child intersection. An agent (orchestrator or subagent) can invoke a client tool if and only if `{ "name": "<tool_name>" }` appears in that agent definition's `external_tools_enabled` list and the owning user has registered `<tool_name>` via `POST /api/v1/tools`. If a subagent should not call a client tool, omit it from that subagent's `external_tools_enabled`.
+- Client tools (`kind: "client"`): authorized directly per `agent_definition` without parent-child intersection. An agent (orchestrator or subagent) can invoke a client tool if and only if `{ "name": "<tool_name>" }` appears in that agent definition's `external_tools_enabled` list and the owning project has registered `<tool_name>` via `POST /api/v1/tools`. If a subagent should not call a client tool, omit it from that subagent's `external_tools_enabled`.
 
 See [Client tools guide](../guides/client-tools.md) and [Workspace knowledge guide](../guides/workspace-knowledge.md) for configuring both tool categories.

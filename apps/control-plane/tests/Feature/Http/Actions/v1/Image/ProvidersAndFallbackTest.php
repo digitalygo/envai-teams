@@ -31,10 +31,45 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\InteractsWithMediaTenancy;
+
+uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     Http::fake();
-    $this->actingAs(User::factory()->create());
+    $this->prepareMediaProject(User::factory()->create());
+});
+
+describe('generation fixture retention scope', function (): void {
+    it('persists the helper creation and deadline when fixture setup crosses a second boundary', function (int $elapsedSeconds): void {
+        $acceptedAt = now()->startOfSecond();
+        $this->travelTo($acceptedAt->copy());
+
+        try {
+            $record = $this->newMediaGenerationRecord();
+            $expectedExpiresAt = $acceptedAt->copy()->addHours(2);
+
+            $this->travelTo($acceptedAt->copy()->addSeconds($elapsedSeconds));
+
+            $record->model = 'google/nano-banana-2';
+            $record->webhook_url = 'https://example.com/webhook';
+            $record->status = GenerationStatus::Submitted;
+            $record->submitted_at = now();
+            $record->save();
+
+            $persisted = ImageGenerationRequestRecord::query()->findOrFail($record->getKey());
+
+            expect($persisted->created_at->getTimestamp())->toBe($acceptedAt->getTimestamp())
+                ->and($persisted->expires_at->getTimestamp())->toBe($expectedExpiresAt->getTimestamp())
+                ->and($persisted->expires_at->getTimestamp() - $persisted->created_at->getTimestamp())->toBe(7200)
+                ->and($persisted->expires_at->getTimestamp())->not->toBe(now()->addHours(2)->getTimestamp());
+        } finally {
+            $this->travelBack();
+        }
+    })->with([
+        'one second later' => 1,
+        'two seconds later' => 2,
+    ]);
 });
 
 describe('providers validation', function (): void {
@@ -102,7 +137,7 @@ describe('providers validation', function (): void {
 
 describe('provider subset fallback boundary', function (): void {
     it('keeps fallback within requested provider subset', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
@@ -112,7 +147,6 @@ describe('provider subset fallback boundary', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -187,14 +221,13 @@ describe('router compatibility gating', function (): void {
 
 describe('snapshot includes historical-only providers', function (): void {
     it('includes providers with zero recent but non-zero historical data', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -222,7 +255,7 @@ describe('snapshot includes historical-only providers', function (): void {
 
 describe('fallback callback token isolation', function (): void {
     it('uses distinct callback token for fallback attempt submission', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = 'original-token';
@@ -232,7 +265,6 @@ describe('fallback callback token isolation', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -278,7 +310,7 @@ describe('fallback callback token isolation', function (): void {
 
 describe('fallback preserves input images', function (): void {
     it('rebuilds DTO with input_images from payload', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -287,7 +319,6 @@ describe('fallback preserves input images', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -330,7 +361,7 @@ describe('fallback preserves input images', function (): void {
 
 describe('exhausted fallback finalizes parent request', function (): void {
     it('finalizes request as failed when fallback chain exhausted', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
@@ -339,7 +370,6 @@ describe('exhausted fallback finalizes parent request', function (): void {
         $record->allowed_providers = ['fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -388,7 +418,7 @@ describe('exhausted fallback finalizes parent request', function (): void {
 
 describe('failed request finalization regression', function (): void {
     it('finalizes parent request with error_payload when fallback unavailable', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
@@ -397,7 +427,6 @@ describe('failed request finalization regression', function (): void {
         $record->allowed_providers = ['fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -435,13 +464,12 @@ describe('failed request finalization regression', function (): void {
 
 describe('stale worker projection rejection', function (): void {
     it('rejects finalization when attempt is superseded', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $supersededAttempt = new ImageGenerationAttemptRecord;
@@ -471,13 +499,12 @@ describe('stale worker projection rejection', function (): void {
     });
 
     it('rejects finalization when current_attempt_id mismatches', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $staleAttempt = new ImageGenerationAttemptRecord;
@@ -521,13 +548,12 @@ describe('stale worker projection rejection', function (): void {
 
 describe('fallback retryability classification', function (): void {
     it('does not fallback on vertex_safety_block failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -552,13 +578,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('does not fallback on provider_4xx failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -583,13 +608,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('allows fallback on provider_timeout failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -616,13 +640,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('allows fallback on provider_429 failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -649,13 +672,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback on unknown or unclassified codes like submission_failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -682,13 +704,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback on unsupported_parameter failure', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -713,13 +734,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback on replicate_error without explicit listing', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -744,13 +764,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback on fal_error without explicit listing', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -775,13 +794,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback when error_payload code is missing', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -805,13 +823,12 @@ describe('fallback retryability classification', function (): void {
     });
 
     it('rejects fallback on unknown failure code', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -838,7 +855,7 @@ describe('fallback retryability classification', function (): void {
 
 describe('fallback failed-submission regression', function (): void {
     it('does not retry when fallback attempt has missing failure_code', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
@@ -848,7 +865,6 @@ describe('fallback failed-submission regression', function (): void {
         $record->callback_token = 'no-code-cb';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt = new ImageGenerationAttemptRecord;
@@ -880,7 +896,7 @@ describe('fallback failed-submission regression', function (): void {
     });
 
     it('allows bounded retry when fallback attempt has explicit retryable code', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
@@ -890,7 +906,6 @@ describe('fallback failed-submission regression', function (): void {
         $record->callback_token = 'retry-code-cb';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt2 = new ImageGenerationAttemptRecord;
@@ -921,7 +936,7 @@ describe('fallback failed-submission regression', function (): void {
 
 describe('atomic fallback creation', function (): void {
     it('does not double-supersede an already superseded attempt', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -930,7 +945,6 @@ describe('atomic fallback creation', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $alreadySuperseded = new ImageGenerationAttemptRecord;
@@ -963,13 +977,12 @@ describe('atomic fallback creation', function (): void {
 
 describe('stale attempt projection race', function (): void {
     it('rejects projection from superseded attempt', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $supersededAttempt = new ImageGenerationAttemptRecord;
@@ -1000,13 +1013,12 @@ describe('stale attempt projection race', function (): void {
     });
 
     it('rejects projection when current_attempt_id does not match', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -1054,7 +1066,7 @@ describe('stale attempt projection race', function (): void {
 
 describe('fallback submission exception classification', function (): void {
     it('classifies fallback submission result 403 as non-retryable', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1063,7 +1075,6 @@ describe('fallback submission exception classification', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fallbackAttempt = new ImageGenerationAttemptRecord;
@@ -1110,6 +1121,8 @@ describe('fallback submission exception classification', function (): void {
 describe('fallback submission sanitizes error messages', function (): void {
     it('does not persist raw transport exception text in error_payload', function (): void {
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $this->mediaProject->getKey();
+        $record->api_key_id = (string) $this->mediaApiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1169,6 +1182,8 @@ describe('fallback submission sanitizes error messages', function (): void {
 
     it('does not persist raw 4xx provider text in error_payload', function (): void {
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $this->mediaProject->getKey();
+        $record->api_key_id = (string) $this->mediaApiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1230,7 +1245,7 @@ describe('fallback submission sanitizes error messages', function (): void {
 
 describe('fallback pre-normalization safety', function (): void {
     it('does not mutate parent state when Vertex fallback rejects url input_images', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1239,7 +1254,6 @@ describe('fallback pre-normalization safety', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1300,7 +1314,7 @@ describe('fallback pre-normalization safety', function (): void {
     });
 
     it('does not mutate parent state when Vertex fallback rejects model_settings', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1309,7 +1323,6 @@ describe('fallback pre-normalization safety', function (): void {
         $record->allowed_providers = ['replicate', 'vertex'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1365,7 +1378,7 @@ describe('fallback pre-normalization safety', function (): void {
 
 describe('terminal-idempotent request finalization', function (): void {
     it('does not overwrite succeeded parent with failed attempt', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -1373,7 +1386,6 @@ describe('terminal-idempotent request finalization', function (): void {
         $record->result_payload = ['model' => 'google/nano-banana-2', 'images' => []];
         $record->completed_at = now();
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1402,13 +1414,12 @@ describe('terminal-idempotent request finalization', function (): void {
     });
 
     it('updates failed parent with completed_at on first finalization', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -1441,14 +1452,13 @@ describe('terminal-idempotent request finalization', function (): void {
     });
 
     it('does not redispatch on duplicate failed finalization', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->provider_driver = 'App\\Services\\AI\\Providers\\Replicate\\ReplicateProviderDriver';
         $record->model_driver = 'App\\Services\\AI\\Providers\\Replicate\\Images\\NanoBanana2';
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $attempt1 = new ImageGenerationAttemptRecord;
@@ -1490,14 +1500,13 @@ describe('terminal-idempotent request finalization', function (): void {
 
 describe('snapshot health-failure filtering', function (): void {
     it('counts provider_4xx when ratio exceeds threshold', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -1526,14 +1535,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('excludes vertex_safety_block from failure_count and total_failures', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -1561,14 +1569,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('counts provider_5xx as health failure in all counters', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -1597,14 +1604,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('counts provider_timeout as health failure in all counters', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $timeoutAttempt = new ImageGenerationAttemptRecord;
@@ -1632,14 +1638,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('skips non-health failures when counting consecutive transient failures', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -1683,14 +1688,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('includes historical providers in snapshot via bounded aggregate queries', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'vertex';
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now()->subHours(5);
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $oldAttempt = new ImageGenerationAttemptRecord;
@@ -1720,14 +1724,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('prevents user-caused failures from opening circuit breaker', function (): void {
         for ($i = 0; $i < 5; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $attempt = new ImageGenerationAttemptRecord;
@@ -1768,14 +1771,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('opens circuit breaker after five consecutive transient health failures', function (): void {
         for ($i = 0; $i < 5; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $attempt = new ImageGenerationAttemptRecord;
@@ -1811,14 +1813,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('counts provider_4xx in failure tallies when ratio exceeds threshold', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $healthFail = new ImageGenerationAttemptRecord;
@@ -1861,14 +1862,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('reports zero score impact when all failures are non-health user-caused', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $nonHealth = new ImageGenerationAttemptRecord;
@@ -1897,14 +1897,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('excludes provider_4xx when ratio is below threshold', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $fourXx = new ImageGenerationAttemptRecord;
@@ -1949,14 +1948,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('includes provider_4xx when ratio exceeds threshold', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'replicate';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         for ($i = 0; $i < 3; $i++) {
@@ -2004,14 +2002,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('applies threshold independently for recent and historical windows', function (): void {
         for ($i = 0; $i < 3; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2031,14 +2028,13 @@ describe('snapshot health-failure filtering', function (): void {
             $fourXx->save();
         }
 
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Succeeded;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $recentSuccess = new ImageGenerationAttemptRecord;
@@ -2066,14 +2062,13 @@ describe('snapshot health-failure filtering', function (): void {
     });
 
     it('excludes provider_400 from health-failure tallies', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->callback_token = '';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Failed;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $badAttempt = new ImageGenerationAttemptRecord;
@@ -2101,14 +2096,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('excludes vertex_safety_block even when it is the only failure type', function (): void {
         for ($i = 0; $i < 5; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'vertex';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $safetyAttempt = new ImageGenerationAttemptRecord;
@@ -2138,14 +2132,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('does not change consecutive transient failures for 4xx above threshold', function (): void {
         for ($i = 0; $i < 3; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2174,14 +2167,13 @@ describe('snapshot health-failure filtering', function (): void {
 
     it('circuit breaker opens via sample_count when 4xx crosses threshold with enough volume', function (): void {
         for ($i = 0; $i < 10; $i++) {
-            $record = new ImageGenerationRequestRecord;
+            $record = $this->newMediaGenerationRecord();
             $record->model = 'google/nano-banana-2';
             $record->webhook_url = 'https://example.com/webhook';
             $record->callback_token = '';
             $record->provider = 'fal';
             $record->status = GenerationStatus::Failed;
             $record->submitted_at = now();
-            $record->expires_at = now()->addHours(2);
             $record->save();
 
             $fourXx = new ImageGenerationAttemptRecord;
@@ -2220,6 +2212,8 @@ describe('snapshot health-failure filtering', function (): void {
 describe('enriched error_payload meta', function (): void {
     it('persists http_status and error_type for 4xx submit exceptions', function (): void {
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $this->mediaProject->getKey();
+        $record->api_key_id = (string) $this->mediaApiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2275,6 +2269,8 @@ describe('enriched error_payload meta', function (): void {
 
     it('persists error_hash and error_code for transport exceptions in fallback', function (): void {
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $this->mediaProject->getKey();
+        $record->api_key_id = (string) $this->mediaApiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2330,6 +2326,8 @@ describe('enriched error_payload meta', function (): void {
 
     it('persists 5xx http_status in error_payload meta on 5xx submit failure', function (): void {
         $record = new ImageGenerationRequestRecord;
+        $record->project_id = (string) $this->mediaProject->getKey();
+        $record->api_key_id = (string) $this->mediaApiKey->getKey();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2384,7 +2382,7 @@ describe('enriched error_payload meta', function (): void {
 
 describe('granular provider failure fallback', function (): void {
     it('falls back on provider_401 when another allowed provider exists', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2393,7 +2391,6 @@ describe('granular provider failure fallback', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2421,7 +2418,7 @@ describe('granular provider failure fallback', function (): void {
     });
 
     it('falls back on provider_403 when another allowed provider exists', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2430,7 +2427,6 @@ describe('granular provider failure fallback', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2456,7 +2452,7 @@ describe('granular provider failure fallback', function (): void {
     });
 
     it('does not fallback on provider_413', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
@@ -2464,7 +2460,6 @@ describe('granular provider failure fallback', function (): void {
         $record->model_driver = 'App\\Services\\AI\\Providers\\Fal\\Images\\NanoBanana2';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2490,13 +2485,12 @@ describe('granular provider failure fallback', function (): void {
     });
 
     it('does not fallback on provider_400', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2520,13 +2514,12 @@ describe('granular provider failure fallback', function (): void {
     });
 
     it('does not fallback on provider_422', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'fal';
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2578,7 +2571,7 @@ describe('granular error code classification', function (): void {
 
 describe('provider subset constrains fallback', function (): void {
     it('does not fallback outside allowed providers', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2587,7 +2580,6 @@ describe('provider subset constrains fallback', function (): void {
         $record->allowed_providers = ['replicate'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;
@@ -2786,7 +2778,7 @@ describe('provider history isolation from public API', function (): void {
     });
 
     it('outbound webhook payload does not contain provider event history', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2796,7 +2788,6 @@ describe('provider history isolation from public API', function (): void {
         $record->error_code = 'provider_5xx';
         $record->error_payload = ['code' => 'provider_5xx', 'message' => 'Server error'];
         $record->request_payload = ['model' => 'google/nano-banana-2', 'prompt' => 'test', 'webhook_url' => 'https://example.com/webhook'];
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $factory = app(OutboundWebhookPayloadFactory::class);
@@ -2812,14 +2803,13 @@ describe('provider history isolation from public API', function (): void {
 
 describe('max attempts enforcement', function (): void {
     it('prevents fallback when request already has 2 attempts', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $firstAttempt = new ImageGenerationAttemptRecord;
@@ -2862,7 +2852,7 @@ describe('max attempts enforcement', function (): void {
     });
 
     it('allows exactly one fallback then blocks second attempt from retrying again', function (): void {
-        $record = new ImageGenerationRequestRecord;
+        $record = $this->newMediaGenerationRecord();
         $record->model = 'google/nano-banana-2';
         $record->webhook_url = 'https://example.com/webhook';
         $record->provider = 'replicate';
@@ -2871,7 +2861,6 @@ describe('max attempts enforcement', function (): void {
         $record->allowed_providers = ['replicate', 'fal'];
         $record->status = GenerationStatus::Submitted;
         $record->submitted_at = now();
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $failedAttempt = new ImageGenerationAttemptRecord;

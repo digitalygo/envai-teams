@@ -17,8 +17,8 @@ func TestCostLLMPassthrough(t *testing.T) {
 	}{
 		{"zero usage", Usage{}, 0},
 		{"llm cost passthrough", Usage{CostUSD: 0.000023}, 0.000023},
-		{"llm cost added to sprite", Usage{CostUSD: 0.000023, SpriteCPUMs: 3_600_000}, 0.000023 + 0.07},
-		{"llm cost added to ram", Usage{CostUSD: 0.000023, SpriteRAMGBMs: 3_600_000}, 0.000023 + 0.04375},
+		{"llm cost added to sprite", Usage{CostUSD: 0.000023, SpriteCPUMs: 3_600_000}, 0.000023 + 0.0385},
+		{"llm cost added to ram", Usage{CostUSD: 0.000023, SpriteRAMGBMs: 3_600_000}, 0.000023 + 0.021875},
 		{"flat tool call cost", Usage{ToolCalls: 3}, 0.003},
 		{"tool call added to llm", Usage{CostUSD: 0.000023, ToolCalls: 2}, 0.000023 + 0.002},
 	}
@@ -57,14 +57,14 @@ func TestCostSprite(t *testing.T) {
 
 	p := DefaultPricing()
 
-	if got := p.Cost(Usage{SpriteCPUMs: 3_600_000}); math.Abs(got-0.07) > 1e-9 {
-		t.Errorf("Cost(one cpu hour) = %.10f, want 0.07", got)
+	if got := p.Cost(Usage{SpriteCPUMs: 3_600_000}); math.Abs(got-0.0385) > 1e-9 {
+		t.Errorf("Cost(one cpu hour) = %.10f, want 0.0385", got)
 	}
-	if got := p.Cost(Usage{SpriteRAMGBMs: 3_600_000}); math.Abs(got-0.04375) > 1e-9 {
-		t.Errorf("Cost(one ram gb hour) = %.10f, want 0.04375", got)
+	if got := p.Cost(Usage{SpriteRAMGBMs: 3_600_000}); math.Abs(got-0.021875) > 1e-9 {
+		t.Errorf("Cost(one ram gb hour) = %.10f, want 0.021875", got)
 	}
-	if got := p.Cost(Usage{SpriteCPUMs: 3_600_000, SpriteRAMGBMs: 3_600_000}); math.Abs(got-(0.07+0.04375)) > 1e-9 {
-		t.Errorf("Cost(cpu+ram hour) = %.10f, want %v", got, 0.07+0.04375)
+	if got := p.Cost(Usage{SpriteCPUMs: 3_600_000, SpriteRAMGBMs: 3_600_000}); math.Abs(got-(0.0385+0.021875)) > 1e-9 {
+		t.Errorf("Cost(cpu+ram hour) = %.10f, want %v", got, 0.0385+0.021875)
 	}
 }
 
@@ -80,9 +80,9 @@ func TestCostNonFiniteAndNegativeForcesZero(t *testing.T) {
 		{"nan llm cost", DefaultPricing(), Usage{CostUSD: math.NaN()}},
 		{"inf llm cost", DefaultPricing(), Usage{CostUSD: math.Inf(1)}},
 		{"nan llm cost overrides sprite", DefaultPricing(), Usage{CostUSD: math.NaN(), SpriteCPUMs: 3_600_000}},
-		{"negative cpu rate", Pricing{SpriteCPUUSDPerHour: -0.07}, Usage{SpriteCPUMs: 3_600_000}},
+		{"negative cpu rate", Pricing{SpriteCPUUSDPerHour: -0.0385}, Usage{SpriteCPUMs: 3_600_000}},
 		{"nan cpu rate", Pricing{SpriteCPUUSDPerHour: math.NaN()}, Usage{SpriteCPUMs: 3_600_000}},
-		{"negative ram rate", Pricing{SpriteRAMUSDPerGBHour: -0.04375}, Usage{SpriteRAMGBMs: 3_600_000}},
+		{"negative ram rate", Pricing{SpriteRAMUSDPerGBHour: -0.021875}, Usage{SpriteRAMGBMs: 3_600_000}},
 	}
 
 	for _, tt := range tests {
@@ -124,11 +124,11 @@ func TestDefaultPricingEnvDefaults(t *testing.T) {
 	t.Setenv("TOOL_CALL_USD", "")
 
 	p := DefaultPricing()
-	if p.SpriteCPUUSDPerHour != 0.07 {
-		t.Errorf("SpriteCPUUSDPerHour = %v, want 0.07", p.SpriteCPUUSDPerHour)
+	if p.SpriteCPUUSDPerHour != 0.0385 {
+		t.Errorf("SpriteCPUUSDPerHour = %v, want 0.0385", p.SpriteCPUUSDPerHour)
 	}
-	if p.SpriteRAMUSDPerGBHour != 0.04375 {
-		t.Errorf("SpriteRAMUSDPerGBHour = %v, want 0.04375", p.SpriteRAMUSDPerGBHour)
+	if p.SpriteRAMUSDPerGBHour != 0.021875 {
+		t.Errorf("SpriteRAMUSDPerGBHour = %v, want 0.021875", p.SpriteRAMUSDPerGBHour)
 	}
 	if p.ToolCallUSD != 0.001 {
 		t.Errorf("ToolCallUSD = %v, want default 0.001", p.ToolCallUSD)

@@ -37,6 +37,10 @@ func (r *gwFakeResolver) ResolveMemberModel(context.Context, orchestrator.AgentD
 	return r.model, nil
 }
 
+func (r *gwFakeResolver) ModelContextWindow(context.Context, string) (int, error) {
+	return 128000, nil
+}
+
 func gwTeam() orchestrator.TeamDefinition {
 	return orchestrator.TeamDefinition{
 		ID:   "team_1",
@@ -103,7 +107,7 @@ type gwTargetResolver struct{}
 
 func (gwTargetResolver) ResolveChatTarget(_ context.Context, chatID, _ string) (auth.ChatTarget, error) {
 	if chatID == "cht_1" {
-		return auth.ChatTarget{ChatID: "cht_1", WorkspaceID: "wsp_1", TeamID: "team_1"}, nil
+		return auth.ChatTarget{ChatID: "cht_1", ProjectID: "prj_test", WorkspaceID: "wsp_1", TeamID: "team_1"}, nil
 	}
 	return auth.ChatTarget{}, auth.ErrChatNotFound
 }
@@ -119,24 +123,25 @@ func newGWContextStore() *gwContextStore {
 	return &gwContextStore{rows: map[string]chatcontext.Row{}, upserts: map[string][]byte{}}
 }
 
-func (s *gwContextStore) Load(_ context.Context, chatID string) (chatcontext.Row, error) {
+func (s *gwContextStore) Load(_ context.Context, projectID, workspaceID, chatID string) (chatcontext.Row, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.rows[chatID], nil
+	return s.rows[projectID+"\x00"+workspaceID+"\x00"+chatID], nil
 }
 
-func (s *gwContextStore) Upsert(_ context.Context, chatID, workspaceID string, context []byte, compactAtSeq *int64) error {
+func (s *gwContextStore) Upsert(_ context.Context, projectID, workspaceID, chatID string, context []byte, compactAtSeq *int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.upserts[chatID] = append([]byte(nil), context...)
-	s.rows[chatID] = chatcontext.Row{Found: true, Context: append([]byte(nil), context...), CompactAtSeq: compactAtSeq}
+	key := projectID + "\x00" + workspaceID + "\x00" + chatID
+	s.upserts[key] = append([]byte(nil), context...)
+	s.rows[key] = chatcontext.Row{Found: true, Context: append([]byte(nil), context...), CompactAtSeq: compactAtSeq}
 	return nil
 }
 
 func (s *gwContextStore) contextFor(chatID string) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.upserts[chatID]
+	return s.upserts["prj_test\x00wsp_1\x00"+chatID]
 }
 
 // newRestoreAPI wires an api over a real chat.Manager with a fake resolver,
@@ -152,7 +157,7 @@ func newRestoreAPI(t *testing.T, store *gwContextStore) (*api, *chat.Manager) {
 func restoreRequest(t *testing.T, chatID, body string) *http.Request {
 	t.Helper()
 	req := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/"+chatID+"/restore", strings.NewReader(body))
-	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	req = req.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	return req
 }
 
@@ -297,7 +302,7 @@ func TestRestoreChatTurnInProgress(t *testing.T) {
 
 	// Open a turn via the messages endpoint, routed like production.
 	msgReq := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages", strings.NewReader(`{"message":"run"}`))
-	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{UserID: "usr_1"}))
+	msgReq = msgReq.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
 	msgRec := httptest.NewRecorder()
 	msgRouter := chi.NewRouter()
 	msgRouter.Post("/api/v1/atp/v3/chats/{chat_id}/messages", http.HandlerFunc(a.messagesChat))

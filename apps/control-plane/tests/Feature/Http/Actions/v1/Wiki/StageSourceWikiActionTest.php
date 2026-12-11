@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use App\Actions\v1\Wiki\StageSourceWikiAction;
 use App\Models\WikiSource;
-use App\Models\Workspace;
 use App\Services\Wiki\CatalogService;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -14,8 +13,11 @@ beforeEach(function (): void {
     config(['wiki.enabled' => true, 'wiki.source_disk' => 'wiki-test', 'wiki.service_token' => 'testing-service-token']);
     Storage::fake('wiki-test');
     Queue::fake();
-    $this->workspace = Workspace::factory()->create();
-    $this->actingAs($this->workspace->owner);
+    $tenant = WikiFixtures::tenant();
+    $this->workspace = $tenant['workspace'];
+    $this->key = $tenant['key'];
+    $this->token = $tenant['token'];
+    $this->withToken($this->token);
     $this->base = '/api/v1/workspaces/'.$this->workspace->id;
 });
 

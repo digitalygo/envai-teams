@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\AgentDefinition;
+use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -14,16 +15,21 @@ describe('AgentDefinition', function (): void {
         expect($agent->getKey())->toStartWith('agt_');
     });
 
-    it('does not mass assign user_id', function (): void {
+    it('does not mass assign project_id, created_by_user_id or user_id', function (): void {
+        $project = Project::factory()->create();
         $user = User::factory()->create();
 
         $agent = new AgentDefinition([
             'name' => 'Test agent',
             'system_prompt' => 'You are a test agent.',
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
             'user_id' => $user->getKey(),
         ]);
 
-        expect($agent->user_id)->toBeNull();
+        expect($agent->project_id)->toBeNull();
+        expect($agent->created_by_user_id)->toBeNull();
+        expect($agent->getAttributes())->not->toHaveKey('user_id');
     });
 
     it('defaults mode and jsonb fields on new models', function (): void {
@@ -69,21 +75,40 @@ describe('AgentDefinition', function (): void {
         expect($fresh->can_write_skills)->toBeTrue();
     });
 
-    it('returns the owner user', function (): void {
+    it('returns the project and the creator audit', function (): void {
+        $project = Project::factory()->create();
         $user = User::factory()->create();
-        $agent = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
+        $agent = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
 
-        expect($agent->owner->getKey())->toBe($user->getKey());
-        expect($agent->owner)->toBeInstanceOf(User::class);
+        expect($agent->project->getKey())->toBe($project->getKey());
+        expect($agent->creator->getKey())->toBe($user->getKey());
+        expect($agent->creator)->toBeInstanceOf(User::class);
+    });
+
+    it('keeps the agent when the creator is deleted', function (): void {
+        $project = Project::factory()->create();
+        $user = User::factory()->create();
+        $agent = AgentDefinition::factory()->create([
+            'project_id' => $project->getKey(),
+            'created_by_user_id' => $user->getKey(),
+        ]);
+
+        $user->delete();
+
+        expect($agent->fresh())->not->toBeNull();
+        expect($agent->fresh()->created_by_user_id)->toBeNull();
     });
 
     it('returns the teams it belongs to', function (): void {
-        $user = User::factory()->create();
-        $agent = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
-        $team = Team::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $agent = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
+        $team = Team::factory()->create(['project_id' => $project->getKey()]);
         DB::table('team_agents')->insert([
             'team_id' => $team->getKey(),
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'agent_definition_id' => $agent->getKey(),
             'position' => 1,
             'created_at' => now(),
@@ -95,14 +120,23 @@ describe('AgentDefinition', function (): void {
     });
 
     it('returns the teams it orchestrates', function (): void {
-        $user = User::factory()->create();
-        $agent = AgentDefinition::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $agent = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $agent->getKey(),
         ]);
 
         expect($agent->orchestratedTeams)->toHaveCount(1);
         expect($agent->orchestratedTeams->first()->getKey())->toBe($team->getKey());
+    });
+
+    it('soft deletes the agent', function (): void {
+        $agent = AgentDefinition::factory()->create();
+
+        $agent->delete();
+
+        expect(AgentDefinition::query()->find($agent->getKey()))->toBeNull();
+        expect(AgentDefinition::withTrashed()->find($agent->getKey()))->not->toBeNull();
     });
 });

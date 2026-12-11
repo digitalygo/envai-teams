@@ -9,7 +9,8 @@ use App\Http\Resources\v1\Model\ModelCatalogResource;
 use App\Models\LlmModel;
 use App\Models\ModelDefault;
 use App\Models\Team;
-use App\Models\User;
+use App\Services\Tenancy\ProjectContext;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Lorisleiva\Actions\Concerns\AsAction;
 
@@ -20,10 +21,10 @@ final class IndexModelAction
     /**
      * @return array<string, mixed>
      */
-    public function handle(User $user): array
+    public function handle(ProjectContext $context): array
     {
         $models = LlmModel::query()
-            ->upstreamAvailable()
+            ->chatAvailable()
             ->orderBy('id')
             ->get();
 
@@ -37,6 +38,7 @@ final class IndexModelAction
                 'owned_by' => $model->provider,
                 'type' => 'llm',
                 'deprecated' => $model->isDeprecated(),
+                'selectable' => $model->isSelectable(),
                 'sunset_at' => $model->sunset_at?->toISOString(),
                 'display_name' => $model->display_name,
                 'description' => $model->description,
@@ -57,11 +59,13 @@ final class IndexModelAction
             ];
         }
 
-        $teams = Team::query()
-            ->where('user_id', $user->getKey())
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->get();
+        $teams = $context->projectIdOrNull() === null
+            ? collect()
+            : Team::query()
+                ->where('project_id', $context->projectId())
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get();
 
         foreach ($teams as $team) {
             $data[] = [
@@ -76,7 +80,9 @@ final class IndexModelAction
             ];
         }
 
-        $defaults = ModelDefault::query()->pluck('model_id', 'role');
+        $defaults = ModelDefault::query()
+            ->whereHas('model', fn (Builder $query): Builder => $query->chatCapable())
+            ->pluck('model_id', 'role');
 
         return [
             'object' => 'list',
@@ -88,8 +94,8 @@ final class IndexModelAction
         ];
     }
 
-    public function asController(IndexModelRequest $request): JsonResponse
+    public function asController(IndexModelRequest $request, ProjectContext $context): JsonResponse
     {
-        return (new ModelCatalogResource($this->handle($request->user())))->response();
+        return (new ModelCatalogResource($this->handle($context)))->response();
     }
 }

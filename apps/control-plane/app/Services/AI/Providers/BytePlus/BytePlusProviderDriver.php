@@ -44,6 +44,8 @@ final class BytePlusProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractBytePlusImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a BytePlus image model driver.',

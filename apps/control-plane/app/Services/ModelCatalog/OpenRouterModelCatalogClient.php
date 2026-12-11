@@ -162,7 +162,7 @@ final class OpenRouterModelCatalogClient
                     ->connectTimeout($this->connectTimeoutSeconds)
                     ->timeout($this->timeoutSeconds)
                     ->withOptions(['allow_redirects' => false])
-                    ->get('/models/user', ['limit' => $this->pageSize, 'offset' => $offset]);
+                    ->get('/models/user', ['limit' => $this->pageSize, 'offset' => $offset, 'output_modalities' => 'all']);
             } catch (ConnectionException) {
                 if ($attempt >= $this->maxAttempts) {
                     throw ModelCatalogSyncException::connectionFailed();

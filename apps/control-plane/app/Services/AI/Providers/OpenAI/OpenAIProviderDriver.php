@@ -42,6 +42,8 @@ final class OpenAIProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractOpenAIImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be an OpenAI image model driver.',

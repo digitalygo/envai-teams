@@ -1,7 +1,3 @@
-// Package clienttools implements the user-scoped registry of client tools
-// and the authorization resolver that intersects it with
-// agent_definition.tools (DRC-envai-aaas-client-tools.md, "Tool
-// registration" and "Permission model").
 package clienttools
 
 import (
@@ -9,7 +5,6 @@ import (
 	"time"
 )
 
-// Definition is one registered client tool resolved from user_tools.
 // Parameters is the raw JSON Schema shown to the LLM as the function-call
 // shape; Timeout is the caller-side deadline to post tool-output.
 type Definition struct {
@@ -37,9 +32,6 @@ type Warning struct {
 
 // Reasons reported by Resolve.
 const (
-	// ReasonNotRegistered marks an authorized tool name with no matching user
-	// registration: it is dropped at runtime and the agent never sees it
-	// (DRC-envai-aaas-client-tools.md "Permission model").
 	ReasonNotRegistered = "not_registered"
 )
 

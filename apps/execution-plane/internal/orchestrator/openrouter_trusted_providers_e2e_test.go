@@ -17,6 +17,7 @@ type routingRequestRecord struct {
 	stream      bool
 	model       string
 	hasDelegate bool
+	toolNames   []string
 }
 
 type routingRecorder struct {
@@ -28,6 +29,30 @@ func (r *routingRecorder) snapshot() []routingRequestRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]routingRequestRecord(nil), r.requests...)
+}
+
+func countToolName(names []string, want string) int {
+	n := 0
+	for _, name := range names {
+		if name == want {
+			n++
+		}
+	}
+	return n
+}
+
+func wireSystemContent(t *testing.T, body map[string]any) string {
+	t.Helper()
+	messages, ok := body["messages"].([]any)
+	if !ok || len(messages) == 0 {
+		t.Fatalf("wire messages = %v, want a system message first", body["messages"])
+	}
+	first, ok := messages[0].(map[string]any)
+	if !ok {
+		t.Fatalf("wire message 0 = %v, want an object", messages[0])
+	}
+	content, _ := first["content"].(string)
+	return content
 }
 
 func startRoutingServer(t *testing.T, respond func(rec routingRequestRecord) (int, string, string)) (*httptest.Server, *routingRecorder) {
@@ -52,6 +77,9 @@ func startRoutingServer(t *testing.T, respond func(rec routingRequestRecord) (in
 			for _, tool := range tools {
 				m, _ := tool.(map[string]any)
 				fn, _ := m["function"].(map[string]any)
+				if name, ok := fn["name"].(string); ok {
+					rec.toolNames = append(rec.toolNames, name)
+				}
 				if fn["name"] == "delegate_task" {
 					rec.hasDelegate = true
 				}
@@ -192,6 +220,15 @@ func TestOpenRouterExecuteTurnStreamingDelegationCarriesMandatoryPolicy(t *testi
 			t.Fatalf("request 2 = stream %v delegate %v, want the parent synthesis call", rec.stream, rec.hasDelegate)
 		}
 	}
+	if got := countToolName(requests[0].toolNames, "delegate_task"); got != 1 {
+		t.Fatalf("initial root delegate_task count = %d, want exactly 1 in %v", got, requests[0].toolNames)
+	}
+	if got := countToolName(requests[2].toolNames, "delegate_task"); got != 1 {
+		t.Fatalf("continuation root delegate_task count = %d, want exactly 1 in %v", got, requests[2].toolNames)
+	}
+	if got := countToolName(requests[1].toolNames, "delegate_task"); got != 0 {
+		t.Fatalf("child delegate_task count = %d, want 0 in %v", got, requests[1].toolNames)
+	}
 	if requests[0].model != "orch-model" || requests[2].model != "orch-model" {
 		t.Fatalf("parent models = %q/%q, want orch-model unchanged", requests[0].model, requests[2].model)
 	}
@@ -224,7 +261,8 @@ func TestOpenRouterExecuteTurnCompactionCarriesMandatoryPolicy(t *testing.T) {
 	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
 	client := NewOpenRouterClient("sk-compact", server.URL)
 	rt := newTestRuntime(resolver, client)
-	rt.SetCompaction(CompactionConfig{ContextWindowTokens: 180, Threshold: 0.5})
+	resolver.contextWindow = 180
+	rt.SetCompaction(CompactionConfig{Threshold: 0.5})
 	buf := &EventBuffer{}
 
 	u1 := longMessage("user", "a", 120)
@@ -259,8 +297,17 @@ func TestOpenRouterExecuteTurnCompactionCarriesMandatoryPolicy(t *testing.T) {
 
 	parent := requests[1]
 	assertMandatoryProviderPolicy(t, parent.body)
-	if !parent.stream || !parent.hasDelegate {
-		t.Fatalf("request 1 = stream %v delegate %v, want the streaming parent", parent.stream, parent.hasDelegate)
+	if !parent.stream || parent.hasDelegate {
+		t.Fatalf("request 1 = stream %v delegate %v, want the streaming parent without delegate_task for a team with no members", parent.stream, parent.hasDelegate)
+	}
+	if got := countToolName(parent.toolNames, "delegate_task"); got != 0 {
+		t.Fatalf("parent delegate_task count = %d, want 0 in %v", got, parent.toolNames)
+	}
+	if got := countToolName(parent.toolNames, "set_chat_title"); got != 1 {
+		t.Fatalf("parent set_chat_title count = %d, want exactly 1 in %v", got, parent.toolNames)
+	}
+	if system := wireSystemContent(t, parent.body); strings.Contains(system, "delegate_task") {
+		t.Fatalf("parent system prompt mentions delegate_task for a team with no members: %q", system)
 	}
 	if parent.model != "orch-model" {
 		t.Fatalf("parent model = %q, want orch-model", parent.model)
@@ -274,6 +321,61 @@ func TestOpenRouterExecuteTurnCompactionCarriesMandatoryPolicy(t *testing.T) {
 	}
 	if len(events) == 0 || events[len(events)-1].Type != EventTurnCompleted {
 		t.Fatalf("terminal event = %v, want turn.completed last", events)
+	}
+}
+
+func TestOpenRouterExecuteTurnWithoutSubagentsOmitsDelegateTask(t *testing.T) {
+	t.Parallel()
+	primaryOnly := Member{Agent: AgentDefinition{ID: "agt_boss", Name: "boss", Mode: ModePrimary, Permissions: PermissionSet{}}, Position: 0, Role: "leader"}
+	cases := []struct {
+		name string
+		team TeamDefinition
+	}{
+		{"no members", testTeam(nil)},
+		{"primary only", testTeam(nil, primaryOnly)},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			server, recorder := startRoutingServer(t, func(rec routingRequestRecord) (int, string, string) {
+				if rec.stream {
+					return http.StatusOK, "text/event-stream", sseBody(sseContentChunk("direct answer"), sseUsageChunk(5, 3))
+				}
+				return http.StatusOK, "application/json", nonStreamContentBody("compact summary", 2, 1)
+			})
+			resolver := &fakeResolver{team: test.team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+			client := NewOpenRouterClient("sk-no-subagents", server.URL)
+			rt := newTestRuntime(resolver, client)
+			buf := &EventBuffer{}
+			completion, err := rt.ExecuteTurn(context.Background(), testRequest("cht_1", testUser("Ciao")), buf)
+			if err != nil {
+				t.Fatalf("ExecuteTurn() error = %v", err)
+			}
+			if completion.Status != StatusSucceeded {
+				t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
+			}
+			requests := recorder.snapshot()
+			if len(requests) != 1 {
+				t.Fatalf("provider requests = %d, want 1 streaming parent", len(requests))
+			}
+			parent := requests[0]
+			assertMandatoryProviderPolicy(t, parent.body)
+			if !parent.stream {
+				t.Fatalf("parent stream = false, want the streaming parent")
+			}
+			if got := countToolName(parent.toolNames, "delegate_task"); got != 0 {
+				t.Fatalf("parent delegate_task count = %d, want 0 in %v", got, parent.toolNames)
+			}
+			if got := countToolName(parent.toolNames, "set_chat_title"); got != 1 {
+				t.Fatalf("parent set_chat_title count = %d, want exactly 1 in %v", got, parent.toolNames)
+			}
+			system := wireSystemContent(t, parent.body)
+			if strings.Contains(system, "delegate_task") || strings.Contains(system, "You may delegate") {
+				t.Fatalf("parent system prompt instructs delegation without subagents: %q", system)
+			}
+			if !strings.Contains(system, "set_chat_title") {
+				t.Fatalf("parent system prompt = %q, want set_chat_title guidance retained", system)
+			}
+		})
 	}
 }
 

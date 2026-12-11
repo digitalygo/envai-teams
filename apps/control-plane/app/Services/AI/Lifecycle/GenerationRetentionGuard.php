@@ -15,7 +15,13 @@ final class GenerationRetentionGuard
 {
     private const array REQUEST_COLUMNS = [
         'id',
-        'user_id',
+        'project_id',
+        'api_key_id',
+        'created_by_user_id',
+        'billing_contribution_amount',
+        'billing_contribution_currency',
+        'billing_contribution_category',
+        'billing_contribution_provenance',
         'status',
         'provider',
         'model',
@@ -80,15 +86,15 @@ final class GenerationRetentionGuard
         return $this->clock->isActive($expiresAt);
     }
 
-    public function activeRequest(string $requestId, ?string $userId = null, bool $lock = false): ?ImageGenerationRequestRecord
+    public function activeRequest(string $requestId, ?string $projectId = null, bool $lock = false): ?ImageGenerationRequestRecord
     {
         $query = ImageGenerationRequestRecord::query()
             ->select(self::REQUEST_COLUMNS)
             ->whereKey($requestId)
             ->whereRaw('expires_at > clock_timestamp()');
 
-        if ($userId !== null) {
-            $query->where('user_id', $userId);
+        if ($projectId !== null) {
+            $query->where('project_id', $projectId);
         }
 
         if ($lock) {

@@ -15,7 +15,7 @@ PLATFORM = "linux/amd64"
 IMMUTABLE_PIN_RE = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
 )
-EXPECTED_COMPONENTS = ("control-plane", "execution-plane", "edge")
+EXPECTED_COMPONENTS = ("control-plane", "execution-plane", "edge", "console")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SHORT_SHA_RE = re.compile(r"^[0-9a-f]{12}\Z")
 RELEASE_TAG_RE = re.compile(
@@ -479,6 +479,8 @@ def promote_images(
             "execution_plane_digest": by_component["execution-plane"].digest,
             "edge_reference": by_component["edge"].image + "@" + by_component["edge"].digest,
             "edge_digest": by_component["edge"].digest,
+            "console_reference": by_component["console"].image + "@" + by_component["console"].digest,
+            "console_digest": by_component["console"].digest,
             "release_tag": release_tag,
             "sha": by_component["control-plane"].sha,
             "promoted": ",".join(pushed),

@@ -6,6 +6,7 @@ namespace App\Http\Requests\v1\Chat;
 
 use App\Models\Chat;
 use App\Models\Workspace;
+use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -26,11 +27,11 @@ final class StoreChatRequest extends FormRequest
      */
     public function rules(): array
     {
-        $user = $this->user();
-
         return [
-            'team_id' => ['required', 'string', 'max:31', Rule::exists('teams', 'id')->where('user_id', $user->getKey())],
+            'team_id' => ['required', 'string', 'max:31', Rule::exists('teams', 'id')->where('project_id', app(ProjectContext::class)->projectId())->whereNull('deleted_at')],
             'workspace_id' => ['prohibited'],
+            'project_id' => ['prohibited'],
+            'created_by_user_id' => ['prohibited'],
             'user_id' => ['prohibited'],
         ];
     }

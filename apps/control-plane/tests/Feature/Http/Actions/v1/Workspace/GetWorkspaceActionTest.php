@@ -2,31 +2,44 @@
 
 declare(strict_types=1);
 
-use App\Models\User;
+use App\Models\Project;
 use App\Models\Workspace;
 use Illuminate\Support\Str;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
+
+function workspaceBearer(Project $project): string
+{
+    [, $token] = test()->projectKey($project);
+
+    return $token;
+}
 
 describe('Get Workspace endpoint', function (): void {
-    it('returns a workspace owned by the authenticated user', function (): void {
-        $user = User::factory()->create();
+    it('returns a workspace of the authenticated project', function (): void {
+        $project = Project::factory()->create();
         $workspace = Workspace::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Product analytics',
             'metadata' => ['region' => 'eu'],
         ]);
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}");
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/workspaces/{$workspace->getKey()}");
 
         $response
             ->assertOk()
             ->assertJsonPath('data.id', $workspace->getKey())
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.name', 'Product analytics')
             ->assertJsonPath('data.metadata', ['region' => 'eu'])
             ->assertJsonStructure([
                 'data' => [
                     'id',
-                    'user_id',
+                    'project_id',
+                    'created_by_user_id',
                     'name',
                     'metadata',
                     'created_at',
@@ -35,43 +48,49 @@ describe('Get Workspace endpoint', function (): void {
             ]);
     });
 
-    it('returns 403 for a workspace owned by another user', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $owner->getKey()]);
+    it('returns 404 for a workspace of another project', function (): void {
+        $project = Project::factory()->create();
+        $otherProject = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $otherProject->getKey()]);
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}");
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/workspaces/{$workspace->getKey()}");
 
         $response
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied')
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data');
     });
 
-    it('never exposes another owner workspace metadata and name on get', function (): void {
-        $owner = User::factory()->create();
-        $intruder = User::factory()->create();
+    it('never exposes another project workspace metadata and name on get', function (): void {
+        $project = Project::factory()->create();
+        $otherProject = Project::factory()->create();
         $secret = 'sk-secret-do-not-leak';
         $workspace = Workspace::factory()->create([
-            'user_id' => $owner->getKey(),
+            'project_id' => $otherProject->getKey(),
             'name' => 'Secret workspace',
             'metadata' => ['api_key' => $secret],
         ]);
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($intruder)->getJson("/api/v1/workspaces/{$workspace->getKey()}");
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson("/api/v1/workspaces/{$workspace->getKey()}");
 
         $response
-            ->assertForbidden()
-            ->assertJsonPath('error.type', 'access_denied')
+            ->assertNotFound()
+            ->assertJsonPath('error.type', 'not_found')
             ->assertJsonMissingPath('data')
             ->assertDontSee($secret)
             ->assertDontSee('Secret workspace');
     });
 
     it('returns 404 for a non-existent workspace', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/workspaces/wsp_doesnotexist');
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/workspaces/wsp_doesnotexist');
 
         $response
             ->assertNotFound()
@@ -80,9 +99,11 @@ describe('Get Workspace endpoint', function (): void {
     });
 
     it('rejects a workspace route id with a foreign chat_ prefix', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/workspaces/cht_'.Str::ulid());
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/workspaces/cht_'.Str::ulid());
 
         $response
             ->assertNotFound()
@@ -91,9 +112,11 @@ describe('Get Workspace endpoint', function (): void {
     });
 
     it('rejects a workspace route id with a wrong prefix', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = workspaceBearer($project);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/workspaces/usr_'.Str::ulid());
+        $response = $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/v1/workspaces/usr_'.Str::ulid());
 
         $response
             ->assertNotFound()
@@ -102,8 +125,8 @@ describe('Get Workspace endpoint', function (): void {
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
-        $user = User::factory()->create();
-        $workspace = Workspace::factory()->create(['user_id' => $user->getKey()]);
+        $project = Project::factory()->create();
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
 
         $response = $this->getJson("/api/v1/workspaces/{$workspace->getKey()}");
 

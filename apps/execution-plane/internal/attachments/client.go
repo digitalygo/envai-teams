@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 )
 
 var safeErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,119}$`)
@@ -33,29 +35,39 @@ type Manifest struct {
 }
 
 type NativeFile struct {
-	UserID       string `json:"user_id"`
-	WorkspaceID  string `json:"workspace_id"`
-	ChatID       string `json:"chat_id"`
-	InputID      string `json:"input_id"`
-	AttachmentID string `json:"attachment_id"`
-	Name         string `json:"original_name"`
-	MIME         string `json:"mime_type"`
-	SHA256       string `json:"sha256"`
-	Revision     int64  `json:"revision"`
-	Bytes        int64  `json:"bytes"`
+	ProjectID      string `json:"project_id"`
+	OriginAPIKeyID string `json:"origin_api_key_id"`
+	WorkspaceID    string `json:"workspace_id"`
+	ChatID         string `json:"chat_id"`
+	InputID        string `json:"input_id"`
+	AttachmentID   string `json:"attachment_id"`
+	Name           string `json:"original_name"`
+	MIME           string `json:"mime_type"`
+	SHA256         string `json:"sha256"`
+	Revision       int64  `json:"revision"`
+	Bytes          int64  `json:"bytes"`
 }
 
 type Prepared struct {
-	InputID  string     `json:"input_id"`
-	TurnID   string     `json:"turn_id"`
-	Message  string     `json:"message"`
-	Input    string     `json:"prepared_input"`
-	Manifest []Manifest `json:"manifest"`
-	Accepted bool       `json:"accepted"`
+	NativeTasks bool       `json:"native_tasks"`
+	StrictModel bool       `json:"strict_model"`
+	Model       string     `json:"model,omitempty"`
+	ProjectID   string     `json:"project_id"`
+	APIKeyID    string     `json:"api_key_id"`
+	InputID     string     `json:"input_id"`
+	TurnID      string     `json:"turn_id"`
+	Message     string     `json:"message"`
+	Input       string     `json:"prepared_input"`
+	Manifest    []Manifest `json:"manifest"`
+	Accepted    bool       `json:"accepted"`
 }
 
 type Request struct {
-	UserID      string   `json:"user_id"`
+	NativeTasks bool     `json:"native_tasks,omitempty"`
+	StrictModel bool     `json:"strict_model,omitempty"`
+	Model       *string  `json:"model,omitempty"`
+	ProjectID   string   `json:"project_id"`
+	APIKeyID    string   `json:"api_key_id"`
 	WorkspaceID string   `json:"workspace_id"`
 	ChatID      string   `json:"chat_id"`
 	Message     string   `json:"message"`
@@ -63,15 +75,23 @@ type Request struct {
 	Key         string   `json:"idempotency_key"`
 }
 
+func (r Request) model() string {
+	if r.Model == nil {
+		return ""
+	}
+	return *r.Model
+}
+
 type ContentRequest struct {
-	UserID       string `json:"user_id"`
-	WorkspaceID  string `json:"workspace_id"`
-	ChatID       string `json:"chat_id"`
-	InputID      string `json:"input_id"`
-	AttachmentID string `json:"attachment_id"`
-	Revision     int64  `json:"revision"`
-	SHA256       string `json:"sha256"`
-	Bytes        int64  `json:"bytes"`
+	ProjectID    string
+	APIKeyID     string
+	WorkspaceID  string
+	ChatID       string
+	InputID      string
+	AttachmentID string
+	Revision     int64
+	SHA256       string
+	Bytes        int64
 }
 
 type Content struct {
@@ -88,6 +108,8 @@ type Content struct {
 type Resolver interface {
 	Prepare(context.Context, Request) (Prepared, error)
 }
+
+var ErrAttributionMismatch = errors.New("attachment attribution mismatch")
 
 type Error struct {
 	Status int
@@ -106,13 +128,13 @@ func NewClient(base, token string) *Client {
 	return &Client{Endpoint: strings.TrimRight(base, "/") + "/api/v1/internal/chat-attachments/resolve", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-func NativeFiles(userID, workspaceID, chatID, inputID string, manifest []Manifest) []NativeFile {
+func NativeFiles(projectID, originAPIKeyID, workspaceID, chatID, inputID string, manifest []Manifest) []NativeFile {
 	out := make([]NativeFile, 0, len(manifest))
 	for _, file := range manifest {
 		if file.Mode != "native" {
 			continue
 		}
-		out = append(out, NativeFile{UserID: userID, WorkspaceID: workspaceID, ChatID: chatID, InputID: inputID, AttachmentID: file.ID, Name: file.Name, MIME: file.MIME, SHA256: file.SHA256, Revision: file.Revision, Bytes: file.Bytes})
+		out = append(out, NativeFile{ProjectID: projectID, OriginAPIKeyID: originAPIKeyID, WorkspaceID: workspaceID, ChatID: chatID, InputID: inputID, AttachmentID: file.ID, Name: file.Name, MIME: file.MIME, SHA256: file.SHA256, Revision: file.Revision, Bytes: file.Bytes})
 	}
 	return out
 }
@@ -121,6 +143,9 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	var result Prepared
 	if c.Token == "" {
 		return result, &Error{Status: 503, Code: "attachment_service_unavailable"}
+	}
+	if request.ProjectID == "" || request.APIKeyID == "" {
+		return result, ErrAttributionMismatch
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -144,6 +169,18 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
 	}
 	result = envelope.Data
+	if result.NativeTasks != request.NativeTasks {
+		return Prepared{}, errors.New("attachment_execution_policy_mismatch")
+	}
+	if result.StrictModel != request.StrictModel {
+		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+	}
+	if result.Model != request.model() {
+		return Prepared{}, errors.New("attachment_model_policy_mismatch")
+	}
+	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {
+		return Prepared{}, ErrAttributionMismatch
+	}
 	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
 		return Prepared{}, errors.New("attachment_response_invalid")
 	}
@@ -160,7 +197,34 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 	if c.Token == "" {
 		return result, &Error{Status: 503, Code: "attachment_service_unavailable"}
 	}
-	payload, err := json.Marshal(map[string]any{"user_id": request.UserID, "workspace_id": request.WorkspaceID, "chat_id": request.ChatID, "content": map[string]any{"input_id": request.InputID, "attachment_id": request.AttachmentID, "revision": request.Revision, "sha256": request.SHA256, "bytes": request.Bytes}})
+	if request.ProjectID == "" || request.APIKeyID == "" || request.WorkspaceID == "" || request.ChatID == "" || request.InputID == "" || request.AttachmentID == "" || request.Revision < 1 || request.Bytes < 0 || len(request.SHA256) != 64 {
+		return result, ErrAttributionMismatch
+	}
+	payload, err := json.Marshal(struct {
+		ProjectID   string `json:"project_id"`
+		APIKeyID    string `json:"api_key_id"`
+		WorkspaceID string `json:"workspace_id"`
+		ChatID      string `json:"chat_id"`
+		Content     struct {
+			InputID      string `json:"input_id"`
+			AttachmentID string `json:"attachment_id"`
+			Revision     int64  `json:"revision"`
+			SHA256       string `json:"sha256"`
+			Bytes        int64  `json:"bytes"`
+		} `json:"content"`
+	}{
+		ProjectID:   request.ProjectID,
+		APIKeyID:    request.APIKeyID,
+		WorkspaceID: request.WorkspaceID,
+		ChatID:      request.ChatID,
+		Content: struct {
+			InputID      string `json:"input_id"`
+			AttachmentID string `json:"attachment_id"`
+			Revision     int64  `json:"revision"`
+			SHA256       string `json:"sha256"`
+			Bytes        int64  `json:"bytes"`
+		}{InputID: request.InputID, AttachmentID: request.AttachmentID, Revision: request.Revision, SHA256: request.SHA256, Bytes: request.Bytes},
+	})
 	if err != nil {
 		return result, err
 	}
@@ -202,10 +266,14 @@ func (c *Client) Content(ctx context.Context, request ContentRequest) (Content, 
 }
 
 func (c *Client) Resolve(ctx context.Context, file NativeFile) ([]byte, error) {
-	if file.UserID == "" || file.WorkspaceID == "" || file.ChatID == "" || file.InputID == "" {
+	identity, ok := auth.IdentityFromContext(ctx)
+	if !ok || identity.ProjectID == "" || identity.KeyID == "" || file.ProjectID == "" || identity.ProjectID != file.ProjectID {
+		return nil, ErrAttributionMismatch
+	}
+	if file.OriginAPIKeyID == "" || file.WorkspaceID == "" || file.ChatID == "" || file.InputID == "" || file.AttachmentID == "" || file.Revision < 1 || file.Bytes < 0 || len(file.SHA256) != 64 {
 		return nil, &Error{Status: 503, Code: "attachment_reference_invalid"}
 	}
-	content, err := c.Content(ctx, ContentRequest{UserID: file.UserID, WorkspaceID: file.WorkspaceID, ChatID: file.ChatID, InputID: file.InputID, AttachmentID: file.AttachmentID, Revision: file.Revision, SHA256: file.SHA256, Bytes: file.Bytes})
+	content, err := c.Content(ctx, ContentRequest{ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: file.WorkspaceID, ChatID: file.ChatID, InputID: file.InputID, AttachmentID: file.AttachmentID, Revision: file.Revision, SHA256: file.SHA256, Bytes: file.Bytes})
 	if err != nil {
 		return nil, err
 	}

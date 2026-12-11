@@ -27,7 +27,6 @@ final class ImageUploadRecord extends Model
     protected $table = 'image_uploads';
 
     protected $fillable = [
-        'user_id',
         'request_id',
         'disk',
         'file_path',

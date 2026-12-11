@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Jobs\PruneChatEvents;
+use App\Models\ApiKey;
 use App\Models\Chat;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -14,6 +15,8 @@ function createPrunableChatEvent(Chat $chat, array $overrides = []): void
 {
     DB::table('chat_events')->insert([
         'id' => 'evt_'.(string) Str::ulid(),
+        'project_id' => $chat->project_id,
+        'api_key_id' => ApiKey::factory()->create(['project_id' => $chat->project_id])->getKey(),
         'chat_id' => $chat->getKey(),
         'workspace_id' => $chat->workspace_id,
         'seq' => DB::table('chat_events')->where('chat_id', $chat->getKey())->count() + 1,

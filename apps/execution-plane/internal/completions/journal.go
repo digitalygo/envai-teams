@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -16,9 +17,12 @@ var ErrTurnClaim = errors.New("completions: turn claim unavailable")
 var ErrTurnPending = errors.New("completions: authoritative terminal commit pending")
 
 type Claim struct {
+	ExecutionKind   string `json:"execution_kind,omitempty"`
 	Replayed        bool
 	ProtocolVersion int `json:"protocol_version,omitempty"`
 	TurnID          string
+	ProjectID       string
+	APIKeyID        string
 	Token           string
 	Fence           int64
 	StartedAt       time.Time
@@ -36,21 +40,24 @@ type Journal struct {
 }
 
 func (j *Journal) Accept(ctx context.Context, r Record) (Claim, error) {
-	return j.accept(ctx, r, "", nil)
+	return j.accept(ctx, r, "", nil, "turn")
 }
 
 func (j *Journal) AcceptInput(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
-	return j.accept(ctx, r, inputID, snapshot)
+	return j.accept(ctx, r, inputID, snapshot, "turn")
 }
 
-func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte) (Claim, error) {
+func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot []byte, kind string) (Claim, error) {
 	if r.ProtocolVersion == 0 {
 		r.ProtocolVersion = protocol.Current
 	}
 	if r.ProtocolVersion != protocol.Current {
 		return Claim{}, protocol.ErrUpgradeRequired
 	}
-	claim := Claim{ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
+	if r.ProjectID == "" || r.APIKeyID == "" || r.WorkspaceID == "" || r.ChatID == "" || r.TeamID == "" {
+		return Claim{}, ErrTurnClaim
+	}
+	claim := Claim{ExecutionKind: kind, ProtocolVersion: r.ProtocolVersion, TurnID: r.ID, ProjectID: r.ProjectID, APIKeyID: r.APIKeyID, Token: usage.ID("claim_"), Fence: 1, StartedAt: r.StartedAt}
 	if inputID == "" {
 		if err := j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
 			return Claim{}, err
@@ -62,15 +69,19 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var chat string
-	err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE id=$1 AND user_id=$2 AND workspace_id=$3 AND team_id=$4 FOR UPDATE`, r.ChatID, r.UserID, r.WorkspaceID, r.TeamID).Scan(&chat)
+	err = tx.QueryRow(ctx, `SELECT id FROM chats WHERE id=$1 AND project_id=$2 AND workspace_id=$3 AND team_id=$4 AND deleted_at IS NULL FOR UPDATE`, r.ChatID, r.ProjectID, r.WorkspaceID, r.TeamID).Scan(&chat)
 	if err != nil {
+		return Claim{}, ErrTurnClaim
+	}
+	var activeKey string
+	if err = tx.QueryRow(ctx, `SELECT k.id FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL`, r.APIKeyID, r.ProjectID).Scan(&activeKey); err != nil {
 		return Claim{}, ErrTurnClaim
 	}
 	if inputID != "" {
 		var accepted *time.Time
 		var manifest []byte
 		var retention int
-		if err = tx.QueryRow(ctx, `SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND user_id=$4 AND workspace_id=$5 AND snapshot_state='ready' FOR UPDATE`, inputID, r.ID, r.ChatID, r.UserID, r.WorkspaceID).Scan(&accepted, &manifest, &retention); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6 AND snapshot_state='ready' FOR UPDATE`, inputID, r.ID, r.ChatID, r.ProjectID, r.APIKeyID, r.WorkspaceID).Scan(&accepted, &manifest, &retention); err != nil {
 			return Claim{}, ErrTurnClaim
 		}
 		if accepted != nil {
@@ -85,31 +96,31 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 		}
 		for _, file := range files {
 			var id string
-			if err = tx.QueryRow(ctx, `SELECT id FROM chat_attachments WHERE id=$1 AND chat_id=$2 AND user_id=$3 AND workspace_id=$4 AND source_revision=$5 AND lifecycle='ready' AND withdrawn_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`, file.ID, r.ChatID, r.UserID, r.WorkspaceID, file.Revision).Scan(&id); err != nil {
+			if err = tx.QueryRow(ctx, `SELECT id FROM chat_attachments WHERE id=$1 AND chat_id=$2 AND project_id=$3 AND workspace_id=$4 AND source_revision=$5 AND lifecycle='ready' AND withdrawn_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`, file.ID, r.ChatID, r.ProjectID, r.WorkspaceID, file.Revision).Scan(&id); err != nil {
 				return Claim{}, ErrTurnClaim
 			}
 			if retention < 1 || retention > 3650 {
 				return Claim{}, ErrTurnClaim
 			}
-			if _, err = tx.Exec(ctx, `UPDATE chat_attachments SET attached_at=COALESCE(attached_at,clock_timestamp()),expires_at=clock_timestamp()+make_interval(days=>$2),updated_at=clock_timestamp() WHERE id=$1`, file.ID, retention); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE chat_attachments SET attached_at=COALESCE(attached_at,clock_timestamp()),expires_at=clock_timestamp()+make_interval(days=>$2),updated_at=clock_timestamp() WHERE id=$1 AND project_id=$3`, file.ID, retention, r.ProjectID); err != nil {
 				return Claim{}, err
 			}
 		}
 		if err = j.Spool.Put(ctx, "turn_"+r.ID, Terminal{Claim: claim, Record: r}); err != nil {
 			return Claim{}, err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, inputID); err != nil {
+		if _, err = tx.Exec(ctx, `UPDATE chat_message_inputs SET accepted_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1 AND project_id=$2 AND api_key_id=$3`, inputID, r.ProjectID, r.APIKeyID); err != nil {
 			return Claim{}, err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(chat_id,workspace_id,context,updated_at) VALUES($1,$2,$3,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at`, r.ChatID, r.WorkspaceID, snapshot); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(project_id,workspace_id,chat_id,context,updated_at) VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at WHERE chat_contexts.project_id=EXCLUDED.project_id AND chat_contexts.workspace_id=EXCLUDED.workspace_id`, r.ProjectID, r.WorkspaceID, r.ChatID, snapshot); err != nil {
 			return Claim{}, err
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,user_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp()+interval '90 seconds','running',$7,$8,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.UserID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r))
+	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r), kind)
 	if err != nil {
 		return Claim{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO ai_usage_scopes(id,user_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,'turn',$4,$5,'open',1,clock_timestamp(),clock_timestamp())`, usage.ID("usc_"), r.UserID, r.WorkspaceID, r.ID, r.ChatID)
+	_, err = tx.Exec(ctx, `INSERT INTO ai_usage_scopes(id,project_id,api_key_id,workspace_id,origin_type,origin_id,chat_id,status,revision,created_at,updated_at) VALUES($1,$2,$3,$4,'turn',$5,$6,'open',1,clock_timestamp(),clock_timestamp())`, usage.ID("usc_"), r.ProjectID, r.APIKeyID, r.WorkspaceID, r.ID, r.ChatID)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -132,29 +143,38 @@ func (j *Journal) Renew(ctx context.Context, c Claim) error {
 	var token string
 	var fence int64
 	var live bool
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND status='running' FOR UPDATE`, c.TurnID).Scan(&token, &fence)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND status='running' FOR UPDATE`, c.TurnID, c.ProjectID, c.APIKeyID).Scan(&token, &fence)
 	if err != nil || token != c.Token || fence != c.Fence {
 		return ErrTurnClaim
 	}
-	err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`, c.TurnID).Scan(&live)
+	err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, c.TurnID, c.ProjectID, c.APIKeyID).Scan(&live)
 	if err != nil {
 		return err
 	}
 	if !live {
 		return ErrTurnClaim
 	}
-	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET lease_expires_at=clock_timestamp()+interval '90 seconds',updated_at=clock_timestamp() WHERE turn_id=$1`, c.TurnID)
+	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET lease_expires_at=clock_timestamp()+interval '90 seconds',updated_at=clock_timestamp() WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, c.TurnID, c.ProjectID, c.APIKeyID)
 	if err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 func (j *Journal) Finish(ctx context.Context, t Terminal) error {
+	if t.Record.ProjectID == "" || t.Record.APIKeyID == "" || t.Record.ProjectID != t.Claim.ProjectID || t.Record.APIKeyID != t.Claim.APIKeyID {
+		return ErrTurnClaim
+	}
 	if t.Record.ProtocolVersion == 0 {
 		t.Record.ProtocolVersion = t.Claim.ProtocolVersion
 	}
-	if err := j.checkTerminalClaim(ctx, t); errors.Is(err, ErrTurnClaim) {
-		return err
+	if err := j.checkTerminalClaim(ctx, t); err != nil {
+		if errors.Is(err, ErrTurnClaim) {
+			return err
+		}
+		if spoolErr := j.Spool.Put(ctx, "turn_"+t.Claim.TurnID, t); spoolErr != nil {
+			return errors.Join(err, spoolErr)
+		}
+		return errors.Join(ErrTurnPending, err)
 	}
 	if err := j.Spool.Put(ctx, "turn_"+t.Claim.TurnID, t); err != nil {
 		if dbErr := j.persist(ctx, t, false); dbErr != nil {
@@ -177,13 +197,16 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var token, status string
+	var token, status, kind string
 	var fence int64
 	var live bool
 	var existing []byte
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 FOR UPDATE`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &existing)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,terminal_payload,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &existing, &kind)
 	if err != nil {
 		return err
+	}
+	if !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
+		return ErrTurnClaim
 	}
 	if status != "running" {
 		var previous, current any
@@ -194,10 +217,10 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 		}
 		return ErrTurnClaim
 	}
-	if token != t.Claim.Token || fence != t.Claim.Fence {
+	if token != t.Claim.Token || fence != t.Claim.Fence || !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
 		return ErrTurnClaim
 	}
-	if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`, t.Claim.TurnID).Scan(&live); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID).Scan(&live); err != nil {
 		return err
 	}
 	if !live && !recovery {
@@ -207,7 +230,7 @@ func (j *Journal) persist(ctx context.Context, t Terminal, recovery bool) error 
 		return err
 	}
 	if !recovery {
-		if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`, t.Claim.TurnID).Scan(&live); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID).Scan(&live); err != nil {
 			return err
 		}
 		if !live {
@@ -228,14 +251,14 @@ func (j *Journal) writeTerminal(ctx context.Context, tx pgx.Tx, t Terminal) erro
 	if t.Record.Status == StatusCanceled {
 		terminalStatus = "cancelled"
 	}
-	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET status=$2,finished_at=$3,terminal_event_type=$4,terminal_payload=$5,completion_payload=$6,error_code=NULLIF($7,''),updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, terminalStatus, t.Record.FinishedAt, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
+	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET status=$2,finished_at=$3,terminal_event_type=$4,terminal_payload=$5,completion_payload=$6,error_code=NULLIF($7,''),updated_at=clock_timestamp() WHERE turn_id=$1 AND project_id=$8 AND api_key_id=$9`, t.Claim.TurnID, terminalStatus, t.Record.FinishedAt, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode, t.Record.ProjectID, t.Record.APIKeyID)
 	if err != nil {
 		return err
 	}
 	if err = NewPGWriter(tx).Write(ctx, t.Record); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID)
+	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -256,7 +279,7 @@ func (j *Journal) Recover(ctx context.Context) error {
 				return errors.Join(failures, err)
 			}
 			var running bool
-			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM execution_turn_journal WHERE turn_id=$1 AND status='running')`, terminal.Claim.TurnID).Scan(&running)
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND status='running')`, terminal.Claim.TurnID, terminal.Claim.ProjectID, terminal.Claim.APIKeyID).Scan(&running)
 			_ = tx.Rollback(ctx)
 			if err != nil {
 				failures = errors.Join(failures, err)
@@ -279,12 +302,13 @@ func (j *Journal) Recover(ctx context.Context) error {
 	return errors.Join(failures, j.recoverExpired(ctx))
 }
 func (j *Journal) recoverExpired(ctx context.Context) error {
+	var failures error
 	tx, err := j.DB.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `SELECT turn_id,claim_token,fence,completion_payload FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)
+	rows, err := tx.Query(ctx, `SELECT turn_id,project_id,api_key_id,claim_token,fence,completion_payload,execution_kind FROM execution_turn_journal WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY lease_expires_at,turn_id LIMIT 100`)
 	if err != nil {
 		return err
 	}
@@ -292,13 +316,17 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 	for rows.Next() {
 		var t Terminal
 		var record []byte
-		if err = rows.Scan(&t.Claim.TurnID, &t.Claim.Token, &t.Claim.Fence, &record); err != nil {
+		if err = rows.Scan(&t.Claim.TurnID, &t.Claim.ProjectID, &t.Claim.APIKeyID, &t.Claim.Token, &t.Claim.Fence, &record, &t.Claim.ExecutionKind); err != nil {
 			rows.Close()
 			return err
 		}
 		if err = json.Unmarshal(record, &t.Record); err != nil {
-			rows.Close()
-			return err
+			failures = errors.Join(failures, fmt.Errorf("completions: expired turn %s skipped: unreadable journal record: %w", t.Claim.TurnID, err))
+			continue
+		}
+		if t.Record.ID != "" && t.Record.ID != t.Claim.TurnID || t.Record.ProjectID == "" || t.Record.ProjectID != t.Claim.ProjectID || t.Record.APIKeyID == "" || t.Record.APIKeyID != t.Claim.APIKeyID {
+			failures = errors.Join(failures, fmt.Errorf("completions: expired turn %s skipped: journal record provenance missing or inconsistent with the journal row", t.Claim.TurnID))
+			continue
 		}
 		terminals = append(terminals, t)
 	}
@@ -313,23 +341,32 @@ func (j *Journal) recoverExpired(ctx context.Context) error {
 	for _, t := range terminals {
 		raw, readErr := j.Spool.Entry(ctx, "turn_"+t.Claim.TurnID)
 		if readErr != nil {
-			return readErr
+			failures = errors.Join(failures, readErr)
+			continue
 		}
 		if err = j.recoverExpiredTurn(ctx, t, raw); err != nil {
-			return err
+			failures = errors.Join(failures, err)
+			continue
 		}
 	}
-	return nil
+	return failures
 }
 
 func validSpoolTerminal(key string, t Terminal) bool {
-	if key != "turn_"+t.Claim.TurnID || t.Record.ID != t.Claim.TurnID || t.Claim.Token == "" || t.Claim.Fence < 1 || t.Record.UserID == "" || t.Record.WorkspaceID == "" || t.Record.ChatID == "" || t.Record.TeamID == "" {
+	if t.Claim.ExecutionKind != "" && t.Claim.ExecutionKind != "turn" && t.Claim.ExecutionKind != "task" {
+		return false
+	}
+	if key != "turn_"+t.Claim.TurnID || t.Record.ID != t.Claim.TurnID || t.Claim.Token == "" || t.Claim.Fence < 1 || t.Record.ProjectID == "" || t.Record.APIKeyID == "" || t.Record.ProjectID != t.Claim.ProjectID || t.Record.APIKeyID != t.Claim.APIKeyID || t.Record.WorkspaceID == "" || t.Record.ChatID == "" || t.Record.TeamID == "" {
 		return false
 	}
 	if t.EventType == "" {
 		return t.Record.Status == StatusRunning
 	}
-	return t.Record.FinishedAt != nil && json.Valid(t.Payload) && ((t.EventType == "turn.completed" && t.Record.Status == StatusSucceeded) || (t.EventType == "turn.failed" && t.Record.Status == StatusFailed) || (t.EventType == "turn.cancelled" && t.Record.Status == StatusCanceled))
+	prefix := "turn."
+	if t.Claim.ExecutionKind == "task" {
+		prefix = "task."
+	}
+	return t.Record.FinishedAt != nil && json.Valid(t.Payload) && ((t.EventType == prefix+"completed" && t.Record.Status == StatusSucceeded) || (t.EventType == prefix+"failed" && t.Record.Status == StatusFailed) || (t.EventType == prefix+"cancelled" && t.Record.Status == StatusCanceled))
 }
 
 func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte) error {
@@ -340,7 +377,7 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	defer func() { _ = tx.Rollback(ctx) }()
 	var token string
 	var fence int64
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND status='running' AND lease_expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED`, t.Claim.TurnID).Scan(&token, &fence)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND status='running' AND lease_expires_at<=clock_timestamp() FOR UPDATE SKIP LOCKED`, t.Claim.TurnID, t.Claim.ProjectID, t.Claim.APIKeyID).Scan(&token, &fence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -352,22 +389,22 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	}
 	if len(raw) > 0 {
 		var known Terminal
-		if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && validSpoolTerminal("turn_"+t.Claim.TurnID, known) && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && known.Record.UserID == t.Record.UserID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
+		if decodeErr := json.Unmarshal(raw, &known); decodeErr == nil && validSpoolTerminal("turn_"+t.Claim.TurnID, known) && known.EventType != "" && known.Claim.TurnID == t.Claim.TurnID && known.Claim.Token == t.Claim.Token && known.Claim.Fence == t.Claim.Fence && matchingExecutionKind(t.Claim.ExecutionKind, known.Claim.ExecutionKind) && known.Claim.ProjectID == t.Claim.ProjectID && known.Claim.APIKeyID == t.Claim.APIKeyID && known.Record.ProjectID == t.Record.ProjectID && known.Record.APIKeyID == t.Record.APIKeyID && known.Record.WorkspaceID == t.Record.WorkspaceID && known.Record.ChatID == t.Record.ChatID && known.Record.TeamID == t.Record.TeamID {
 			if err = j.writeTerminal(ctx, tx, known); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID)
+	_, err = tx.Exec(ctx, `UPDATE ai_usage_scopes SET close_requested_at=COALESCE(close_requested_at,clock_timestamp()),status=CASE WHEN EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type='turn' AND i.origin_id=$1 AND i.status IN ('prepared','submitting','running')) THEN 'open' ELSE 'closed' END,revision=revision+1,updated_at=clock_timestamp() WHERE origin_type='turn' AND origin_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID)
 	if err != nil {
 		return err
 	}
-	snapshot, err := usage.ReadSummary(ctx, tx, usage.Scope{UserID: t.Record.UserID, WorkspaceID: t.Record.WorkspaceID, ChatID: t.Record.ChatID, OriginType: "turn", OriginID: t.Claim.TurnID})
+	snapshot, err := usage.ReadSummary(ctx, tx, usage.Scope{ProjectID: t.Record.ProjectID, APIKeyID: t.Record.APIKeyID, WorkspaceID: t.Record.WorkspaceID, ChatID: t.Record.ChatID, OriginType: "turn", OriginID: t.Claim.TurnID})
 	if err != nil {
 		return err
 	}
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'input_tokens')::bigint),0),COALESCE(SUM((usage->>'output_tokens')::bigint),0) FROM ai_invocations WHERE origin_type='turn' AND origin_id=$1 AND user_id=$2 AND workspace_id=$3`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID).Scan(&t.Record.Usage.PromptTokens, &t.Record.Usage.CompletionTokens); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'input_tokens')::bigint),0),COALESCE(SUM((usage->>'output_tokens')::bigint),0) FROM ai_invocations WHERE origin_type='turn' AND origin_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID).Scan(&t.Record.Usage.PromptTokens, &t.Record.Usage.CompletionTokens); err != nil {
 		return err
 	}
 	now := time.Now().UTC()
@@ -382,7 +419,7 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	recoveredUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil, "billing": map[string]string{"status": "inactive"}, "usage_cost": snapshot}
 	chatUsage := map[string]any{"input_tokens": t.Record.Usage.PromptTokens, "output_tokens": t.Record.Usage.CompletionTokens, "duration_ms": duration, "sprite_ms": t.Record.Usage.SpriteCPUMs, "sprite_ram_gb_ms": t.Record.Usage.SpriteRAMGBMs, "tool_calls": t.Record.Usage.ToolCalls, "cost_usd": nil}
 	var previousInput, previousOutput, previousDuration, previousSprite, previousRAM int64
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'prompt_tokens')::bigint),0),COALESCE(SUM((usage->>'completion_tokens')::bigint),0),COALESCE(SUM(duration_ms),0),COALESCE(SUM((usage->>'sprite_cpu_ms')::bigint),0),COALESCE(SUM((usage->>'sprite_ram_gb_ms')::bigint),0) FROM completions WHERE user_id=$1 AND workspace_id=$2 AND chat_id=$3 AND id<>$4 AND status<>'running'`, t.Record.UserID, t.Record.WorkspaceID, t.Record.ChatID, t.Claim.TurnID).Scan(&previousInput, &previousOutput, &previousDuration, &previousSprite, &previousRAM); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT COALESCE(SUM((usage->>'prompt_tokens')::bigint),0),COALESCE(SUM((usage->>'completion_tokens')::bigint),0),COALESCE(SUM(duration_ms),0),COALESCE(SUM((usage->>'sprite_cpu_ms')::bigint),0),COALESCE(SUM((usage->>'sprite_ram_gb_ms')::bigint),0) FROM completions WHERE project_id=$1 AND workspace_id=$2 AND chat_id=$3 AND id<>$4 AND status<>'running'`, t.Record.ProjectID, t.Record.WorkspaceID, t.Record.ChatID, t.Claim.TurnID).Scan(&previousInput, &previousOutput, &previousDuration, &previousSprite, &previousRAM); err != nil {
 		return err
 	}
 	chatUsage["input_tokens"] = previousInput + int64(t.Record.Usage.PromptTokens)
@@ -395,7 +432,11 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 		acceptedVersion = protocol.Legacy
 	}
 	t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"turn_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "turn interrupted by gateway restart", "cost": nil, "usage": recoveredUsage, "chat_cost": nil, "chat_usage": chatUsage}})
-	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode)
+	if t.Claim.ExecutionKind == "task" {
+		t.EventType = "task.failed"
+		t.Payload = mustJSON(map[string]any{"v": protocol.Current, "accepted_protocol_version": acceptedVersion, "event_id": usage.ID("evt_"), "event_type": t.EventType, "occurred_at": now, "data": map[string]any{"task_id": t.Claim.TurnID, "code": t.ErrorCode, "message": "task interrupted by gateway restart; outcome uncertain", "usage": recoveredUsage}})
+	}
+	_, err = tx.Exec(ctx, `UPDATE execution_turn_journal SET fence=fence+1,status='failed',finished_at=$2,terminal_event_type=$3,terminal_payload=$4,completion_payload=$5,error_code=$6,updated_at=clock_timestamp() WHERE turn_id=$1 AND project_id=$7 AND api_key_id=$8`, t.Claim.TurnID, now, t.EventType, []byte(t.Payload), mustJSON(t.Record), t.ErrorCode, t.Record.ProjectID, t.Record.APIKeyID)
 	if err != nil {
 		return err
 	}
@@ -406,14 +447,14 @@ func (j *Journal) recoverExpiredTurn(ctx context.Context, t Terminal, raw []byte
 	return tx.Commit(ctx)
 }
 
-func (j *Journal) TerminalSnapshot(ctx context.Context, id, user, workspace, chat, team string) ([]byte, error) {
+func (j *Journal) TerminalSnapshot(ctx context.Context, id, projectID, apiKeyID, workspace, chat, team string) ([]byte, error) {
 	tx, err := j.DB.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 AND status<>'running'`, id, user, workspace, chat, team).Scan(&raw)
+	err = tx.QueryRow(ctx, `SELECT terminal_payload FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 AND status<>'running'`, id, projectID, apiKeyID, workspace, chat, team).Scan(&raw)
 	return raw, err
 }
 func (j *Journal) checkTerminalClaim(ctx context.Context, t Terminal) error {
@@ -422,27 +463,41 @@ func (j *Journal) checkTerminalClaim(ctx context.Context, t Terminal) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var token, status string
+	var token, status, kind string
 	var fence int64
-	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status FROM execution_turn_journal WHERE turn_id=$1 AND user_id=$2 AND workspace_id=$3 AND chat_id=$4 AND team_id=$5 FOR UPDATE`, t.Claim.TurnID, t.Record.UserID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status)
+	err = tx.QueryRow(ctx, `SELECT claim_token,fence,status,execution_kind FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND chat_id=$5 AND team_id=$6 FOR UPDATE`, t.Claim.TurnID, t.Record.ProjectID, t.Record.APIKeyID, t.Record.WorkspaceID, t.Record.ChatID, t.Record.TeamID).Scan(&token, &fence, &status, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrTurnClaim
 	}
 	if err != nil {
 		return err
 	}
-	if token != t.Claim.Token || fence != t.Claim.Fence {
+	if token != t.Claim.Token || fence != t.Claim.Fence || !matchingExecutionKind(kind, t.Claim.ExecutionKind) {
 		return ErrTurnClaim
 	}
 	if status != "running" {
 		return nil
 	}
 	var live bool
-	if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1`, t.Claim.TurnID).Scan(&live); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT lease_expires_at>clock_timestamp() FROM execution_turn_journal WHERE turn_id=$1 AND project_id=$2 AND api_key_id=$3`, t.Claim.TurnID, t.Claim.ProjectID, t.Claim.APIKeyID).Scan(&live); err != nil {
 		return err
 	}
 	if !live {
 		return ErrTurnClaim
 	}
 	return nil
+}
+
+func (j *Journal) AcceptTask(ctx context.Context, r Record) (Claim, error) {
+	return j.accept(ctx, r, "", nil, "task")
+}
+
+func matchingExecutionKind(stored, claimed string) bool {
+	if stored == "" {
+		stored = "turn"
+	}
+	if claimed == "" {
+		claimed = "turn"
+	}
+	return stored == claimed
 }

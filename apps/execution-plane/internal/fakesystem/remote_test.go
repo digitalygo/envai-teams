@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -318,6 +319,32 @@ func TestRemoteReadRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRemoteReadOverReceiptLimit(t *testing.T) {
+	content := strings.Repeat("a", (4<<20)+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"RESPONSE":"`+content+`","TRUNCATED":true} trailing bytes`)
+	}))
+	t.Cleanup(srv.Close)
+	r := NewRemote("ws-1", Config{APIURL: srv.URL, HTTPTimeout: 5 * time.Second})
+	got, err := r.Read(testCtx, "/notes.txt")
+	if err != nil || string(got) != content {
+		t.Fatalf("Read returned %d bytes, err = %v, want %d unchanged bytes", len(got), err, len(content))
+	}
+}
+
+func TestRemoteReadRejectsWrongTruncatedType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"response":"notes","truncated":"true"}`)
+	}))
+	t.Cleanup(srv.Close)
+	r := NewRemote("ws-1", Config{APIURL: srv.URL, HTTPTimeout: time.Second})
+	_, err := r.Read(testCtx, "/notes.txt")
+	var typeError *json.UnmarshalTypeError
+	if !errors.As(err, &typeError) || typeError.Field != "truncated" {
+		t.Fatalf("Read returned %v, want truncated field type error", err)
+	}
+}
+
 func TestRemoteReadErrors(t *testing.T) {
 	mock := newVFSMock()
 	r := newTestRemote(t, "ws-1", mock)
@@ -547,6 +574,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		"/workspaces/ws-1",
 		"/workspaces/ws-1/wiki",
 		"/workspaces/ws-1/skills",
+		"/workspaces/ws-1/artifact",
 	} {
 		if !mock.isDir(dir) {
 			t.Errorf("EnsureWorkspace did not create %s", dir)
@@ -561,6 +589,7 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("List root after EnsureWorkspace: %v", err)
 	}
 	want := []Entry{
+		{Name: "artifact", IsDir: true},
 		{Name: "skills", IsDir: true},
 		{Name: "wiki", IsDir: true},
 	}
@@ -581,8 +610,8 @@ func TestRemoteEnsureWorkspace(t *testing.T) {
 		t.Fatalf("second EnsureWorkspace: %v", err)
 	}
 	delta := mock.snapshotCalls()[len(callsBefore):]
-	if len(delta) != 3 {
-		t.Fatalf("second EnsureWorkspace issued %d calls, want 3 mkdirs: %+v", len(delta), delta)
+	if len(delta) != 4 {
+		t.Fatalf("second EnsureWorkspace issued %d calls, want 4 mkdirs: %+v", len(delta), delta)
 	}
 	for _, c := range delta {
 		if c.command != commandMkdir || !boolField(c.body, "parents") {

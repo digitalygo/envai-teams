@@ -8,10 +8,14 @@ use App\Auth\ApiKeyGuard;
 use App\Models\AgentDefinition;
 use App\Models\ApiKey;
 use App\Models\Chat;
+use App\Models\Company;
+use App\Models\CompanyMembership;
 use App\Models\LlmModel;
+use App\Models\Project;
+use App\Models\ProjectTool;
 use App\Models\Team;
 use App\Models\User;
-use App\Models\UserTool;
+use App\Models\Workspace;
 use App\Services\Auth\ApiKeyService;
 use App\Services\Auth\SigningKeyEnvelope;
 use App\Services\Auth\SigningKeyService;
@@ -68,13 +72,27 @@ final class ScenarioTestingSeeder extends Seeder
                 'pricing' => ['prompt' => '0', 'completion' => '0'],
                 'upstream_available' => true,
             ]);
-            $workspace = $user->workspaces()->firstOrCreate(['name' => self::NAME]);
-            $parent = $this->agent($user, 'coordinator', 'orchestrator', []);
-            $child = $this->agent($user, 'researcher', 'subagent', [['name' => 'lookup_order']]);
-            $team = Team::query()->firstOrNew(['user_id' => $user->id, 'name' => self::NAME]);
+            $company = $this->company($user);
+            $project = $this->project($company);
+            $workspace = Workspace::query()
+                ->where('project_id', $project->id)
+                ->where('name', self::NAME)
+                ->first();
+
+            if ($workspace === null) {
+                $workspace = new Workspace(['name' => self::NAME]);
+                $workspace->forceFill([
+                    'project_id' => $project->id,
+                    'created_by_user_id' => $user->id,
+                ])->save();
+            }
+            $parent = $this->agent($project, $user, 'coordinator', 'primary', []);
+            $child = $this->agent($project, $user, 'researcher', 'subagent', [['name' => 'lookup_order']]);
+            $team = Team::query()->firstOrNew(['project_id' => $project->id, 'name' => self::NAME]);
 
             if (! $team->exists) {
-                $team->user_id = $user->id;
+                $team->project_id = $project->id;
+                $team->created_by_user_id = $user->id;
                 $team->orchestrator_id = $parent->id;
                 $team->description = 'Deterministic client-tool scenario team.';
                 $team->save();
@@ -82,22 +100,23 @@ final class ScenarioTestingSeeder extends Seeder
 
             DB::table('team_agents')->insertOrIgnore([
                 'team_id' => $team->id,
+                'project_id' => $project->id,
                 'agent_definition_id' => $child->id,
-                'user_id' => $user->id,
                 'position' => 1,
                 'role' => 'research',
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
-            $chat = Chat::query()->firstOrNew(['workspace_id' => $workspace->id, 'user_id' => $user->id, 'team_id' => $team->id]);
+            $chat = Chat::query()->firstOrNew(['workspace_id' => $workspace->id, 'project_id' => $project->id, 'team_id' => $team->id]);
 
             if (! $chat->exists) {
                 $chat->workspace_id = $workspace->id;
-                $chat->user_id = $user->id;
+                $chat->project_id = $project->id;
+                $chat->created_by_user_id = $user->id;
                 $chat->title = 'Scenario client-tool test';
                 $chat->save();
             }
-            $this->tool($user);
+            $this->tool($project);
             $key = app(SigningKeyService::class)->ensureActive();
 
             if ($key->execution_private_key_envelope === null) {
@@ -105,10 +124,12 @@ final class ScenarioTestingSeeder extends Seeder
             }
 
             $envelope->unwrap($key->id, $key->execution_private_key_envelope);
-            $credentials = $this->credentials($user, $existing);
+            $credentials = $this->credentials($project, $user, $existing);
             $this->writeManifest($path, [
                 'version' => 1,
                 ...$credentials,
+                'company_id' => $company->id,
+                'project_id' => $project->id,
                 'user_id' => $user->id,
                 'workspace_id' => $workspace->id,
                 'team_id' => $team->id,
@@ -125,9 +146,43 @@ final class ScenarioTestingSeeder extends Seeder
         });
     }
 
-    private function agent(User $user, string $name, string $mode, array $tools): AgentDefinition
+    private function company(User $user): Company
     {
-        $agent = AgentDefinition::query()->where('user_id', $user->id)->where('name', $name)->first();
+        $company = Company::query()->where('name', self::NAME)->first();
+
+        if ($company === null) {
+            $company = new Company(['name' => self::NAME]);
+            $company->forceFill(['created_by_user_id' => $user->id])->save();
+        }
+
+        CompanyMembership::query()->firstOrCreate(
+            ['company_id' => $company->id, 'user_id' => $user->id],
+            ['role' => 'admin'],
+        );
+
+        return $company;
+    }
+
+    private function project(Company $company): Project
+    {
+        $project = Project::query()
+            ->where('company_id', $company->id)
+            ->where('name', self::NAME)
+            ->first();
+
+        if ($project !== null) {
+            return $project;
+        }
+
+        $project = new Project(['name' => self::NAME, 'description' => 'Deterministic scenario project.']);
+        $project->forceFill(['company_id' => $company->id])->save();
+
+        return $project;
+    }
+
+    private function agent(Project $project, User $user, string $name, string $mode, array $tools): AgentDefinition
+    {
+        $agent = AgentDefinition::query()->where('project_id', $project->id)->where('name', $name)->first();
 
         if ($agent !== null) {
             return $agent;
@@ -146,15 +201,27 @@ final class ScenarioTestingSeeder extends Seeder
             'can_write_skills' => false,
             'config' => [],
         ]);
-        $agent->user_id = $user->id;
-        $agent->save();
+        $agent->forceFill([
+            'project_id' => $project->id,
+            'created_by_user_id' => $user->id,
+        ])->save();
 
         return $agent;
     }
 
-    private function tool(User $user): UserTool
+    private function tool(Project $project): ProjectTool
     {
-        return $user->tools()->firstOrCreate(['name' => 'lookup_order'], [
+        $tool = ProjectTool::query()
+            ->where('project_id', $project->id)
+            ->where('name', 'lookup_order')
+            ->first();
+
+        if ($tool !== null) {
+            return $tool;
+        }
+
+        $tool = new ProjectTool([
+            'name' => 'lookup_order',
             'kind' => 'client',
             'description' => 'Look up an order in the local consumer application.',
             'parameters' => [
@@ -165,17 +232,21 @@ final class ScenarioTestingSeeder extends Seeder
             ],
             'timeout_seconds' => 120,
         ]);
+        $tool->forceFill(['project_id' => $project->id])->save();
+
+        return $tool;
     }
 
-    private function credentials(User $user, ?array $existing): array
+    private function credentials(Project $project, User $user, ?array $existing): array
     {
         if ($existing !== null) {
             $token = $existing['api_key'] ?? '';
             $keyId = $existing['api_key_id'] ?? '';
             $key = is_string($keyId) ? ApiKey::query()->find($keyId) : null;
+            $principal = is_string($token) ? app(ApiKeyGuard::class)->verify($token) : null;
 
-            if (! is_string($token) || $key === null || $key->user_id !== $user->id
-                || app(ApiKeyGuard::class)->verify($token)?->id !== $user->id
+            if (! is_string($token) || $key === null || $key->project_id !== $project->id
+                || $principal?->projectId() !== $project->id
                 || ! hash_equals($key->token_hash, hash('sha256', substr($token, strlen((string) config('envai.api_keys.token_prefix')) + 26)))) {
                 throw new RuntimeException('Saved scenario credentials are invalid. Reset the disposable scenario stack.');
             }
@@ -183,7 +254,7 @@ final class ScenarioTestingSeeder extends Seeder
             return ['api_key' => $token, 'api_key_id' => $keyId];
         }
 
-        [$key, $token] = app(ApiKeyService::class)->create($user, self::NAME, ['completions:write']);
+        [$key, $token] = app(ApiKeyService::class)->createForProject($project, $user, self::NAME, ['completions:write']);
 
         return ['api_key' => $token, 'api_key_id' => $key->id];
     }

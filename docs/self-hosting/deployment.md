@@ -6,40 +6,44 @@ For a local evaluation environment on a single workstation, use [Local installat
 
 ## Scope and current deployment status
 
-This repository builds and publishes three production container images from the root Dockerfiles (`Dockerfile.control-plane`, `Dockerfile.execution-plane`, and `Dockerfile.edge`):
+This repository builds and publishes four production container images from the root Dockerfiles (`Dockerfile.control-plane`, `Dockerfile.execution-plane`, `Dockerfile.edge`, and `Dockerfile.console` target `console-runtime` with build context `apps/console`), derived from `github.repository` (`digitalygo/envai-teams`):
 
 - `ghcr.io/digitalygo/envai-teams-control-plane`
 - `ghcr.io/digitalygo/envai-teams-execution-plane`
 - `ghcr.io/digitalygo/envai-teams-edge`
+- `ghcr.io/digitalygo/envai-teams-console` (optional static console runtime)
 
 The repository does not ship a turnkey production Compose file, Docker Swarm stack, or Kubernetes manifest. Root `compose.yaml` is a local development stack built around `apps/control-plane/docker/8.5` (Laravel Sail) with local bind mounts and development credentials; never deploy root `compose.yaml` in production.
 
-Publishing a release through `.github/workflows/docker-publish.yml` builds, scans, and pushes the three images to GitHub Container Registry (`alpha` channel from `alpha`, `beta` from `beta`, and `stable` from `main`). That workflow does not configure an image signer or attestation step. Release publication does not deploy any environment. Operators supply their own container orchestrator, secret materialization, TLS termination, and datastore provisioning.
+Publishing a release through `.github/workflows/docker-publish.yml` builds and pushes each image by digest (`@sha256:...`), runs vulnerability and secret scans on those digests, and only tags scanned images (`alpha` channel from `alpha`, `beta` from `beta`, and `stable` from `main`). That workflow does not configure an image signer or attestation step, and release publication does not deploy any environment. Operators supply their own container orchestrator, secret materialization, TLS termination, and datastore provisioning.
 
 > [!note]
-> **Demo seeding moved out of migrations**: `apps/control-plane/database/migrations/2026_08_23_000001_seed_default_team.php` keeps its historical filename but is inert: it writes and deletes nothing in any environment. The demo user, agent definitions, team and members now live in the explicitly invoked `Database\Seeders\DemoTeamSeeder`, which is a no-op outside `APP_ENV=local` and preserves existing rows. `php artisan migrate --force` does not provision the known demo credentials. Other historical migrations may still write data, for example the model catalog rows inserted by `2026_08_23_000002_seed_models.php`; this note covers only the demo fixtures. Run `php artisan db:seed --class=DemoTeamSeeder` only on a local database when those fixtures are wanted.
+> **Tenancy cutover and legacy seed remediation**: The historical seed DML in `2026_08_23_000001_seed_default_team.php`, `2026_08_23_000002_seed_models.php`, `2026_08_11_000005_create_models_table.php`, and `2026_08_11_000006_create_models_defaults_table.php` has been removed while preserving their DDL and migration filenames. All four migrations are inert: they run no catalog or demo DML in any environment, and `php artisan migrate --force` never provisions known demo credentials or model catalog rows. `DatabaseSeeder` and `DemoFixtureSeeder` are no-ops outside `APP_ENV=local`. The tenancy cutover (`2026_10_19_000001`..`000007` and `2026_10_20_000001`..`000007`) creates no backfill; follow the [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) before applying it to any environment.
+
+Demo fixtures are written only by explicitly invoked, local-only Laravel seeders (`db:seed`), never by migrations or application startup. `Database\Seeders\DemoTeamSeeder` returns without writing outside `APP_ENV=local` and otherwise delegates to the project-aware `DemoFixtureSeeder`, so demo data belongs to a company and a project and no seeder writes user-owned rows. Model catalog rows come from `models:sync-openrouter` or the local-only `ModelCatalogSeeder`. Outside `APP_ENV=local`, every seeder that creates known credentials returns without writing.
 
 ## Preflight decisions before go-live
 
 Resolve and record these architectural requirements before starting production services:
 
-1. **Demo seeding contract**: Confirm the target release keeps `2026_08_23_000001_seed_default_team.php` inert and ships `Database\Seeders\DemoTeamSeeder` as a local-only, explicitly invoked seeder, so production migrations do not provision known demo credentials.
-2. **Release image pinning**: Pin `control-plane`, `execution-plane`, and `edge` to immutable `@sha256:...` digests produced by the same release tag. Never mix component versions or deploy mutable branch tags.
+1. **Legacy seed remediation and tenancy tightening (`2026_10_20_000007_tighten_project_tenancy.php`)**: Confirm that production migrations create schema only, never insert known demo credentials or catalog rows, and that demo fixtures stay in explicitly invoked local-only seeders (`DemoFixtureSeeder`, `DemoTeamSeeder`). Note that `2026_10_20_000007_tighten_project_tenancy.php` rejects any pre-existing legacy rows with `project_id IS NULL` or `api_key_id IS NULL` via a transactional failure without backfilling or deleting data (see [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md)).
+2. **Release image pinning**: Pin `control-plane`, `execution-plane`, `edge`, and (when console is deployed) `console` to the matched immutable `@sha256:...` digests produced by the same release tag. Never mix component versions or deploy mutable branch tags.
 3. **PgBouncer transaction pooling**: The repository contract (`AGENTS.md` and `DRC-envai-aaas-control-execution-plane.md`) requires the Go execution gateway to connect through PgBouncer on port `6432` in `transaction` pool mode (`DATABASE_URL`), while the Laravel control plane connects directly to PostgreSQL (`5432`). An observed alpha deployment connected Go directly to PostgreSQL as an explicit alpha-only deviation; a production deployment must either run PgBouncer in transaction mode in front of PostgreSQL or formally supersede that directive before go-live.
 4. **Shared nonpersistent Redis**: Provision a single shared Redis instance with `--save "" --appendonly no`, `maxmemory-policy noeviction`, no RDB snapshots, no AOF, no persistent volume mount, and no backups.
 5. **Workspace fake filesystem (`FAKESYSTEM_API_URL`)**: When empty, the gateway falls back to a non-durable, per-chat in-memory filesystem. Persistent workspace files (`/wiki`, `/skills`, `/MEMORY.md`) and managed wiki operations need a remote companion filesystem service. The observed companion deployment in the [PostgreSQL and Redis deployment runbook](../envai-aaas-postgres-redis-deployment.md) runs `digitalygo/fake-filesystem-for-agents` with its own PostgreSQL database and a one-shot `goose` migration image. That is an observed architecture, not a repository-wide binding rule: it conflicts with the contract that only Laravel migrations create tables, so it requires an approved schema ownership decision. Choose a compatible companion deployment and resolve schema ownership under the existing contract before go-live. Neither the Go gateway nor the companion runtime executes DDL at request time.
-6. **TLS and private networking**: Terminate public HTTPS in front of the edge proxy, keep PostgreSQL, PgBouncer, Redis, and upstream container ports (`control-plane:80`, `gateway:8081`) on private internal networks, and configure TLS verification (`DB_SSLMODE` for Laravel and `sslmode` in `DATABASE_URL` for Go) whenever database or Redis traffic crosses an untrusted network boundary.
+6. **TLS and private networking**: Terminate public HTTPS in front of the edge proxy, keep PostgreSQL, PgBouncer, Redis, and upstream container ports (`control-plane:80`, `gateway:8081`, and `console:8080` when console is enabled) on private internal networks (only `edge` and `console` need to share a private network; do not publish `console`'s internal port `8080`), and configure TLS verification (`DB_SSLMODE` for Laravel and `sslmode` in `DATABASE_URL` for Go) whenever database or Redis traffic crosses an untrusted network boundary. Set `EDGE_TRUSTED_PROXIES` on `edge` to the space-separated IP addresses or CIDRs of the immediate TLS-terminating ingress peers that connect to `edge` (for example `EDGE_TRUSTED_PROXIES="203.0.113.10 203.0.113.0/24"`), and make `edge` reachable only from those peers. The default is empty, which trusts no peers. Never use broad ranges such as `0.0.0.0/0`, and never list an address that untrusted clients can originate from. The ingress MUST overwrite `X-Forwarded-Proto` and `X-Forwarded-Port` to the public scheme and port and MUST preserve the public `Host` header so `edge` can forward the canonical origin. Restrict direct access to the control plane port: Laravel trusts forwarded headers from every direct peer, so any bypass around `edge` and the ingress could forge the public origin.
 7. **Environment segregation**: Never reuse database names, role names, passwords, `APP_KEY`, `EXECUTION_SIGNING_KEK`, or `EXECUTION_USAGE_REDIS_PREFIX` values from local or alpha environments.
 
 ## Production container images and roles
 
-All three production images run as non-root users and expose internal HTTP listeners designed to sit behind TLS termination and private container networking.
+All four production images run as non-root users and expose internal HTTP listeners designed to sit behind TLS termination and private container networking.
 
 | Component | Image | User | Listener and healthcheck | Runtime roles and entrypoint |
 | --- | --- | --- | --- | --- |
 | Control plane | `ghcr.io/digitalygo/envai-teams-control-plane` | `www-data` | Port `80` (`cap_net_bind_service` on `/usr/sbin/apache2`); healthcheck runs `/usr/local/bin/envai-healthcheck` | Entrypoint `/usr/bin/tini -- /usr/local/bin/envai-entrypoint` switches on `CONTAINER_ROLE` (`app`, `queue-worker`, `scheduler`, or `migrate`) |
 | Execution plane | `ghcr.io/digitalygo/envai-teams-execution-plane` | `gateway` | `GATEWAY_ADDR` (default `:8081`); healthcheck probes `http://127.0.0.1:8081/health` | Runs `/usr/local/bin/gateway` (no Go compiler or development toolchain in the final image) |
-| Edge proxy | `ghcr.io/digitalygo/envai-teams-edge` | `65534:65534` | `EDGE_ADDRESS` (default `:80`); healthcheck probes `http://127.0.0.1${EDGE_ADDRESS:-:80}/healthz` | Runs custom Caddy with `/etc/caddy/Caddyfile`, routing to `CONTROL_UPSTREAM` (`control-plane:80`) and `EXECUTION_UPSTREAM` (`gateway:8081`) |
+| Edge proxy | `ghcr.io/digitalygo/envai-teams-edge` | `65534:65534` | `EDGE_ADDRESS` (default `:80`); healthcheck probes `http://127.0.0.1${EDGE_ADDRESS:-:80}/healthz` | Runs custom Caddy with `/etc/caddy/Caddyfile`, routing to `CONTROL_UPSTREAM` (`control-plane:80`), `EXECUTION_UPSTREAM` (`gateway:8081`), and `CONSOLE_UPSTREAM` (`console:8080`); `EDGE_TRUSTED_PROXIES` defaults to empty (trust no peers) |
+| Console (optional) | `ghcr.io/digitalygo/envai-teams-console` | `65534:65534` | Port `8080` (Caddy, no `cap_net_bind_service`; do not publish `console`'s internal port `8080`); healthcheck probes `http://127.0.0.1:8080/console/` | Built from `Dockerfile.console` (`target: console-runtime`, build context `apps/console`); serves static `/srv` assets on a private network shared with `edge` |
 
 ### Control-plane `CONTAINER_ROLE` modes
 
@@ -56,9 +60,11 @@ Deploy the same pinned `ghcr.io/digitalygo/envai-teams-control-plane` image dige
 
 - `/healthz` responds `200 OK` directly from Caddy.
 - `/v1` and `/v1/*` return `404 Not Found` without redirects.
+- `/console` and extensionless `/console/<page>` paths redirect with `308` to trailing-slash paths, and `/console/*` proxies unconditionally to `CONSOLE_UPSTREAM` (default `console:8080`). API-only deploys that omit `console` should not expose `/console` externally. When `console` is deployed, `edge` and `console` share a private network, do not publish `console`'s internal port `8080`, and all `/api/v1/*` and Laravel session/CSRF routes remain same-origin through the edge proxy.
 - `/api/v1/chats*`, `/api/v1/capabilities`, and `/api/v1/atp/v3/*` proxy to `EXECUTION_UPSTREAM` (`gateway:8081`) with `flush_interval -1` and `stream_timeout 0` for unbuffered SSE streaming.
 - `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/tools*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/internal/wiki*`, `/api/v1/skills*`, `/api/v1/images*`, `/.well-known/jwks.json`, `/.well-known/wiki-webhook-jwks.json`, and fallback paths proxy to `CONTROL_UPSTREAM` (`control-plane:80`). These are proxy matchers, not registered routes: for example `/api/v1/memory*` and `/api/v1/skills*` match no control-plane endpoint, and workspace files and wiki operations are served under `/api/v1/workspaces/...`.
 - Edge access logs redact `signature` and `callback_token` query parameters to `REDACTED`.
+- Forwarded header trust is decided only by the immediate TCP peer address (`remote_ip` and the `servers > trusted_proxies static` global option), never by `X-Forwarded-For`, `X-Forwarded-Host`, or `Forwarded` header values, so a client cannot gain trust by claiming a trusted address in those headers. `EDGE_TRUSTED_PROXIES` is a space-separated list of explicit ingress IP addresses or CIDRs and defaults to empty, which trusts no peers. Only when the immediate peer matches that list does `edge` accept `X-Forwarded-Proto` and `X-Forwarded-Port` from the ingress (for example `https` and `443` over plain HTTP to `edge`). `edge` deletes incoming `X-Forwarded-For`, `X-Forwarded-Host`, and `Forwarded` before proxying, so even a trusted ingress cannot supply them; Caddy synthesizes `X-Forwarded-For` from the immediate peer address and `X-Forwarded-Host` from the unchanged `Host` header, and ignores `Forwarded` for origin purposes. From any other peer, forwarded proto claims are replaced with the direct connection scheme and forwarded port claims are dropped so Laravel falls back to the unchanged `Host` header and its port. The ingress MUST overwrite `X-Forwarded-Proto` and `X-Forwarded-Port` to the public scheme and port and MUST preserve the public `Host` header. Do not hardcode `https` or `443` in front of `edge`: the direct scheme and the `Host` port fallback must be preserved for direct and nonstandard-port access. Restrict direct access to the control plane port so forwarded claims can only arrive through `edge` and the configured ingress.
 
 ## PostgreSQL architecture and least-privilege grants
 
@@ -78,16 +84,18 @@ Every PostgreSQL role must be created with `LOGIN NOSUPERUSER NOCREATEDB NOCREAT
 
 ### Current Go runtime role grant matrix
 
-After running the control-plane Laravel migrations (including `2026_10_13_100002_create_execution_turn_journal`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/`. This combined set incorporates both the base orchestration grants from [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md) and the usage-recovery and managed-wiki tables from [docs/execution-usage-recovery.md](../execution-usage-recovery.md):
+After running the control-plane Laravel migrations (through `2026_10_20_000007_tighten_project_tenancy` and `2026_10_27_000001_create_project_skills_table`), grant the Go runtime role the exact table and column privileges required by the current SQL queries in `apps/execution-plane/internal/` (see also [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md) and [Execution usage and turn recovery](../execution-usage-recovery.md)):
 
 | Tables | Granted privileges for the Go runtime role | Why the privilege is required |
 | --- | --- | --- |
-| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `user_tools`, `signing_keys`, `api_keys`, `wiki_sources` | `SELECT` | Authenticated owner, team, model, tool, signing-key, and source configuration reads (for `api_keys`, Go reads `id`, `user_id`, and `revoked_at`) |
+| `workspaces`, `teams`, `agent_definitions`, `team_agents`, `models_defaults`, `models`, `project_tools`, `project_skills`, `api_keys`, `projects`, `companies` | `SELECT` | Authenticated project, company, workspace, team, model, client-tool, shared project-skill (`Store.ProjectSkills`), and key authorization reads (Go never receives write access to `project_skills` or access to `users`, `sessions`, `password_reset_tokens`, or `company_invitations`) |
+| `signing_keys` | Column-level `SELECT (id, algorithm, public_key, execution_private_key_envelope, is_active, activated_at, created_at, updated_at)` | Active signing key envelope reads for client-tool request signing |
 | `chats` | `SELECT`, plus column-level `UPDATE (title, updated_at)` | Chat lookup and first-turn title persistence (`chat.title.updated`). PostgreSQL requires `UPDATE` on at least one column for `SELECT ... FOR UPDATE` (see the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html)), so the column-level grant is sufficient and whole-table `UPDATE` stays ungranted |
 | `chat_events` | `INSERT`, plus column-level `SELECT (chat_id, seq)` | `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING` requires `SELECT` on the conflict target columns, not the full table |
-| `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `wiki_operation_files` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, and per-invocation usage recovery |
+| `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `chat_message_inputs`, `chat_attachments`, `wiki_operations`, `wiki_sources`, `wiki_operation_files`, `wiki_file_attempts` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, chat attachment preparation, managed wiki operations/attempts, and per-invocation usage recovery |
 | `usage_cost_observations`, `wiki_classifications` | `SELECT`, `INSERT` | Append-only provider cost observations and wiki classification records |
-| `wiki_operations`, `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki queue claiming (`FOR UPDATE` row locks use the `UPDATE` privilege) and workspace state updates |
+| `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki workspace state updates |
+| `wiki_category_entries` | Column-level `SELECT (workspace_id, type, target_id)` | The `SetFileReportedProblem` guard checks that no RAW reference is already committed before persisting a managed inbox problem; descriptions and table-wide reads remain ungranted |
 
 Apply these grants while connected to the control-plane database after migrations finish and before starting `gateway` replicas:
 
@@ -98,18 +106,25 @@ REVOKE CREATE ON SCHEMA public FROM :"runtime_role";
 
 GRANT SELECT ON
   chats, workspaces, teams, agent_definitions, team_agents,
-  models_defaults, models, user_tools, signing_keys, api_keys,
-  wiki_sources
+  models_defaults, models, project_tools, project_skills, api_keys,
+  projects, companies
 TO :"runtime_role";
 
+GRANT SELECT (
+  id, algorithm, public_key, execution_private_key_envelope,
+  is_active, activated_at, created_at, updated_at
+) ON signing_keys TO :"runtime_role";
+
 GRANT UPDATE (title, updated_at) ON TABLE public.chats TO :"runtime_role";
+GRANT SELECT (workspace_id, type, target_id) ON TABLE public.wiki_category_entries TO :"runtime_role";
 
 GRANT INSERT ON chat_events TO :"runtime_role";
 GRANT SELECT (chat_id, seq) ON chat_events TO :"runtime_role";
 
 GRANT SELECT, INSERT, UPDATE ON
   chat_contexts, completions, ai_invocations, ai_usage_scopes,
-  execution_turn_journal, wiki_operation_files
+  execution_turn_journal, chat_message_inputs, chat_attachments,
+  wiki_operations, wiki_sources, wiki_operation_files, wiki_file_attempts
 TO :"runtime_role";
 
 GRANT SELECT, INSERT ON
@@ -117,11 +132,11 @@ GRANT SELECT, INSERT ON
 TO :"runtime_role";
 
 GRANT SELECT, UPDATE ON
-  wiki_operations, wiki_workspace_state
+  wiki_workspace_state
 TO :"runtime_role";
 ```
 
-For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries.
+For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries. For `wiki_category_entries`, verify column-level `SELECT` on `workspace_id`, `type`, and `target_id`, while table-wide `SELECT`, access to `description`, and catalog write privileges remain denied. Missing this guard read can turn an otherwise valid `report_problem` into PostgreSQL `42501` and defer the remaining inbox batch.
 
 ## Shared Redis and execution usage recovery
 
@@ -150,25 +165,24 @@ PostgreSQL and private S3 are the only durable stores in the cluster. Redis hold
 - When a provider call returns, the gateway writes the observation to the Redis spool before applying it to PostgreSQL. If PostgreSQL is temporarily unreachable, gateway replicas replay the observation from Redis without re-running the AI call.
 - If Redis restarts or loses keys before a returned observation or terminal event is committed to PostgreSQL, that in-flight observation can be permanently lost. Already committed PostgreSQL observations, completion projections, and immutable terminal snapshots survive. Unresolved invocation intents remain in PostgreSQL as `pending` with `null` cost totals rather than fabricated zero costs, and an expired turn without surviving Redis evidence recovers to an interrupted/failed terminal once Redis connectivity returns. Recovery never repeats an ambiguous paid provider request.
 
-## Provisioning the first production account and API key
+## Provisioning the first production account, super admin, and project API key
 
-In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, public self-registration is not enabled on the Filament panel, and `POST /api/v1/api-keys` requires an authenticated caller: either a browser session or an existing bearer token.
+In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, `/admin` is restricted to users with `is_super_admin = true`, the legacy `/admin/api-keys` UI is retired, and `POST /api/v1/api-keys` requires a verified human cookie session with `X-Envai-Project-Id`.
 
-To bootstrap the first user account and API key:
+To bootstrap the first user account, global super admin, project, and project API key:
 
-1. Run the interactive Filament user creation command inside a running `control-plane` (`CONTAINER_ROLE=app`) container through your container orchestrator:
+1. Obtain a session cookie and CSRF token from `GET /api/v1/auth/csrf`, register the initial user and company through `POST /api/v1/auth/register`, verify the user's email address via the signed verification link, and then sign in through `POST /api/v1/auth/login` to establish an authenticated human session (see [Authentication reference](../reference/authentication.md)).
+2. Grant the first global `super admin` flag to that existing user by running the audited administrative command inside a running `control-plane` (`CONTAINER_ROLE=app`) container:
 
    ```bash
    read -r -p "Control-plane container name: " CONTROL_PLANE_CONTAINER
-   podman exec -it "$CONTROL_PLANE_CONTAINER" php artisan make:filament-user --panel=admin
+   read -r -p "Existing user email: " ADMIN_EMAIL
+   podman exec -it "$CONTROL_PLANE_CONTAINER" php artisan envai:grant-super-admin "$ADMIN_EMAIL"
    ```
 
-   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. Enter the user's name, email address, and password at the interactive prompts; do not pass literal passwords on the command line. Complete this only after confirming the demo seeding contract above.
-2. In `apps/control-plane/app/Models/User.php`, `canAccessPanel()` allows any persisted user record (`$panel->getId() === 'admin' && $this->getKey() !== null`) to sign in to the panel. There is no separate administrator role tier; panel sign-in and API resource ownership share the same `users` table.
-3. Open `https://<your-envai-origin>/admin/login` in a browser and sign in with the credentials you just created.
-4. Navigate to `https://<your-envai-origin>/admin/api-keys`, create an API key with your chosen name and expiration (`30d`, `90d`, `1y`, or `never`), and copy the `envai_sk_...` bearer token immediately from the one-time modal.
-
-Once you hold an `envai_sk_...` token, you can also manage keys for that same user account programmatically via `GET /api/v1/api-keys`, `POST /api/v1/api-keys`, and `DELETE /api/v1/api-keys/{id}` (see [Authentication reference](../reference/authentication.md)).
+   Docker users replace `podman` with `docker`. Other orchestrators (`kubectl exec`, Swarm) need an equivalent command. `envai:grant-super-admin` runs inside a serialized PostgreSQL advisory lock transaction (`GlobalAdminLock`), succeeds only when zero super admins currently exist, sets `is_super_admin = true`, and records a content-free audit event in `audit_events`. Once bootstrapped, the platform always retains at least one super admin (`PUT /api/v1/users/{user}/platform-role` rejects demoting the last remaining super admin with `409 Conflict`). Do not pass literal passwords on the command line, and complete this only after confirming the seeding contract above.
+3. Using your verified human session, create a project in your company via `POST /api/v1/companies/{company}/projects` (`prj_<ulid>`).
+4. Call `POST /api/v1/api-keys` with your session cookie, `X-CSRF-TOKEN`, and `X-Envai-Project-Id: prj_<ulid>` to issue a project API key (`envai_sk_<ulid><jwt>`), and copy `data.token` immediately from the `201 Created` response (see [Authentication reference](../reference/authentication.md) and [Tenancy cutover and migration runbook](tenancy-cutover-runbook.md)).
 
 ## Synchronizing the model catalog
 
@@ -198,12 +212,15 @@ After deploying the stack, verify each boundary before handing the service origi
    - `GET /api/v1/up` through the edge proxy returns `200` with `{"data":{"status":"up"}}`.
    - `GET /health` on the internal gateway listener (`:8081`) returns `200` with `{"status":"up"}`.
    - `GET /v1/models` on the edge proxy returns `404 Not Found` (confirming legacy `/v1/*` rejection).
-2. **Public key publication**:
+   - When `console` is deployed, `GET /console/` through the edge proxy returns `200 OK`, and `console`'s internal port `8080` is not published.
+   - Forwarded headers: from the configured ingress peer, `X-Forwarded-Proto: https` and `X-Forwarded-Port: 443` over plain HTTP reach the control plane (verify signed URLs and `/admin` links use the public scheme and port), while `X-Forwarded-For` arrives as the immediate peer address, `X-Forwarded-Host` arrives as the unchanged `Host` header, and `Forwarded` is ignored for origin; from any other peer, the same proto and port claims are ignored, the scheme stays the direct one, and the `Host` header including any nonstandard port is unchanged. Sending `X-Forwarded-For` that claims a whitelisted address grants no proto or port trust. With `EDGE_TRUSTED_PROXIES` unset, all such proto and port claims are ignored.
+2. **Public key publication and client-tool signing**:
    - `GET /.well-known/jwks.json` returns `200` with a non-empty `keys` array (`Ed25519` public keys).
+   - Run `/usr/local/bin/gateway check-client-tool-signing` inside the `gateway` container/environment after provisioning, key rotation, or database restore. It fails closed and verifies `EXECUTION_SIGNING_KEK`, active envelope decryption, Ed25519 signing, and JWKS key matching, though it does not prove end-to-end client-tool delivery.
 3. **Contract negotiation and authentication**:
    - `GET /api/v1/atp/v3/capabilities` with `Authorization: Bearer <token>` and `X-Envai-Contract-Version: 3` returns `200`, echoes `X-Envai-Contract-Version: 3` in the response headers, and returns `"contract_version": 3`.
    - Calling `GET /api/v1/atp/v3/capabilities` without `X-Envai-Contract-Version: 3` returns `426 Upgrade Required` (`contract_upgrade_required`).
-4. **Owner isolation and revocation**:
+4. **Project isolation and revocation**:
    - Creating a test API key and revoking it via `DELETE /api/v1/api-keys/{id}` returns `204 No Content`, and subsequent requests using that token return `401 Unauthorized` on both the control plane and the execution gateway.
 5. **Model catalog and turn accounting**:
    - `GET /api/v1/models` returns synced `"type": "llm"` entries.

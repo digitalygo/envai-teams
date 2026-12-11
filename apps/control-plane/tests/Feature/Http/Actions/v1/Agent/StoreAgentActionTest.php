@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 use App\Models\AgentDefinition;
 use App\Models\LlmModel;
-use App\Models\User;
+use App\Models\Project;
 
 describe('Store Agent endpoint', function (): void {
     it('creates an agent owned by the authenticated user', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $payload = [
             'name' => 'Support agent',
             'description' => 'Handles support tickets',
@@ -23,11 +24,11 @@ describe('Store Agent endpoint', function (): void {
             'config' => ['temperature' => 0.2],
         ];
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', $payload);
+        $response = $this->withToken($token)->postJson('/api/v1/agents', $payload);
 
         $response
             ->assertCreated()
-            ->assertJsonPath('data.user_id', $user->getKey())
+            ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.name', 'Support agent')
             ->assertJsonPath('data.description', 'Handles support tickets')
             ->assertJsonPath('data.system_prompt', 'You are a support agent.')
@@ -42,7 +43,7 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonStructure([
                 'data' => [
                     'id',
-                    'user_id',
+                    'project_id',
                     'name',
                     'description',
                     'system_prompt',
@@ -60,13 +61,14 @@ describe('Store Agent endpoint', function (): void {
             ]);
 
         expect($response->json('data.id'))->toStartWith('agt_');
-        expect(AgentDefinition::query()->where('user_id', $user->getKey())->count())->toBe(1);
+        expect(AgentDefinition::query()->where('project_id', $project->getKey())->count())->toBe(1);
     });
 
     it('applies default false for write booleans when absent', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Default agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'primary',
@@ -84,9 +86,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('creates an agent with only the required fields and applies database defaults', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Minimal agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'primary',
@@ -104,7 +107,7 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('data.can_write_knowledge', false)
             ->assertJsonPath('data.can_write_skills', false);
 
-        $fresh = AgentDefinition::query()->where('user_id', $user->getKey())->firstOrFail();
+        $fresh = AgentDefinition::query()->where('project_id', $project->getKey())->firstOrFail();
         expect($fresh->tools_enabled)->toBe([])
             ->and($fresh->external_tools_enabled)->toBe([])
             ->and($fresh->permissions)->toBe([])
@@ -112,9 +115,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('creates an agent with explicit empty arrays for jsonb fields', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Empty arrays agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -131,7 +135,7 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('data.permissions', [])
             ->assertJsonPath('data.config', []);
 
-        $fresh = AgentDefinition::query()->where('user_id', $user->getKey())->firstOrFail();
+        $fresh = AgentDefinition::query()->where('project_id', $project->getKey())->firstOrFail();
         expect($fresh->tools_enabled)->toBe([])
             ->and($fresh->external_tools_enabled)->toBe([])
             ->and($fresh->permissions)->toBe([])
@@ -139,10 +143,11 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('accepts a deprecated but still available catalog model', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $model = LlmModel::factory()->deprecated()->create();
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Deprecated model agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -159,9 +164,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects explicit null for each jsonb field', function (string $field): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Null jsonb agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -181,9 +187,10 @@ describe('Store Agent endpoint', function (): void {
     ]);
 
     it('accepts explicit null for description and model', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Nullable agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -198,9 +205,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects missing required fields', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', []);
+        $response = $this->withToken($token)->postJson('/api/v1/agents', []);
 
         $response
             ->assertStatus(422)
@@ -216,9 +224,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a name longer than 255 characters', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => str_repeat('a', 256),
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -234,14 +243,15 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.name', ['The name field must not be greater than 255 characters.']);
     });
 
-    it('rejects a duplicate name for the same owner', function (): void {
-        $user = User::factory()->create();
+    it('rejects a duplicate name in the same project', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'name' => 'Support agent',
         ]);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Support agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -257,15 +267,16 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.name', ['The name has already been taken.']);
     });
 
-    it('allows a name already used by another owner', function (): void {
-        $user = User::factory()->create();
-        $other = User::factory()->create();
+    it('allows a name already used by another project', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $other = Project::factory()->create();
         AgentDefinition::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
             'name' => 'Support agent',
         ]);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Support agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -281,9 +292,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects an invalid mode', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Invalid mode agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'orchestrator',
@@ -300,9 +312,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a model that is not in the catalog', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Unknown model agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -320,10 +333,11 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a model past its sunset date', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $model = LlmModel::factory()->removed()->create();
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Removed model agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -341,10 +355,11 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a model that is unavailable upstream', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
         $model = LlmModel::factory()->create(['upstream_available' => false]);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Upstream gone model agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -361,10 +376,35 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
     });
 
-    it('rejects tools_enabled that is not an array', function (): void {
-        $user = User::factory()->create();
+    it('rejects a decisions only model', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $model = LlmModel::factory()->create([
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
+            'name' => 'Decisions model agent',
+            'system_prompt' => 'You are an agent.',
+            'mode' => 'subagent',
+            'model' => $model->getKey(),
+            'tools_enabled' => [],
+            'external_tools_enabled' => [],
+            'permissions' => [],
+            'config' => [],
+        ]);
+
+        $response
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.model', ['The selected model is not available in the catalog.']);
+    });
+
+    it('rejects tools_enabled that is not an array', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Bad tools agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -381,9 +421,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a tool entry without a name', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Nameless tool agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -403,9 +444,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects a non-array tool entry', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'String tool agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -425,9 +467,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects config containing max_tokens at the top level', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Max tokens agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -444,9 +487,10 @@ describe('Store Agent endpoint', function (): void {
     });
 
     it('rejects config containing max_tokens nested two levels deep', function (): void {
-        $user = User::factory()->create();
+        $project = Project::factory()->create();
+        $token = projectToken($project);
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Nested max tokens agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -462,11 +506,12 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.details.config', ['The config field must not contain the key "max_tokens" at any nesting depth.']);
     });
 
-    it('rejects user_id in the payload', function (): void {
-        $user = User::factory()->create();
-        $other = User::factory()->create();
+    it('rejects project_id, created_by_user_id and user_id in the payload', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $other = Project::factory()->create();
 
-        $response = $this->actingAs($user)->postJson('/api/v1/agents', [
+        $response = $this->withToken($token)->postJson('/api/v1/agents', [
             'name' => 'Ownership agent',
             'system_prompt' => 'You are an agent.',
             'mode' => 'subagent',
@@ -474,12 +519,16 @@ describe('Store Agent endpoint', function (): void {
             'external_tools_enabled' => [],
             'permissions' => [],
             'config' => [],
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
+            'created_by_user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            'user_id' => 'usr_01ARZ3NDEKTSV4RRFFQ69G5FAV',
         ]);
 
         $response
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonPath('error.details.project_id', ['The project id field is prohibited.'])
+            ->assertJsonPath('error.details.created_by_user_id', ['The created by user id field is prohibited.'])
             ->assertJsonPath('error.details.user_id', ['The user id field is prohibited.'])
             ->assertJsonMissingPath('data');
     });

@@ -1,0 +1,149 @@
+services:
+    resendbox:
+        build:
+            context: ./infra/resendbox
+            dockerfile: Dockerfile
+        image: envai-resendbox:local
+        container_name: envai-resendbox
+        hostname: resendbox
+        user: node
+        environment:
+            HOME: /tmp
+        expose:
+            - "1025"
+            - "4657"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=16m
+        networks:
+            - mailnet
+        healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4657/sandbox/emails').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+            interval: 15s
+            timeout: 5s
+            start_period: 10s
+            retries: 3
+        restart: unless-stopped
+        logging:
+            driver: none
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 256M
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+
+    resendbox-ui:
+        build:
+            context: ./apps/console
+            dockerfile: ../../Dockerfile.console
+            target: console-runtime-base
+        image: envai-resendbox-ui:local
+        container_name: envai-resendbox-ui
+        hostname: resendbox-ui
+        user: 65534:65534
+        environment:
+            HOME: /tmp
+            XDG_CACHE_HOME: /tmp
+            XDG_CONFIG_HOME: /tmp
+            XDG_DATA_HOME: /tmp
+        ports:
+            - "127.0.0.1:4657:8080"
+        volumes:
+            - type: bind
+              source: ./infra/resendbox/Caddyfile
+              target: /etc/caddy/Caddyfile
+              read_only: true
+              bind:
+                  create_host_path: false
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=16m
+        networks:
+            - mailnet
+            - uinet
+        depends_on:
+            resendbox:
+                condition: service_healthy
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/sandbox/emails"]
+            interval: 15s
+            timeout: 5s
+            start_period: 10s
+            retries: 3
+        restart: unless-stopped
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
+        deploy:
+            resources:
+                limits:
+                    cpus: "0.50"
+                    memory: 256M
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+
+    control-plane:
+        environment:
+            MAIL_MAILER: smtp
+            MAIL_SCHEME: smtp
+            MAIL_URL: 'null'
+            MAIL_HOST: resendbox
+            MAIL_PORT: "1025"
+            MAIL_USERNAME: ""
+            MAIL_PASSWORD: ""
+            MAIL_FROM_ADDRESS: no-reply@envai.local
+            MAIL_FROM_NAME: Envai
+        networks:
+            - mailnet
+        depends_on:
+            resendbox:
+                condition: service_healthy
+
+    scheduler:
+        environment:
+            MAIL_MAILER: smtp
+            MAIL_SCHEME: smtp
+            MAIL_URL: 'null'
+            MAIL_HOST: resendbox
+            MAIL_PORT: "1025"
+            MAIL_USERNAME: ""
+            MAIL_PASSWORD: ""
+            MAIL_FROM_ADDRESS: no-reply@envai.local
+            MAIL_FROM_NAME: Envai
+        networks:
+            - mailnet
+        depends_on:
+            resendbox:
+                condition: service_healthy
+
+    queue-worker:
+        environment:
+            MAIL_MAILER: smtp
+            MAIL_SCHEME: smtp
+            MAIL_URL: 'null'
+            MAIL_HOST: resendbox
+            MAIL_PORT: "1025"
+            MAIL_USERNAME: ""
+            MAIL_PASSWORD: ""
+            MAIL_FROM_ADDRESS: no-reply@envai.local
+            MAIL_FROM_NAME: Envai
+        networks:
+            - mailnet
+        depends_on:
+            resendbox:
+                condition: service_healthy
+
+networks:
+    mailnet:
+        driver: bridge
+        internal: true
+    uinet:
+        driver: bridge

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\ChatAttachments;
 
 use App\Models\ChatAttachment;
+use App\Services\Tenancy\ProjectAccess;
 use App\Services\Wiki\RawObjectStore;
 use App\Services\Wiki\WikiException;
 use Carbon\CarbonImmutable;
@@ -56,7 +57,40 @@ final class AcceptedInputStore
 
     public function read(array $scope, array $content): array
     {
-        $row = DB::table('chat_message_inputs')->where('id', $content['input_id'])->where('chat_id', $scope['chat_id'])->where('user_id', $scope['user_id'])->where('workspace_id', $scope['workspace_id'])->first();
+        $projectId = (string) ($scope['project_id'] ?? '');
+        $apiKeyId = (string) ($scope['api_key_id'] ?? '');
+        $workspaceId = (string) ($scope['workspace_id'] ?? '');
+        $chatId = (string) ($scope['chat_id'] ?? '');
+        if ($projectId === '' || $apiKeyId === '' || $workspaceId === '' || $chatId === '') {
+            throw new WikiException('missing_provenance', 403);
+        }
+        try {
+            app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
+        } catch (\Throwable) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        $parentExists = DB::table('chats as c')
+            ->join('workspaces as w', 'w.id', '=', 'c.workspace_id')
+            ->join('projects as p', 'p.id', '=', 'w.project_id')
+            ->join('companies as co', 'co.id', '=', 'p.company_id')
+            ->where('c.id', $chatId)
+            ->where('c.workspace_id', $workspaceId)
+            ->where('c.project_id', $projectId)
+            ->where('w.project_id', $projectId)
+            ->whereNull('c.deleted_at')
+            ->whereNull('w.deleted_at')
+            ->whereNull('p.deleted_at')
+            ->whereNull('co.deleted_at')
+            ->exists();
+        if (! $parentExists) {
+            throw new WikiException('attachment_input_unavailable', 404);
+        }
+        $row = DB::table('chat_message_inputs')
+            ->where('id', $content['input_id'])
+            ->where('project_id', $projectId)
+            ->where('chat_id', $chatId)
+            ->where('workspace_id', $workspaceId)
+            ->first();
         if ($row === null || ($row->snapshot_state ?? 'ready') !== 'ready' || $row->accepted_at === null) {
             throw new WikiException('attachment_input_unavailable', 404);
         }
@@ -114,27 +148,12 @@ final class AcceptedInputStore
 
     public function prune(string $inputId): bool
     {
-        $claim = $this->claimCleanup($inputId);
-        if ($claim === null) {
-            return false;
-        }
+        return $this->pruneInput($inputId, false);
+    }
 
-        try {
-            $this->forget([...$claim['plan'], ...$claim['private_files']]);
-
-            return DB::transaction(function () use ($claim): bool {
-                $row = DB::table('chat_message_inputs')->where('id', $claim['input_id'])->lockForUpdate()->first();
-                if ($row === null || $row->snapshot_state !== 'deleting' || $row->snapshot_claim_token !== $claim['token'] || (int) $row->snapshot_fence !== $claim['fence']) {
-                    return false;
-                }
-
-                return DB::table('chat_message_inputs')->where('id', $claim['input_id'])->where('snapshot_state', 'deleting')->where('snapshot_claim_token', $claim['token'])->where('snapshot_fence', $claim['fence'])->delete() === 1;
-            });
-        } catch (\Throwable $error) {
-            $this->release($claim);
-
-            throw $error;
-        }
+    public function purgeForParent(string $inputId): bool
+    {
+        return $this->pruneInput($inputId, true);
     }
 
     public function forget(array $files): void
@@ -158,6 +177,31 @@ final class AcceptedInputStore
         }
         if ($failed) {
             throw new WikiException('attachment_input_cleanup_pending', 503);
+        }
+    }
+
+    private function pruneInput(string $inputId, bool $force): bool
+    {
+        $claim = $this->claimCleanup($inputId, $force);
+        if ($claim === null) {
+            return $force && ! DB::table('chat_message_inputs')->where('id', $inputId)->exists();
+        }
+
+        try {
+            $this->forget([...$claim['plan'], ...$claim['private_files']]);
+
+            return DB::transaction(function () use ($claim): bool {
+                $row = DB::table('chat_message_inputs')->where('id', $claim['input_id'])->lockForUpdate()->first();
+                if ($row === null || $row->snapshot_state !== 'deleting' || $row->snapshot_claim_token !== $claim['token'] || (int) $row->snapshot_fence !== $claim['fence']) {
+                    return false;
+                }
+
+                return DB::table('chat_message_inputs')->where('id', $claim['input_id'])->where('snapshot_state', 'deleting')->where('snapshot_claim_token', $claim['token'])->where('snapshot_fence', $claim['fence'])->delete() === 1;
+            });
+        } catch (\Throwable $error) {
+            $this->release($claim);
+
+            throw $error;
         }
     }
 
@@ -204,7 +248,7 @@ final class AcceptedInputStore
                 throw new WikiException('attachment_input_preparation_pending', 503);
             }
             foreach ($claim['plan'] as $planned) {
-                $source = ChatAttachment::query()->whereKey($planned['attachment_id'])->where('chat_id', $row->chat_id)->where('workspace_id', $row->workspace_id)->where('user_id', $row->user_id)->where('source_revision', $planned['revision'])->lockForUpdate()->first();
+                $source = ChatAttachment::query()->whereKey($planned['attachment_id'])->where('project_id', $row->project_id)->where('chat_id', $row->chat_id)->where('workspace_id', $row->workspace_id)->where('source_revision', $planned['revision'])->lockForUpdate()->first();
                 if ($source === null || $source->lifecycle !== 'ready' || $source->withdrawn_at !== null || CarbonImmutable::parse($source->expires_at)->lessThanOrEqualTo($databaseNow) || $source->storage_disk !== $planned['source_storage_disk'] || $source->storage_key !== $planned['source_storage_key'] || $source->storage_version_id !== $planned['source_storage_version_id'] || ! hash_equals($source->original_sha256, $planned['sha256']) || (int) $source->byte_size !== (int) $planned['bytes']) {
                     throw new WikiException('attachment_input_preparation_pending', 503);
                 }
@@ -222,16 +266,16 @@ final class AcceptedInputStore
         });
     }
 
-    private function claimCleanup(string $inputId): ?array
+    private function claimCleanup(string $inputId, bool $force): ?array
     {
-        return DB::transaction(function () use ($inputId): ?array {
+        return DB::transaction(function () use ($inputId, $force): ?array {
             $row = DB::table('chat_message_inputs')->where('id', $inputId)->lockForUpdate()->first();
             if ($row === null) {
                 return null;
             }
             $databaseNow = $this->databaseNow();
             $state = $row->snapshot_state ?? 'ready';
-            if ($state !== 'deleting' && ! $this->expired($row, $databaseNow)) {
+            if ($state !== 'deleting' && ! $force && ! $this->expired($row, $databaseNow)) {
                 return null;
             }
             if ($row->snapshot_claim_token !== null && $row->snapshot_lease_expires_at !== null && CarbonImmutable::parse($row->snapshot_lease_expires_at)->greaterThan($databaseNow)) {

@@ -1,0 +1,31 @@
+{
+  "catalog_pricing_unit": "USD per token",
+  "invocation_provider": "openrouter",
+  "catalog_model": {
+    "id": "openai/quote-contract-fixture",
+    "provider": "openai",
+    "upstream_available": true,
+    "context_length": 1000,
+    "max_completion_tokens": 500,
+    "pricing": {
+      "prompt": "0.000001",
+      "completion": "0.000004",
+      "request": "0"
+    }
+  },
+  "expected": {
+    "currency": "EUR",
+    "max_amount": "0.003000000000",
+    "max_tokens": 500,
+    "max_price": {
+      "prompt": "1.000000000000",
+      "completion": "4.000000000000",
+      "request": "0.000000000000"
+    },
+    "max_price_units": {
+      "prompt": "USD per million tokens",
+      "completion": "USD per million tokens",
+      "request": "USD per request"
+    }
+  }
+}

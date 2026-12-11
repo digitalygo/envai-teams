@@ -70,6 +70,8 @@ final class RecraftProviderDriver extends AbstractProviderDriver
         AbstractModelDriver $modelDriver,
         array $payload,
     ): ProviderSubmissionResultData {
+        $this->assertReadyForSubmission();
+
         if (! $modelDriver instanceof AbstractRecraftImageModelDriver) {
             throw new ProviderTransportException(
                 'Model driver must be a Recraft image model driver.',

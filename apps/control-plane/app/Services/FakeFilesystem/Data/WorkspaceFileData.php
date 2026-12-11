@@ -18,6 +18,7 @@ final readonly class WorkspaceFileData
         public int $size,
         public ?CarbonImmutable $modifiedAt = null,
         public ?string $mimeType = null,
+        public array $extra = [],
     ) {}
 
     public static function fromMetadata(FakeFilesystemMetadataData $metadata): self

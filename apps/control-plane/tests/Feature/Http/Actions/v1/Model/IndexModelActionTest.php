@@ -5,8 +5,12 @@ declare(strict_types=1);
 use App\Models\AgentDefinition;
 use App\Models\LlmModel;
 use App\Models\ModelDefault;
+use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
+use Tests\Support\InteractsWithTenancy;
+
+uses(InteractsWithTenancy::class);
 
 describe('Index Model endpoint', function (): void {
     beforeEach(function (): void {
@@ -42,26 +46,31 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.owned_by', 'anthropic')
             ->assertJsonPath('data.0.created', $deprecated->released_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', true)
+            ->assertJsonPath('data.0.selectable', false)
             ->assertJsonPath('data.0.sunset_at', $deprecated->sunset_at->toISOString())
             ->assertJsonPath('data.1.id', 'openai/gpt-5-mini')
             ->assertJsonPath('data.1.type', 'llm')
             ->assertJsonPath('data.1.deprecated', false)
+            ->assertJsonPath('data.1.selectable', false)
             ->assertJsonPath('data.1.sunset_at', null)
             ->assertJsonPath('data.1.created', $current->released_at->getTimestamp())
             ->assertDontSee('openai/gpt-4o');
     });
 
-    it('lists user teams with their ids among the catalog entries', function (): void {
+    it('lists project teams with their ids among the catalog entries', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         $team = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -77,23 +86,26 @@ describe('Index Model endpoint', function (): void {
 
     it('orders llm entries by id, then teams by created_at and id', function (): void {
         $user = User::factory()->create();
+        $project = $this->projectFor($user);
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
         ]);
         LlmModel::factory()->create(['id' => 'openai/gpt-5-mini']);
         LlmModel::factory()->create(['id' => 'anthropic/claude-sonnet-4-5']);
         $first = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-01 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
         $second = Team::factory()->create([
-            'user_id' => $user->getKey(),
+            'project_id' => $project->getKey(),
             'created_at' => '2026-01-02 00:00:00',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -124,19 +136,22 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('defaults.subagent', 'openai/gpt-5-mini');
     });
 
-    it('never includes teams owned by other users', function (): void {
+    it('never includes teams of other projects', function (): void {
         $user = User::factory()->create();
-        $other = User::factory()->create();
+        $project = $this->projectFor($user);
+        $other = Project::factory()->create();
         $orchestrator = AgentDefinition::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
         ]);
         Team::factory()->create([
-            'user_id' => $other->getKey(),
+            'project_id' => $other->getKey(),
             'name' => 'Secret team',
             'orchestrator_id' => $orchestrator->getKey(),
         ]);
 
-        $response = $this->actingAs($user)->getJson('/api/v1/models');
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
 
         $response
             ->assertOk()
@@ -171,6 +186,7 @@ describe('Index Model endpoint', function (): void {
                         'type',
                         'owned_by',
                         'deprecated',
+                        'selectable',
                         'sunset_at',
                     ],
                 ],
@@ -179,6 +195,20 @@ describe('Index Model endpoint', function (): void {
                     'subagent',
                 ],
             ]);
+    });
+
+    it('returns only the key project teams with a project key', function (): void {
+        $project = Project::factory()->create();
+        $otherProject = Project::factory()->create();
+        Team::factory()->create(['project_id' => $project->getKey(), 'name' => 'Visible team']);
+        Team::factory()->create(['project_id' => $otherProject->getKey(), 'name' => 'Hidden team']);
+        [, $token] = $this->projectKey($project);
+
+        $response = $this->withToken($token)->getJson('/api/v1/models');
+
+        $response->assertOk()->assertJsonCount(1, 'data');
+        expect(collect($response->json('data'))->pluck('team_id')->all())->toBe([$project->teams()->firstOrFail()->getKey()]);
+        $response->assertDontSee('Hidden team');
     });
 
     it('returns 401 for unauthenticated requests', function (): void {
@@ -236,6 +266,98 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonMissingPath('data.0.upstream_payload_hash')
             ->assertJsonMissingPath('data.0.last_seen_at')
             ->assertJsonMissingPath('data.0.upstream_available');
+    });
+
+    it('excludes decisions only models and unusable defaults from the chat catalog', function (): void {
+        $user = User::factory()->create();
+        $chatModel = LlmModel::factory()->create(['id' => 'vendor/text']);
+        $decisions = LlmModel::factory()->create([
+            'id' => 'openai/gpt-6-luna-decisions',
+            'architecture' => ['output_modalities' => ['decisions']],
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $decisions->getKey(),
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'subagent',
+            'model_id' => $chatModel->getKey(),
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', 'vendor/text')
+            ->assertJsonPath('defaults.orchestrator', null)
+            ->assertJsonPath('defaults.subagent', 'vendor/text')
+            ->assertDontSee('openai/gpt-6-luna-decisions');
+    });
+
+    it('retains text defaults when their models are unavailable or past sunset', function (): void {
+        $user = User::factory()->create();
+        $unavailable = LlmModel::factory()->create([
+            'id' => 'vendor/unavailable-default',
+            'upstream_available' => false,
+        ]);
+        $sunset = LlmModel::factory()->removed()->create(['id' => 'vendor/sunset-default']);
+        ModelDefault::factory()->create([
+            'role' => 'orchestrator',
+            'model_id' => $unavailable->getKey(),
+        ]);
+        ModelDefault::factory()->create([
+            'role' => 'subagent',
+            'model_id' => $sunset->getKey(),
+        ]);
+
+        $response = $this->actingAs($user)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(0, 'data')
+            ->assertJsonPath('defaults.orchestrator', 'vendor/unavailable-default')
+            ->assertJsonPath('defaults.subagent', 'vendor/sunset-default');
+    });
+
+    it('marks only llm entries selectable without filtering or a price gate', function (): void {
+        $user = User::factory()->create();
+        $project = $this->projectFor($user);
+        $orchestrator = AgentDefinition::factory()->create(['project_id' => $project->getKey()]);
+        Team::factory()->create([
+            'project_id' => $project->getKey(),
+            'orchestrator_id' => $orchestrator->getKey(),
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/compatible',
+            'provider' => 'vendor',
+            'context_length' => 128_000,
+            'pricing' => null,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature', 'tools'],
+        ]);
+        LlmModel::factory()->create([
+            'id' => 'vendor/incompatible',
+            'context_length' => 128_000,
+            'architecture' => ['input_modalities' => ['text'], 'output_modalities' => ['text']],
+            'supported_parameters' => ['temperature'],
+        ]);
+
+        $response = $this->actingAs($user)
+            ->withHeader('X-Envai-Project-Id', $project->getKey())
+            ->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonCount(3, 'data')
+            ->assertJsonPath('data.0.id', 'vendor/compatible')
+            ->assertJsonPath('data.0.owned_by', 'vendor')
+            ->assertJsonPath('data.0.selectable', true)
+            ->assertJsonPath('data.0.pricing', null)
+            ->assertJsonPath('data.1.id', 'vendor/incompatible')
+            ->assertJsonPath('data.1.selectable', false)
+            ->assertJsonPath('data.2.type', 'team')
+            ->assertJsonMissingPath('data.2.selectable');
     });
 
     it('excludes models that are unavailable upstream', function (): void {
