@@ -7,7 +7,7 @@ planner: planner
 baseline_version: 1
 execution_owner: orchestrator
 execution_started_at: 2026-12-04T11:38:20Z
-last_updated_at: 2026-12-08
+last_updated_at: 2026-12-09
 ---
 
 # OCR prima della pseudonimizzazione per i documenti di Din Din
@@ -17,12 +17,12 @@ last_updated_at: 2026-12-08
 - **Status:** passaggi Teams 1–3 integrati e verificati localmente; verifiche di compatibilità SDK e PII eseguite separatamente. Piano complessivo ancora in corso.
 - **Baseline identity:** `2026-12-04-ocr-first-protected-chat-documents`, versione 1, 2026-12-04.
 - **Execution baseline:** Teams `feature/pii-anonymization` a `41ecc96`, allineato al remoto, worktree pulito prima di questo record; solo lavoro locale in Teams nella prima fase.
-- **Active phase:** fase 3, integrazione BudgetMind provata dal browser in isolamento. Corretto il calcolo del contesto in Teams; XLSX e CSV completati in turni separati.
-- **Last verified checkpoint:** `2026-12-07T18:26:37Z`, esiti XLSX e CSV confermati nei journal del sandbox OCR.
-- **Last successful checks:** quattro pacchetti Go mirati con `-race`, `go vet`, modello OCR senza violazioni e prova tra i due piani con 92 asserzioni. Giudizi qualità e sicurezza positivi per il delta Go. Il controllo CSV ha verificato la risposta anche nel browser.
-- **Open blockers:** primo `provider_error` CSV non riprodotto; un nuovo tentativo in sovrapposizione ha incontrato un `429` di Envai PII. Mistral, S3 e modello della chat reali non verificati. Altri input OCR diretti fuori dall'eccezione richiedono ammissione di spesa verificabile.
+- **Active phase:** fase 3, profilo OCR con provider reali pronto per il primo invio sintetico dell'utente sul locale abituale.
+- **Last verified checkpoint:** `2026-12-09T14:12:35Z`, correzione del server HTTP locale verificata; il percorso reale resta da provare con un nuovo invio sintetico.
+- **Last successful checks:** 608 test PHP, 3.797 asserzioni e Pint; quattro pacchetti Go con `-race` e `go vet`; modello OCR e prova tra i due piani con 92 asserzioni. Review qualità e sicurezza `PASS` per il codice, l'aggiornamento con le opzioni spente e la successiva rotazione locale.
+- **Open blockers:** il download da parte di Mistral e il turno reale non sono stati verificati. Restano separati il `provider_error` CSV non riprodotto, il `429` PII sotto carico e l'ammissione OCR diretta dei formati fuori dall'eccezione.
 - **Required approvals and gates:** prove a pagamento solo con autorizzazione e fixture sintetiche; nessuna migrazione o attivazione sullo stack condiviso. Prima di pubblicare verificare le dipendenze del renderer, incluso ReportLab e DejaVu nel job PHPUnit, e i controlli di pubblicazione.
-- **Next action:** se riemerge il guasto CSV, distinguere ricezione del flusso, consegna degli eventi e finalizzazione contabile senza registrare i contenuti. Verificare a parte la gestione del carico PII e, previa approvazione, i provider reali. Nessun ripiego sulla vecchia modalità PDF.
+- **Next action:** nuovo invio manuale di solo testo su Din Din, senza reinviare automaticamente quello rifiutato. Poi un file sintetico per turno per verificare OCR, pseudonimizzazione e contabilità. Il credito sintetico scade alle 18:00 CET.
 
 ## Planner baseline
 
@@ -232,6 +232,56 @@ Registro append-only: completamento solo dopo verifica indipendente; note senza 
 - **Decision and impact:** il candidato integra `alpha` a `9a4cbab` senza cambiare limiti, contabilità o ambienti. La diagnosi CSV resta separata e non richiede una modifica al codice del turno.
 - **Next action:** verificare la testa remota e pubblicare soltanto sul ramo della PR #50. Non eseguire merge della PR, release o deploy.
 
+#### Checkpoint 2026-12-09T12:22:31Z: separazione degli originali approvata
+
+- **Event:** l'utente ha approvato una modifica limitata a Teams per conservare gli originali senza attivare Wiki gestita.
+- **Planner prediction:** upload senza conversione Wiki, con capability verificata prima dell'invio.
+- **Subagent claims:** il servizio originale non crea lavori di conversione; sia l'autorizzazione HTTP sia l'annuncio ATP dipendono oggi da `WIKI_ENABLED`.
+- **Orchestrator finding:** confermati il ramo `processing=original`, i due upload BudgetMind, il gate HTTP e l'avvio del worker Go accoppiato al flag Wiki. Il fix non deve toccare worker OCR, accounting, PII o SDK.
+- **Independently verified facts:** Teams `feature/pii-anonymization` a `f59b470`, allineato al riferimento remoto locale; due documenti billing modificati dall'utente e un'operazione non tracciata, da preservare. Nessuna migrazione prevista; verifica mirata in ambiente isolato. L'originale non deve essere scaricabile con un nuovo percorso già nella fase di staging.
+- **Decision and impact:** aggiungere un'opzione separata e spenta per default. Solo upload esplicito originale e lettura dei relativi metadati con autorizzazione esistente; nessun avvio di gestione Wiki o servizio esterno. Nessun push o test a pagamento autorizzato qui.
+- **Next action:** implementare e verificare la configurazione nei due piani e il gate di accesso; rieseguire la verifica formale e la conformità OCR già esistenti.
+
+#### Checkpoint 2026-12-09T13:18:39Z: originale indipendente, runtime locale aggiornato
+
+- **Event:** implementato il salvataggio dei soli originali e aggiornato il gateway del Teams locale abituale; nessuna attivazione.
+- **Planner prediction:** upload senza conversione Wiki, con capability verificata prima dell'invio.
+- **Subagent claims:** l'opzione `WIKI_ORIGINAL_SOURCES_ENABLED` è spenta per default; quando abilitata da sola consente upload esplicito originale e lettura dei soli metadati degli originali accettati nel workspace autorizzato.
+- **Orchestrator finding:** dopo una prima review bloccante, GET e replay dell'upload applicano la stessa verifica di visibilità; entrambi i piani accettano solo il valore letterale `true`. Il download e il worker Wiki non sono stati estesi.
+- **Independently verified facts:** Pest su PostgreSQL isolato 608 test e 3.797 asserzioni, copertura 100% per le Action, Request, Resource e i servizi interessati, Pint 40 file. Go 1.26.10, quattro suite mirate con `-race`, vet e copertura del delta 100%. Modello invariato: 13.996 stati, 531.848 transizioni, zero violazioni. `make test-protected-ocr-conformance`: 92 asserzioni. Review indipendenti `PASS` sul delta corretto. Quattro probe locali `200`; il preflight autenticato da BudgetMind conferma ATP v3, testo protetto e quattro capability allegati spente. Il nuovo gateway è healthy e la sola modifica al profilo locale è il riferimento alla nuova immagine.
+- **Decision and impact:** nessuna migrazione, upload reale, generazione, spesa o pubblicazione. Conservata l'immagine precedente per rollback. La chiave Teams esposta resta un blocco all'abilitazione del bucket scrivibile o dei provider.
+- **Next action:** autorizzare la rotazione della sola chiave dedicata, verificare la revoca, poi verificare le capability con il profilo previsto senza inviare turni.
+
+#### Checkpoint 2026-12-09T13:28:56Z: chiave locale sostituita e revoca verificata
+
+- **Event:** l'utente ha autorizzato la sostituzione della sola chiave dedicata esposta.
+- **Planner prediction:** preflight autenticato con il progetto di collaudo prima di qualsiasi invio.
+- **Subagent claims:** la chiave sostitutiva è accettata; la precedente restituisce `401` su control plane, gateway ed edge. Solo i cinque processi backend consumatori sono stati ricaricati.
+- **Orchestrator finding:** la rotazione non richiede modifiche lato browser o alle credenziali dei provider.
+- **Independently verified facts:** un solo progetto di destinazione con una chiave attiva e una revocata, marcatore di revoca Redis presente, handoff privati `0600`, probe locali `200`, ATP v3 e manifest sincronizzato. Zero turni e tentativi OCR. Entrambe le review `PASS` per la rotazione.
+- **Decision and impact:** chiuso il blocco della chiave esposta. Allegati, fatturazione e provider non sono stati attivati.
+- **Next action:** verificare il profilo di attivazione degli allegati e ripetere il preflight prima del primo invio sintetico.
+
+#### Checkpoint 2026-12-09T13:48:02Z: attivazione del locale abituale
+
+- **Event:** l'utente ha chiesto di completare la preparazione, riservandosi il collaudo dal browser.
+- **Planner prediction:** upload privato senza elaborazione Wiki e preflight BudgetMind prima di ogni invio protetto.
+- **Subagent claims:** ricreati solo control plane, gateway e worker OCR del Teams locale; Wiki gestita e pagamenti Stripe spenti, salvataggio degli originali e OCR protetto attivi. Nessun invio eseguito.
+- **Orchestrator finding:** il profilo Compose locale abilita gli originali in entrambe le componenti, senza modifiche a porte, volumi, reti o codice sorgente in questo passaggio. Review qualità e sicurezza `PASS` per questa attivazione.
+- **Independently verified facts:** `check-runtime.php` con `DIN_DIN_EXPECT_OCR=1` restituisce ATP v3, entrambe le verifiche BudgetMind positive e tutte e quattro le capability allegati attive; quattro endpoint locali `200`. In PostgreSQL zero turni, tentativi OCR, operazioni Wiki e movimenti contabili. Saldo disponibile 10 EUR e timer attivo per le 18:00 CET.
+- **Decision and impact:** il profilo è pronto per il primo invio manuale; OCR e risposta reali non sono ancora provati. Nessun push, pagamento o invio dell'assistente.
+- **Next action:** l'utente prova il PDF sintetico dal frontend su 3021 e condivide l'esito senza riportare credenziali o URL firmati.
+
+#### Checkpoint 2026-12-09T14:12:35Z: correzione del server HTTP locale
+
+- **Event:** il primo invio manuale di solo testo è stato rifiutato con `403` prima dell'ammissione. L'utente ha autorizzato la correzione del launcher locale.
+- **Planner prediction:** il preflight deve precedere il primo turno con provider reali, senza ripieghi o reinvii impliciti.
+- **Subagent claims:** ricreato solo il control plane con `--no-reload`; gateway e worker OCR invariati.
+- **Orchestrator finding:** in modalità reload, il processo HTTP di Laravel perdeva le variabili Compose necessarie alla preparazione del messaggio; la verifica CLI precedente non osservava questa differenza.
+- **Independently verified facts:** cinque probe locali `200`; il resolver interno, con credenziale valida e richiesta vuota, raggiunge la validazione (`422`, non `403`). Preflight autenticato BudgetMind ATP v3 con entrambe le verifiche positive. Zero input preparati, turni ammessi, invocazioni, OCR, job e movimenti. Review qualità e sicurezza `PASS` per la modifica locale.
+- **Decision and impact:** nessun cambio al protocollo, all'autorizzazione o ai provider. Nessun replay o invio dell'operatore.
+- **Next action:** l'utente prova un nuovo turno testuale sintetico, poi passa agli allegati se ottiene una risposta.
+
 ## Plan-variation ledger
 
 ### Variation V-001: la regola di ammissione non vale ancora per tutti i formati
@@ -260,6 +310,15 @@ Registro append-only: completamento solo dopo verifica indipendente; note senza 
 - **Scope and downstream impact:** nessuna estensione ai formati OCR diretti fuori dal perimetro esistente; nessun cambio al percorso Wiki. I formati non quotabili restano bloccati.
 - **Approval:** confermata dall'utente, esclusi attivazione e test a pagamento.
 - **Resolution:** checkpoint di fase 2 del `2026-12-04T13:08:21Z`.
+
+### Variation V-004: salvataggio originali senza worker Wiki
+
+- **Baseline reference:** fase 3, compatibilità BudgetMind e nessuna conversione Wiki parallela.
+- **Discovered evidence:** BudgetMind richiede sia l'allegato chat sia l'originale privato nel workspace; il flag Wiki globale legava il secondo percorso al worker gestito.
+- **Decision:** aggiungere un'opzione separata, spenta per default, per il solo salvataggio e la lettura dei metadati autorizzati.
+- **Scope and downstream impact:** Teams PHP, Go e Compose. Nessun nuovo endpoint, accesso al binario, workflow Wiki, modifica SDK, contabilizzazione o elaborazione al caricamento.
+- **Approval:** confermata dall'utente per la modifica mirata; prova a pagamento e pubblicazione separate.
+- **Resolution:** checkpoint del 9 dicembre, codice verificato e runtime locale aggiornato con funzioni spente.
 
 ## Closure evidence
 
