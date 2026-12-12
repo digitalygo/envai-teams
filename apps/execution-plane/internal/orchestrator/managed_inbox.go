@@ -254,7 +254,7 @@ func (r *ManagedRunner) runManagedInboxLeader(ctx context.Context, actor wiki.Ac
 			if marshalErr != nil {
 				return marshalErr
 			}
-			history = append(history, Message{Role: "tool", ToolCallID: call.ID, Content: string(toolResult)})
+			history = append(history, approvedToolResultMessage(call, string(toolResult)))
 		case "new_category":
 			if countManagedInboxProposals(states) < 2 {
 				return errManagedInboxProtocol

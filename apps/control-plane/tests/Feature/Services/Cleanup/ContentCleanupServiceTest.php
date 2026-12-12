@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\ApiKey;
+use App\Models\Chat;
 use App\Models\ContentCleanupIntent;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
@@ -838,4 +839,231 @@ function cleanupTerminalAttempt(ImageGenerationRequestRecord $request, int $amou
     $attempt->save();
 
     return $attempt;
+}
+
+describe('PII dictionary cleanup', function (): void {
+    it('deletes encrypted PII rows on soft-deleted chat cleanup while preserving journals, accounting, and unrelated chats', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace, , $chat] = $this->conversation($project);
+        [, , $siblingChat] = $this->conversation($project, $workspace);
+        [$otherWorkspace, , $otherChat] = $this->conversation($project);
+        [$key] = $this->projectKey($project);
+
+        $this->seedChatContent($project, $workspace, $chat, $key, 'pii-chat-sentinel');
+        $this->seedCompletion($project, $workspace, $chat, $key);
+        [, , $amountDay] = $this->seedInvocation($project, $workspace, $key, 'USD', '1.750000000000');
+
+        $journal = DB::table('execution_turn_journal')->where('chat_id', $chat->getKey())->sole();
+        DB::table('execution_turn_journal')->where('turn_id', $journal->turn_id)->update([
+            'claim_token' => 'claim_pii_chat',
+            'fence' => 2,
+            'completion_payload' => json_encode([
+                'ID' => $journal->turn_id,
+                'ProjectID' => $project->getKey(),
+                'APIKeyID' => $key->getKey(),
+                'Status' => 'succeeded',
+                'CostUSD' => 1.75,
+                'anonymize' => true,
+                'dictionary_revision' => 1,
+            ], JSON_THROW_ON_ERROR),
+        ]);
+
+        seedPiiDictionaryRows($chat, $journal->turn_id, $key);
+        $siblingTurnId = seedPiiDictionaryRowsWithJournal($siblingChat, $key);
+        $otherTurnId = seedPiiDictionaryRowsWithJournal($otherChat, $key);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey().'/chats/'.$chat->getKey())
+            ->assertOk();
+
+        $this->processCleanup();
+
+        $intent = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_CHAT)->sole();
+        $freshJournal = DB::table('execution_turn_journal')->where('turn_id', $journal->turn_id)->sole();
+
+        expect($intent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and(DB::table('pii_dictionary_turns')->where('chat_id', $chat->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $chat->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_turns')->where('turn_id', $siblingTurnId)->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $siblingChat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_turns')->where('turn_id', $otherTurnId)->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $otherChat->getKey())->exists())->toBeTrue()
+            ->and($freshJournal->status)->toBe('completed')
+            ->and($freshJournal->claim_token)->toBe('claim_pii_chat')
+            ->and((int) $freshJournal->fence)->toBe(2)
+            ->and((string) $freshJournal->terminal_payload)->not->toContain('pii-chat-sentinel')
+            ->and(DB::selectOne("SELECT completion_payload->>'CostUSD' AS cost FROM execution_turn_journal WHERE turn_id = ?", [$journal->turn_id])->cost)->toBe('1.75');
+
+        $report = app(UsageReport::class)->project(
+            Project::withTrashed()->findOrFail($project->getKey()),
+            CarbonImmutable::parse($amountDay->toDateString()),
+            CarbonImmutable::parse($amountDay->toDateString()),
+            null,
+            1,
+            31,
+        );
+
+        expect(collect($report->items()[0]['totals'])->firstWhere('currency', 'USD')['amount'])->toBe('1.750000000000');
+    });
+
+    it('deletes encrypted PII rows on soft-deleted workspace and project cleanup while preserving journals, accounting, and unrelated workspaces or projects', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company, 'Target Project');
+        $otherProject = $this->createProject($company, 'Other Project');
+
+        [$workspace, , $chatOne] = $this->conversation($project);
+        [, , $chatTwo] = $this->conversation($project, $workspace);
+        [$otherWorkspace, , $otherWorkspaceChat] = $this->conversation($project);
+        [$unrelatedProjectWorkspace, , $otherProjectChat] = $this->conversation($otherProject);
+
+        [$key] = $this->projectKey($project);
+        [$otherKey] = $this->projectKey($otherProject);
+
+        $this->seedChatContent($project, $workspace, $chatOne, $key, 'pii-workspace-sentinel');
+        $this->seedCompletion($project, $workspace, $chatOne, $key);
+        [, , $amountDay] = $this->seedInvocation($project, $workspace, $key, 'USD', '3.250000000000');
+
+        $journalOne = DB::table('execution_turn_journal')->where('chat_id', $chatOne->getKey())->sole();
+        seedPiiDictionaryRows($chatOne, $journalOne->turn_id, $key);
+        $turnTwo = seedPiiDictionaryRowsWithJournal($chatTwo, $key);
+        $otherWorkspaceTurn = seedPiiDictionaryRowsWithJournal($otherWorkspaceChat, $key);
+        $otherProjectTurn = seedPiiDictionaryRowsWithJournal($otherProjectChat, $otherKey);
+
+        new FakeFilesystemHttpFake(directories: [
+            '/workspaces/'.$workspace->getKey(),
+            '/workspaces/'.$otherWorkspace->getKey(),
+        ]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+
+        $this->processCleanup();
+
+        $workspaceIntent = ContentCleanupIntent::query()
+            ->where('kind', ContentCleanupIntent::KIND_WORKSPACE)
+            ->where('workspace_id', $workspace->getKey())
+            ->sole();
+
+        expect($workspaceIntent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and(DB::table('pii_dictionary_turns')->where('workspace_id', $workspace->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_scopes')->where('workspace_id', $workspace->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_turns')->whereIn('turn_id', [$journalOne->turn_id, $turnTwo])->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_turns')->where('turn_id', $otherWorkspaceTurn)->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $otherWorkspaceChat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_turns')->where('turn_id', $otherProjectTurn)->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $otherProjectChat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('execution_turn_journal')->where('turn_id', $journalOne->turn_id)->exists())->toBeTrue();
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->assertOk();
+
+        $this->processCleanup();
+
+        $projectIntent = ContentCleanupIntent::query()
+            ->where('kind', ContentCleanupIntent::KIND_PROJECT)
+            ->where('project_id', $project->getKey())
+            ->sole();
+
+        expect($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and(DB::table('pii_dictionary_turns')->where('project_id', $project->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_scopes')->where('project_id', $project->getKey())->exists())->toBeFalse()
+            ->and(DB::table('pii_dictionary_turns')->where('turn_id', $otherProjectTurn)->exists())->toBeTrue()
+            ->and(DB::table('pii_dictionary_scopes')->where('chat_id', $otherProjectChat->getKey())->exists())->toBeTrue()
+            ->and(DB::table('execution_turn_journal')->where('turn_id', $journalOne->turn_id)->exists())->toBeTrue();
+
+        $report = app(UsageReport::class)->project(
+            Project::withTrashed()->findOrFail($project->getKey()),
+            CarbonImmutable::parse($amountDay->toDateString()),
+            CarbonImmutable::parse($amountDay->toDateString()),
+            null,
+            1,
+            31,
+        );
+
+        expect(collect($report->items()[0]['totals'])->firstWhere('currency', 'USD')['amount'])->toBe('3.250000000000');
+    });
+
+    it('rejects cleanup completion if encrypted PII dictionary rows remain present', function (): void {
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        [$workspace, , $chat] = $this->conversation($project);
+        [$key] = $this->projectKey($project);
+        $turnId = seedPiiDictionaryRowsWithJournal($chat, $key);
+
+        $cleanup = app(WorkspaceContentCleanup::class);
+        $assertChatClean = new ReflectionMethod(WorkspaceContentCleanup::class, 'assertChatClean');
+        $assertWorkspaceClean = new ReflectionMethod(WorkspaceContentCleanup::class, 'assertWorkspaceClean');
+
+        expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
+            ->toThrow(CleanupException::class, 'cleanup_residual_content')
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->toThrow(CleanupException::class, 'cleanup_residual_content');
+
+        DB::table('pii_dictionary_turns')->where('turn_id', $turnId)->delete();
+
+        expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
+            ->toThrow(CleanupException::class, 'cleanup_residual_content')
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->toThrow(CleanupException::class, 'cleanup_residual_content');
+    });
+});
+
+function seedPiiDictionaryRowsWithJournal(Chat $chat, ApiKey $apiKey): string
+{
+    $turnId = 'cmpl_'.Str::ulid();
+
+    DB::table('execution_turn_journal')->insert([
+        'turn_id' => $turnId,
+        'project_id' => $chat->project_id,
+        'api_key_id' => $apiKey->getKey(),
+        'actor_user_id' => null,
+        'chat_id' => $chat->getKey(),
+        'workspace_id' => $chat->workspace_id,
+        'team_id' => $chat->team_id,
+        'status' => 'completed',
+        'started_at' => now(),
+        'finished_at' => now(),
+        'terminal_payload' => json_encode(['status' => 'completed'], JSON_THROW_ON_ERROR),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    seedPiiDictionaryRows($chat, $turnId, $apiKey);
+
+    return $turnId;
+}
+
+function seedPiiDictionaryRows(Chat $chat, string $turnId, ApiKey $apiKey): void
+{
+    DB::table('pii_dictionary_scopes')->insert([
+        'chat_id' => $chat->getKey(),
+        'project_id' => $chat->project_id,
+        'workspace_id' => $chat->workspace_id,
+        'revision' => 1,
+        'envelope' => json_encode(['v' => 1, 'kid' => 'v1', 'nonce' => 'nonce', 'ct' => 'ciphertext'], JSON_THROW_ON_ERROR),
+        'expires_at' => now()->addDays(14),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    DB::table('pii_dictionary_turns')->insert([
+        'turn_id' => $turnId,
+        'chat_id' => $chat->getKey(),
+        'project_id' => $chat->project_id,
+        'workspace_id' => $chat->workspace_id,
+        'api_key_id' => $apiKey->getKey(),
+        'claim_token' => 'claim_'.Str::ulid(),
+        'claim_fence' => 1,
+        'revision' => 1,
+        'envelope' => json_encode(['v' => 1, 'kid' => 'v1', 'nonce' => 'nonce', 'ct' => 'ciphertext'], JSON_THROW_ON_ERROR),
+        'expires_at' => now()->addDays(14),
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
 }

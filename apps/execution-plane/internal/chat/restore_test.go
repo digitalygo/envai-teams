@@ -102,6 +102,7 @@ func TestRestoreValidation(t *testing.T) {
 		{"later kind compacted", []RestoreEntry{{Kind: "compacted", Content: "s"}, {Kind: "compacted", Content: "s2"}}},
 		{"later content blank", []RestoreEntry{{Kind: "compacted", Content: "s"}, {Kind: "assistant", Content: "  "}}},
 		{"later content missing", []RestoreEntry{{Kind: "compacted", Content: "s"}, {Kind: "assistant"}}},
+		{"unknown tool-call placeholder", []RestoreEntry{{Kind: "compacted", Content: "s"}, {Kind: "assistant", Content: "answer", ToolCalls: []orchestrator.ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"[EMAIL_1]"}`}}}}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

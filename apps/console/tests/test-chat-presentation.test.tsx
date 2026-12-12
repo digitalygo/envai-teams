@@ -10,6 +10,7 @@ import { ChatOpenPanel } from '@/components/test-chat/chat-open';
 import { ChatResponse, safeChatLink } from '@/components/test-chat/chat-response';
 import { ChatTurn } from '@/components/test-chat/chat-turn';
 import { messages } from '@/i18n/messages';
+import { ChatTransportError } from '@/lib/test-chat/errors';
 import { createChatState, type ChatTurn as Turn } from '@/lib/test-chat/reducer';
 import { renderWithProviders } from './helpers';
 
@@ -539,5 +540,576 @@ describe('ChatResponse safe streamed Markdown', () => {
       expect(container.querySelector('[data-streamdown=strong]')).toHaveTextContent('incrementale'),
     );
     expect(container.querySelector('img, iframe, script, video, audio, object, embed')).toBeNull();
+  });
+});
+
+describe('PII anonymization composer opt-in and turn privacy outcomes', () => {
+  it('hides the anonymize checkbox when capabilities do not support it and shows it default off when supported', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const { rerender } = renderWithProviders(
+      <Composer initialDraft="Scrivi a alice@example.test" onSend={onSend} canAnonymize={false} />,
+    );
+    expect(screen.queryByRole('checkbox', { name: copy.anonymizeLabel })).not.toBeInTheDocument();
+
+    let checked = false;
+    const onAnonymizeChange = vi.fn((next: boolean) => {
+      checked = next;
+    });
+    rerender(
+      <Composer
+        initialDraft="Scrivi a alice@example.test"
+        onSend={onSend}
+        canAnonymize
+        anonymize={checked}
+        onAnonymizeChange={onAnonymizeChange}
+      />,
+    );
+    const checkbox = screen.getByRole('checkbox', { name: copy.anonymizeLabel });
+    expect(checkbox).not.toBeChecked();
+    expect(checkbox).toBeEnabled();
+    expect(checkbox).toHaveAccessibleDescription(copy.anonymizeHint);
+
+    await userEvent.click(checkbox);
+    expect(onAnonymizeChange).toHaveBeenCalledWith(true);
+
+    rerender(
+      <Composer
+        initialDraft="Scrivi a alice@example.test"
+        onSend={onSend}
+        canAnonymize
+        anonymize
+        onAnonymizeChange={onAnonymizeChange}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: copy.send }));
+    expect(onSend).toHaveBeenCalledWith('Scrivi a alice@example.test', { anonymize: true });
+  });
+
+  it('disables the anonymize checkbox during active or ambiguous states and hides raw text in protected waiting bubble', () => {
+    const { rerender } = renderWithProviders(
+      <ChatConversation
+        {...conversationProps({
+          canAnonymize: true,
+          anonymize: true,
+          canSend: false,
+          active: true,
+          pendingMessage: null,
+          pendingProtectedTurn: true,
+        })}
+      />,
+    );
+    expect(screen.getByRole('checkbox', { name: copy.anonymizeLabel })).toBeDisabled();
+    expect(screen.getByText(copy.privacy.sendingProtected)).toBeInTheDocument();
+
+    rerender(
+      <ChatConversation
+        {...conversationProps({
+          canAnonymize: true,
+          anonymize: true,
+          canSend: false,
+          active: false,
+        })}
+      />,
+    );
+    expect(screen.getByRole('checkbox', { name: copy.anonymizeLabel })).toBeDisabled();
+  });
+
+  it('renders privacy outcome badges for processed (including failed model), preflight_failed, and unconfirmed turns without raw originals', () => {
+    const { rerender } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          status: 'failed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(screen.getByText('Scrivi a [EMAIL_1]')).toBeInTheDocument();
+    expect(screen.getByText(copy.privacy.processed)).toBeInTheDocument();
+    expect(screen.getByText(copy.turnStatus.failed)).toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        turn={makeTurn({
+          input: '',
+          status: 'failed',
+          failureCode: 'pii_preflight_failed',
+          privacy: { mode: 'protected', status: 'preflight_failed', revision: 0 },
+        })}
+      />,
+    );
+    expect(screen.getByText(copy.privacy.preflightFailedInput)).toBeInTheDocument();
+    expect(screen.getByText(copy.privacy.preflightFailed)).toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        turn={makeTurn({
+          input: 'should not be shown',
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'unconfirmed', revision: null },
+        })}
+      />,
+    );
+    expect(screen.queryByText('should not be shown')).not.toBeInTheDocument();
+    expect(screen.getByText(copy.privacy.unconfirmedInput)).toBeInTheDocument();
+    expect(screen.getByText(copy.privacy.unconfirmed)).toBeInTheDocument();
+  });
+
+  it('blocks send button and Enter when anonymize is checked but capability is lost, and suppresses turn reply/agents/tools while unconfirmed or pending', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    renderWithProviders(
+      <Composer initialDraft="alice@example.test" onSend={onSend} canAnonymize={false} anonymize />,
+    );
+    const checkbox = screen.getByRole('checkbox', { name: copy.anonymizeLabel });
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toBeEnabled();
+    expect(screen.getByText(copy.anonymizeUnavailable)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: copy.send })).toBeDisabled();
+    await userEvent.type(screen.getByRole('textbox'), '{Enter}');
+    expect(onSend).not.toHaveBeenCalled();
+
+    renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        turn={makeTurn({
+          input: 'leaked input',
+          assistant: 'leaked reply',
+          status: 'completed',
+          agents: [
+            {
+              id: 'ag_1',
+              name: 'Secret Agent',
+              role: 'worker',
+              parentId: 'ag_0',
+              model: 'gpt-4o',
+              text: 'leaked agent text',
+              status: 'done',
+              outcome: 'ok',
+            },
+          ],
+          tools: [
+            {
+              id: 'tc_1',
+              agentId: 'ag_1',
+              name: 'secret_tool',
+              kind: 'server',
+              status: 'completed',
+            },
+          ],
+          privacy: { mode: 'protected', status: 'unconfirmed', revision: null },
+        })}
+      />,
+    );
+    expect(screen.queryByText('leaked input')).not.toBeInTheDocument();
+    expect(screen.queryByText('leaked reply')).not.toBeInTheDocument();
+    expect(screen.queryByText('Secret Agent')).not.toBeInTheDocument();
+    expect(screen.queryByText('secret_tool')).not.toBeInTheDocument();
+  });
+
+  it('suppresses injected scheduled prompts on unconfirmed, pending, or preflight_failed protected turns without affecting legacy or processed turns', () => {
+    const injected = [
+      {
+        occurrenceId: 'occ_00000000000000000000000009',
+        prompt: 'Hidden scheduled prompt',
+        dispatchMode: 'turn_injected' as const,
+      },
+    ];
+
+    for (const status of ['pending', 'unconfirmed', 'preflight_failed'] as const) {
+      const { unmount } = renderWithProviders(
+        <ChatTurn
+          teamName="Ricerca"
+          turn={makeTurn({
+            input: '',
+            cronWakeups: injected,
+            privacy: { mode: 'protected', status, revision: null },
+          })}
+        />,
+      );
+      expect(screen.queryByText('Hidden scheduled prompt')).not.toBeInTheDocument();
+      unmount();
+    }
+
+    renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        turn={makeTurn({
+          input: '[EMAIL_1]',
+          cronWakeups: [
+            {
+              occurrenceId: 'occ_00000000000000000000000010',
+              prompt: 'Visible processed scheduled prompt',
+              dispatchMode: 'turn_injected',
+            },
+          ],
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(screen.getByText('Visible processed scheduled prompt')).toBeInTheDocument();
+  });
+
+  it('reveals originals on opt-in as inert plain text in one pass, keeps tools/agents/unknown placeholders masked, and clears on hide or disconnect', async () => {
+    const onRevealDictionary = vi.fn().mockResolvedValue({
+      '[EMAIL_1]': '**[click](https://evil.test)** <script>alert(1)</script> [FULLNAME_1]',
+      '[FULLNAME_1]': 'Mario Rossi',
+    });
+
+    const { rerender } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1] e [EMAIL_99]',
+          assistant: 'Ho scritto a [EMAIL_1] e [EMAIL_99]',
+          assistantFinal: true,
+          status: 'completed',
+          agents: [
+            {
+              id: 'ag_1',
+              name: 'Agente [EMAIL_1]',
+              role: 'subagent',
+              parentId: 'ag_0',
+              model: 'gpt-4o',
+              text: 'Agent [EMAIL_1]',
+              status: 'done',
+              outcome: 'ok',
+            },
+          ],
+          tools: [
+            {
+              id: 'tc_1',
+              agentId: 'ag_1',
+              name: 'tool_[EMAIL_1]',
+              kind: 'server',
+              status: 'completed',
+            },
+          ],
+          privacy: { mode: 'protected', status: 'processed', revision: 2 },
+        })}
+      />,
+    );
+
+    expect(onRevealDictionary).not.toHaveBeenCalled();
+    expect(screen.getByText('Scrivi a [EMAIL_1] e [EMAIL_99]')).toBeInTheDocument();
+
+    const showBtn = screen.getByRole('button', { name: copy.privacy.showOriginals });
+    await userEvent.click(showBtn);
+
+    expect(onRevealDictionary).toHaveBeenCalledTimes(1);
+    const hideBtn = await screen.findByRole('button', { name: copy.privacy.hideOriginals });
+    expect(hideBtn).toHaveAttribute('aria-pressed', 'true');
+
+    expect(
+      screen.getByText(
+        'Scrivi a **[click](https://evil.test)** <script>alert(1)</script> [FULLNAME_1] e [EMAIL_99]',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Ho scritto a **[click](https://evil.test)** <script>alert(1)</script> [FULLNAME_1] e [EMAIL_99]',
+      ),
+    ).toBeInTheDocument();
+
+    expect(screen.queryByRole('link', { name: 'click' })).not.toBeInTheDocument();
+    expect(document.querySelector('script')).toBeNull();
+    expect(screen.getByText('Agente [EMAIL_1]')).toBeInTheDocument();
+    expect(screen.getByText('tool_[EMAIL_1]')).toBeInTheDocument();
+
+    await userEvent.click(hideBtn);
+    expect(screen.getByRole('button', { name: copy.privacy.showOriginals })).toBeInTheDocument();
+    expect(screen.getByText('Scrivi a [EMAIL_1] e [EMAIL_99]')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    await screen.findByRole('button', { name: copy.privacy.hideOriginals });
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal={false}
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1] e [EMAIL_99]',
+          assistant: 'Ho scritto a [EMAIL_1] e [EMAIL_99]',
+          assistantFinal: true,
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 2 },
+        })}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.privacy.hideOriginals }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Scrivi a [EMAIL_1] e [EMAIL_99]')).toBeInTheDocument();
+  });
+
+  it('allows processed failed/cancelled user input reveal without restoring assistant stream, and hides toggle on ineligible turns', async () => {
+    const onRevealDictionary = vi.fn().mockResolvedValue({
+      '[EMAIL_1]': 'alice@example.test',
+    });
+
+    const { rerender } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          assistant: 'Parziale [EMAIL_1]',
+          status: 'failed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    await screen.findByRole('button', { name: copy.privacy.hideOriginals });
+    expect(screen.getByText('Scrivi a alice@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Parziale [EMAIL_1]')).toBeInTheDocument();
+    expect(screen.queryByText('Parziale alice@example.test')).not.toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Testo senza segnaposti',
+          assistant: 'Risposta senza segnaposti',
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.privacy.showOriginals }),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          assistant: 'In corso [EMAIL_1]',
+          status: 'running',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.privacy.showOriginals }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('aborts in-flight dictionary fetch on unmount and surfaces notFound/unavailable errors', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let rejectPending!: (error: unknown) => void;
+    const onRevealDictionary = vi.fn((_turnId: string, signal: AbortSignal) => {
+      capturedSignal = signal;
+      return new Promise<Record<string, string>>((_resolve, reject) => {
+        rejectPending = reject;
+      });
+    });
+
+    const { unmount } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    expect(capturedSignal?.aborted).toBe(false);
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+    rejectPending(new ChatTransportError('aborted'));
+
+    const failingReveal = vi
+      .fn()
+      .mockRejectedValueOnce(new ChatTransportError('notFound', 404))
+      .mockRejectedValueOnce(new ChatTransportError('unavailable', 503));
+    renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        onRevealDictionary={failingReveal}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(copy.privacy.originalsNotFound);
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(copy.privacy.originalsUnavailable);
+  });
+
+  it('never reveals partial assistant text after turn.completed without assistantFinal, invalidates on revealEpoch, and leaves mask on over-limit expansion', async () => {
+    const onRevealDictionary = vi.fn().mockResolvedValue({
+      '[EMAIL_1]': 'alice@example.test',
+      '[IBAN_1]': 'IT60X0542811101000000123456',
+    });
+
+    const { rerender } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={0}
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          assistant: 'Parziale [IBAN_1]',
+          assistantFinal: false,
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    await screen.findByRole('button', { name: copy.privacy.hideOriginals });
+    expect(screen.getByText('Scrivi a alice@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Parziale [IBAN_1]')).toBeInTheDocument();
+    expect(screen.queryByText('Parziale IT60X0542811101000000123456')).not.toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={1}
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Scrivi a [EMAIL_1]',
+          assistant: 'Parziale [IBAN_1]',
+          assistantFinal: false,
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(screen.getByRole('button', { name: copy.privacy.showOriginals })).toBeInTheDocument();
+    expect(screen.getByText('Scrivi a [EMAIL_1]')).toBeInTheDocument();
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={1}
+        onRevealDictionary={onRevealDictionary}
+        turn={makeTurn({
+          input: 'Solo testo',
+          assistant: 'Parziale [EMAIL_1]',
+          assistantFinal: false,
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    expect(
+      screen.queryByRole('button', { name: copy.privacy.showOriginals }),
+    ).not.toBeInTheDocument();
+
+    const overLimitReveal = vi.fn().mockResolvedValue({
+      '[EMAIL_1]': 'a'.repeat(4000),
+    });
+    renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={0}
+        onRevealDictionary={overLimitReveal}
+        turn={makeTurn({
+          id: 'cmpl_overlimit',
+          input: '[EMAIL_1]'.repeat(300),
+          status: 'completed',
+          privacy: { mode: 'protected', status: 'processed', revision: 1 },
+        })}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(copy.privacy.originalsUnavailable);
+    expect(screen.getByText('[EMAIL_1]'.repeat(300))).toBeInTheDocument();
+  });
+
+  it('keeps text masked when an in-flight reveal from a prior revealEpoch resolves late and allows a fresh click', async () => {
+    let resolveStale!: (value: Record<string, string>) => void;
+    const onRevealDictionary = vi
+      .fn<() => Promise<Record<string, string>>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        '[EMAIL_1]': 'alice@example.test',
+      });
+
+    const turn = makeTurn({
+      input: 'Scrivi a [EMAIL_1]',
+      assistant: 'Risposta per [EMAIL_1]',
+      assistantFinal: true,
+      status: 'completed',
+      privacy: { mode: 'protected', status: 'processed', revision: 1 },
+    });
+
+    const { rerender } = renderWithProviders(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={0}
+        onRevealDictionary={onRevealDictionary}
+        turn={turn}
+      />,
+    );
+
+    const revealButton = screen.getByRole('button', { name: copy.privacy.showOriginals });
+    await userEvent.click(revealButton);
+    expect(revealButton).toBeDisabled();
+    expect(onRevealDictionary).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ChatTurn
+        teamName="Ricerca"
+        canReveal
+        revealEpoch={1}
+        onRevealDictionary={onRevealDictionary}
+        turn={turn}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: copy.privacy.showOriginals })).toBeEnabled();
+    expect(screen.getByText('Scrivi a [EMAIL_1]')).toBeInTheDocument();
+
+    resolveStale({ '[EMAIL_1]': 'alice@example.test' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.getByText('Scrivi a [EMAIL_1]')).toBeInTheDocument();
+    expect(screen.queryByText('Scrivi a alice@example.test')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: copy.privacy.showOriginals })).toBeEnabled();
+    expect(onRevealDictionary).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole('button', { name: copy.privacy.showOriginals }));
+    await screen.findByRole('button', { name: copy.privacy.hideOriginals });
+    expect(screen.getByText('Scrivi a alice@example.test')).toBeInTheDocument();
+    expect(screen.getByText('Risposta per alice@example.test')).toBeInTheDocument();
+    expect(onRevealDictionary).toHaveBeenCalledTimes(2);
   });
 });

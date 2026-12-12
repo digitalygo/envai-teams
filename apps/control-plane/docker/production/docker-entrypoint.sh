@@ -22,6 +22,9 @@ case "$role" in
     queue-worker)
         exec php artisan queue:work --timeout="${QUEUE_WORKER_TIMEOUT:-180}"
         ;;
+    protected-ocr-worker)
+        exec php artisan queue:work protected-ocr
+        ;;
     scheduler)
         exec php artisan schedule:work
         ;;

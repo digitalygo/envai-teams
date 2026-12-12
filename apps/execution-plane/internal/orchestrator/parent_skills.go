@@ -119,6 +119,14 @@ func (rt *Runtime) runParentReadOnlySkillTool(st *turnState, tc ToolCall) (strin
 	if st.ctx.Err() != nil || (st.lifecycle != nil && st.lifecycle.isClosed()) {
 		return StructuredToolError("task_rejected", "turn is no longer active"), true
 	}
+	if st.req.PrivacyTurn != nil {
+		resolved, err := resolveLocalToolReferences(st.req.PrivacyTurn, tc)
+		if err != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		tc = resolved
+	}
 	content, _, isError, _ := rt.executeSubagentTool(st.ctx, st.fs, nil, tc)
 	return content, isError
 }

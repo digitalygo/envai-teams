@@ -23,6 +23,7 @@ use App\Models\WikiWebhookEvent;
 use App\Models\WikiWorkspaceState;
 use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\ChatAttachments\ProtectedOcrProviderInput;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
@@ -38,7 +39,10 @@ use Throwable;
 
 final class WorkspaceContentCleanup
 {
-    public function __construct(private readonly TraceMetadata $trace) {}
+    public function __construct(
+        private readonly TraceMetadata $trace,
+        private readonly ProtectedOcrProviderInput $protectedOcr,
+    ) {}
 
     public function cleanupWorkspace(ContentCleanupIntent $intent): void
     {
@@ -48,6 +52,7 @@ final class WorkspaceContentCleanup
             throw new CleanupException('cleanup_target_missing');
         }
 
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId);
         $chatIds = Chat::withTrashed()->where('workspace_id', $workspaceId)->pluck('id')->all();
         $this->purgeAttachments(ChatAttachment::query()->where('workspace_id', $workspaceId));
         $this->purgeChatDatabase($chatIds);
@@ -69,6 +74,7 @@ final class WorkspaceContentCleanup
         }
 
         $workspaceId = (string) $intent->workspace_id;
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId, $chatId);
         $this->purgeAttachments(ChatAttachment::query()->where('chat_id', $chatId));
         $this->purgeChatDatabase([$chatId]);
         $this->purgeCronContent((string) $intent->project_id, $workspaceId, [$chatId]);
@@ -185,6 +191,10 @@ final class WorkspaceContentCleanup
             if (! app(AcceptedInputStore::class)->purgeForParent((string) $inputId)) {
                 throw new CleanupException('cleanup_purge_unconfirmed');
             }
+        });
+        DB::transaction(function () use ($chatIds): void {
+            DB::table('pii_dictionary_turns')->whereIn('chat_id', $chatIds)->delete();
+            DB::table('pii_dictionary_scopes')->whereIn('chat_id', $chatIds)->delete();
         });
         $this->scrubChatEvents($chatIds);
         $this->scrubTurnJournal($chatIds);
@@ -488,6 +498,8 @@ final class WorkspaceContentCleanup
 
         $dirty = DB::table('chat_contexts')->whereIn('chat_id', $chatIds)->exists()
             || DB::table('chat_message_inputs')->whereIn('chat_id', $chatIds)->exists()
+            || DB::table('pii_dictionary_turns')->where('workspace_id', $workspaceId)->exists()
+            || DB::table('pii_dictionary_scopes')->where('workspace_id', $workspaceId)->exists()
             || ChatAttachment::query()->where('workspace_id', $workspaceId)->exists()
             || WikiSource::query()->where('workspace_id', $workspaceId)->exists()
             || WikiOperation::query()->where('workspace_id', $workspaceId)->exists()
@@ -526,6 +538,8 @@ final class WorkspaceContentCleanup
             ->pluck('id');
         $dirty = DB::table('chat_contexts')->where('chat_id', $chatId)->exists()
             || DB::table('chat_message_inputs')->where('chat_id', $chatId)->exists()
+            || DB::table('pii_dictionary_turns')->where('chat_id', $chatId)->exists()
+            || DB::table('pii_dictionary_scopes')->where('chat_id', $chatId)->exists()
             || ChatAttachment::query()->where('chat_id', $chatId)->exists()
             || DB::table('chat_crons')->where('project_id', $projectId)->where('workspace_id', $workspaceId)->where('origin_chat_id', $chatId)->where('prompt', '!=', '')->exists()
             || DB::table('chat_cron_occurrences')->where('project_id', $projectId)->where(function ($query) use ($cronIds, $chatId): void {

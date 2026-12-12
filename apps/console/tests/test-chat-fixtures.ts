@@ -163,7 +163,7 @@ export function fakeCredentialProvider(options: { manual?: boolean; revokeFails?
           settlement.resolve({
             keyId,
             projectId: args.projectId,
-            expiresAt: '2026-10-28T11:27:54+01:00',
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
             ...metadata,
           });
         },

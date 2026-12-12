@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 const FinalizationGrace = 5 * time.Second
@@ -58,33 +59,36 @@ type turnLifecycle struct {
 	turnID string
 	parent Completion
 
-	order           []string
-	agents          map[string]*agentLifecycle
-	rootStarted     bool
-	rootRef         AgentRef
-	rootUsage       Usage
-	totalUsage      Usage
-	closed          bool
-	interrupted     *turnOutcome
-	intent          *turnOutcome
-	result          Completion
-	doneCh          chan struct{}
-	grace           time.Duration
-	onFinalized     func(Completion)
-	beforeTerminal  func(*Completion)
-	persistTerminal func(*Completion, Event) error
-	prepareTerminal func(Event) Event
+	order              []string
+	agents             map[string]*agentLifecycle
+	rootStarted        bool
+	rootRef            AgentRef
+	rootUsage          Usage
+	totalUsage         Usage
+	closed             bool
+	interrupted        *turnOutcome
+	intent             *turnOutcome
+	result             Completion
+	privacyTurn        *pii.Turn
+	dictionaryRevision int64
+	doneCh             chan struct{}
+	grace              time.Duration
+	onFinalized        func(Completion)
+	beforeTerminal     func(*Completion)
+	persistTerminal    func(*Completion, Event) error
+	prepareTerminal    func(Event) Event
 }
 
 func newTurnLifecycle(ctx context.Context, sink EventSink, parent *Completion) *turnLifecycle {
 	return &turnLifecycle{
-		sink:   sink,
-		ctx:    ctx,
-		turnID: parent.ID,
-		parent: *parent,
-		agents: make(map[string]*agentLifecycle),
-		doneCh: make(chan struct{}),
-		grace:  FinalizationGrace,
+		sink:               sink,
+		ctx:                ctx,
+		turnID:             parent.ID,
+		parent:             *parent,
+		dictionaryRevision: parent.DictionaryRevision,
+		agents:             make(map[string]*agentLifecycle),
+		doneCh:             make(chan struct{}),
+		grace:              FinalizationGrace,
 	}
 }
 
@@ -125,6 +129,51 @@ func (f *turnLifecycle) updateParent(apply func(*Completion)) bool {
 	}
 	apply(&f.parent)
 	return true
+}
+
+func (f *turnLifecycle) setPrivacyState(turn *pii.Turn, revision int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.privacyTurn = turn
+	f.dictionaryRevision = revision
+}
+
+func (f *turnLifecycle) privacyState() (*pii.Turn, int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.privacyTurn, f.dictionaryRevision
+}
+
+func (f *turnLifecycle) refreshPrivacyRevision(p *Completion) {
+	privacyTurn, revision := f.privacyState()
+	if privacyTurn != nil {
+		p.DictionaryRevision = privacyTurn.Revision()
+	} else {
+		p.DictionaryRevision = revision
+	}
+	f.mu.Lock()
+	f.result = *p
+	f.mu.Unlock()
+}
+
+func (f *turnLifecycle) eventDisplayText(t string, agent *AgentRef, payload map[string]any, approved bool) error {
+	f.emitMu.Lock()
+	defer f.emitMu.Unlock()
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return nil
+	}
+	if agent != nil {
+		if a, ok := f.agents[agent.InstanceID]; ok && a.closed {
+			f.mu.Unlock()
+			return nil
+		}
+	}
+	f.mu.Unlock()
+	event := NewEvent(t, agent, payload)
+	event.displayTextProvenance = approved
+	return f.sink.Emit(f.ctx, event)
 }
 
 func (f *turnLifecycle) event(t string, agent *AgentRef, payload map[string]any) error {
@@ -373,6 +422,7 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		}
 		f.emitLocked(EventAgentDone, &rootRef, donePayload)
 	}
+	f.refreshPrivacyRevision(&parent)
 	f.emitTerminalLocked(&parent, out)
 	for _, child := range cancelledChildren {
 		child.cancel()
@@ -406,6 +456,10 @@ func (f *turnLifecycle) emitTerminalLocked(p *Completion, out turnOutcome) {
 	event := NewEvent(eventType, nil, payload)
 	if f.prepareTerminal != nil {
 		event = f.prepareTerminal(event)
+	}
+	if p.Anonymize {
+		event.Payload["anonymize"] = true
+		event.Payload["dictionary_revision"] = p.DictionaryRevision
 	}
 	if f.persistTerminal != nil {
 		if err := f.persistTerminal(p, event); err != nil {

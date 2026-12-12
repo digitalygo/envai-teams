@@ -118,7 +118,7 @@ func (s *bgScheduler) submit(child *childTask) bgOutcome {
 func (s *bgScheduler) execute(child *childTask) {
 	defer s.wg.Done()
 	st := s.st
-	out, taskErr := st.rt.executeChild(child.ctx, st.team, child.member, child.derived, child.prompt, st.model, child)
+	out, taskErr := st.rt.executeChild(withoutForegroundPrivacyApproval(child.ctx), st.team, child.member, child.derived, child.prompt, st.model, child)
 	child.cancel()
 	summary := out
 	switch {

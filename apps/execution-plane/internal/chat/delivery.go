@@ -52,6 +52,8 @@ type turnOptions struct {
 	legacyBackground bool
 	strictModel      bool
 	requestedModel   string
+	anonymize        bool
+	dictionary       map[string]string
 	job              *delegatedJob
 	role             string
 	turnID           string

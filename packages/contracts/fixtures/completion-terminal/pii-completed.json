@@ -1,0 +1,11 @@
+{
+  "event_id": "evt_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "occurred_at": "2026-10-18T00:00:00Z",
+  "event_type": "turn.completed",
+  "data": {
+    "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+    "anonymize": true,
+    "dictionary_revision": 2,
+    "finish_reason": "stop"
+  }
+}

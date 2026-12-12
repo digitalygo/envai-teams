@@ -20,6 +20,14 @@ func (c *Chat) prepareTerminal(event orchestrator.Event) orchestrator.Event {
 		totals["cost_usd"] = nil
 		event.Payload["chat_cost"] = nil
 	}
+	if c.privacyEnabled {
+		event.Payload["anonymize"] = true
+		revision := c.privacyRevision
+		if c.privacyTurn != nil {
+			revision = c.privacyTurn.Revision()
+		}
+		event.Payload["dictionary_revision"] = revision
+	}
 	return event
 }
 func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText string) string {

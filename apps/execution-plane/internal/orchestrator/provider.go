@@ -20,7 +20,8 @@ type Message struct {
 	ToolCalls []ToolCall
 	// ToolCallID is the provider tool call id a role=tool message answers;
 	// the provider wire format serializes it as tool_call_id.
-	ToolCallID string
+	ToolCallID         string
+	approvedResultMark *approvedToolResultMark
 	// Compact marks a system message that carries a compaction summary: it
 	// is persisted into chat_contexts as {role:"system", compact:true} and
 	// never appears in the provider wire format (openrouter.go serializes
@@ -29,9 +30,25 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID           string
+	Name         string
+	Arguments    string
+	approvedMark *approvedToolCallMark
+}
+
+type approvedToolCallMark struct {
+	projectID       string
+	turnID          string
+	correlationID   string
+	toolName        string
+	argumentsDigest [32]byte
+}
+
+type approvedToolResultMark struct {
+	projectID     string
+	turnID        string
+	correlationID string
+	toolName      string
 }
 
 type AssistantMessage struct {
@@ -46,7 +63,8 @@ type Tool struct {
 	Parameters  map[string]any
 	// Kind discriminates the ATP tool family (server, client, knowledge,
 	// code). It is a runtime-only field and is never serialized.
-	Kind string `json:"-"`
+	Kind                  string `json:"-"`
+	canonicalSetChatTitle bool
 }
 
 // ProviderResponse is the parsed non-streaming chat completion result. Model

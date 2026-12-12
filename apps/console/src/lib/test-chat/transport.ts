@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { billingNoticeFromErrorPayload, type ChatBillingNotice } from './billing';
 import { ChatTransportError, type ChatTransportErrorKind } from './errors';
-import type { ChatEvent } from './events';
+import { dictionarySchema, type ChatEvent } from './events';
 import { chatCapabilitiesSchema, type ChatCapabilities } from './schemas';
 import { createChatEventParser } from './sse';
 
@@ -18,7 +18,21 @@ export type ChatRequestScope = ChatExecutionScope & { chatId: string };
 const acceptedTurnSchema = z.object({
   turn_id: z.string().regex(/^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$/),
 });
-const acceptedMessageSchema = acceptedTurnSchema.extend({ status: z.literal('accepted') });
+const acceptedMessageSchema = acceptedTurnSchema.extend({
+  status: z.literal('accepted'),
+  anonymize: z.boolean().optional(),
+});
+const chatDictionaryResponseSchema = z.object({
+  chat_id: z.string(),
+  dictionary: dictionarySchema,
+  dictionary_revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
+
+export type ChatDictionarySnapshot = {
+  chatId: string;
+  dictionary: Record<string, string>;
+  revision: number;
+};
 
 function errorKind(status: number): ChatTransportErrorKind {
   switch (status) {
@@ -42,6 +56,7 @@ function errorKind(status: number): ChatTransportErrorKind {
 }
 
 export const maximumBillingErrorBodyBytes = 8192;
+export const maximumDictionaryResponseBytes = 16 * 1024 * 1024;
 
 async function billingRefusal(response: Response): Promise<ChatTransportError> {
   let notice: ChatBillingNotice | null = null;
@@ -79,7 +94,7 @@ async function request(
     path: string;
     accept: string;
     method?: 'GET' | 'POST';
-    body?: { message: string };
+    body?: { message: string; anonymize?: true };
     expectedStatus: number;
   },
 ): Promise<Response> {
@@ -150,6 +165,71 @@ async function parseResponse<Schema extends z.ZodType>(
   throw new ChatTransportError('protocol', response.status, mutation);
 }
 
+async function parseBoundedResponse<Schema extends z.ZodType>(
+  response: Response,
+  schema: Schema,
+  maximumBytes: number,
+  mutation: boolean,
+): Promise<z.infer<Schema>> {
+  const reader = response.body?.getReader() ?? null;
+  if (reader === null) {
+    throw new ChatTransportError('protocol', response.status, mutation);
+  }
+  const contentLength = response.headers.get('content-length');
+  if (
+    contentLength !== null &&
+    /^\d+$/.test(contentLength.trim()) &&
+    Number(contentLength.trim()) > maximumBytes
+  ) {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+    throw new ChatTransportError('protocol', response.status, mutation);
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > maximumBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ChatTransportError('protocol', response.status, mutation);
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    if (error instanceof ChatTransportError) {
+      throw error;
+    }
+    throw new ChatTransportError('network', response.status, mutation);
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const parsed = schema.safeParse(value);
+    if (parsed.success) {
+      return parsed.data;
+    }
+  } catch {
+    throw new ChatTransportError('protocol', response.status, mutation);
+  }
+  throw new ChatTransportError('protocol', response.status, mutation);
+}
+
 export async function checkChatCapabilities(args: ChatExecutionScope): Promise<ChatCapabilities> {
   const response = await request({
     ...args,
@@ -160,19 +240,71 @@ export async function checkChatCapabilities(args: ChatExecutionScope): Promise<C
   return parseResponse(response, chatCapabilitiesSchema, false);
 }
 
-export async function sendChatMessage(args: ChatRequestScope & { message: string }) {
+export async function getChatDictionary(
+  args: ChatRequestScope & { minimumRevision?: number | null },
+): Promise<ChatDictionarySnapshot> {
+  if (args.chatId.trim() === '') {
+    throw new ChatTransportError('validation');
+  }
+  if (
+    args.minimumRevision !== undefined &&
+    args.minimumRevision !== null &&
+    (!Number.isSafeInteger(args.minimumRevision) || args.minimumRevision < 0)
+  ) {
+    throw new ChatTransportError('validation');
+  }
+  const response = await request({
+    ...args,
+    path: `chats/${encodeURIComponent(args.chatId)}/dictionary`,
+    accept: 'application/json',
+    expectedStatus: 200,
+  });
+  const parsed = await parseBoundedResponse(
+    response,
+    chatDictionaryResponseSchema,
+    maximumDictionaryResponseBytes,
+    false,
+  );
+  if (parsed.chat_id !== args.chatId) {
+    throw new ChatTransportError('protocol', response.status);
+  }
+  if (
+    args.minimumRevision !== undefined &&
+    args.minimumRevision !== null &&
+    parsed.dictionary_revision < args.minimumRevision
+  ) {
+    throw new ChatTransportError('protocol', response.status);
+  }
+  return {
+    chatId: parsed.chat_id,
+    dictionary: parsed.dictionary,
+    revision: parsed.dictionary_revision,
+  };
+}
+
+export async function sendChatMessage(
+  args: ChatRequestScope & { message: string; anonymize?: boolean },
+) {
   if (args.message.trim() === '') {
     throw new ChatTransportError('validation');
   }
+  const body: { message: string; anonymize?: true } =
+    args.anonymize === true
+      ? { message: args.message, anonymize: true }
+      : { message: args.message };
   const response = await request({
     ...args,
     path: `chats/${encodeURIComponent(args.chatId)}/messages`,
     method: 'POST',
     accept: 'application/json',
     expectedStatus: 202,
-    body: { message: args.message },
+    body,
   });
-  return parseResponse(response, acceptedMessageSchema, true);
+  const accepted = await parseResponse(response, acceptedMessageSchema, true);
+  if (args.anonymize === true && accepted.anonymize !== true) {
+    throw new ChatTransportError('protocol', response.status, true);
+  }
+  return accepted;
 }
 
 export async function cancelChatTurn(args: ChatRequestScope) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 var (
@@ -49,7 +50,7 @@ type DeliveryOptions struct {
 
 func isReservedDeliveryEvent(eventType string) bool {
 	switch eventType {
-	case orchestrator.EventTurnStarted, orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed, orchestrator.EventPing:
+	case orchestrator.EventTurnStarted, orchestrator.EventTurnCompleted, orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished, orchestrator.EventPing:
 		return true
 	default:
 		return false
@@ -139,6 +140,8 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		inbox := c.deliveryInbox
 		turnCtx := c.turnCtx
 		done := c.turnDone
+		privacyEnabled := c.privacyEnabled
+		privacyTurn := c.privacyTurn
 		c.mu.Unlock()
 
 		if c.manager.isDraining() {
@@ -147,16 +150,35 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		if turnCtx.Err() != nil {
 			return "", false, ErrDeliveryCancelled
 		}
+		admitMessage := message
+		admitEvent := options.Event
+		if privacyEnabled {
+			if privacyTurn == nil {
+				return "", false, pii.ErrClaim
+			}
+			protectedMessage, protectErr := protectText(turnCtx, privacyTurn, admitMessage)
+			if protectErr != nil {
+				return "", false, protectErr
+			}
+			admitMessage = protectedMessage
+			if admitEvent != nil {
+				protectedEvent, eventErr := orchestrator.ProtectEvent(turnCtx, privacyTurn, *admitEvent)
+				if eventErr != nil {
+					return "", false, eventErr
+				}
+				admitEvent = &protectedEvent
+			}
+		}
 		admissionCtx, cancel := context.WithCancel(ctx)
 		stop := context.AfterFunc(turnCtx, cancel)
 		var snap contextSnapshot
-		input := orchestrator.SyntheticInput{Content: message, Event: options.Event}
+		input := orchestrator.SyntheticInput{Content: admitMessage, Event: admitEvent}
 		err := inbox.Admit(admissionCtx, input, func(admitCtx context.Context) error {
 			if options.Admission == nil {
 				return nil
 			}
 			trustedAdmissionCtx := withDeliveryAdmission(admitCtx, DeliveryAdmission{ProjectID: c.projectID, ExecutionAPIKeyID: executionAPIKeyID})
-			return options.Admission(trustedAdmissionCtx, turnID, DeliveryModeInjected, options.Event)
+			return options.Admission(trustedAdmissionCtx, turnID, DeliveryModeInjected, admitEvent)
 		}, func(accepted orchestrator.SyntheticInput) {
 			c.mu.Lock()
 			message := orchestrator.Message{Role: "user", Content: accepted.Content}

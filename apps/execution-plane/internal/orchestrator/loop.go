@@ -13,11 +13,12 @@ import (
 )
 
 type turnState struct {
-	rt   *Runtime
-	ctx  context.Context
-	req  CompletionRequest
-	team TeamDefinition
-	sink EventSink
+	rt       *Runtime
+	ctx      context.Context
+	provider Provider
+	req      CompletionRequest
+	team     TeamDefinition
+	sink     EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -74,6 +75,22 @@ func (st *turnState) recordHistory(messages []Message) {
 	}
 }
 
+func (st *turnState) emitDisplayTextWithProducer(producerCtx context.Context, t string, agent *AgentRef, payload map[string]any) error {
+	approved := st.displayPrivacyApproved() && displayApprovedForTurn(producerCtx, st.req.PrivacyTurn)
+	if st.lifecycle != nil {
+		if err := st.lifecycle.eventDisplayText(t, agent, payload, approved); err != nil {
+			return fmt.Errorf("orchestrator: emit %s: %w", t, err)
+		}
+		return nil
+	}
+	event := NewEvent(t, agent, payload)
+	event.displayTextProvenance = approved
+	if err := st.sink.Emit(st.ctx, event); err != nil {
+		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
+	}
+	return nil
+}
+
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
 	if st.lifecycle != nil {
 		if err := st.lifecycle.event(t, agent, payload); err != nil {
@@ -94,7 +111,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.ctx.Err(); err != nil {
 			return errTurnCancelled
 		}
-		st.drainDeliveryInputs()
+		if _, err := st.drainDeliveryInputs(); err != nil {
+			return err
+		}
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}
@@ -145,13 +164,17 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var err error
 		var streamed string
 		finishCost := usage.BeginCost(st.ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
-			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
+		providerCtx := st.ctx
+		if st.req.PrivacyTurn != nil {
+			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
+		}
+		if sp, ok := st.provider.(StreamingProvider); ok {
+			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
-				return st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
+				return st.emitDisplayTextWithProducer(providerCtx, EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
+			res, err = st.provider.Chat(providerCtx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		if res.Model != "" {
@@ -199,35 +222,70 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				continue
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
-			st.history = append(st.history, assistantCall)
-			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
-			added := []Message{assistantCall}
+			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
+			if len(results) == 0 && execErr != nil {
+				return execErr
+			}
+			added := make([]Message, 0, 1+len(results))
+			added = append(added, assistantCall)
 			for i, result := range results {
-				message := Message{Role: "tool", Content: result.content, ToolCallID: res.Message.ToolCalls[i].ID}
-				st.history = append(st.history, message)
+				message := approvedToolResultMessage(res.Message.ToolCalls[i], result.content)
+				if st.req.PrivacyTurn != nil {
+					protected, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
+					if protectErr != nil {
+						st.failPrivacy()
+						return PrivacyBoundaryError(protectErr)
+					}
+					message = protected
+				}
 				added = append(added, message)
 			}
-			st.recordHistory(added)
-			if err != nil {
-				return err
+			if st.req.PrivacyTurn != nil {
+				protectedCall, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
+				if protectErr != nil {
+					st.failPrivacy()
+					return PrivacyBoundaryError(protectErr)
+				}
+				added[0] = protectedCall
+			}
+			st.appendHistory(added...)
+			if execErr != nil {
+				return execErr
 			}
 			continue
 		}
 
 		content := res.Message.Content
-		if streamed != "" {
+		if streamed != "" && !st.req.Anonymize {
 			content = streamed
 		}
-		st.history = append(st.history, Message{Role: "assistant", Content: content})
+		historyContent := content
+		includeHistory := true
+		if st.req.PrivacyTurn != nil {
+			protected, protectErr := protectText(st.ctx, st.req.PrivacyTurn, content)
+			if protectErr != nil {
+				log.Printf("pii_protection_failed stage=history_copy reason=%s", PrivacyProtectionFailureReason(protectErr))
+				includeHistory = false
+			} else {
+				historyContent = protected
+			}
+		}
+		if includeHistory {
+			st.history = append(st.history, Message{Role: "assistant", Content: historyContent})
+		}
 		if content == "" {
 			continue
 		}
 		if streamed == "" {
-			if err := st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content}); err != nil {
+			if err := st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content}); err != nil {
 				return err
 			}
 		}
-		if st.drainDeliveryInputs() > 0 {
+		n, err := st.drainDeliveryInputs()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
 			st.finalText = ""
 			continue
 		}

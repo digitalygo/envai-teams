@@ -1,0 +1,331 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+)
+
+type toggleAnalyzer struct {
+	mu   sync.Mutex
+	fail bool
+}
+
+func (a *toggleAnalyzer) Analyze(_ context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	a.mu.Lock()
+	shouldFail := a.fail
+	a.mu.Unlock()
+	if shouldFail {
+		return "", nil, errors.New("analyzer failed")
+	}
+	delta := map[string]string{}
+	out := text
+	if strings.Contains(out, "alice@example.test") {
+		placeholder := "[EMAIL_1]"
+		for k, v := range dictionary {
+			if v == "alice@example.test" {
+				placeholder = k
+				break
+			}
+		}
+		if _, exists := dictionary[placeholder]; !exists {
+			delta[placeholder] = "alice@example.test"
+		}
+		out = strings.ReplaceAll(out, "alice@example.test", placeholder)
+	}
+	if strings.Contains(out, "bob@example.test") {
+		placeholder := "[EMAIL_2]"
+		for k, v := range dictionary {
+			if v == "bob@example.test" {
+				placeholder = k
+				break
+			}
+		}
+		if _, exists := dictionary[placeholder]; !exists {
+			delta[placeholder] = "bob@example.test"
+		}
+		out = strings.ReplaceAll(out, "bob@example.test", placeholder)
+	}
+	return out, delta, nil
+}
+
+func (a *toggleAnalyzer) setFail(fail bool) {
+	a.mu.Lock()
+	a.fail = fail
+	a.mu.Unlock()
+}
+
+func newDetachedPrivacyChat(t *testing.T, analyzer pii.Analyzer) (*Manager, *Chat, *fakeTracer, *pii.Turn) {
+	t.Helper()
+	service, err := pii.NewService(analyzer, newChatPrivacyStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracer := &fakeTracer{}
+	cfg := DefaultConfig()
+	cfg.PIIService = service
+	manager, _ := newTestManager(t, &chatPrivacyProvider{}, cfg)
+	manager.trace = tracer
+	currentChat := getTestChat(t, manager)
+
+	turn, err := service.Begin(
+		context.Background(),
+		pii.Scope{ProjectID: testProjectID, WorkspaceID: testWSPID, ChatID: testChatID},
+		pii.Claim{TurnID: "turn_origin", APIKeyID: testAPIKeyID, Token: "claim_1", Fence: 1},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.SetObserver(currentChat.privacyObserver("turn_origin"))
+
+	currentChat.mu.Lock()
+	currentChat.currentTurnID = "turn_origin"
+	currentChat.currentTurnAPIKeyID = testAPIKeyID
+	currentChat.turnInProgress = true
+	currentChat.turnStarted = true
+	currentChat.privacyEnabled = true
+	currentChat.privacyTurn = turn
+	currentChat.privacyRevision = turn.Revision()
+	currentChat.privacyInitialDeltaEmitted = true
+	if currentChat.knownTurns == nil {
+		currentChat.knownTurns = make(map[string]bool)
+	}
+	currentChat.knownTurns["turn_origin"] = true
+	currentChat.mu.Unlock()
+
+	return manager, currentChat, tracer, turn
+}
+
+func TestDetachedPrivacyEventsProtectedBeforeReplayTraceAndDelivery(t *testing.T) {
+	t.Parallel()
+
+	analyzer := &toggleAnalyzer{}
+	_, currentChat, tracer, _ := newDetachedPrivacyChat(t, analyzer)
+	sub, cancelSub := currentChat.Subscribe()
+	defer cancelSub()
+
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	exec, err := currentChat.startDetached(ctx, orchestrator.DetachedTask{
+		TaskID:       "tsk_1",
+		ProjectID:    testProjectID,
+		APIKeyID:     testAPIKeyID,
+		WorkspaceID:  testWSPID,
+		ChatID:       testChatID,
+		OriginTurnID: "turn_origin",
+		Description:  "inspect alice@example.test",
+		AgentName:    "Researcher",
+	})
+	if err != nil {
+		t.Fatalf("startDetached() error = %v", err)
+	}
+
+	err = exec.Sink.Emit(exec.Context, orchestrator.NewEvent(
+		orchestrator.EventAgentTextDone,
+		&orchestrator.AgentRef{Name: "Researcher", Role: "researcher", InstanceID: "inst_1"},
+		map[string]any{"text": "Found alice@example.test"},
+	))
+	if err != nil {
+		t.Fatalf("Sink.Emit() error = %v", err)
+	}
+
+	exec.Finish(orchestrator.DetachedResult{
+		Task:       orchestrator.DetachedTask{TaskID: "tsk_1", OriginTurnID: "turn_origin"},
+		Completion: orchestrator.Completion{ID: "tsk_1", Status: orchestrator.StatusSucceeded},
+		Output:     "Summary for bob@example.test",
+	})
+
+	snap, ok := currentChat.Task("tsk_1")
+	if !ok {
+		t.Fatal("missing task snapshot")
+	}
+	if snap.Status != "completed" || strings.Contains(snap.Output, "bob@example.test") || !strings.Contains(snap.Output, "[EMAIL_2]") {
+		t.Fatalf("task snapshot = %+v", snap)
+	}
+
+	replayed := currentChat.Replay(0)
+	var sawTaskEvent, sawTaskCompleted, sawDelta bool
+	for _, ev := range replayed {
+		raw, _ := json.Marshal(ev)
+		s := string(raw)
+		if ev.Type == orchestrator.EventTurnDictionaryDelta {
+			sawDelta = true
+			continue
+		}
+		if strings.Contains(s, "alice@example.test") || strings.Contains(s, "bob@example.test") {
+			t.Fatalf("raw PII leaked in replay event %s: %s", ev.Type, s)
+		}
+		if ev.Type == "task.event" {
+			sawTaskEvent = true
+			if !strings.Contains(s, "[EMAIL_1]") {
+				t.Fatalf("task.event missing placeholder: %s", s)
+			}
+		}
+		if ev.Type == "task.completed" {
+			sawTaskCompleted = true
+			if !strings.Contains(s, "[EMAIL_2]") {
+				t.Fatalf("task.completed missing placeholder: %s", s)
+			}
+		}
+	}
+	if !sawTaskEvent || !sawTaskCompleted || !sawDelta {
+		t.Fatalf("missing events: taskEvent=%v taskCompleted=%v delta=%v", sawTaskEvent, sawTaskCompleted, sawDelta)
+	}
+
+	for _, rec := range tracer.all() {
+		raw, _ := json.Marshal(rec)
+		s := string(raw)
+		if strings.Contains(s, "alice@example.test") || strings.Contains(s, "bob@example.test") {
+			t.Fatalf("raw PII leaked in trace record %s: %s", rec.Type, s)
+		}
+		if rec.Type != orchestrator.EventTurnDictionaryDelta && strings.Contains(s, "dictionary_delta") {
+			t.Fatalf("unexpected dictionary_delta in trace record %s: %s", rec.Type, s)
+		}
+	}
+
+	currentChat.mu.Lock()
+	deliv := currentChat.deliveries["result_tsk_1"]
+	currentChat.mu.Unlock()
+	if deliv == nil || strings.Contains(deliv.delivery.Output, "bob@example.test") || !strings.Contains(deliv.delivery.Output, "[EMAIL_2]") {
+		t.Fatalf("delivery = %+v", deliv)
+	}
+
+	select {
+	case ev := <-sub:
+		_ = ev
+	case <-time.After(time.Second):
+		t.Fatal("subscriber received no events")
+	}
+}
+
+func TestDetachedPrivacyEventProtectionFailureNoRawFallback(t *testing.T) {
+	t.Parallel()
+
+	analyzer := &toggleAnalyzer{}
+	_, currentChat, tracer, _ := newDetachedPrivacyChat(t, analyzer)
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	exec, err := currentChat.startDetached(ctx, orchestrator.DetachedTask{
+		TaskID:       "tsk_fail_ev",
+		ProjectID:    testProjectID,
+		APIKeyID:     testAPIKeyID,
+		WorkspaceID:  testWSPID,
+		ChatID:       testChatID,
+		OriginTurnID: "turn_origin",
+	})
+	if err != nil {
+		t.Fatalf("startDetached() error = %v", err)
+	}
+
+	analyzer.setFail(true)
+	err = exec.Sink.Emit(exec.Context, orchestrator.NewEvent(
+		orchestrator.EventAgentTextDone,
+		&orchestrator.AgentRef{Name: "Researcher", Role: "researcher", InstanceID: "inst_1"},
+		map[string]any{"text": "Secret alice@example.test"},
+	))
+	if err == nil {
+		t.Fatal("expected Sink.Emit to fail when privacy protection fails")
+	}
+
+	for _, ev := range currentChat.Replay(0) {
+		raw, _ := json.Marshal(ev)
+		if strings.Contains(string(raw), "alice@example.test") || ev.Type == "task.event" {
+			t.Fatalf("unexpected raw or buffered task.event on protection failure: %s", string(raw))
+		}
+	}
+	for _, rec := range tracer.all() {
+		raw, _ := json.Marshal(rec)
+		if strings.Contains(string(raw), "alice@example.test") || rec.Type == "task.event" {
+			t.Fatalf("unexpected raw or traced task.event on protection failure: %s", string(raw))
+		}
+	}
+}
+
+func TestDetachedPrivacyFinishProtectionFailureNoRawFallback(t *testing.T) {
+	t.Parallel()
+
+	analyzer := &toggleAnalyzer{}
+	_, currentChat, tracer, _ := newDetachedPrivacyChat(t, analyzer)
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	exec, err := currentChat.startDetached(ctx, orchestrator.DetachedTask{
+		TaskID:       "tsk_fail_fin",
+		ProjectID:    testProjectID,
+		APIKeyID:     testAPIKeyID,
+		WorkspaceID:  testWSPID,
+		ChatID:       testChatID,
+		OriginTurnID: "turn_origin",
+	})
+	if err != nil {
+		t.Fatalf("startDetached() error = %v", err)
+	}
+
+	analyzer.setFail(true)
+	exec.Finish(orchestrator.DetachedResult{
+		Task:       orchestrator.DetachedTask{TaskID: "tsk_fail_fin", OriginTurnID: "turn_origin"},
+		Completion: orchestrator.Completion{ID: "tsk_fail_fin", Status: orchestrator.StatusSucceeded},
+		Output:     "Raw secret alice@example.test",
+		Error:      "Raw err bob@example.test",
+	})
+
+	snap, ok := currentChat.Task("tsk_fail_fin")
+	if !ok {
+		t.Fatal("missing task snapshot")
+	}
+	if snap.Status != "failed" || snap.Output != "" || snap.Error != "privacy protection failed" {
+		t.Fatalf("task snapshot = %+v, want failed with static privacy message", snap)
+	}
+
+	for _, ev := range currentChat.Replay(0) {
+		raw, _ := json.Marshal(ev)
+		s := string(raw)
+		if strings.Contains(s, "alice@example.test") || strings.Contains(s, "bob@example.test") {
+			t.Fatalf("raw PII leaked in replay: %s", s)
+		}
+	}
+	for _, rec := range tracer.all() {
+		raw, _ := json.Marshal(rec)
+		s := string(raw)
+		if strings.Contains(s, "alice@example.test") || strings.Contains(s, "bob@example.test") {
+			t.Fatalf("raw PII leaked in trace: %s", s)
+		}
+	}
+
+	currentChat.mu.Lock()
+	deliv := currentChat.deliveries["result_tsk_fail_fin"]
+	currentChat.mu.Unlock()
+	if deliv == nil || deliv.delivery.Status != "failed" || deliv.delivery.Output != "privacy protection failed" {
+		t.Fatalf("delivery = %+v", deliv)
+	}
+}
+
+func TestDetachedPrivacyMissingTurnFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	_, currentChat, _, _ := newDetachedPrivacyChat(t, &toggleAnalyzer{})
+	currentChat.mu.Lock()
+	currentChat.privacyTurn = nil
+	currentChat.mu.Unlock()
+
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	_, err := currentChat.startDetached(ctx, orchestrator.DetachedTask{
+		TaskID:       "tsk_nil_turn",
+		ProjectID:    testProjectID,
+		APIKeyID:     testAPIKeyID,
+		WorkspaceID:  testWSPID,
+		ChatID:       testChatID,
+		OriginTurnID: "turn_origin",
+	})
+	if !errors.Is(err, ErrPrivacyUnavailable) {
+		t.Fatalf("startDetached() error = %v, want ErrPrivacyUnavailable", err)
+	}
+	if _, ok := currentChat.Task("tsk_nil_turn"); ok {
+		t.Fatal("task should not have been registered")
+	}
+}

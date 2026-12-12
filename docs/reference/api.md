@@ -233,15 +233,16 @@ Execution-plane endpoints require `Authorization: Bearer envai_sk_...` (web sess
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages` | `sendChatMessage` | Execution | Bearer | Send a user message and start a turn (`202 Accepted`). |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages` | `sendChatMessage` | Execution | Bearer | Send a user message and start a turn (`202 Accepted`). Optional `attachment_ids`, strict boolean `anonymize` (default `false`), and `dictionary` seed overlay; see [PII anonymization](../guides/pii-anonymization.md). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/dictionary` | `recoverChatDictionary` | Execution | Bearer | Recover the chat's current encrypted-at-rest dictionary, or the delta of one turn with `?turn_id=<id>`. Always `Cache-Control: no-store`; `503` when PII is not configured. |
 | `GET` | `/api/v1/atp/v3/chats/{chat_id}/events` | `streamChatEvents` | Execution | Bearer | Stream or replay (`?after=<seq>`) ATP events over SSE (`text/event-stream`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/cancel` | `cancelChatTurn` | Execution | Bearer | Cancel the active turn (`202 Accepted`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/steer` | `steerChatTurn` | Execution | Bearer | Record guidance (`turn.steered`) for the active turn; does not inject into the running LLM loop (`steer` is not in `capabilities.features`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/tool-output` | `resolveChatTool` | Execution | Bearer | Resolve a pending client tool call (`204 No Content`, single-use per `call_id`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/approval` | `resolveChatApproval` | Execution | Bearer | Reserved approval endpoint; currently returns `409 Conflict` (`approval` is not in `capabilities.features`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/fork` | `forkChat` | Execution | Bearer | Copy conversation context into a newly created destination chat (`destination_chat_id`). |
-| `POST` | `/api/v1/atp/v3/chats/{chat_id}/restore` | `restoreChat` | Execution | Bearer | Rebuild in-memory orchestrator state from `orchestrator_context`. |
-| `GET` | `/api/v1/atp/v3/capabilities` | `getCapabilities` | Execution | Bearer | Advertised ATP v3 protocol version, families, 18 emitted event types, tool kinds, and features. |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/restore` | `restoreChat` | Execution | Bearer | Rebuild in-memory orchestrator state from `orchestrator_context` (assistant entries may carry `tool_calls`; `[LABEL_N]` references require a live chat dictionary). |
+| `GET` | `/api/v1/atp/v3/capabilities` | `getCapabilities` | Execution | Bearer | Advertised ATP v3 protocol version, families, 18 base emitted event types, tool kinds, and features. `turn.dictionary.delta` and the `pii_anonymization` feature appear only when the gateway has PII anonymization configured, and `chat_attachments` only when attachments are enabled. |
 | `GET` | `/api/v1/chats/{chat_id}/events` | `streamChatEventsLegacy` | Execution | Bearer | Legacy finite historical SSE replay (rejects v3 or nullable-cost tails with `426`). |
 | `GET` | `/api/v1/capabilities` | `getCapabilitiesLegacy` | Execution | Bearer | Legacy capabilities read endpoint. |
 

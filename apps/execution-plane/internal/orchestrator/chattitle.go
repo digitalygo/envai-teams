@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	setChatTitleToolName = "set_chat_title"
+	setChatTitleToolName  = "set_chat_title"
+	setChatTitleTitleDesc = "New chat title, single line, 1-255 characters"
 
 	maxChatTitleRunes       = 255
 	preferredChatTitleRunes = 80
@@ -86,10 +87,11 @@ func SetChatTitleTool() Tool {
 					"type":        "string",
 					"minLength":   1,
 					"maxLength":   maxChatTitleRunes,
-					"description": "New chat title, single line, 1-255 characters",
+					"description": setChatTitleTitleDesc,
 				},
 			},
 		},
+		canonicalSetChatTitle: true,
 	}
 }
 
@@ -220,8 +222,11 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.ctx.Err() != nil {
 		return errTurnCancelled
 	}
+	if errors.Is(callErr, ErrPrivacyBoundary) {
+		return &codedError{code: "pii_protection_failed", err: errors.New("privacy protection failed")}
+	}
 	if callErr != nil || title == "" {
-		input := lastUserMessage(st)
+		input := turnDisplayInput(st)
 		title = fallbackChatTitle(input)
 		if title == "" && strings.TrimSpace(input) != "" {
 			title = lastResortChatTitle
@@ -250,7 +255,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 }
 
 func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, error) {
-	input := boundedChatTitleInput(lastUserMessage(st))
+	input := boundedChatTitleInput(turnDisplayInput(st))
 	if strings.TrimSpace(input) == "" {
 		return "", ProviderResponse{}, nil
 	}
@@ -261,7 +266,7 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	ctx, cancel := context.WithTimeout(st.ctx, timeout)
 	defer cancel()
 	finishCost := usage.BeginCost(st.ctx)
-	res, err := rt.provider.Chat(usage.WithPurpose(ctx, "title", st.team.Orchestrator.ID), st.model, []Message{
+	res, err := st.provider.Chat(usage.WithPurpose(withoutForegroundPrivacyApproval(ctx), "title", st.team.Orchestrator.ID), st.model, []Message{
 		{Role: "system", Content: chatTitleSystemPrompt},
 		{Role: "user", Content: input},
 	}, nil)

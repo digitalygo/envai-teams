@@ -319,7 +319,37 @@ func isArtifactWriteCall(tc ToolCall) bool {
 	return err == nil
 }
 
+func publicArtifactWritePath(masked string) (string, bool) {
+	if masked == "" {
+		return "", false
+	}
+	if cleaned, err := cleanArtifactPath(masked); err == nil {
+		return cleaned, true
+	}
+	base := path.Base(path.Clean(masked))
+	if base == "." || base == ".." || base == "/" || strings.ContainsAny(base, "\\\x00\r\n") {
+		return "", false
+	}
+	return "/artifact/" + base, true
+}
+
+func artifactWriteTarget(call ToolCall) (string, bool) {
+	args, err := ParseToolArguments(call.Arguments)
+	if err != nil {
+		return "", false
+	}
+	p, ok := stringArg(args, "path")
+	if !ok || p == "" {
+		return "", false
+	}
+	return p, true
+}
+
 func runArtifactWrite(ctx context.Context, st *turnState, agent *AgentRef, tc ToolCall, allowed bool) (string, bool, error) {
+	return runArtifactWriteToTarget(ctx, st, agent, tc, tc, allowed)
+}
+
+func runArtifactWriteToTarget(ctx context.Context, st *turnState, agent *AgentRef, tc, internal ToolCall, allowed bool) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", true, err
 	}
@@ -335,6 +365,8 @@ func runArtifactWrite(ctx context.Context, st *turnState, agent *AgentRef, tc To
 	var receipt fakesystem.MutationReceipt
 	var present bool
 	var p string
+	var target string
+	var publicPath string
 	if parseErr != nil {
 		content = StructuredToolError("invalid_args", ErrInvalidArgsMessage)
 		failed = true
@@ -353,14 +385,20 @@ func runArtifactWrite(ctx context.Context, st *turnState, agent *AgentRef, tc To
 		} else if data, ok := stringArg(args, "content"); !ok {
 			content = StructuredToolError("invalid_args", "content is required")
 			failed = true
+		} else if target, ok = artifactWriteTarget(internal); !ok {
+			content = StructuredToolError("invalid_args", "path is required")
+			failed = true
+		} else if publicPath, ok = publicArtifactWritePath(p); !ok {
+			content = StructuredToolError("artifact_path_invalid", "path must identify a file inside /artifact")
+			failed = true
 		} else if mutating, ok := st.fs.(fakesystem.MutationFilesystem); ok {
-			receipt, present, writeErr = mutating.WriteWithReceipt(ctx, p, []byte(data))
+			receipt, present, writeErr = mutating.WriteWithReceipt(ctx, target, []byte(data))
 			content = ""
 			failed = writeErr != nil
 			if failed {
 				content = artifactWriteError(p, writeErr)
 			}
-		} else if err := st.fs.Write(ctx, p, []byte(data)); err != nil {
+		} else if err := st.fs.Write(ctx, target, []byte(data)); err != nil {
 			content = artifactWriteError(p, err)
 			failed = true
 		}
@@ -370,12 +408,15 @@ func runArtifactWrite(ctx context.Context, st *turnState, agent *AgentRef, tc To
 	}
 	if !failed && present {
 		if scope, ok := artifactScope(st); ok {
-			payload, valid := mutationPayload(scope, receipt, path.Clean(p), "created", "updated")
+			payload, valid := mutationPayload(scope, receipt, path.Clean(target), "created", "updated")
 			if !valid {
 				content = artifactWriteError(p, fakesystem.ErrInvalidMutationReceipt)
 				failed = true
-			} else if err := st.emit(EventAgentArtifactMutation, agent, payload); err != nil {
-				return "", true, err
+			} else {
+				payload["path"] = publicPath
+				if err := st.emit(EventAgentArtifactMutation, agent, payload); err != nil {
+					return "", true, err
+				}
 			}
 		}
 	}
@@ -383,6 +424,6 @@ func runArtifactWrite(ctx context.Context, st *turnState, agent *AgentRef, tc To
 	return content, failed, err
 }
 
-func (rt *Runtime) executeChildArtifactWriteTool(ctx context.Context, child *childTask, tc ToolCall) (string, bool, error) {
-	return runArtifactWrite(ctx, child.st, child.agent, tc, child.derived.Allowed("write"))
+func (rt *Runtime) executeChildArtifactWriteTool(ctx context.Context, child *childTask, tc, internal ToolCall) (string, bool, error) {
+	return runArtifactWriteToTarget(ctx, child.st, child.agent, tc, internal, child.derived.Allowed("write"))
 }

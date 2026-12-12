@@ -1,8 +1,17 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-11-29
+updated_at: 2026-12-08
 files_edited:
+  - .github/scripts/provision-media-tools.py
+  - .github/scripts/tests/test_media_tool_provisioning.py
+  - .github/scripts/tests/test_pii_runtime_configuration.py
+  - apps/control-plane/tests/Support/TenancyPiiMigration.php
+  - apps/execution-plane/internal/attachments/client.go
+  - apps/execution-plane/internal/chat/privacy.go
+  - apps/execution-plane/internal/chat/protected_text_test.go
+  - apps/execution-plane/internal/pii/file_client_test.go
+  - apps/execution-plane/internal/protectedocrformal/invariants.go
   - apps/console/.dockerignore
   - apps/console/caddy/go.mod
   - apps/console/caddy/go.sum
@@ -667,3 +676,19 @@ The console still serves the static export as `65534:65534` on port `8080`. The 
 ### Follow-up: Workspace browser test synchronization
 
 The [release run for the Caddy correction](https://github.com/digitalygo/envai-teams/actions/runs/46295160695) stopped before publication. One of 226 browser tests counted a legitimate asynchronous workspace skill read as an extra request during a later invalid navigation. The test now waits for the saved file content in the editor before capturing the request count. The strict no-request assertion remains unchanged. The four filesystem tests passed five consecutive repetitions locally with retries disabled. No application code or deployment configuration changed in this follow-up.
+
+## Update 2026-12-08: Repair the three failing PR checks locally
+
+The [Teams OCR PR](https://github.com/digitalygo/envai-teams/pull/50) had three failing jobs at `81bfcf4`. The local candidate reads anchored service blocks without changing the retention assertions, checks spreadsheet renderer prerequisites and provisions missing ReportLab into a job-local Python environment, and makes the tenancy test helper roll back its dependent migrations newest first. The five Go lint findings were fixed without suppressions. Production migrations, runner selection, workflow permissions, and release gates are unchanged.
+
+Verification included 354 Python tests, full-tree golangci-lint with no findings, 129 focused PHP tests with 1,354 assertions, and offline OCR conformance with 92 assertions. The earlier complete PHP test run covered all 5,117 passing tests; the independent final full run did not finish. An ordinary full reverse migration on disposable PostgreSQL succeeded. The OCR model retained 13,996 states and 531,848 transitions with zero violations.
+
+Publication was initially blocked because the [CI specification](../../../.github/ci-spec.md) did not cover the existing hosted PR jobs and the media fallback still used the host package manager. No check was bypassed.
+
+### Follow-up: Authorize PR #50 and isolate media provisioning
+
+The requester authorized the eight existing Ubuntu 24.04 hosted jobs for the `pull_request` event of PR #50 only. The CI specification records the temporary exception separately from the release-publish exception. Workflow files, permissions, runner routing, and release gates are unchanged.
+
+The media helper now constructs its fallback in a disposable, digest-pinned Ubuntu container from a fixed signed Noble snapshot. Only six validated media wrappers are exported to the job; their library path is process-local. Python wheels are hash-checked and use a job-local environment. Tool, font, and renderer checks run before activation. The host package manager is no longer used.
+
+The final candidate passed 387 Python tests, 5,117 PHPUnit tests with 13 skips, the scoped Pint check, and the 92-assertion offline OCR conformance case. The Noble bootstrap was verified without preinstalled media tools. The unchanged Go delta retained its pinned lint, test, and formal model evidence. Independent quality and defensive reviews passed. Fresh dependency and secret scans found no fixable high or critical findings and no secrets. No release or deployment was authorized.

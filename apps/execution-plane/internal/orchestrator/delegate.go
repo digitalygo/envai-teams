@@ -84,6 +84,13 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
 			}
+			if st.req.PrivacyTurn != nil {
+				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
+				if err != nil {
+					st.failPrivacy()
+					return nil, PrivacyBoundaryError(err)
+				}
+			}
 			if a.TaskID != "" {
 				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt); ok {
 					results[i] = toolResult{content: text, isError: false}
@@ -206,6 +213,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	}
 	child := rt.newChildTask(st, member, derived, a, childModel)
 	childCtx, cancel := context.WithCancel(st.ctx)
+	if st.req.PrivacyTurn != nil {
+		childCtx = withDisplayPrivacyBinding(childCtx, st.req.ProjectID, rt.approvedBudgetMindProject())
+	}
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {
 		cancel()
@@ -249,6 +259,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	switch {
 	case taskErr == nil:
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
+	case errors.Is(taskErr, ErrPrivacyBoundary):
+		st.failPrivacy()
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "privacy protection failed"), isError: true}
 	case errors.Is(taskErr, errChildCancelled):
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
 	case errors.Is(taskErr, errToolLoop):

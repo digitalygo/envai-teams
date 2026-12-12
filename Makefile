@@ -117,7 +117,10 @@ test-go-live-m7: ## Run M7 LIVE integration tests (real VFS + Fly.io Sprites)
 	$(COMPOSE) run --rm -e ENVAI_VFS_TEST=1 -e ENVAI_SPRITES_TEST=1 $(GWDEV) \
 		go test -count=1 -v -timeout 15m ./internal/fakesystem/ ./internal/sprites/ $(ARGS)
 
-.PHONY: test-go-pg wiki-smoke
+.PHONY: test-go-pg test-protected-ocr-conformance wiki-smoke
+
+test-protected-ocr-conformance: ## Verify protected OCR across both planes on a disposable offline stack
+	+COMPOSE="$(COMPOSE)" bash scripts/verification/test-protected-ocr.sh
 
 test-go-pg: ## Opt-in real-PostgreSQL Go suite against a pre-migrated testing database (requires H and an exported TEST_DATABASE_URL)
 	H="$(H)" COMPOSE="$(COMPOSE)" GWDEV="$(GWDEV)" bash scripts/verification/test-go-pg.sh
