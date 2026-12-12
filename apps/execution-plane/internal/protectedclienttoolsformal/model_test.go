@@ -148,8 +148,9 @@ func TestStopAfterDispatchAllowsProtectedResultButNotNextModel(t *testing.T) {
 }
 
 func TestNonForegroundOrUnprotectedRootsCannotStart(t *testing.T) {
-	for i := 1; i < len(initialStates()); i++ {
-		s := &scenario{t: t, s: initialStates()[i]}
+	states := initialStates()
+	for i := 1; i < len(states); i++ {
+		s := &scenario{t: t, s: states[i]}
 		s.unchanged(allInputs()...)
 		if s.s.dispatches != 0 || s.s.modelCalls != 0 {
 			t.Fatalf("root %d changed effects: %+v", i, s.s)
