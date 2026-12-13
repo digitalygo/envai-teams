@@ -83,6 +83,7 @@ All non-secret settings are versioned files, not `.env`.
 ### `apps/control-plane/config/billing.php`
 
 - `enabled` defaults to `false` (`BILLING_ENABLED` runtime hook, default `false`).
+- With billing disabled, protected chat OCR still runs without an EnvAI wallet, tariff, reservation, or debit. The Mistral account and all attachment, turn-authorization, and OCR-response checks are still required; Mistral may bill the configured provider account independently. The billing requirement is pinned in the submission transaction, so turning billing off does not waive an existing settlement, and turning it on does not retroactively bill an already authorized unbilled submission.
 - `currency` is `EUR`, `scale` is `12`.
 - `topup.fee_basis_points` is `550`, `topup.fee_policy_version` is `2026-10-30`.
 - `auto_recharge.minimum_amount` is `10` and `minimum_threshold` is `5`.

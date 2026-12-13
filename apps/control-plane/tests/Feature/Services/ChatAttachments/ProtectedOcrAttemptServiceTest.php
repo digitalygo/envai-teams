@@ -1366,6 +1366,41 @@ it('runs an ids-only database job and returns only valid text to a current claim
     expect(app(ProtectedOcrWork::class)->poll([...$fixture['proof'], 'fence' => $fixture['proof']['fence'] + 1, 'claim_token' => 'reclaimed-worker-claim']))->toBe($ready);
 });
 
+it('runs the queued protected OCR and serves validated text without a charge when billing is disabled at submission', function (bool $enableBillingBeforeReceipt): void {
+    config(['billing.enabled' => false, 'wiki_conversion.mistral.tariff' => null]);
+    $fixture = protectedOcrAttemptFixture($this, 'worker-ready-no-billing');
+    $attemptId = protectedOcrWorkerQueue($fixture);
+    $expectedReceipt = protectedOcrAttemptReceipt();
+    Http::fake(['https://api.mistral.ai/v1/ocr' => function ($request) use ($fixture, $expectedReceipt, $attemptId, $enableBillingBeforeReceipt) {
+        $attempt = DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->firstOrFail();
+        $artifact = DB::table('chat_protected_ocr_provider_objects')->where('attempt_id', $attemptId)->firstOrFail();
+        expect($attempt->status)->toBe(ProtectedOcrAttemptService::STATUS_SUBMITTED)
+            ->and($attempt->billing_required)->toBeFalse()
+            ->and($request['include_image_base64'])->toBeFalse()
+            ->and(hash('sha256', Storage::disk($artifact->storage_disk)->get($artifact->storage_key)))->toBe($fixture['proof']['original_sha256']);
+        config(['billing.enabled' => $enableBillingBeforeReceipt]);
+
+        return Http::response($expectedReceipt['response'], 200, ['x-request-id' => $expectedReceipt['request_id']]);
+    }]);
+
+    $job = Queue::connection('protected-ocr')->pop();
+    expect($job->resolveName())->toBe(RunProtectedOcr::class);
+    $job->fire();
+    $job->delete();
+    app(ProtectedOcrWork::class)->run($attemptId);
+    $ready = app(ProtectedOcrWork::class)->poll($fixture['proof']);
+    expect($ready['status'])->toBe('ready')
+        ->and($ready['text'])->toBe($expectedReceipt['response']['pages'][0]['markdown'])
+        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attemptId)->value('receipt_sealed'))->not->toContain($ready['text']);
+    expect(DB::table('billing_transactions')->where('kind', 'consumption')->count())->toBe(0);
+    expect(AiInvocation::query()->where('attempt_id', $attemptId)->count())->toBe(0);
+    $this->assertDatabaseCount('billing_reservations', 0);
+    Http::assertSentCount(1);
+
+    DB::table('execution_turn_journal')->where('turn_id', $fixture['proof']['turn_id'])->update(['lease_expires_at' => now()->subMinute()]);
+    expect(fn () => app(ProtectedOcrWork::class)->poll($fixture['proof']))->toThrow(WikiException::class, 'protected ocr attempt unavailable');
+})->with(['billing stays disabled' => false, 'billing enabled after submission' => true]);
+
 it('settles reported usage even when the response cannot produce complete text', function (): void {
     $fixture = protectedOcrAttemptFixture($this, 'worker-invalid-projection');
     $attemptId = protectedOcrWorkerQueue($fixture);
@@ -1462,6 +1497,7 @@ it('does not open a completed receipt when durable settlement is missing', funct
     $service->markSubmitted(protectedOcrAttemptSubmission($this, $fixture['proof'], $attemptId));
     $service->storeReceipt(protectedOcrAttemptScope($this, $attemptId), protectedOcrAttemptReceipt());
 
+    config(['billing.enabled' => false]);
     expect(app(ProtectedOcrWork::class)->poll($fixture['proof']))->toHaveKey('status', 'failed')->not->toHaveKey('text');
     Http::assertNothingSent();
 });
