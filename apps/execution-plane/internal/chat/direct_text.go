@@ -11,8 +11,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
-const directNeutralName = "protected.txt"
-
 type directResolvedFile struct {
 	ID   string
 	Text string
@@ -83,7 +81,7 @@ func (c *Chat) protectOrderedAttachmentFiles(ctx context.Context, turn *pii.Turn
 			if err != nil {
 				return nil, err
 			}
-			ids, names, texts = append(ids, entry.ID), append(names, ocrNeutralName), append(texts, protected)
+			ids, names, texts = append(ids, entry.ID), append(names, entry.Name), append(texts, protected)
 		case attachments.IsDirectTextMode(entry.Mode):
 			text, ok := rawByID[entry.ID]
 			if !ok {
@@ -93,13 +91,13 @@ func (c *Chat) protectOrderedAttachmentFiles(ctx context.Context, turn *pii.Turn
 			if err != nil {
 				return nil, err
 			}
-			ids, names, texts = append(ids, entry.ID), append(names, directNeutralName), append(texts, protected)
+			ids, names, texts = append(ids, entry.ID), append(names, entry.Name), append(texts, protected)
 		case attachments.IsProtectedTextMode(entry.Mode):
 			text, ok := protectedByID[entry.ID]
 			if !ok {
 				return nil, ErrProtectedTextInvalid
 			}
-			ids, names, texts = append(ids, entry.ID), append(names, "protected.pdf"), append(texts, text)
+			ids, names, texts = append(ids, entry.ID), append(names, entry.Name), append(texts, text)
 		case entry.Mode == "":
 			continue
 		default:

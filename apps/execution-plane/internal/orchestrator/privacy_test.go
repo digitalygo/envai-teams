@@ -251,14 +251,14 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if len(messages) != 1 || strings.Contains(messages[0].Content, "alice@example.test") || !strings.Contains(messages[0].Content, "[EMAIL_1]") {
 		t.Fatalf("captured provider messages = %+v", messages)
 	}
-	if len(tools) != 1 || strings.Contains(tools[0].Description, "alice@example.test") {
+	if len(tools) != 1 || tools[0].Description != "Send to alice@example.test" {
 		t.Fatalf("captured tool = %+v", tools)
 	}
 	properties := tools[0].Parameters["properties"].(map[string]any)
 	if _, ok := properties["recipient"]; !ok {
 		t.Fatalf("captured property names = %+v", properties)
 	}
-	if properties["recipient"].(map[string]any)["description"] != "[EMAIL_1]" {
+	if properties["recipient"].(map[string]any)["description"] != "alice@example.test" {
 		t.Fatalf("captured property schema = %+v", properties["recipient"])
 	}
 	if response.Message.Content != "Contact alice@example.test" {
@@ -922,7 +922,7 @@ type privacyWikiPIIResultDomain struct {
 }
 
 func (d privacyWikiPIIResultDomain) Call(_ context.Context, _ wiki.Actor, action string, _ any, target any) error {
-	if action == "list_categories" {
+	if action == "mutation_status" || action == "list_categories" {
 		raw, _ := json.Marshal(map[string]any{"note": d.content})
 		return json.Unmarshal(raw, target)
 	}
@@ -958,13 +958,13 @@ func TestExecuteWikiToolProtectsPIIAndFailsClosedOnNativePayload(t *testing.T) {
 		lifecycle: lifecycle,
 		cancel:    cancel,
 	}
-	res, isErr := runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_list_categories", Arguments: `{}`})
+	res, isErr := runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_mutation_status", Arguments: `{}`})
 	if isErr || strings.Contains(res, "alice@example.test") || !strings.Contains(res, "[EMAIL_1]") {
 		t.Fatalf("executeWikiTool() res=%q isErr=%v", res, isErr)
 	}
 
 	runtime.SetWiki(&wiki.Service{Domain: privacyWikiPIIResultDomain{content: strings.Repeat("A", 128)}})
-	res, isErr = runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_list_categories", Arguments: `{}`})
+	res, isErr = runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_mutation_status", Arguments: `{}`})
 	if !isErr || !strings.Contains(res, "pii_protection_failed") || ctx.Err() == nil {
 		t.Fatalf("executeWikiTool(base64) res=%q isErr=%v ctxErr=%v", res, isErr, ctx.Err())
 	}

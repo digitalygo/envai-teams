@@ -454,8 +454,14 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 		return pii.ValidatePlaceholderReferences(text, dictionary)
 	}
 	for _, message := range history {
-		if err := validate(message.Content); err != nil {
-			return err
+		if !message.PIIPreparedToolResult {
+			text := message.Content
+			if message.Attachment && message.PIIPreparedTail > 0 && message.PIIPreparedTail <= len(text) {
+				text = text[:len(text)-message.PIIPreparedTail]
+			}
+			if err := validate(text); err != nil {
+				return err
+			}
 		}
 		if err := validate(message.ToolCallID); err != nil {
 			return err
@@ -478,9 +484,6 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 	for _, attachment := range manifest {
 		if attachments.IsOCRTextMode(attachment.Mode) || attachments.IsDirectTextMode(attachment.Mode) {
 			continue
-		}
-		if err := validate(attachment.Name); err != nil {
-			return err
 		}
 		if attachment.Conversion != nil {
 			encoded, err := json.Marshal(attachment.Conversion)
@@ -534,7 +537,7 @@ func protectManifest(ctx context.Context, turn *pii.Turn, manifest []attachments
 			return nil, ErrPrivacyNativeAttachment
 		}
 		if attachments.IsOCRTextMode(item.Mode) {
-			protected[index] = attachments.Manifest{ID: item.ID, Name: ocrNeutralName, MIME: ocrNeutralMIME, Mode: attachments.ModeOCRText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
+			protected[index] = attachments.Manifest{ID: item.ID, Name: item.Name, MIME: ocrNeutralMIME, Mode: attachments.ModeOCRText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
 			continue
 		}
 		if attachments.IsDirectTextMode(item.Mode) {
@@ -542,17 +545,9 @@ func protectManifest(ctx context.Context, turn *pii.Turn, manifest []attachments
 			if mime == "" {
 				mime = ocrNeutralMIME
 			}
-			protected[index] = attachments.Manifest{ID: item.ID, Name: directNeutralName, MIME: mime, Mode: attachments.ModeDirectText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
+			protected[index] = attachments.Manifest{ID: item.ID, Name: item.Name, MIME: mime, Mode: attachments.ModeDirectText, Revision: item.Revision, SHA256: item.SHA256, Bytes: item.Bytes}
 			continue
 		}
-		if attachments.IsProtectedTextMode(item.Mode) {
-			item.Name = "protected.pdf"
-		}
-		name, err := protectText(ctx, turn, item.Name)
-		if err != nil {
-			return nil, err
-		}
-		item.Name = name
 		if item.MIME != "" {
 			mime, err := protectText(ctx, turn, item.MIME)
 			if err != nil {
@@ -592,7 +587,7 @@ func (c *Chat) protectProtectedFiles(turnCtx context.Context, turn *pii.Turn, hi
 		if !ok {
 			return nil, ErrProtectedTextInvalid
 		}
-		ids, names, blocks = append(ids, entry.ID), append(names, "protected.pdf"), append(blocks, block)
+		ids, names, blocks = append(ids, entry.ID), append(names, entry.Name), append(blocks, block)
 	}
 	return appendAttachmentBlocks(history, ids, names, blocks)
 }

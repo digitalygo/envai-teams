@@ -22,6 +22,11 @@ type Message struct {
 	// the provider wire format serializes it as tool_call_id.
 	ToolCallID         string
 	approvedResultMark *approvedToolResultMark
+	// PIIPreparedTail is the length of the already-protected attachment frame
+	// appended by the chat runtime. It is never accepted on the client wire.
+	PIIPreparedTail       int  `json:"-"`
+	PIIPreparedToolResult bool `json:"-"` // Runtime-owned native metadata or an already-protected wiki read.
+	piiPrepared           bool
 	// Compact marks a system message that carries a compaction summary: it
 	// is persisted into chat_contexts as {role:"system", compact:true} and
 	// never appears in the provider wire format (openrouter.go serializes
@@ -63,8 +68,7 @@ type Tool struct {
 	Parameters  map[string]any
 	// Kind discriminates the ATP tool family (server, client, knowledge,
 	// code). It is a runtime-only field and is never serialized.
-	Kind                  string `json:"-"`
-	canonicalSetChatTitle bool
+	Kind string `json:"-"`
 }
 
 // ProviderResponse is the parsed non-streaming chat completion result. Model

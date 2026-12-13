@@ -105,9 +105,21 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 // non-streaming provider call: a system summarization prompt plus the
 // conversation rendered as text. The call's usage is billed to the turn.
 func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
+	history := st.history[:idx]
+	if st.req.PrivacyTurn != nil {
+		protected := make([]Message, len(history))
+		for i, message := range history {
+			var err error
+			protected[i], err = ProtectMessage(withoutForegroundPrivacyApproval(st.ctx), st.req.PrivacyTurn, message)
+			if err != nil {
+				return "", PrivacyBoundaryError(err)
+			}
+		}
+		history = protected
+	}
 	msgs := []Message{
-		{Role: "system", Content: contextCompactionSystemPrompt},
-		{Role: "user", Content: renderConversation(st.history[:idx]), Files: nativeFiles(st.history[:idx])},
+		{Role: "system", Content: contextCompactionSystemPrompt, piiPrepared: true},
+		{Role: "user", Content: renderConversation(history), Files: nativeFiles(history), piiPrepared: st.req.PrivacyTurn != nil},
 	}
 	if hasAttachmentContext(msgs) {
 		if err := validateNativeFiles(st.ctx, rt.resolver, st.model, msgs); err != nil {

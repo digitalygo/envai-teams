@@ -91,7 +91,6 @@ func SetChatTitleTool() Tool {
 				},
 			},
 		},
-		canonicalSetChatTitle: true,
 	}
 }
 
@@ -271,7 +270,7 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	defer cancel()
 	finishCost := usage.BeginCost(st.ctx)
 	res, err := st.provider.Chat(usage.WithPurpose(withoutForegroundPrivacyApproval(ctx), "title", st.team.Orchestrator.ID), st.model, []Message{
-		{Role: "system", Content: chatTitleSystemPrompt},
+		{Role: "system", Content: chatTitleSystemPrompt, piiPrepared: true},
 		{Role: "user", Content: input},
 	}, nil)
 	finishCost(providerCostObservation(res, err))

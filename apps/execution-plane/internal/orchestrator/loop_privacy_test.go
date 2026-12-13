@@ -3,7 +3,10 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 )
 
 func TestParentLoopInitialDrainPrivacyFailureSkipsModelWork(t *testing.T) {
@@ -55,5 +58,55 @@ func TestPrepareToolDispatchRejectsEntireUnsafeBatchWithoutMutatingProposals(t *
 	}
 	if proposals[0].Arguments != `{"name":"Din Din"}` || proposals[1].Arguments != `{"account":123456789}` {
 		t.Fatalf("provider proposals changed: %+v", proposals)
+	}
+}
+
+func TestProtectedNativeListingKeepsFilenameAndReadMasksFileBody(t *testing.T) {
+	ctx := context.Background()
+	turn := newTrustTurn(t, trustProjectA)
+	fs := fakesystem.NewMemory("wsp_1")
+	const name = "alice@example.test.txt"
+	const path = "/" + name
+	if err := fs.Write(ctx, path, []byte("Contact alice@example.test")); err != nil {
+		t.Fatal(err)
+	}
+	provider := newFakeProvider([]providerHandler{
+		respondUsage("", 1, 1, ToolCall{ID: "delegate", Name: "delegate_task", Arguments: `{"description":"Find file","prompt":"Read the file","subagent_type":"researcher"}`}),
+		respond("done"),
+	}, []providerHandler{
+		respondUsage("", 1, 1, ToolCall{ID: "listing", Name: "list", Arguments: `{"path":"/"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "read_file", Name: "read", Arguments: `{"path":"/alice@example.test.txt"}`}),
+		respond("found"),
+	})
+	perms := PermissionSet{"read": true, "list": true}
+	rt := newTestRuntime(&fakeResolver{team: testTeam(perms, member("researcher", perms))}, provider)
+	req := testRequest("cht_1", testUser("Find a file"))
+	req.Anonymize, req.PrivacyTurn, req.CompletionID, req.Filesystem = true, turn, "cmpl_1", fs
+	req.ProjectID = trustProjectA
+	var events EventBuffer
+	if completion, err := rt.ExecuteTurn(ctx, req, &events); err != nil || completion.Status != StatusSucceeded {
+		t.Fatalf("completion=%+v err=%v", completion, err)
+	}
+	calls := provider.ChildCalls()
+	if len(calls) != 3 {
+		t.Fatalf("child made %d calls, want listing and read round trips", len(calls))
+	}
+	var listed, fileContents string
+	var fileArgument bool
+	for _, msg := range calls[2].messages {
+		if msg.Role == "tool" && msg.ToolCallID == "listing" {
+			listed = msg.Content
+		}
+		if msg.Role == "tool" && msg.ToolCallID == "read_file" {
+			fileContents = msg.Content
+		}
+		for _, call := range msg.ToolCalls {
+			if call.ID == "read_file" {
+				fileArgument = strings.Contains(call.Arguments, name)
+			}
+		}
+	}
+	if !strings.Contains(listed, name) || !fileArgument || fileContents != "Contact [EMAIL_1]" {
+		t.Fatalf("listing=%q exact filename=%v read result=%q", listed, fileArgument, fileContents)
 	}
 }

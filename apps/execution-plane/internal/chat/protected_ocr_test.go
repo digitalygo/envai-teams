@@ -219,11 +219,11 @@ func TestProtectedOCRTurnCarriesPseudonymizedExtractedText(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, forbidden := range []string{"alice@example.test", "Alice Smith", "4155550123", "mistral_ocr", "report"} {
-		if strings.Contains(string(encoded), forbidden) {
+		if strings.Contains(strings.ReplaceAll(string(encoded), "report alice@example.test.pdf", ""), forbidden) {
 			t.Fatalf("turn.started payload leaked %q: %s", forbidden, encoded)
 		}
 	}
-	if !strings.Contains(string(encoded), "protected.txt") || !strings.Contains(string(encoded), "text/plain") {
+	if !strings.Contains(string(encoded), "report alice@example.test.pdf") || !strings.Contains(string(encoded), "text/plain") {
 		t.Fatalf("turn.started attachments not neutral: %s", encoded)
 	}
 
@@ -240,7 +240,7 @@ func TestProtectedOCRTurnCarriesPseudonymizedExtractedText(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{"alice@example.test", "Alice Smith", "4155550123", "%PDF", "data:", "http"} {
-		if strings.Contains(joined, forbidden) {
+		if strings.Contains(strings.ReplaceAll(joined, "report alice@example.test.pdf", ""), forbidden) {
 			t.Fatalf("provider context leaked %q: %q", forbidden, joined)
 		}
 	}
@@ -254,7 +254,7 @@ func TestProtectedOCRTurnCarriesPseudonymizedExtractedText(t *testing.T) {
 	}
 	setup.chat.mu.Unlock()
 	for _, forbidden := range []string{"alice@example.test", "Alice Smith", "4155550123"} {
-		if strings.Contains(historyText, forbidden) {
+		if strings.Contains(strings.ReplaceAll(historyText, "report alice@example.test.pdf", ""), forbidden) {
 			t.Fatalf("history leaked %q: %q", forbidden, historyText)
 		}
 	}

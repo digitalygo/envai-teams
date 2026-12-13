@@ -112,6 +112,7 @@ type Event struct {
 	ActorAPIKeyID         string         `json:"-"`
 	displayTextProvenance bool
 	providerOutput        bool // Set only by internal provider-output producers; never serialized.
+	preparedToolMetadata  bool // The native dispatcher prepared this metadata/result.
 }
 
 // EventSink receives native stream events. Implementations must be safe for

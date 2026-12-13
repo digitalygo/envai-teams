@@ -162,38 +162,48 @@ func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message
 		}
 		protectedMessages[index] = protected
 	}
-	protectedTools := make([]Tool, len(tools))
-	for index, tool := range tools {
-		protectedTools[index] = tool
-		description, err := protectText(ctx, p.turn, tool.Description)
-		if err != nil {
-			return nil, nil, err
+	for _, tool := range tools {
+		if !utf8.ValidString(tool.Name) || !utf8.ValidString(tool.Description) {
+			return nil, nil, pii.ErrInvalidText
 		}
-		protectedTools[index].Description = description
 		if tool.Parameters != nil {
-			parameters, err := protectToolParameters(ctx, p.turn, tool)
-			if err != nil {
+			if _, err := protectSchema(ctx, nil, tool.Parameters); err != nil {
 				return nil, nil, err
 			}
-			protectedTools[index].Parameters = parameters
 		}
 	}
+	// Registered tool definitions are protocol metadata; do not rewrite them.
 	requestBytes, err := json.Marshal(struct {
 		Messages []Message `json:"messages"`
 		Tools    []Tool    `json:"tools"`
-	}{protectedMessages, protectedTools})
+	}{protectedMessages, tools})
 	if err != nil {
 		return nil, nil, pii.ErrUnsupportedJSON
 	}
 	if len(requestBytes) > pii.MaxRequestBytes {
 		return nil, nil, pii.ErrRequestTooLarge
 	}
-	return protectedMessages, protectedTools, nil
+	return protectedMessages, tools, nil
 }
 
 func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
 	protected, _, err := protectMessageDetailed(ctx, turn, message, nil, false)
 	return protected, err
+}
+
+func protectMessageContent(ctx context.Context, turn *pii.Turn, message Message) (string, string, error) {
+	if message.piiPrepared || (message.Role == "tool" && message.PIIPreparedToolResult) {
+		return message.Content, "", nil
+	}
+	if message.Attachment && message.PIIPreparedTail > 0 && message.PIIPreparedTail <= len(message.Content) {
+		offset := len(message.Content) - message.PIIPreparedTail
+		text, detail, err := protectTextDetailed(ctx, turn, message.Content[:offset])
+		if err != nil {
+			return "", detail, err
+		}
+		return text + message.Content[offset:], "", nil
+	}
+	return protectTextDetailed(ctx, turn, message.Content)
 }
 
 func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message, offeredTools []Tool, collectDiagnostic bool) (Message, privacyRejection, error) {
@@ -202,7 +212,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 		rejection.detail = "unsupported_json"
 		return Message{}, rejection, pii.ErrUnsupportedJSON
 	}
-	content, detail, err := protectTextDetailed(ctx, turn, message.Content)
+	content, detail, err := protectMessageContent(ctx, turn, message)
 	if err != nil {
 		rejection.field = "content"
 		rejection.detail = detail
@@ -412,6 +422,20 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	return outbound, nil
 }
 
+func isNativeFilePath(name, key string) bool {
+	switch name {
+	case "read", "list", "stat", "wiki_read_source":
+		return key == "path"
+	case "wiki_read":
+		return key == "page"
+	}
+	return false
+}
+
+func hasNativeFilePath(name string) bool {
+	return isNativeFilePath(name, "path") || isNativeFilePath(name, "page")
+}
+
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
 	protected, _, err := protectToolCallArgumentsDetailed(ctx, turn, call, nil)
 	return protected, err
@@ -440,7 +464,7 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 			useApprovedMark = false
 		}
 	}
-	if useApprovedMark {
+	if useApprovedMark || hasNativeFilePath(call.Name) {
 		privacyNextPosition(diagnostic)
 		protectedObject := make(map[string]any, len(object))
 		keys := make([]string, 0, len(object))
@@ -449,17 +473,40 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			privacyNextPosition(diagnostic)
-			if isApprovedPagingField(call.Name, key) {
+			keyPosition := privacyNextPosition(diagnostic)
+			if (useApprovedMark && isApprovedPagingField(call.Name, key)) || isNativeFilePath(call.Name, key) {
+				if isNativeFilePath(call.Name, key) {
+					path, ok := object[key].(string)
+					if !ok {
+						return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+					}
+					if hasReference := pii.HasPlaceholderReferences(path); hasReference && turn != nil {
+						if err := pii.ValidatePlaceholderReferences(path, turn.Dictionary()); err != nil {
+							return ToolCall{}, "placeholder_conflict", err
+						}
+					}
+				}
 				privacyNextPosition(diagnostic)
 				protectedObject[key] = object[key]
 				continue
+			}
+			protectedKey := key
+			if !useApprovedMark {
+				var detail string
+				protectedKey, detail, err = protectTextDetailed(ctx, turn, key)
+				if err != nil {
+					markPrivacyRejection(diagnostic, keyPosition, 1)
+					return ToolCall{}, detail, err
+				}
+				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && isNativeFilePath(call.Name, protectedKey)) {
+					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
+				}
 			}
 			protectedValue, detail, protectErr := protectDataValueDetailed(ctx, turn, object[key], 1, diagnostic)
 			if protectErr != nil {
 				return ToolCall{}, detail, protectErr
 			}
-			protectedObject[key] = protectedValue
+			protectedObject[protectedKey] = protectedValue
 		}
 		protected = protectedObject
 	} else {
@@ -604,6 +651,9 @@ func protectText(ctx context.Context, turn *pii.Turn, value string) (string, err
 func protectTextDetailed(ctx context.Context, turn *pii.Turn, value string) (string, string, error) {
 	if !utf8.ValidString(value) {
 		return "", "", pii.ErrInvalidText
+	}
+	if turn == nil {
+		return value, "", nil // schema checks only, no analyzer
 	}
 	if strings.TrimSpace(value) == "" {
 		return value, "", nil
@@ -755,6 +805,9 @@ func protectNumber(ctx context.Context, turn *pii.Turn, number string) error {
 }
 
 func protectNumberDetailed(ctx context.Context, turn *pii.Turn, number string) (privacyNumericDiagnostic, string, error) {
+	if turn == nil {
+		return privacyNumericDiagnostic{}, "", nil // numeric shape is checked separately
+	}
 	if longDigitSequence(number) {
 		return privacyNumericDiagnostic{kind: "long_digit_sequence", shape: privacyNumericShape(number), bucket: privacyDigitBucket(number)}, "rejected_numeric_value", pii.ErrUnsupportedJSON
 	}
@@ -774,78 +827,6 @@ func marshalJSONNumber(value any) (string, error) {
 		return "", pii.ErrUnsupportedJSON
 	}
 	return string(encoded), nil
-}
-
-func protectToolParameters(ctx context.Context, turn *pii.Turn, tool Tool) (map[string]any, error) {
-	if isCanonicalSetChatTitleSchema(tool) {
-		return protectCanonicalSetChatTitleSchema(ctx, turn, tool.Parameters)
-	}
-	return protectSchema(ctx, turn, tool.Parameters)
-}
-
-func isCanonicalSetChatTitleSchema(tool Tool) bool {
-	if !tool.canonicalSetChatTitle || tool.Kind != ToolKindServer || tool.Name != setChatTitleToolName {
-		return false
-	}
-	if len(tool.Parameters) != 4 {
-		return false
-	}
-	if schemaType, ok := tool.Parameters["type"].(string); !ok || schemaType != "object" {
-		return false
-	}
-	if additional, ok := tool.Parameters["additionalProperties"].(bool); !ok || additional {
-		return false
-	}
-	required, ok := tool.Parameters["required"].([]string)
-	if !ok || len(required) != 1 || required[0] != "title" {
-		return false
-	}
-	props, ok := tool.Parameters["properties"].(map[string]any)
-	if !ok || len(props) != 1 {
-		return false
-	}
-	titleSchema, ok := props["title"].(map[string]any)
-	if !ok || len(titleSchema) != 4 {
-		return false
-	}
-	if titleType, ok := titleSchema["type"].(string); !ok || titleType != "string" {
-		return false
-	}
-	if minLen, ok := titleSchema["minLength"].(int); !ok || minLen != 1 {
-		return false
-	}
-	if maxLen, ok := titleSchema["maxLength"].(int); !ok || maxLen != maxChatTitleRunes {
-		return false
-	}
-	if desc, ok := titleSchema["description"].(string); !ok || desc != setChatTitleTitleDesc {
-		return false
-	}
-	return true
-}
-
-func protectCanonicalSetChatTitleSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {
-	if err := validateSchemaText(ctx, turn, "title"); err != nil {
-		return nil, err
-	}
-	props := schema["properties"].(map[string]any)
-	titleSchema := props["title"].(map[string]any)
-	protectedDesc, err := protectText(ctx, turn, titleSchema["description"].(string))
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"type":                 "object",
-		"required":             []string{"title"},
-		"additionalProperties": false,
-		"properties": map[string]any{
-			"title": map[string]any{
-				"type":        "string",
-				"minLength":   1,
-				"maxLength":   maxChatTitleRunes,
-				"description": protectedDesc,
-			},
-		},
-	}, nil
 }
 
 func protectSchema(ctx context.Context, turn *pii.Turn, schema map[string]any) (map[string]any, error) {
@@ -1429,8 +1410,39 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 	for _, key := range keys {
 		value := event.Payload[key]
 		if (event.Type == EventAgentToolRequest && key == "args") || key == "signature" ||
-			(event.providerOutput && event.Type == EventAgentToolStart && event.Payload["tool_name"] == setChatTitleToolName && key == "args") {
+			(event.providerOutput && event.Type == EventAgentToolStart && event.Payload["tool_name"] == setChatTitleToolName && key == "args") ||
+			(event.preparedToolMetadata && event.Type == EventAgentToolComplete && key == "result") {
 			continue
+		}
+		if event.Type == EventAgentToolStart && key == "args" {
+			name, _ := event.Payload["tool_name"].(string)
+			if args, ok := value.(map[string]any); ok && hasNativeFilePath(name) {
+				out := make(map[string]any, len(args))
+				for _, k := range sortedSchemaKeys(args) {
+					v := args[k]
+					if isNativeFilePath(name, k) {
+						if _, ok := v.(string); !ok {
+							return Event{}, pii.ErrUnsupportedJSON
+						}
+						out[k] = v
+						continue
+					}
+					protectedKey, err := protectText(ctx, turn, k)
+					if err != nil {
+						return Event{}, err
+					}
+					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) {
+						return Event{}, pii.ErrUnsupportedJSON
+					}
+					protected, err := protectDataValue(ctx, turn, v)
+					if err != nil {
+						return Event{}, err
+					}
+					out[protectedKey] = protected
+				}
+				result.Payload[key] = out
+				continue
+			}
 		}
 		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" {
 			result.Payload[key] = value

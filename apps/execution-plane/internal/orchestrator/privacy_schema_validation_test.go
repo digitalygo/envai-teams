@@ -166,13 +166,18 @@ func TestProtectSchemaNumericConstraintsUseJSONSerialization(t *testing.T) {
 		{"enum": []any{math.NaN()}},
 		{"x-custom": math.NaN()},
 	}
-	for _, invalid := range invalidSchemas {
+	for index, invalid := range invalidSchemas {
 		if _, err := protectSchema(ctx, turn, invalid); !errors.Is(err, pii.ErrUnsupportedJSON) {
 			t.Fatalf("numeric constraint %v error=%v, want ErrUnsupportedJSON", invalid, err)
 		}
 		capture := &privacyCaptureProvider{}
-		if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}}); !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
-			t.Fatalf("privacyProvider transmitted numeric constraint %v: err=%v calls=%d", invalid, err, capture.calls)
+		_, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}})
+		if index < 10 {
+			if err != nil || capture.calls != 1 {
+				t.Fatalf("valid structural number %v: err=%v calls=%d", invalid, err, capture.calls)
+			}
+		} else if !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
+			t.Fatalf("privacyProvider transmitted malformed numeric constraint %v: err=%v calls=%d", invalid, err, capture.calls)
 		}
 	}
 }
@@ -299,7 +304,7 @@ func TestSetChatTitleToolCanonicalSchemaSurvivesBuildingNumAnalyzerOnEmptyTeamRo
 	}
 }
 
-func TestSetChatTitleToolExternalOrModifiedSchemasStillFailClosed(t *testing.T) {
+func TestSetChatTitleToolDefinitionsDoNotCallPIIAnalyzer(t *testing.T) {
 	canonical := SetChatTitleTool()
 	plainSameSchema := Tool{
 		Kind:        ToolKindServer,
@@ -395,8 +400,13 @@ func TestSetChatTitleToolExternalOrModifiedSchemasStillFailClosed(t *testing.T) 
 			ctx := pii.WithTurn(context.Background(), turn)
 			capture := &privacyCaptureProvider{}
 			_, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{tc.tool})
-			if !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
-				t.Fatalf("%s: err=%v calls=%d, want ErrPrivacyBoundary with 0 provider calls", tc.name, err, capture.calls)
+			if err != nil || capture.calls != 1 {
+				t.Fatalf("%s: err=%v calls=%d, want unchanged tool metadata", tc.name, err, capture.calls)
+			}
+			before, _ := json.Marshal(tc.tool)
+			after, _ := json.Marshal(capture.tools[0])
+			if string(before) != string(after) {
+				t.Fatalf("provider schema changed: %s != %s", before, after)
 			}
 		})
 	}

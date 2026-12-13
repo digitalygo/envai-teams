@@ -889,8 +889,9 @@ func TestAnonymizedAttachmentManifestIsProtectedBeforeStart(t *testing.T) {
 	}
 	started := waitForEventType(t, currentChat, orchestrator.EventTurnStarted)
 	encoded, err := json.Marshal(started.Payload["attachments"])
-	if err != nil || strings.Contains(string(encoded), "alice@example.test") {
-		t.Fatalf("attachment manifest retained raw PII: %s error=%v", encoded, err)
+	if err != nil || !strings.Contains(string(encoded), `"original_name":"alice@example.test.md"`) ||
+		strings.Count(string(encoded), "alice@example.test") != 1 || !strings.Contains(string(encoded), `"extracted_text":"[EMAIL_1]"`) {
+		t.Fatalf("manifest must keep only the original name while protecting content: %s error=%v", encoded, err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
 	if capture == nil || capture.calls == 0 {

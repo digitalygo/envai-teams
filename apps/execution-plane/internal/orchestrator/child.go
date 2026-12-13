@@ -345,14 +345,22 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					}
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
-				history = append(history, approvedToolResultMessage(originalCall, content))
+				toolMessage := approvedToolResultMessage(originalCall, content)
+				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name))
+				history = append(history, toolMessage)
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,
 					"is_error": isError,
 					"usage":    toolCompleteUsage(usage, time.Since(toolStarted)),
 				}
-				if err := child.st.emit(EventAgentToolComplete, child.agent, payload); err != nil {
+				event := NewEvent(EventAgentToolComplete, child.agent, payload)
+				event.preparedToolMetadata = toolMessage.PIIPreparedToolResult
+				emit := func(e Event) error { return child.st.sink.Emit(ctx, e) }
+				if child.st.lifecycle != nil {
+					emit = child.st.lifecycle.emitRaw
+				}
+				if err := emit(event); err != nil {
 					return "", err
 				}
 			}

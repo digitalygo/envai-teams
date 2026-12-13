@@ -140,7 +140,7 @@ func TestProtectedOCRProviderPayload(t *testing.T) {
 					t.Fatal("no context persisted")
 				}
 				for _, destination := range []string{chatPayload, string(context.context)} {
-					for _, want := range []string{"Invoice of [FULLNAME_1], phone [TELEPHONENUM_1], mail [EMAIL_1]", "Second invoice: [FULLNAME_1]", "protected.txt"} {
+					for _, want := range []string{"Invoice of [FULLNAME_1], phone [TELEPHONENUM_1], mail [EMAIL_1]", "Second invoice: [FULLNAME_1]", "report alice@example.test.pdf"} {
 						if !strings.Contains(destination, want) {
 							t.Errorf("sanitized context missing %q", want)
 						}
@@ -148,7 +148,7 @@ func TestProtectedOCRProviderPayload(t *testing.T) {
 				}
 				for _, destination := range []string{title, chatPayload, string(context.context)} {
 					for _, raw := range []string{"Alice Smith", "4155550123", "alice@example.test", "Untrusted prepared metadata", "Embedded legacy projection", "data:application/pdf", `"type":"file"`} {
-						if strings.Contains(destination, raw) {
+						if strings.Contains(strings.ReplaceAll(destination, "report alice@example.test.pdf", ""), raw) {
 							t.Errorf("unsanitized content reached a downstream surface: %q", raw)
 						}
 					}

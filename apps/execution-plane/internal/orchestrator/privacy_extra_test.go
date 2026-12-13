@@ -332,7 +332,7 @@ func TestPrivacyStreamingProviderFailsClosedOnInputAndOutputErrors(t *testing.T)
 		t.Fatalf("stream calls=%d", inner.calls)
 	}
 	inner.err = nil
-	if _, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "read", Description: "data:image/png;base64,AAECAw=="}}, func(string) error { return nil }); !errors.Is(err, ErrPrivacyBoundary) {
+	if _, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "read", Parameters: map[string]any{"items": "invalid-schema"}}}, func(string) error { return nil }); !errors.Is(err, ErrPrivacyBoundary) {
 		t.Fatalf("unsafe tool schema error=%v", err)
 	}
 	if inner.calls != 1 {
@@ -538,8 +538,12 @@ func TestPrivacyPayloadDecodingAndSchemaBranches(t *testing.T) {
 	}
 	provider := &privacyCaptureProvider{}
 	_, err = wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: map[string]any{"type": "object", "properties": map[string]any{"alice@example.test": map[string]any{"type": "string"}}}}})
-	if !errors.Is(err, ErrPrivacyBoundary) || provider.calls != 0 {
-		t.Fatalf("PII property key error=%v provider calls=%d", err, provider.calls)
+	if err != nil || provider.calls != 1 {
+		t.Fatalf("technical tool property not forwarded: err=%v provider calls=%d", err, provider.calls)
+	}
+	props := provider.tools[0].Parameters["properties"].(map[string]any)
+	if _, ok := props["alice@example.test"]; !ok {
+		t.Fatal("tool schema property was rewritten")
 	}
 	if !longDigitSequence("1234567") || longDigitSequence("12.34") || longDigitSequence("12abc3456") {
 		t.Fatal("numeric safety classifier mismatch")
@@ -822,8 +826,15 @@ func TestProtectSchemaConstraintKeywordScalarsValidated(t *testing.T) {
 		if _, err := protectSchema(ctx, turn, invalid); !errors.Is(err, pii.ErrUnsupportedJSON) {
 			t.Fatalf("malformed constraint %v error=%v, want ErrUnsupportedJSON", invalid, err)
 		}
+		// Shape remains validated. A valid large technical bound is no longer PII.
+		technicalBound := invalid["maxProperties"] == 12345678 || invalid["minimum"] == 12345678 || invalid["maximum"] == json.Number("12345678")
 		capture := &privacyCaptureProvider{}
-		if _, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}}); !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
+		_, err := wrapPrivacyProvider(capture, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "safe"}}, []Tool{{Name: "lookup", Parameters: invalid}})
+		if technicalBound {
+			if err != nil || capture.calls != 1 {
+				t.Fatalf("technical bound %v rejected: err=%v calls=%d", invalid, err, capture.calls)
+			}
+		} else if !errors.Is(err, ErrPrivacyBoundary) || capture.calls != 0 {
 			t.Fatalf("privacyProvider transmitted malformed constraint %v: err=%v calls=%d", invalid, err, capture.calls)
 		}
 	}

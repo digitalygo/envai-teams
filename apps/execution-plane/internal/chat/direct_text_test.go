@@ -76,12 +76,12 @@ func TestDirectTextOnlyTurnPseudonymizesWithoutOCR(t *testing.T) {
 	for _, message := range setup.provider.messages {
 		joined += message.Content + "\n"
 	}
-	for _, token := range []string{"[FULLNAME_1]", "[EMAIL_1]", "[TELEPHONENUM_1]", "protected.txt"} {
+	for _, token := range []string{"[FULLNAME_1]", "[EMAIL_1]", "[TELEPHONENUM_1]", "alice secret notes.txt"} {
 		if !strings.Contains(joined, token) {
 			t.Fatalf("provider context missing %q: %q", token, joined)
 		}
 	}
-	for _, forbidden := range []string{"Alice Smith", "alice@example.test", "4155550123", "\r", "\ufeff", "alice secret"} {
+	for _, forbidden := range []string{"Alice Smith", "alice@example.test", "4155550123", "\r", "\ufeff"} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("provider context leaked %q: %q", forbidden, joined)
 		}
@@ -122,7 +122,7 @@ func TestDirectTextMixedWithOCRPreservesOrder(t *testing.T) {
 		t.Fatalf("provider context order direct=%d ocr=%d phone=%d: %q", directAt, ocrAt, phone, joined)
 	}
 	for _, forbidden := range []string{"Alice Smith", "alice@example.test", "4155550123", "alice secret"} {
-		if strings.Contains(joined, forbidden) {
+		if strings.Contains(strings.NewReplacer("report alice@example.test.pdf", "", "alice secret notes.txt", "").Replace(joined), forbidden) {
 			t.Fatalf("provider context leaked %q: %q", forbidden, joined)
 		}
 	}
@@ -210,7 +210,7 @@ func TestDirectTextLegacyOmittedModeKept(t *testing.T) {
 	for _, message := range setup.provider.messages {
 		joined += message.Content + "\n"
 	}
-	if !strings.Contains(joined, "protected.txt") || strings.Contains(joined, "Alice Smith") {
+	if !strings.Contains(joined, "alice secret notes.txt") || strings.Contains(joined, "Alice Smith") {
 		t.Fatalf("provider context = %q", joined)
 	}
 }

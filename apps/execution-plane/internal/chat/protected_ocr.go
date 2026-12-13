@@ -134,8 +134,11 @@ func appendAttachmentBlocks(history []orchestrator.Message, ids, names, texts []
 		}
 	}
 	if lastUser < 0 {
-		extended = append(extended, orchestrator.Message{Role: "user", Content: joined, Attachment: true})
+		extended = append(extended, orchestrator.Message{Role: "user", Content: joined, Attachment: true, PIIPreparedTail: len(joined)})
 		return extended, nil
+	}
+	if extended[lastUser].PIIPreparedTail > 0 {
+		extended[lastUser].PIIPreparedTail += len("\n\n")
 	}
 	if strings.TrimSpace(extended[lastUser].Content) != "" {
 		extended[lastUser].Content = extended[lastUser].Content + "\n\n" + joined
@@ -143,5 +146,6 @@ func appendAttachmentBlocks(history []orchestrator.Message, ids, names, texts []
 		extended[lastUser].Content = joined
 	}
 	extended[lastUser].Attachment = true
+	extended[lastUser].PIIPreparedTail += len(joined)
 	return extended, nil
 }

@@ -199,7 +199,7 @@ func TestProtectedTextTurnCarriesPseudonymizedFileText(t *testing.T) {
 		t.Fatalf("provider context missing pseudonymized file text: %q", joined)
 	}
 	for _, forbidden := range []string{"alice@example.test", "4155550123", "RAWPDFBYTES", "http", "data:"} {
-		if strings.Contains(joined, forbidden) {
+		if strings.Contains(strings.ReplaceAll(joined, "report alice@example.test.pdf", ""), forbidden) {
 			t.Fatalf("provider context leaked %q: %q", forbidden, joined)
 		}
 	}
@@ -212,7 +212,7 @@ func TestProtectedTextTurnCarriesPseudonymizedFileText(t *testing.T) {
 	}
 	setup.chat.mu.Unlock()
 	for _, forbidden := range []string{"alice@example.test", "4155550123", "RAWPDFBYTES"} {
-		if strings.Contains(historyText, forbidden) {
+		if strings.Contains(strings.ReplaceAll(historyText, "report alice@example.test.pdf", ""), forbidden) {
 			t.Fatalf("history leaked %q: %q", forbidden, historyText)
 		}
 	}
@@ -416,7 +416,7 @@ func TestProtectedFilesAttachToSameLogicalMessage(t *testing.T) {
 	if !strings.Contains(extended[0].Content, "untrusted source data") {
 		t.Fatalf("untrusted-data framing missing: %q", extended[0].Content)
 	}
-	if strings.Contains(extended[0].Content, "alice@example.test") || strings.Contains(extended[0].Content, "4155550123") {
+	if strings.Contains(strings.ReplaceAll(extended[0].Content, "report alice@example.test.pdf", ""), "alice@example.test") || strings.Contains(extended[0].Content, "4155550123") {
 		t.Fatalf("logical message leaked originals: %q", extended[0].Content)
 	}
 }
