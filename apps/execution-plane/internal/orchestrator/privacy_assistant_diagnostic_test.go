@@ -264,6 +264,9 @@ func TestAssistantResponseProtectionDiagnosticWrapper(t *testing.T) {
 	if err != nil || response.Message.Content != "contact [EMAIL_2]" {
 		t.Fatalf("provider display = %q, err=%v; want unchanged placeholder literal", response.Message.Content, err)
 	}
+	if provider.calls != callsBefore+1 {
+		t.Fatalf("provider calls = %d, want %d", provider.calls, callsBefore+1)
+	}
 	assertUsageRetained(response)
 	assertNoAssistantDiagnostic(t, buffer)
 	buffer.Reset()
