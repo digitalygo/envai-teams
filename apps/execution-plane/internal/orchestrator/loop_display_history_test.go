@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func admitDuringProvider(t *testing.T, inbox *DeliveryInbox, content string, res
 	}
 }
 
-func TestParentLoopDisplayHistoryProtectedBeforeDeliverySync(t *testing.T) {
+func TestParentLoopHistoryProtectedOnlyOnProviderSend(t *testing.T) {
 	t.Parallel()
 
 	_, turn := newPrivacyRuntimeTurn(t, &recordingDisplayAnalyzer{}, "cht_1", "cmpl_1")
@@ -84,19 +85,16 @@ func TestParentLoopDisplayHistoryProtectedBeforeDeliverySync(t *testing.T) {
 	if len(snapshots) == 0 {
 		t.Fatal("ContextChanged never synced the delivery-arrival history")
 	}
-	sawProtectedAssistant := false
+	sawProviderAssistant := false
 	for _, snapshot := range snapshots {
 		for _, msg := range snapshot {
-			if strings.Contains(msg.Content, "alice@example.test") || strings.Contains(msg.Content, "Din Din") {
-				t.Fatalf("durable context snapshot leaked display text: %+v", snapshot)
-			}
-			if msg.Role == "assistant" && msg.Content == "Contact [EMAIL_1] about [ORG_1]" {
-				sawProtectedAssistant = true
+			if msg.Role == "assistant" && msg.Content == "Contact alice@example.test about Din Din" {
+				sawProviderAssistant = true
 			}
 		}
 	}
-	if !sawProtectedAssistant {
-		t.Fatalf("durable context snapshots = %+v, want protected assistant copy", snapshots)
+	if !sawProviderAssistant {
+		t.Fatalf("durable context snapshots = %+v, want untouched assistant content", snapshots)
 	}
 
 	done, ok := lastEventOfType(events.Events(), EventAgentTextDone)
@@ -125,7 +123,7 @@ func TestParentLoopDisplayHistoryProtectedBeforeDeliverySync(t *testing.T) {
 	}
 }
 
-func TestParentLoopDisplayHistoryOmittedWhenProtectionFails(t *testing.T) {
+func TestParentLoopBlocksResendWhenAnalyzerUnavailable(t *testing.T) {
 	t.Parallel()
 
 	_, turn := newPrivacyRuntimeTurn(t, &recordingDisplayAnalyzer{failMarker: "boom@example.test"}, "cht_1", "cmpl_1")
@@ -155,21 +153,15 @@ func TestParentLoopDisplayHistoryOmittedWhenProtectionFails(t *testing.T) {
 	}
 	var events EventBuffer
 	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
-	if err != nil || completion.Status != StatusSucceeded {
+	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
 		t.Fatalf("completion=%+v error=%v", completion, err)
 	}
 	if len(snapshots) == 0 {
 		t.Fatal("ContextChanged never synced the delivery-arrival history")
 	}
-	for _, snapshot := range snapshots {
-		for _, msg := range snapshot {
-			if strings.Contains(msg.Content, "boom@example.test") {
-				t.Fatalf("durable context snapshot leaked unprotected display text: %+v", snapshot)
-			}
-			if msg.Role == "assistant" {
-				t.Fatalf("unsafe assistant copy retained in durable context: %+v", snapshot)
-			}
-		}
+	last := snapshots[len(snapshots)-1]
+	if len(last) < 2 || last[len(last)-2].Role != "assistant" || last[len(last)-2].Content != "Contact boom@example.test" {
+		t.Fatalf("local history lost the provider output: %+v", last)
 	}
 	foundDisplay := false
 	for _, delta := range eventsOfType(events.Events(), EventAgentTextDelta) {
@@ -180,18 +172,12 @@ func TestParentLoopDisplayHistoryOmittedWhenProtectionFails(t *testing.T) {
 	if !foundDisplay {
 		t.Fatalf("display deltas = %+v, want valid display preserved despite history omission", eventsOfType(events.Events(), EventAgentTextDelta))
 	}
-	calls := provider.ParentCalls()
-	if len(calls) != 2 {
-		t.Fatalf("parent calls = %d, want 2", len(calls))
-	}
-	for _, msg := range calls[1].messages {
-		if msg.Role == "assistant" || strings.Contains(msg.Content, "boom@example.test") {
-			t.Fatalf("second provider leg retained unsafe assistant copy: %+v", calls[1].messages)
-		}
+	if len(provider.ParentCalls()) != 1 {
+		t.Fatalf("unsafe history made it to the provider: %d calls", len(provider.ParentCalls()))
 	}
 }
 
-func TestParentLoopDisplayHistoryOmittedForUnknownPlaceholderLiterals(t *testing.T) {
+func TestParentLoopBlocksResendWithUnknownPlaceholder(t *testing.T) {
 	t.Parallel()
 
 	_, turn := newPrivacyRuntimeTurn(t, &recordingDisplayAnalyzer{}, "cht_1", "cmpl_1")
@@ -222,21 +208,15 @@ func TestParentLoopDisplayHistoryOmittedForUnknownPlaceholderLiterals(t *testing
 	}
 	var events EventBuffer
 	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
-	if err != nil || completion.Status != StatusSucceeded {
+	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
 		t.Fatalf("completion=%+v error=%v", completion, err)
 	}
 	if len(snapshots) == 0 {
 		t.Fatal("ContextChanged never synced the delivery-arrival history")
 	}
-	for _, snapshot := range snapshots {
-		for _, msg := range snapshot {
-			if msg.Role == "assistant" {
-				t.Fatalf("unsafe assistant copy retained in durable context: %+v", snapshot)
-			}
-			if strings.Contains(msg.Content, "[EMAIL_999]") || strings.Contains(msg.Content, "tail [EMAIL_1") {
-				t.Fatalf("durable context snapshot leaked display literals: %+v", snapshot)
-			}
-		}
+	last := snapshots[len(snapshots)-1]
+	if len(last) < 2 || last[len(last)-2].Role != "assistant" || last[len(last)-2].Content != displayContent {
+		t.Fatalf("local history lost the provider output: %+v", last)
 	}
 	foundDisplay := false
 	for _, delta := range eventsOfType(events.Events(), EventAgentTextDelta) {
@@ -247,14 +227,8 @@ func TestParentLoopDisplayHistoryOmittedForUnknownPlaceholderLiterals(t *testing
 	if !foundDisplay {
 		t.Fatalf("display deltas = %+v, want display literals preserved for authorized audience", eventsOfType(events.Events(), EventAgentTextDelta))
 	}
-	calls := provider.ParentCalls()
-	if len(calls) != 2 {
-		t.Fatalf("parent calls = %d, want 2", len(calls))
-	}
-	for _, msg := range calls[1].messages {
-		if msg.Role == "assistant" || strings.Contains(msg.Content, "[EMAIL_999]") || strings.Contains(msg.Content, "[wide_header_1]") {
-			t.Fatalf("second provider leg retained unverified display copy: %+v", calls[1].messages)
-		}
+	if len(provider.ParentCalls()) != 1 {
+		t.Fatalf("unsafe history made it to the provider: %d calls", len(provider.ParentCalls()))
 	}
 }
 

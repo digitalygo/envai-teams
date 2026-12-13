@@ -351,10 +351,10 @@ func TestPrivacyStreamingProviderFailsClosedOnInputAndOutputErrors(t *testing.T)
 	inner.err = nil
 	inner.response = ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "[EMAIL_9]"}, PromptTokens: 11, CompletionTokens: 7, CostUSD: 0.42, CostPresent: true, RequestID: "request_1", InvocationID: "invocation_1"}
 	response, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil })
-	if !errors.Is(err, ErrPrivacyBoundary) {
-		t.Fatalf("unknown response placeholder error=%v", err)
+	if err != nil {
+		t.Fatalf("literal response placeholder error=%v", err)
 	}
-	if response.PromptTokens != 11 || response.CompletionTokens != 7 || response.CostUSD != 0.42 || !response.CostPresent || response.RequestID != "request_1" || response.InvocationID != "invocation_1" || response.Message.Content != "" {
+	if response.PromptTokens != 11 || response.CompletionTokens != 7 || response.CostUSD != 0.42 || !response.CostPresent || response.RequestID != "request_1" || response.InvocationID != "invocation_1" || response.Message.Content != "[EMAIL_9]" {
 		t.Fatalf("privacy failure discarded metadata or retained unprotected content: %+v", response)
 	}
 }
@@ -725,8 +725,12 @@ func TestProtectMessageValidatesToolIdentifiersWithoutRebinding(t *testing.T) {
 			},
 		},
 	}
-	if _, err := wrapPrivacyProvider(assistantResp, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hi"}}, nil); !errors.Is(err, ErrPrivacyBoundary) {
-		t.Fatalf("privacyProvider response accepted raw PII tool call ID: err=%v", err)
+	response, err := wrapPrivacyProvider(assistantResp, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hi"}}, nil)
+	if err != nil || len(response.Message.ToolCalls) != 1 || response.Message.ToolCalls[0].ID != "call_alice@example.test" {
+		t.Fatalf("provider identifier mutated on receipt: %+v err=%v", response.Message, err)
+	}
+	if _, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: response.Message.ToolCalls}); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("invalid outbound provider identifier accepted: %v", err)
 	}
 
 	validToolMsg := Message{Role: "tool", Content: "alice@example.test", ToolCallID: "call_[EMAIL_1]"}

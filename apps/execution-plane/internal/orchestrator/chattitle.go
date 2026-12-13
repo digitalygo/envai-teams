@@ -218,6 +218,7 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 		return errTurnCancelled
 	}
 	title, usage, callErr := rt.generateChatTitle(st)
+	providerTitle := callErr == nil && title != ""
 	st.lifecycle.addUsage(usage.PromptTokens, usage.CompletionTokens, usage.CostUSD)
 	if st.ctx.Err() != nil {
 		return errTurnCancelled
@@ -251,6 +252,9 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return errTurnCancelled
 	}
+	if providerTitle {
+		return st.emitDisplayTextWithProducer(st.ctx, EventChatTitleUpdated, nil, map[string]any{"title": title})
+	}
 	return st.emit(EventChatTitleUpdated, nil, map[string]any{"title": title})
 }
 
@@ -281,11 +285,15 @@ func (rt *Runtime) executeParentSetChatTitle(st *turnState, tc ToolCall) toolRes
 	callID := NewCallID()
 	ref := orchestratorRef(st.team, st.parentInstanceID)
 	args := parsedArgsOrEmpty(tc.Arguments)
-	if err := st.emit(EventAgentToolStart, ref, map[string]any{
+	eventArgs := map[string]any{}
+	if title, err := parseSetChatTitleTitle(args); err == nil {
+		eventArgs["title"] = title
+	}
+	if err := st.emitDisplayTextWithProducer(st.ctx, EventAgentToolStart, ref, map[string]any{
 		"call_id":   callID,
 		"tool_name": setChatTitleToolName,
 		"kind":      ToolKindServer,
-		"args":      args,
+		"args":      eventArgs,
 	}); err != nil {
 		return toolResult{content: StructuredToolError("stream_error", sanitizeError(err)), isError: true}
 	}
@@ -298,7 +306,13 @@ func (rt *Runtime) executeParentSetChatTitle(st *turnState, tc ToolCall) toolRes
 		"is_error": isError,
 		"usage":    toolCompleteUsage(nil, time.Since(started)),
 	}
-	if err := st.emit(EventAgentToolComplete, ref, payload); err != nil {
+	emitResult := st.emit
+	if !isError {
+		emitResult = func(t string, agent *AgentRef, data map[string]any) error {
+			return st.emitDisplayTextWithProducer(st.ctx, t, agent, data)
+		}
+	}
+	if err := emitResult(EventAgentToolComplete, ref, payload); err != nil {
 		return toolResult{content: StructuredToolError("stream_error", sanitizeError(err)), isError: true}
 	}
 	return toolResult{content: content, isError: isError}
@@ -329,7 +343,7 @@ func (rt *Runtime) runSetChatTitle(st *turnState, args map[string]any) (string, 
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return titleToolResult(title, true), false
 	}
-	if err := st.emit(EventChatTitleUpdated, nil, map[string]any{"title": title}); err != nil {
+	if err := st.emitDisplayTextWithProducer(st.ctx, EventChatTitleUpdated, nil, map[string]any{"title": title}); err != nil {
 		return StructuredToolError("stream_error", sanitizeError(err)), true
 	}
 	return titleToolResult(title, true), false

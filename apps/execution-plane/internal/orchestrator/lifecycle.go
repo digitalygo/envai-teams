@@ -173,6 +173,7 @@ func (f *turnLifecycle) eventDisplayText(t string, agent *AgentRef, payload map[
 	f.mu.Unlock()
 	event := NewEvent(t, agent, payload)
 	event.displayTextProvenance = approved
+	event.providerOutput = true
 	return f.sink.Emit(f.ctx, event)
 }
 
@@ -207,7 +208,13 @@ func (f *turnLifecycle) emitRaw(e Event) error {
 }
 
 func (f *turnLifecycle) emitLocked(t string, agent *AgentRef, payload map[string]any) {
-	_ = f.sink.Emit(f.ctx, NewEvent(t, agent, payload))
+	f.emitOutputLocked(t, agent, payload, false)
+}
+
+func (f *turnLifecycle) emitOutputLocked(t string, agent *AgentRef, payload map[string]any, providerOutput bool) {
+	event := NewEvent(t, agent, payload)
+	event.providerOutput = providerOutput
+	_ = f.sink.Emit(f.ctx, event)
 }
 
 func (f *turnLifecycle) startRoot(ref AgentRef, payload map[string]any) (bool, error) {
@@ -320,7 +327,7 @@ func (f *turnLifecycle) finishChild(child *childTask, taskErr error, summary str
 	f.aggregateChildLocked(child, usage)
 	ref := a.ref
 	f.mu.Unlock()
-	f.emitLocked(EventAgentDone, &ref, agentDonePayload(child, usage, summary))
+	f.emitOutputLocked(EventAgentDone, &ref, agentDonePayload(child, usage, summary), taskErr == nil)
 	return true
 }
 
@@ -420,7 +427,7 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		if parent.ReportedModel != "" {
 			donePayload["model"] = parent.ReportedModel
 		}
-		f.emitLocked(EventAgentDone, &rootRef, donePayload)
+		f.emitOutputLocked(EventAgentDone, &rootRef, donePayload, out.status == StatusSucceeded)
 	}
 	f.refreshPrivacyRevision(&parent)
 	f.emitTerminalLocked(&parent, out)

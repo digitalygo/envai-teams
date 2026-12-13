@@ -195,8 +195,15 @@ func TestApprovedToolApprovalRequiresOfferedClientKindAndForeground(t *testing.T
 			}}}
 			response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, test.offered)
 			if test.wantErr {
-				if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
-					t.Fatalf("detached error = %v, want old fail-closed numeric protection", err)
+				if err != nil || len(response.Message.ToolCalls) != 1 {
+					t.Fatalf("provider proposal rejected: %+v err=%v", response.Message, err)
+				}
+				call := response.Message.ToolCalls[0]
+				if call.approvedMark != nil || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
+					t.Fatalf("unapproved proposal changed or elevated: %+v", call)
+				}
+				if _, err := protectExternalToolCall(ctx, turn, call); !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
+					t.Fatalf("unsafe outbound tool request error = %v", err)
 				}
 				return
 			}

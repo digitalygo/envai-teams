@@ -91,7 +91,7 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
 	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
 	st.syncHistory()
-	if err := st.emit(EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+	if err := st.emitDisplayTextWithProducer(st.ctx, EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"turn_id":        st.turnID,
 		"new_context":    compact,
 		"context_tokens": tokens,

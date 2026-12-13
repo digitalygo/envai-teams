@@ -176,9 +176,6 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 		if privacyTurn == nil {
 			protectErr = ErrPrivacyUnavailable
 		}
-		if protectErr == nil && output != "" {
-			output, protectErr = protectText(protectCtx, privacyTurn, output)
-		}
 		if protectErr == nil && message != "" {
 			message, protectErr = protectText(protectCtx, privacyTurn, message)
 		}

@@ -913,26 +913,6 @@ func cloneStringMap(source map[string]string) map[string]string {
 	return result
 }
 
-func (c *Chat) protectedHistoryFinalText(text string, turnID string) string {
-	c.mu.Lock()
-	turn := c.privacyTurn
-	ctx := c.turnCtx
-	enabled := c.currentTurnID == turnID && c.privacyEnabled && turn != nil
-	c.mu.Unlock()
-	if !enabled {
-		return text
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	protected, err := protectText(ctx, turn, text)
-	if err != nil {
-		log.Printf("chat: protected final text unavailable turn=%s reason=%s", turnID, orchestrator.PrivacyProtectionFailureReason(err))
-		return ""
-	}
-	return protected
-}
-
 func (c *Chat) protectPrivacyEvent(event orchestrator.Event, turnID string) (orchestrator.Event, error) {
 	c.mu.Lock()
 	turn := c.privacyTurn

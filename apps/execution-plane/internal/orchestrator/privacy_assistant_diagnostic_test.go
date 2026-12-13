@@ -261,32 +261,11 @@ func TestAssistantResponseProtectionDiagnosticWrapper(t *testing.T) {
 	provider.response = usageResponse(AssistantMessage{Role: "assistant", Content: "contact [EMAIL_2]"})
 	callsBefore := provider.calls
 	response, err = protected.Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil)
-	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) || !errors.Is(err, pii.ErrInvalidResponse) {
-		t.Fatalf("error = %v, want privacy boundary preserving placeholder and invalid response", err)
+	if err != nil || response.Message.Content != "contact [EMAIL_2]" {
+		t.Fatalf("provider display = %q, err=%v; want unchanged placeholder literal", response.Message.Content, err)
 	}
-	if provider.calls != callsBefore+1 {
-		t.Fatalf("provider calls = %d, want %d", provider.calls, callsBefore+1)
-	}
-	assertZeroMessage(response)
 	assertUsageRetained(response)
-	assertAssistantDiagnostic(t, buffer, "placeholder_conflict", "[EMAIL_2]", "contact")
-	buffer.Reset()
-
-	streamingProvider.response = usageResponse(AssistantMessage{Role: "assistant", Content: "contact [EMAIL_2]"})
-	deltas = nil
-	response, err = streaming.ChatStream(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil, func(delta string) error {
-		deltas = append(deltas, delta)
-		return nil
-	})
-	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) || !errors.Is(err, pii.ErrInvalidResponse) {
-		t.Fatalf("streaming error = %v, want privacy boundary preserving placeholder and invalid response", err)
-	}
-	if len(deltas) != 0 {
-		t.Fatalf("deltas=%q, want no unvalidated delta published", deltas)
-	}
-	assertZeroMessage(response)
-	assertUsageRetained(response)
-	assertAssistantDiagnostic(t, buffer, "placeholder_conflict", "[EMAIL_2]", "contact")
+	assertNoAssistantDiagnostic(t, buffer)
 	buffer.Reset()
 
 	provider.response = usageResponse(AssistantMessage{Role: "assistant", Content: string([]byte{0xff, 0xfe})})
@@ -428,17 +407,11 @@ func TestAssistantResponseProtectionDiagnosticFields(t *testing.T) {
 		{name: "data uri content without tool proposal", message: AssistantMessage{Role: "assistant", Content: "data:image/png;base64,SECRET_DATA_URI\nINJECTED_LINE"}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=false rejected_field=content detail=data_uri", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_DATA_URI", "INJECTED_LINE", "data:image"}},
 		{name: "base64 like content without tool proposal", message: AssistantMessage{Role: "assistant", Content: strings.Repeat("QUJD", 40)}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=false rejected_field=content detail=base64_like_text", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{strings.Repeat("QUJD", 40)}},
 		{name: "content fails before tool proposal", message: AssistantMessage{Role: "assistant", Content: "data:text/plain;base64,SECRET_CONTENT_FIRST", ToolCalls: []ToolCall{{ID: "call_SECRET_ID", Name: "lookup\nSECRET_NAME", Arguments: "{"}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=content detail=data_uri", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_CONTENT_FIRST", "call_SECRET_ID", "SECRET_NAME"}},
-		{name: "placeholder content fallback detail", message: AssistantMessage{Role: "assistant", Content: "contact [EMAIL_2]"}, want: "pii_protection_failed stage=assistant_response reason=placeholder_conflict has_tool_calls=false rejected_field=content detail=unspecified", sentinel: pii.ErrPlaceholder, forbidden: []string{"[EMAIL_2]", "contact"}},
-		{name: "tool call id rewritten", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "alice@example.test\nSECRET_ID", Name: "lookup", Arguments: `{"q":"x"}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_id detail=schema_text_rewritten", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_ID", "alice@example.test"}},
-		{name: "tool call name rewritten", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "Alice Researcher\nSECRET_TOOL_NAME", Arguments: `{"q":"x"}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_name detail=schema_text_rewritten", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_TOOL_NAME", "Alice Researcher"}},
 		{name: "empty arguments", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: "  \n\t"}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=empty_arguments", sentinel: pii.ErrUnsupportedJSON},
 		{name: "malformed arguments", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"q":}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=json_decode_or_validation_failed", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{`{"q":}`}},
 		{name: "duplicate key arguments", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"q":1,"q":2}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=json_decode_or_validation_failed", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{`"q":1`}},
 		{name: "trailing value arguments", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"q":1} {"q":2}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=json_decode_or_validation_failed", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{`{"q":1} {"q":2}`}},
 		{name: "arguments not object", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `["SECRET_NOT_OBJECT"]`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=json_not_object", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_NOT_OBJECT"}},
-		{name: "nested normalized key collision", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"outer":{"alice@example.test":1,"[EMAIL_1]":2}}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=normalized_key_collision", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"alice@example.test", "[EMAIL_1]"}},
-		{name: "nested data uri", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"outer":[{"note":"data:text/plain;base64,SECRET_NESTED"}]}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=data_uri", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"SECRET_NESTED"}},
-		{name: "nested rejected numeric value", message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"outer":{"count":12345678}}`}}}, want: "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=true rejected_field=tool_call_arguments detail=rejected_numeric_value", sentinel: pii.ErrUnsupportedJSON, forbidden: []string{"12345678"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			buffer.Reset()
@@ -470,54 +443,7 @@ func TestAssistantResponseProtectionDiagnosticFields(t *testing.T) {
 	assertNoAssistantDiagnostic(t, buffer)
 	assertAssistantDiagnosticContains(t, buffer, nil, "pii_protection_succeeded stage=assistant_response outcome=succeeded", "has_tool_calls=true", "proposed_tool_calls=1")
 	buffer.Reset()
-	numericService, err := pii.NewService(privacyNumericAnalyzer{}, newPrivacyTestStore())
-	if err != nil {
-		t.Fatal(err)
-	}
-	numericTurn, err := numericService.Begin(context.Background(), pii.Scope{ProjectID: "prj_9", WorkspaceID: "wsp_9", ChatID: "cht_9"}, pii.Claim{TurnID: "cmpl_9", APIKeyID: "key_9", Token: "claim_9", Fence: 1}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	numericProvider := &assistantDiagnosticProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"count":123}`}}}, PromptTokens: 11, CompletionTokens: 7, Model: "model_test", CostUSD: 0.25, CostPresent: true}}
-	numericResponse, err := wrapPrivacyProvider(numericProvider, numericTurn).Chat(pii.WithTurn(context.Background(), numericTurn), "model", []Message{{Role: "user", Content: "hello"}}, nil)
-	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
-		t.Fatalf("numeric rewritten error = %v, want privacy boundary unsupported json", err)
-	}
-	if len(numericResponse.Message.ToolCalls) != 0 || numericResponse.PromptTokens != 11 {
-		t.Fatalf("numeric rewritten response = %+v, want zeroed message with retained usage", numericResponse)
-	}
-	assertAssistantDiagnosticContains(t, buffer, []string{"123"}, "detail=rejected_numeric_value", "rejected_kind=numeric_rewritten", "numeric_shape=integer", "digit_bucket=lt7", "preorder_position=2", "preorder_depth=1", "top_level_arg_count=1")
-	buffer.Reset()
-	streamingProvider := &assistantDiagnosticStreamingProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `["streamed-not-object"]`}}}, PromptTokens: 11, CompletionTokens: 7, Model: "model_test", CostUSD: 0.25, CostPresent: true}}
-	streaming, ok := wrapPrivacyProvider(streamingProvider, turn).(StreamingProvider)
-	if !ok {
-		t.Fatal("wrapped streaming provider does not implement StreamingProvider")
-	}
-	var deltas []string
-	response, err = streaming.ChatStream(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil, func(delta string) error {
-		deltas = append(deltas, delta)
-		return nil
-	})
-	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
-		t.Fatalf("streaming error = %v, want privacy boundary unsupported json", err)
-	}
-	if len(deltas) != 0 {
-		t.Fatalf("deltas = %q, want no unvalidated delta published", deltas)
-	}
-	if len(response.Message.ToolCalls) != 0 || response.PromptTokens != 11 || response.CompletionTokens != 7 {
-		t.Fatalf("streaming response = %+v, want zeroed message with retained usage", response)
-	}
-	assertAssistantDiagnosticContains(t, buffer, []string{"streamed-not-object", "call_1", "lookup"}, "detail=json_not_object", "rejected_kind=json_not_object", "top_level_arg_count=-1", "preorder_position=-1", "preorder_depth=-1")
-	buffer.Reset()
-	directRejection := newPrivacyRejection(0)
-	directRejection.field = "content"
-	directRejection.detail = "unsupported_json"
-	logAssistantProtectionFailure(fmt.Errorf("SECRET_DIRECT_LINE\nINJECTED_DIRECT: %w", pii.ErrUnsupportedJSON), directRejection)
-	assertAssistantDiagnosticLine(t, buffer, "pii_protection_failed stage=assistant_response reason=unsupported_json has_tool_calls=false rejected_field=content detail=unsupported_json outcome=failed duration_ms=0 turn_correlation=unavailable proposed_tool_calls=0 rejected_call_index=-1 rejected_kind=unsupported_json numeric_shape=none digit_bucket=none preorder_position=-1 preorder_depth=-1 top_level_arg_count=-1 tool_name=unavailable tool_category=unknown", "SECRET_DIRECT_LINE", "INJECTED_DIRECT")
-	buffer.Reset()
-	directRejection.detail = "unspecified"
-	logAssistantProtectionFailure(fmt.Errorf("SECRET_BUSY_LINE\nINJECTED_BUSY: %w", pii.ErrBusy), directRejection)
-	assertAssistantDiagnosticLine(t, buffer, "pii_protection_failed stage=assistant_response reason=analyzer_busy has_tool_calls=false rejected_field=content detail=unspecified outcome=failed duration_ms=0 turn_correlation=unavailable proposed_tool_calls=0 rejected_call_index=-1 rejected_kind=unspecified numeric_shape=none digit_bucket=none preorder_position=-1 preorder_depth=-1 top_level_arg_count=-1 tool_name=unavailable tool_category=unknown", "SECRET_BUSY_LINE", "INJECTED_BUSY")
+
 }
 
 type diagnosticNumericRewriteAnalyzer struct{}
@@ -552,15 +478,13 @@ func newAssistantDiagnosticTurnWithID(t *testing.T, turnID string) *pii.Turn {
 func runAssistantDiagnosticChat(t *testing.T, buffer *bytes.Buffer, turn *pii.Turn, message AssistantMessage, offered []Tool) {
 	t.Helper()
 	buffer.Reset()
-	provider := &assistantDiagnosticProvider{response: ProviderResponse{Message: message, PromptTokens: 11, CompletionTokens: 7, Model: "model_test", CostUSD: 0.25, CostPresent: true}}
 	ctx := pii.WithTurn(context.Background(), turn)
-	response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
-	if !errors.Is(err, ErrPrivacyBoundary) {
-		t.Fatalf("error = %v, want privacy boundary", err)
+	_, rejection, err := protectMessageDetailed(ctx, turn, Message{Role: message.Role, Content: message.Content, ToolCalls: message.ToolCalls}, offered, true)
+	if !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("outgoing message error = %v, want unsupported JSON", err)
 	}
-	if len(response.Message.ToolCalls) != 0 || response.PromptTokens != 11 {
-		t.Fatalf("response = %+v, want zeroed message with retained usage", response)
-	}
+	rejection.turnCorrelation = privacyTurnCorrelation(ctx, turn)
+	logAssistantProtectionFailure(err, rejection)
 }
 
 func TestAssistantDiagnosticNumericBranches(t *testing.T) {

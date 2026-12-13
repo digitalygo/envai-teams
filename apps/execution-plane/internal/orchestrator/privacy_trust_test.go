@@ -82,11 +82,12 @@ func TestIdenticalNamedClientInOtherProjectIsNotApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Message.Content != "[ORG_1] for [EMAIL_1]" {
-		t.Fatalf("other-project display content = %q, want legacy masked display", response.Message.Content)
+	if response.Message.Content != "Din Din for alice@example.test" {
+		t.Fatalf("other-project display content = %q, want unchanged display", response.Message.Content)
 	}
-	if strings.Contains(response.Message.ToolCalls[0].Arguments, "Din Din") || !strings.Contains(response.Message.ToolCalls[0].Arguments, "[ORG_1]") {
-		t.Fatalf("other-project identical tool arguments = %s, want masked", response.Message.ToolCalls[0].Arguments)
+	outbound, err := protectExternalToolCall(otherTrusted, turn, response.Message.ToolCalls[0])
+	if err != nil || strings.Contains(outbound.Arguments, "Din Din") || !strings.Contains(outbound.Arguments, "[ORG_1]") {
+		t.Fatalf("other-project dispatched arguments = %+v err=%v, want masked", outbound, err)
 	}
 	if response.Message.ToolCalls[0].approvedMark != nil {
 		t.Fatal("other-project proposal minted approved provenance")
@@ -98,11 +99,11 @@ func TestIdenticalNamedClientInOtherProjectIsNotApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(response.Message.ToolCalls[0].Arguments, "Din Din") {
-		t.Fatalf("scope-mismatched identical tool arguments = %s, want masked", response.Message.ToolCalls[0].Arguments)
+	if response.Message.ToolCalls[0].approvedMark != nil || response.Message.ToolCalls[0].Arguments != provider.response.Message.ToolCalls[0].Arguments {
+		t.Fatalf("scope-mismatched proposal changed or elevated: %+v", response.Message.ToolCalls[0])
 	}
-	if response.Message.Content != "[ORG_1] for [EMAIL_1]" {
-		t.Fatalf("scope-mismatched display content = %q, want legacy masked display", response.Message.Content)
+	if response.Message.Content != "Din Din for alice@example.test" {
+		t.Fatalf("scope-mismatched display content = %q, want unchanged display", response.Message.Content)
 	}
 }
 
@@ -164,7 +165,7 @@ func TestFakeHistoryPagingHasNoProvenance(t *testing.T) {
 	}
 }
 
-func TestNonDisplayDestinationKeepsMasking(t *testing.T) {
+func TestProviderDisplayIndependentOfProjectApproval(t *testing.T) {
 	turn := newTrustTurn(t, trustProjectA)
 	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{
 		Role:    "assistant",
@@ -175,8 +176,8 @@ func TestNonDisplayDestinationKeepsMasking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Message.Content != "Contact [EMAIL_1] about [ORG_1]" {
-		t.Fatalf("denied destination content = %q, want masked", response.Message.Content)
+	if response.Message.Content != "Contact alice@example.test about Din Din" {
+		t.Fatalf("denied destination content = %q, want unchanged", response.Message.Content)
 	}
 
 	binding := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), trustProjectA, trustProjectA)
@@ -193,8 +194,8 @@ func TestNonDisplayDestinationKeepsMasking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.Message.Content != "Contact [EMAIL_1] about [ORG_1]" {
-		t.Fatalf("unconfigured display destination content = %q, want legacy masked display", response.Message.Content)
+	if response.Message.Content != "Contact alice@example.test about Din Din" {
+		t.Fatalf("unconfigured display destination content = %q, want unchanged display", response.Message.Content)
 	}
 }
 
@@ -253,7 +254,7 @@ func TestSerializedEventCannotMintDisplayProvenance(t *testing.T) {
 			t.Fatal(err)
 		}
 		if masked.Payload["text"] != "Contact [EMAIL_1]" {
-			t.Fatalf("%s provenanced text event = %+v, want legacy masked display", name, masked.Payload)
+			t.Fatalf("%s provenanced text event = %+v, want unchanged display", name, masked.Payload)
 		}
 	}
 }

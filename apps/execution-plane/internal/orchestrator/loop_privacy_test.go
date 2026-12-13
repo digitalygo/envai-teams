@@ -37,3 +37,23 @@ func TestParentLoopInitialDrainPrivacyFailureSkipsModelWork(t *testing.T) {
 		t.Fatalf("terminal event = %+v, want pii_protection_failed", failedEvent)
 	}
 }
+
+func TestPrepareToolDispatchRejectsEntireUnsafeBatchWithoutMutatingProposals(t *testing.T) {
+	turn := newTrustTurn(t, trustProjectA)
+	proposals := []ToolCall{
+		{ID: "call_1", Name: "lookup", Arguments: `{"name":"Din Din"}`},
+		{ID: "call_2", Name: "lookup", Arguments: `{"account":123456789}`},
+	}
+	ctx := context.Background()
+	protected, err := prepareToolDispatch(ctx, turn, proposals)
+	if !errors.Is(err, ErrPrivacyBoundary) || protected != nil {
+		t.Fatalf("unsafe batch returned outbound calls: %+v, error=%v", protected, err)
+	}
+	protected, err = prepareToolDispatch(ctx, turn, proposals[:1])
+	if err != nil || len(protected) != 1 || protected[0].Arguments != `{"name":"[ORG_1]"}` {
+		t.Fatalf("dispatch copy=%+v error=%v", protected, err)
+	}
+	if proposals[0].Arguments != `{"name":"Din Din"}` || proposals[1].Arguments != `{"account":123456789}` {
+		t.Fatalf("provider proposals changed: %+v", proposals)
+	}
+}

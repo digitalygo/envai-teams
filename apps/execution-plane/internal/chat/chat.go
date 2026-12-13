@@ -643,7 +643,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				e = protected
 				if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
 					if text, _ := e.Payload["text"].(string); text != "" {
-						historyFinalText = c.protectedHistoryFinalText(text, turnID)
+						historyFinalText = text
 					}
 				}
 				appendErr = c.appendEventForTurn(e, turnID)

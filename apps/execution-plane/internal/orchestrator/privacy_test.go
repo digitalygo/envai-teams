@@ -264,8 +264,12 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if response.Message.Content != "Contact alice@example.test" {
 		t.Fatalf("provider response display content = %q, want authenticated display text preserved", response.Message.Content)
 	}
-	if strings.Contains(response.Message.ToolCalls[0].Arguments, "alice@example.test") {
-		t.Fatalf("provider response retained raw PII in non-approved tool arguments: %+v", response.Message)
+	if response.Message.ToolCalls[0].Arguments != provider.response.Message.ToolCalls[0].Arguments {
+		t.Fatalf("provider proposal changed before tool dispatch: %+v", response.Message)
+	}
+	outbound, err := protectExternalToolCall(context.Background(), turn, response.Message.ToolCalls[0])
+	if err != nil || strings.Contains(outbound.Arguments, "alice@example.test") || !strings.Contains(outbound.Arguments, "[EMAIL_1]") {
+		t.Fatalf("outbound tool arguments were not protected: %+v err=%v", outbound, err)
 	}
 	if provider.calls != 1 {
 		t.Fatalf("provider calls=%d, want 1", provider.calls)
@@ -278,7 +282,7 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 		payload := <-requestEvents
 		resolution <- broker.Resolve(payload["call_id"].(string), `{"sent":true}`, false)
 	}()
-	_, _, err = broker.Request(context.Background(), clienttools.Definition{Name: "send_email", Timeout: time.Second}, json.RawMessage(response.Message.ToolCalls[0].Arguments), func(eventType string, payload map[string]any) error {
+	_, _, err = broker.Request(context.Background(), clienttools.Definition{Name: "send_email", Timeout: time.Second}, json.RawMessage(outbound.Arguments), func(eventType string, payload map[string]any) error {
 		if eventType == clienttools.EventToolRequest {
 			requestEvents <- payload
 		}

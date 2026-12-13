@@ -248,7 +248,9 @@ func TestProtectedOCRTurnCarriesPseudonymizedExtractedText(t *testing.T) {
 	setup.chat.mu.Lock()
 	historyText := ""
 	for _, message := range setup.chat.history {
-		historyText += message.Content + "\n"
+		if message.Role != "assistant" {
+			historyText += message.Content + "\n"
+		}
 	}
 	setup.chat.mu.Unlock()
 	for _, forbidden := range []string{"alice@example.test", "Alice Smith", "4155550123"} {

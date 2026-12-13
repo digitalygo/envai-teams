@@ -68,11 +68,16 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		}
 		return results, nil
 	}
+	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
+	if err != nil {
+		st.failPrivacy()
+		return nil, err
+	}
 	var fg []int
 	fgArgs := make([]delegateArgs, len(calls))
 	accepted := 0
 
-	for i, tc := range calls {
+	for i, tc := range outbound {
 		if err := st.reauthorizeAdmission(); err != nil {
 			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 			continue

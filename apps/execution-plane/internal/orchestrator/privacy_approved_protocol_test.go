@@ -228,16 +228,15 @@ func TestApprovedProposalDuplicateProviderIDFailsClosed(t *testing.T) {
 	assertNotAnalyzed(t, analyzer, protocolCallIDOne, "get_counterparty_info")
 }
 
-func TestApprovedProposalCrossScopeKeepsLegacyScan(t *testing.T) {
+func TestUnapprovedProposalPreservedAndDispatchStillProtected(t *testing.T) {
 	cases := []struct {
 		name       string
 		trusted    string
 		authorized string
 		turnProj   string
 		offered    []Tool
-		wantSeen   bool
 	}{
-		{name: "other trusted project", trusted: trustProjectB, authorized: trustProjectA, turnProj: trustProjectA, offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}, wantSeen: true},
+		{name: "other trusted project", trusted: trustProjectB, authorized: trustProjectA, turnProj: trustProjectA, offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}},
 		{name: "scope mismatch", trusted: trustProjectA, authorized: trustProjectA, turnProj: trustProjectB, offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}},
 		{name: "not offered", trusted: trustProjectA, authorized: trustProjectA, turnProj: trustProjectA},
 		{name: "offered as server kind", trusted: trustProjectA, authorized: trustProjectA, turnProj: trustProjectA, offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindServer}}},
@@ -256,19 +255,17 @@ func TestApprovedProposalCrossScopeKeepsLegacyScan(t *testing.T) {
 				}},
 			}}}
 			ctx := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), tc.trusted, tc.authorized)
-			if _, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, tc.offered); !errors.Is(err, ErrPrivacyBoundary) {
-				t.Fatalf("cross-scope error = %v, want legacy privacy boundary rejection", err)
+			response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, tc.offered)
+			if err != nil || len(response.Message.ToolCalls) != 1 {
+				t.Fatalf("provider response=%+v err=%v", response.Message, err)
 			}
-			if tc.wantSeen {
-				seen := false
-				for _, text := range analyzer.analyzedTexts() {
-					if text == protocolCallIDOne {
-						seen = true
-					}
-				}
-				if !seen {
-					t.Fatal("legacy path did not scan the cross-scope call id")
-				}
+			call := response.Message.ToolCalls[0]
+			if call.approvedMark != nil || call.ID != protocolCallIDOne || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
+				t.Fatalf("unapproved provider proposal changed or elevated: %+v", call)
+			}
+			assertNotAnalyzed(t, analyzer, protocolCallIDOne, "Din Din")
+			if _, err := protectExternalToolCall(ctx, turn, call); !errors.Is(err, ErrPrivacyBoundary) {
+				t.Fatalf("unsafe outbound tool request: err=%v", err)
 			}
 		})
 	}

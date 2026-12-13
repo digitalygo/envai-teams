@@ -111,6 +111,7 @@ type Event struct {
 	APIKeyID              string         `json:"-"`
 	ActorAPIKeyID         string         `json:"-"`
 	displayTextProvenance bool
+	providerOutput        bool // Set only by internal provider-output producers; never serialized.
 }
 
 // EventSink receives native stream events. Implementations must be safe for

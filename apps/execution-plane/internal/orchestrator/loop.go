@@ -85,6 +85,7 @@ func (st *turnState) emitDisplayTextWithProducer(producerCtx context.Context, t 
 	}
 	event := NewEvent(t, agent, payload)
 	event.displayTextProvenance = approved
+	event.providerOutput = true
 	if err := st.sink.Emit(st.ctx, event); err != nil {
 		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
 	}
@@ -259,20 +260,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if streamed != "" && !st.req.Anonymize {
 			content = streamed
 		}
-		historyContent := content
-		includeHistory := true
-		if st.req.PrivacyTurn != nil {
-			protected, protectErr := protectText(st.ctx, st.req.PrivacyTurn, content)
-			if protectErr != nil {
-				log.Printf("pii_protection_failed stage=history_copy reason=%s", PrivacyProtectionFailureReason(protectErr))
-				includeHistory = false
-			} else {
-				historyContent = protected
-			}
-		}
-		if includeHistory {
-			st.history = append(st.history, Message{Role: "assistant", Content: historyContent})
-		}
+		st.history = append(st.history, Message{Role: "assistant", Content: content})
 		if content == "" {
 			continue
 		}

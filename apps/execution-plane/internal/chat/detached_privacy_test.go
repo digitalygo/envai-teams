@@ -147,7 +147,7 @@ func TestDetachedPrivacyEventsProtectedBeforeReplayTraceAndDelivery(t *testing.T
 	if !ok {
 		t.Fatal("missing task snapshot")
 	}
-	if snap.Status != "completed" || strings.Contains(snap.Output, "bob@example.test") || !strings.Contains(snap.Output, "[EMAIL_2]") {
+	if snap.Status != "completed" || snap.Output != "Summary for bob@example.test" {
 		t.Fatalf("task snapshot = %+v", snap)
 	}
 
@@ -160,8 +160,8 @@ func TestDetachedPrivacyEventsProtectedBeforeReplayTraceAndDelivery(t *testing.T
 			sawDelta = true
 			continue
 		}
-		if strings.Contains(s, "alice@example.test") || strings.Contains(s, "bob@example.test") {
-			t.Fatalf("raw PII leaked in replay event %s: %s", ev.Type, s)
+		if strings.Contains(s, "alice@example.test") || (ev.Type != "task.completed" && strings.Contains(s, "bob@example.test")) {
+			t.Fatalf("unexpected raw content in replay event %s: %s", ev.Type, s)
 		}
 		if ev.Type == "task.event" {
 			sawTaskEvent = true
@@ -171,8 +171,8 @@ func TestDetachedPrivacyEventsProtectedBeforeReplayTraceAndDelivery(t *testing.T
 		}
 		if ev.Type == "task.completed" {
 			sawTaskCompleted = true
-			if !strings.Contains(s, "[EMAIL_2]") {
-				t.Fatalf("task.completed missing placeholder: %s", s)
+			if ev.Payload["output"] != "Summary for bob@example.test" {
+				t.Fatalf("task.completed changed the provider output: %s", s)
 			}
 		}
 	}
@@ -194,7 +194,7 @@ func TestDetachedPrivacyEventsProtectedBeforeReplayTraceAndDelivery(t *testing.T
 	currentChat.mu.Lock()
 	deliv := currentChat.deliveries["result_tsk_1"]
 	currentChat.mu.Unlock()
-	if deliv == nil || strings.Contains(deliv.delivery.Output, "bob@example.test") || !strings.Contains(deliv.delivery.Output, "[EMAIL_2]") {
+	if deliv == nil || deliv.delivery.Output != "Summary for bob@example.test" {
 		t.Fatalf("delivery = %+v", deliv)
 	}
 

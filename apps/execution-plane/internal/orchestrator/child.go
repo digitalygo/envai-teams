@@ -191,7 +191,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 
 		if len(res.Message.ToolCalls) > 0 {
-			for _, tc := range res.Message.ToolCalls {
+			outboundCalls, protectErr := prepareToolDispatch(ctx, child.st.req.PrivacyTurn, res.Message.ToolCalls)
+			if protectErr != nil {
+				child.st.failPrivacy()
+				return "", protectErr
+			}
+			for i, tc := range outboundCalls {
+				originalCall := res.Message.ToolCalls[i]
 				if err := child.st.reauthorizeAdmission(); err != nil {
 					return "", err
 				}
@@ -199,9 +205,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					if tc.Name == cronToolName {
 						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 						child.addToolCall()
-						history = append(history, approvedToolResultMessage(tc, result.content))
+						history = append(history, approvedToolResultMessage(originalCall, result.content))
 					} else {
-						history = append(history, approvedToolResultMessage(tc, StructuredToolError("forbidden_tool", "tool is not authorized")))
+						history = append(history, approvedToolResultMessage(originalCall, StructuredToolError("forbidden_tool", "tool is not authorized")))
 					}
 					continue
 				}
@@ -235,7 +241,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 								return "", err
 							}
 							child.addToolCall()
-							history = append(history, approvedToolResultMessage(tc, output))
+							history = append(history, approvedToolResultMessage(originalCall, output))
 							continue
 						}
 					}
@@ -252,13 +258,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, approvedToolResultMessage(tc, output))
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
 				if tc.Name == cronToolName {
 					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 					child.addToolCall()
-					history = append(history, approvedToolResultMessage(tc, result.content))
+					history = append(history, approvedToolResultMessage(originalCall, result.content))
 					continue
 				}
 				// Client tools are delegated to the per-turn broker (the
@@ -272,7 +278,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, approvedToolResultMessage(tc, output))
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
 				if tc.Name == deleteArtifactToolName {
@@ -281,7 +287,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, approvedToolResultMessage(tc, output))
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
 				if child.st.req.PrivacyTurn != nil && !internalResolved {
@@ -339,7 +345,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					}
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
-				history = append(history, approvedToolResultMessage(tc, content))
+				history = append(history, approvedToolResultMessage(originalCall, content))
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,

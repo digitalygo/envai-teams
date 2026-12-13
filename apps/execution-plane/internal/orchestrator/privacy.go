@@ -118,26 +118,19 @@ func (p *privacyStreamingProvider) ChatStream(ctx context.Context, model string,
 	rejection.durationMS = time.Since(protectionStart).Milliseconds()
 	result.Message = protectedMessage
 	if err == nil && filter != nil {
-		if displayApprovedForTurn(ctx, p.turn) {
-			if flushErr := filter.flush(); flushErr != nil {
-				if filter.validationErr != nil {
-					flushRejection := newPrivacyRejection(len(result.Message.ToolCalls))
-					flushRejection.field = "content"
-					flushRejection.detail = displayContentRejectionDetail(filter.joined())
-					flushRejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
-					flushRejection.durationMS = rejection.durationMS
-					logAssistantProtectionFailure(filter.validationErr, flushRejection)
-					result.Message = AssistantMessage{}
-					return result, PrivacyBoundaryError(filter.validationErr)
-				}
+		if flushErr := filter.flush(); flushErr != nil {
+			if filter.validationErr != nil {
+				flushRejection := newPrivacyRejection(len(result.Message.ToolCalls))
+				flushRejection.field = "content"
+				flushRejection.detail = displayContentRejectionDetail(filter.joined())
+				flushRejection.turnCorrelation = privacyTurnCorrelation(ctx, p.turn)
+				flushRejection.durationMS = rejection.durationMS
+				logAssistantProtectionFailure(filter.validationErr, flushRejection)
 				result.Message = AssistantMessage{}
-				return result, flushErr
+				return result, PrivacyBoundaryError(filter.validationErr)
 			}
-		} else if result.Message.Content != "" {
-			if flushErr := onDelta(result.Message.Content); flushErr != nil {
-				result.Message = AssistantMessage{}
-				return result, flushErr
-			}
+			result.Message = AssistantMessage{}
+			return result, flushErr
 		}
 	}
 	if err != nil {
@@ -285,21 +278,10 @@ func PrivacyProtectionFailureReason(err error) string {
 	return privacyProtectionFailureReason(err)
 }
 
-func protectAssistantMessageDetailed(ctx context.Context, turn *pii.Turn, message AssistantMessage, offeredTools []Tool) (AssistantMessage, privacyRejection, error) {
-	protected, rejection, err := protectMessageDetailed(ctx, turn, Message{Content: message.Content, ToolCalls: message.ToolCalls}, offeredTools, true)
-	if err != nil {
-		return AssistantMessage{}, rejection, err
-	}
-	message.Content = protected.Content
-	message.ToolCalls = protected.ToolCalls
-	return message, rejection, nil
-}
-
+// Provider responses are presentation data. Only requests we assemble for
+// a provider (or an external tool) go through the PII analyzer.
 func (p *privacyProvider) finishAssistantMessageDetailed(ctx context.Context, offeredApproved map[string]struct{}, offeredTools []Tool, message AssistantMessage) (AssistantMessage, privacyRejection, error) {
-	if displayApprovedForTurn(ctx, p.turn) {
-		return validateAssistantMessageForDisplayDetailed(ctx, p.turn, offeredApproved, offeredTools, message)
-	}
-	return protectAssistantMessageDetailed(ctx, p.turn, message, offeredTools)
+	return validateAssistantMessageForDisplayDetailed(ctx, p.turn, offeredApproved, offeredTools, message)
 }
 
 func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.Turn, offeredApproved map[string]struct{}, offeredTools []Tool, message AssistantMessage) (AssistantMessage, privacyRejection, error) {
@@ -354,30 +336,34 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			validatedCalls[index] = call
 			continue
 		}
-		if detail, err := validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
-			rejection.field = "tool_call_id"
-			rejection.detail = detail
-			return AssistantMessage{}, rejection, err
+		for _, field := range []struct{ name, value string }{{"tool_call_id", call.ID}, {"tool_call_name", call.Name}} {
+			if err := validateAssistantDisplayText(field.value); err != nil {
+				rejection.field = field.name
+				rejection.detail = displayContentRejectionDetail(field.value)
+				return AssistantMessage{}, rejection, err
+			}
 		}
-		if detail, err := validateSchemaTextDetailed(ctx, turn, call.Name); err != nil {
-			rejection.field = "tool_call_name"
-			rejection.detail = detail
-			return AssistantMessage{}, rejection, err
+		if strings.TrimSpace(call.Arguments) == "" {
+			rejection.field = "tool_call_arguments"
+			rejection.detail = "empty_arguments"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
-		diagnostic := newPrivacyArgumentsDiagnostic()
-		protected, argumentDetail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
+		if len(call.Arguments) > pii.MaxRequestBytes || !utf8.ValidString(call.Arguments) {
+			rejection.field = "tool_call_arguments"
+			rejection.detail = "json_decode_or_validation_failed"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+		}
+		arguments, err := decodeJSONValue(call.Arguments)
 		if err != nil {
 			rejection.field = "tool_call_arguments"
-			rejection.detail = argumentDetail
-			rejection.numericKind = diagnostic.numericKind
-			rejection.numericShape = diagnostic.numericShape
-			rejection.digitBucket = diagnostic.digitBucket
-			rejection.preorderPosition = diagnostic.rejectedPosition
-			rejection.preorderDepth = diagnostic.rejectedDepth
-			rejection.topLevelArgCount = diagnostic.topLevelArgCount
-			return AssistantMessage{}, rejection, err
+			rejection.detail = "json_decode_or_validation_failed"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
-		validatedCalls[index] = protected
+		if _, ok := arguments.(map[string]any); !ok {
+			rejection.field = "tool_call_arguments"
+			rejection.detail = "json_not_object"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+		}
 	}
 	message.ToolCalls = validatedCalls
 	return message, newPrivacyRejection(len(message.ToolCalls)), nil
@@ -391,6 +377,39 @@ func displayContentRejectionDetail(value string) string {
 		return "base64_like_text"
 	}
 	return ""
+}
+
+// prepareToolDispatch validates the whole outbound batch before any tool can
+// have side effects. The model's original proposals remain unchanged.
+func prepareToolDispatch(ctx context.Context, turn *pii.Turn, calls []ToolCall) ([]ToolCall, error) {
+	if turn == nil {
+		return calls, nil
+	}
+	outbound := append([]ToolCall(nil), calls...)
+	for i, call := range calls {
+		if call.Name == setChatTitleToolName {
+			continue // presentation on this chat, not a tool egress
+		}
+		protected, err := protectExternalToolCall(ctx, turn, call)
+		if err != nil {
+			return nil, err
+		}
+		outbound[i] = protected
+	}
+	return outbound, nil
+}
+
+// protectExternalToolCall prepares the separate request dispatched across a tool
+// boundary. It never mutates the provider's original message or arguments.
+func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
+	if turn == nil || approvedCallProvenanceValid(ctx, turn, call) {
+		return call, nil
+	}
+	outbound, err := protectToolCallArguments(ctx, turn, call)
+	if err != nil {
+		return ToolCall{}, PrivacyBoundaryError(err)
+	}
+	return outbound, nil
 }
 
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
@@ -1409,14 +1428,22 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 	sort.Strings(keys)
 	for _, key := range keys {
 		value := event.Payload[key]
-		if (event.Type == EventAgentToolRequest && key == "args") || key == "signature" {
+		if (event.Type == EventAgentToolRequest && key == "args") || key == "signature" ||
+			(event.providerOutput && event.Type == EventAgentToolStart && event.Payload["tool_name"] == setChatTitleToolName && key == "args") {
 			continue
 		}
 		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" {
 			result.Payload[key] = value
 			continue
 		}
-		if event.displayTextProvenance && foregroundPrivacyApproval(ctx, turn) && ((event.Type == EventAgentTextDelta && key == "delta") || (event.Type == EventAgentTextDone && key == "text")) {
+		textField := (event.Type == EventAgentTextDelta && key == "delta") ||
+			(event.Type == EventAgentTextDone && key == "text")
+		providerField := textField || (event.Type == EventChatTitleUpdated && key == "title") ||
+			(event.Type == EventAgentDone && key == "summary") ||
+			(event.Type == EventAgentContextCompacted && key == "new_context") ||
+			(event.Type == EventAgentToolComplete && key == "result")
+		if (event.providerOutput && providerField) ||
+			(event.displayTextProvenance && foregroundPrivacyApproval(ctx, turn) && textField) {
 			text, ok := value.(string)
 			if !ok {
 				return Event{}, pii.ErrUnsupportedJSON
