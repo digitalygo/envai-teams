@@ -51,7 +51,7 @@ final class ProtectedOcrWork
         if ($attempt['status'] !== ProtectedOcrAttemptService::STATUS_COMPLETED) {
             return $result;
         }
-        if (! $this->billing->hasSettlement($attempt['attempt_id'])) {
+        if ($attempt['billing_required'] && ! $this->billing->hasSettlement($attempt['attempt_id'])) {
             return [...$result, 'status' => 'failed'];
         }
         try {
@@ -80,7 +80,7 @@ final class ProtectedOcrWork
             $artifact = $this->attempts->prepareProviderArtifact($proof, $this->preparer, $this->providerInput);
             $this->provider->assertConfigured($artifact['prepared_bytes']);
             $url = $this->providerInput->temporaryUrl($attemptId, $artifact['storage_disk'], $artifact['prepared_storage_key'], $artifact['prepared_storage_version_id']);
-            $this->attempts->markSubmitted($proof);
+            $submission = $this->attempts->markSubmitted($proof);
         } catch (BillingException|ConversionException|WikiException $exception) {
             if ($exception instanceof WikiException && in_array($exception->errorCode, ['protected_ocr_attempt_unavailable', 'protected_ocr_submission_already_consumed', 'forbidden_scope'], true)) {
                 return;
@@ -93,13 +93,15 @@ final class ProtectedOcrWork
         try {
             $receipt = $this->provider->submitTextOnly($url, $artifact['prepared_bytes']);
         } catch (\Throwable) {
-            $this->billing->recordOutcome($attemptId, null);
+            if ($submission['billing_required']) {
+                $this->billing->recordOutcome($attemptId, null);
+            }
             $this->fail($scope, 'provider_submission_outcome_unknown', ProtectedOcrAttemptService::STATUS_SUBMITTED);
 
             return;
         }
         $pages = $receipt['response']['usage_info']['pages_processed'] ?? null;
-        if (! $this->billing->recordOutcome($attemptId, is_int($pages) && $pages > 0 ? $pages : null)) {
+        if ($submission['billing_required'] && ! $this->billing->recordOutcome($attemptId, is_int($pages) && $pages > 0 ? $pages : null)) {
             $this->fail($scope, 'protected_ocr_accounting_unavailable', ProtectedOcrAttemptService::STATUS_SUBMITTED);
 
             return;
@@ -141,7 +143,9 @@ final class ProtectedOcrWork
             return false;
         }
 
-        $this->billing->recordOutcome($attemptId, null);
+        if ($attempt->billing_required) {
+            $this->billing->recordOutcome($attemptId, null);
+        }
         $this->fail($this->scope(['attempt_id' => $attemptId, ...((array) $attempt)]), 'provider_submission_outcome_unknown', ProtectedOcrAttemptService::STATUS_SUBMITTED);
 
         return true;

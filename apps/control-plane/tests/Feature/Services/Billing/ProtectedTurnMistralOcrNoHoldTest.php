@@ -397,21 +397,23 @@ it('settles reported pages once at the frozen tariff without a duplicate debit',
     Http::assertNothingSent();
 });
 
-it('denies submission when billing is disabled without invocation or reservation', function (): void {
+it('grants a valid protected submission without a wallet, tariff, or reservation when billing is disabled', function (): void {
     config()->set('billing.enabled', false);
     config()->set('wiki_conversion.mistral.tariff', null);
-    app(BillingLedger::class)->creditTopup($this->verifiedTopup($this->project->company, '1.00'));
     $fixture = protectedTurnOcrFixture($this, 'turn-ocr-disabled-message');
     $service = app(ProtectedOcrAttemptService::class);
     $attempt = $service->reserve($fixture['proof']);
+    $submitted = $service->markSubmitted(protectedTurnOcrSubmission($this, $fixture['proof'], $attempt['attempt_id']));
+    $persisted = DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->firstOrFail();
 
-    expect($this->billingException(fn (): mixed => $service->markSubmitted(protectedTurnOcrSubmission($this, $fixture['proof'], $attempt['attempt_id'])))->errorCode)
-        ->toBe('billing_disabled')
-        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('status'))->toBe(ProtectedOcrAttemptService::STATUS_RESERVED)
-        ->and(DB::table('chat_protected_ocr_attempts')->where('id', $attempt['attempt_id'])->value('submitted_at'))->toBeNull()
-        ->and(BillingReservation::query()->count())->toBe(0)
-        ->and(AiInvocation::query()->where('attempt_id', $attempt['attempt_id'])->count())->toBe(0);
-
+    expect($submitted['status'])->toBe(ProtectedOcrAttemptService::STATUS_SUBMITTED)
+        ->and($submitted['billing_required'])->toBeFalse()
+        ->and($persisted->billing_required)->toBeFalse()
+        ->and($persisted->submitted_at)->not->toBeNull();
+    $this->assertDatabaseCount('billing_wallets', 0);
+    $this->assertDatabaseCount('billing_reservations', 0);
+    $this->assertDatabaseCount('billing_transactions', 0);
+    $this->assertDatabaseCount('ai_invocations', 0);
     Http::assertNothingSent();
 });
 

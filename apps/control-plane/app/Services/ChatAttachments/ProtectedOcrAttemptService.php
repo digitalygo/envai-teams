@@ -134,7 +134,7 @@ final class ProtectedOcrAttemptService
             $this->assertActiveKeyAtDatabaseTime($bound, $freshNow);
             $this->assertTenantChain($bound);
             $this->assertPreparedObject($attempt, $source, $freshNow);
-            $this->admission->admit($bound, $attempt, $journal);
+            $billingRequired = $this->admission->admit($bound, $attempt, $journal);
             $nowExpression = $this->nowExpression();
             $update = DB::table('chat_protected_ocr_attempts')
                 ->where('id', $attempt->id)
@@ -180,7 +180,7 @@ final class ProtectedOcrAttemptService
                         ->whereRaw('chat_protected_ocr_provider_objects.expires_at > '.$nowExpression." + INTERVAL '".ProtectedOcrProviderInput::SUBMISSION_WINDOW_SECONDS." seconds'");
                 });
             $this->whereLiveActorScope($update, $bound, $nowExpression);
-            $updated = $update->update(['status' => self::STATUS_SUBMITTED, 'submitted_at' => $freshNow, 'updated_at' => $freshNow]);
+            $updated = $update->update(['status' => self::STATUS_SUBMITTED, 'submitted_at' => $freshNow, 'billing_required' => $billingRequired, 'updated_at' => $freshNow]);
             if ($updated !== 1) {
                 throw new WikiException('protected_ocr_attempt_unavailable', 404);
             }
@@ -1341,6 +1341,7 @@ final class ProtectedOcrAttemptService
             'turn_id' => (string) $attempt->turn_id,
             'api_key_id' => (string) $attempt->api_key_id,
             'status' => (string) $attempt->status,
+            'billing_required' => (bool) $attempt->billing_required,
             'submission_timed_out' => $attempt->status === self::STATUS_SUBMITTED && CarbonImmutable::parse($attempt->submitted_at)->addSeconds(ProtectedOcrProviderInput::SUBMISSION_WINDOW_SECONDS)->lessThanOrEqualTo($this->databaseNow()),
             'prepared_kind' => $attempt->prepared_kind === null ? null : (string) $attempt->prepared_kind,
             'prepared_source_format' => $attempt->prepared_source_format === null ? null : (string) $attempt->prepared_source_format,

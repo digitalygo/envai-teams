@@ -30,9 +30,12 @@ final class ProtectedOcrBillingAdmission
         private readonly ConversionCostEvidence $costs,
     ) {}
 
-    public function admit(#[\SensitiveParameter] array $bound, object $attempt, object $journal): void
+    public function admit(#[\SensitiveParameter] array $bound, object $attempt, object $journal): bool
     {
-        $this->billingConfig->assertEnabled();
+        if (! $this->billingConfig->enabled()) {
+            return false;
+        }
+
         $project = Project::query()->with('company')->whereKey($bound['project_id'])->first();
         if ($project === null || $project->company === null) {
             throw new WikiException('protected_ocr_attempt_unavailable', 404);
@@ -83,6 +86,8 @@ final class ProtectedOcrBillingAdmission
             'invocation:'.$invocation->getKey(),
         );
         $this->usage->mark((string) $invocation->getKey(), 'submitting');
+
+        return true;
     }
 
     public function hasSettlement(string $attemptId): bool
