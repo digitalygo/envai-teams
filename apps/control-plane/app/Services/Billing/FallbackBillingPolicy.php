@@ -238,7 +238,7 @@ final readonly class FallbackBillingPolicy
         $attest = $reservation !== null && $locked->status->isTerminal() && $observationId === null && $reservation->settlement_key === null
             && MediaChargeAttestation::bound($locked, $reservation)
             && $attempts->every(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->status->isTerminal());
-        $attestSingle = $attest && $attempts->count() === 1 && ! $this->hasPolicyPin($locked);
+        $attestSingle = $attest && $attempts->count() === 1;
         $selected = $observationId === null ? $this->submittedAttempts($attempts) : $attempts->only([$observationId]);
         foreach ($selected as $attempt) {
             $events = ImageGenerationProviderEvent::query()

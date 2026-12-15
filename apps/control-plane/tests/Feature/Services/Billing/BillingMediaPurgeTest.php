@@ -57,12 +57,18 @@ function setMediaPurgeClock(DateTimeInterface $instant): void
     DB::statement('set local search_path = public, pg_catalog');
 }
 
-it('replays an ordinary attested EUR attempt without repricing it from mutable supplier data', function (int $micros, string $amount, string $balance): void {
+it('replays an ordinary attested EUR attempt without repricing it from mutable supplier data', function (int $micros, string $amount, string $balance, bool $pinned): void {
     $company = $this->billingCompany();
-    [$project, $apiKey] = $this->billingProject($company);
+    $admin = $this->billingAdmin($company);
+    [$project, $apiKey] = $this->billingProject($company, $admin);
     $ledger = app(BillingLedger::class);
     $ledger->creditTopup($this->verifiedTopup($company, '3.00'));
+    $ledger->setLimit($project->getKey(), null, '3.00', null, $admin);
+    $ledger->setLimit($project->getKey(), $apiKey->getKey(), '3.00', null, $admin);
     $request = $this->mediaRequest($project, $apiKey);
+    if ($pinned) {
+        $request->update(['price_breakdown' => [FallbackBillingPolicy::POLICY_KEY => FallbackBillingPolicy::initialPin()]]);
+    }
     $reservation = reservePurgeGeneration($company->getKey(), $request);
     $attempt = $this->mediaAttempt($request, $micros, 'EUR');
     $request->update(['status' => GenerationStatus::Succeeded]);
@@ -72,22 +78,32 @@ it('replays an ordinary attested EUR attempt without repricing it from mutable s
     $request->refresh();
     $snapshot = $request->price_breakdown[MediaChargeAttestation::KEY];
     $held = BillingReservation::query()->findOrFail($reservation->id);
-    expect($policy->hasPolicyPin($request))->toBeFalse()
+    expect($policy->hasPolicyPin($request))->toBe($pinned)
+        ->and($policy->hasValidPolicyPin($request))->toBe($pinned)
         ->and($snapshot['currency'])->toBe('EUR')
         ->and($snapshot['frozen_at'])->toBeLessThan($request->expires_at->getTimestamp())
         ->and(MediaChargeAttestation::verifiedAmount($request, $held)?->toDecimalString())->toBe($amount);
 
     $posted = $ledger->settle($reservation->id);
+    $periods = fn () => BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->get();
     expect($posted->chargedAmount)->toBe($amount)
+        ->and($posted->sourceAmount)->toBe($amount)
         ->and($posted->sourceCurrency)->toBe('EUR')
+        ->and($periods()->pluck('spent_amount')->all())->toBe([$amount, $amount])
         ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe($balance);
 
     $attempt->update(['price_amount_micros' => 2500000, 'price_currency' => 'USD']);
     $replay = $ledger->settle($reservation->id);
     $aggregate = BillingMediaAggregate::query()->sole();
+    $held->refresh();
     expect($replay->chargedAmount)->toBe('0.000000000000')
-        ->and($replay->sourceAmount)->toBe($amount)
-        ->and($replay->sourceCurrency)->toBe('EUR')
+        ->and($replay->sourceAmount)->toBe($posted->sourceAmount)
+        ->and($replay->sourceCurrency)->toBe($posted->sourceCurrency)
+        ->and($held->source_amount)->toBe($posted->sourceAmount)
+        ->and($held->source_currency)->toBe($posted->sourceCurrency)
+        ->and(BillingTransaction::query()->where('kind', 'consumption_adjustment')->count())->toBe(0)
+        ->and($periods()->pluck('spent_amount')->all())->toBe([$amount, $amount])
+        ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.000000000000', '0.000000000000'])
         ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe($balance)
         ->and($aggregate->priced_total)->toBe($amount)
         ->and($aggregate->priced_observations)->toBe(1)
@@ -95,7 +111,7 @@ it('replays an ordinary attested EUR attempt without repricing it from mutable s
 })->with([
     'ordinaryEUR' => [2_000_000, '2.000000000000', '1.000000000000'],
     'known zero' => [0, '0.000000000000', '3.000000000000'],
-]);
+])->with(['unpinned' => false, 'valid pin' => true]);
 
 it('keeps an ordinary per-attempt settlement correctable without a generation attestation', function (): void {
     $company = $this->billingCompany();
