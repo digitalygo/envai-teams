@@ -18,6 +18,23 @@ func TestFrozenPrices(t *testing.T) {
 	}
 }
 
+func TestExpiryBeforeDispatchRecheck(t *testing.T) {
+	committed, out := webhookStep(webhook{}, "callback")
+	if committed != (webhook{event: "queued", pending: true}) || out != (effects{}) {
+		t.Fatalf("unexpected commit: %+v %+v", committed, out)
+	}
+	expired, out := webhookStep(committed, "expire")
+	if expired != (webhook{event: "queued", pending: true, expired: true}) || out != (effects{}) {
+		t.Fatalf("unexpected expiry: %+v %+v", expired, out)
+	}
+	for _, input := range []string{"dispatch", "dispatchError"} {
+		after, out := webhookStep(expired, input)
+		if after != (webhook{event: "queued", expired: true}) || out != (effects{reply: "ok"}) {
+			t.Fatalf("%s after expiry: %+v %+v", input, after, out)
+		}
+	}
+}
+
 func TestInterruptedDispatchAndReclaim(t *testing.T) {
 	var state webhook
 	claims := 0

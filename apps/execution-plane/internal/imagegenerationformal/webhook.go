@@ -18,14 +18,21 @@ type effects struct {
 
 func webhookStep(s webhook, input string) (webhook, effects) {
 	var out effects
+	if input == "expire" {
+		s.expired = true
+		return s, out
+	}
 	if s.pending {
 		switch input {
-		case "dispatch":
-			s.pending, s.job = false, true
-			out.dispatched, out.reply = true, "ok"
-		case "dispatchError":
-			s.pending, s.event = false, "failed"
-			out.reply = "retry"
+		case "dispatch", "dispatchError":
+			s.pending = false
+			if s.expired {
+				out.reply = "ok"
+			} else if input == "dispatchError" {
+				s.event, out.reply = "failed", "retry"
+			} else {
+				s.job, out.dispatched, out.reply = true, true, "ok"
+			}
 		case "interrupt":
 			s.pending = false
 		}
@@ -51,8 +58,6 @@ func webhookStep(s webhook, input string) (webhook, effects) {
 		default:
 			out.reply = "ok"
 		}
-	case "expire":
-		s.expired = true
 	case "supersede":
 		if active {
 			s.superseded = true
@@ -102,6 +107,28 @@ func webhookStep(s webhook, input string) (webhook, effects) {
 
 func checkWebhook(before webhook, input string, after webhook, out effects) string {
 	active := !before.expired && !before.superseded && before.winner == ""
+	if input == "expire" {
+		expected := before
+		expected.expired = true
+		if after != expected || out != (effects{}) {
+			return "immutableDeadline"
+		}
+		return ""
+	}
+	if before.expired && before.pending {
+		expected := before
+		var reply string
+		switch input {
+		case "dispatch", "dispatchError":
+			expected.pending, reply = false, "ok"
+		case "interrupt":
+			expected.pending = false
+		}
+		if after != expected || out != (effects{reply: reply}) {
+			return "expiredAfterCommit"
+		}
+		return ""
+	}
 	if before.expired && (before != after || out.claimed || out.dispatched) {
 		return "noExpiredEffects"
 	}
@@ -113,9 +140,6 @@ func checkWebhook(before webhook, input string, after webhook, out effects) stri
 	}
 	if active && input == "fail" && before.event == "processing" && after.event != "failed" {
 		return "workerFailureRecoverable"
-	}
-	if !before.pending && input == "expire" && !after.expired {
-		return "immutableDeadline"
 	}
 	if before.pending {
 		if input != "dispatch" && input != "dispatchError" && input != "interrupt" && (before != after || out != (effects{})) {

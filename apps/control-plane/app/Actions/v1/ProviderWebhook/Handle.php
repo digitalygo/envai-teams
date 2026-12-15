@@ -216,6 +216,14 @@ final class Handle
     private function scheduleDispatch(string $requestId, string $eventId): void
     {
         DB::afterCommit(function () use ($requestId, $eventId): void {
+            try {
+                if ($this->guard->activeRequest($requestId) === null) {
+                    return;
+                }
+            } catch (Throwable) {
+                throw MediaPipelineException::retryable();
+            }
+
             if (rescue(static fn (): bool => ProcessProviderWebhookEvent::dispatchDurably($eventId), false, report: false)) {
                 return;
             }

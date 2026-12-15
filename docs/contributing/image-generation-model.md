@@ -21,7 +21,7 @@ shortest path from the root.
 | Root | Inputs | States | Edges | Depth |
 | --- | ---: | ---: | ---: | ---: |
 | `fallback{}` | 19 | 2,345 | 44,555 | 10 |
-| `webhook{}` | 18 | 60 | 1,080 | 6 |
+| `webhook{}` | 18 | 62 | 1,116 | 6 |
 
 ## Fallback evidence
 
@@ -78,7 +78,14 @@ missing keys, not storage faults. Expiry means `now >= expires_at` and never
 reverses. Supersession removes the attempt from active work.
 
 The model splits commit from dispatch. While dispatch is pending it accepts
-only dispatch success, failure or interruption. A job bit means dispatch has
+expiry, dispatch success or failure, and interruption. `expire` changes only
+the deadline flag. Both dispatch inputs first check that flag. If expired,
+the handler returns the generic 200 without publishing a job or changing the
+committed event. Interruption ends the pending call without a reply. The
+model excludes physical purge and the interval between a successful guard
+and queue publication. It does not prove those operations atomic.
+
+A job bit means dispatch has
 occurred and redelivery is possible, not that a queue contains exactly one job.
 A stale lease represents a dead worker, not a second concurrent publisher.
 The worker and poller each offer one terminal outcome. Only the winning
@@ -101,8 +108,16 @@ publication counts. There is no scheduling fairness or eventual delivery claim.
   `acknowledges an insert conflict`, `does not enqueue a job when the transaction
   rolls back`, `does not enqueue a second job` and `still acknowledges a durable
   duplicate`. The outer test transaction rollback checks absence of enqueue,
-  not the HTTP error path. `dispatchError` leaves failed work when marking
-  succeeds. Case: `leaves a recoverable event on queue dispatch failure`.
+  not the HTTP error path. While active, `dispatchError` leaves failed work
+  when marking succeeds. Case: `leaves a recoverable event on queue dispatch failure`.
+- `callback`, `expire`, `dispatch`: `Handle::scheduleDispatch` calls
+  `activeRequest` after commit, before `dispatchDurably`. The HandleTest case
+  `acknowledges without dispatch when the database clock reaches the deadline after commit`
+  sets the database clock to the original deadline at that recheck. It checks
+  the generic reply, one queued event, the unchanged deadline and zero jobs.
+  `immutableDeadline` and `expiredAfterCommit` reject ignoring expiry while
+  pending or publishing anyway. `TestExpiryBeforeDispatchRecheck` also checks
+  that expiry preempts `dispatchError`, so no failure is recorded.
 - [RecoverProviderWebhookEventsTest](../../apps/control-plane/tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php):
   `Console/Commands/RecoverProviderWebhookEvents::handle` selects failed or
   stale queued/processing rows while active. `boundedActiveRecovery` models
@@ -168,9 +183,10 @@ conformance tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php
 conformance tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php
 ```
 
-To rerun the two recovery cases individually in the same shell:
+To rerun the after-commit recheck and recovery cases individually in the same shell:
 
 ```bash
+conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php 'acknowledges without dispatch when the database clock reaches the deadline after commit'
 conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'recovers failed, stale queued'
 conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'dispatches the oldest 50 eligible events'
 ```

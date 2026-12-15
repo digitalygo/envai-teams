@@ -631,6 +631,60 @@ describe('ProviderWebhook Handle action', function (): void {
         }
     });
 
+    it('acknowledges without dispatch when the database clock reaches the deadline after commit', function (): void {
+        $deadline = now()->addHours(2)->startOfSecond();
+        $setup = makeTestRecordAndAttempt('tok-deadline', 'job-deadline', expiresAt: $deadline);
+        ImageGenerationProviderEvent::created(static function () use ($deadline): void {
+            DB::afterCommit(static function () use ($deadline): void {
+                DB::statement(sprintf(
+                    <<<'SQL'
+                    create function public.clock_timestamp() returns timestamptz language sql immutable as $body$ select timestamptz '%s' $body$
+                    SQL,
+                    $deadline->toIso8601String(),
+                ));
+                DB::statement('set local search_path = public, pg_catalog');
+            });
+        });
+
+        $this->postJson('/api/v1/webhooks/providers/replicate?callback_token=tok-deadline', [
+            'id' => 'job-deadline', 'status' => 'processing',
+        ])->assertOk()->assertExactJson(['status' => 'ok']);
+
+        expect(ImageGenerationProviderEvent::query()->sole()->status)->toBe(ProviderEventStatus::Queued->value)
+            ->and($setup['record']->fresh()->expires_at->equalTo($deadline))->toBeTrue()
+            ->and(DB::table('jobs')->count())->toBe(0);
+    });
+
+    it('keeps a recoverable event when the after-commit deadline check fails', function (): void {
+        makeTestRecordAndAttempt('tok-recheck', 'job-recheck');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-recheck';
+        $payload = ['id' => 'job-recheck', 'status' => 'processing'];
+        $level = DB::transactionLevel();
+        $pending = true;
+        DB::connection()->beforeExecuting(static function (string $sql) use ($level, &$pending): void {
+            if ($pending && DB::transactionLevel() === $level && str_contains($sql, 'expires_at > clock_timestamp()')) {
+                $pending = false;
+
+                throw new RuntimeException('deadline check unavailable');
+            }
+        });
+
+        $this->postJson($url, $payload)->assertStatus(500)->assertExactJson([
+            'error' => ['type' => 'server_error', 'message' => 'An unexpected error occurred.'],
+        ]);
+        expect($pending)->toBeFalse()
+            ->and(DB::table('jobs')->count())->toBe(0);
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        $event = ImageGenerationProviderEvent::query()->sole();
+        expect($event->status)->toBe(ProviderEventStatus::Queued->value)
+            ->and(DB::table('jobs')->count())->toBe(0);
+
+        $event->updated_at = now()->subSeconds(ProcessProviderWebhookEvent::PROCESSING_LEASE_SECONDS);
+        $event->save();
+        $this->artisan('envai:recover-provider-webhook-events')->assertExitCode(0);
+        expect(DB::table('jobs')->count())->toBe(1);
+    });
+
     it('does not enqueue a job when the transaction rolls back', function (): void {
         makeTestRecordAndAttempt('tok-rollback', 'job-rollback');
 
