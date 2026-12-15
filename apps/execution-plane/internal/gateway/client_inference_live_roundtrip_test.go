@@ -74,7 +74,7 @@ func TestLiveClientInferenceThroughStandardToolOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestLiveClientInferenceThroughStandardToolOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stream.Body.Close()
+	defer func() { _ = stream.Body.Close() }()
 	if stream.StatusCode != http.StatusOK {
 		t.Fatalf("events status %d", stream.StatusCode)
 	}
@@ -177,7 +177,7 @@ func TestLiveClientInferenceThroughStandardToolOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		return res.StatusCode
 	}
 	for _, attempt := range []struct {
