@@ -235,6 +235,10 @@ final readonly class FallbackBillingPolicy
         $locked->setRelation('attempts', $attempts);
         $resolver = app(DurableAttemptPriceEvidence::class);
         $overrides = [];
+        $attest = $reservation !== null && $locked->status->isTerminal() && $observationId === null && $reservation->settlement_key === null
+            && MediaChargeAttestation::bound($locked, $reservation)
+            && $attempts->every(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->status->isTerminal());
+        $attestSingle = $attest && $attempts->count() === 1 && ! $this->hasPolicyPin($locked);
         $selected = $observationId === null ? $this->submittedAttempts($attempts) : $attempts->only([$observationId]);
         foreach ($selected as $attempt) {
             $events = ImageGenerationProviderEvent::query()
@@ -246,7 +250,7 @@ final readonly class FallbackBillingPolicy
             if ($price === AttemptPriceOutcome::Unknown) {
                 return false;
             }
-            if ($price instanceof PriceData && $durablyVerified) {
+            if ($price instanceof PriceData && ($durablyVerified || $attestSingle)) {
                 $overrides[$attempt->getKey()] = [
                     'micros' => $price->amountMicros,
                     'currency' => $price->currency,
@@ -265,9 +269,6 @@ final readonly class FallbackBillingPolicy
             return true;
         }
 
-        $attest = $locked->status->isTerminal() && $observationId === null && $reservation->settlement_key === null
-            && MediaChargeAttestation::bound($locked, $reservation)
-            && $attempts->every(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->status->isTerminal());
         if (! $attest && $overrides === []) {
             return true;
         }
