@@ -213,7 +213,7 @@ final readonly class FallbackBillingPolicy
                 return $locked;
             }
             if (($pin['absorption_frozen'] ?? false) === true) {
-                $this->applyPostedComponents($locked);
+                $locked->setRelation('attempts', $this->postedAttempts($locked));
 
                 return $locked;
             }
@@ -275,28 +275,31 @@ final readonly class FallbackBillingPolicy
         return $this->storeVerifiedCharge($locked, $reservation, $observationId, $overrides, $attest);
     }
 
-    public function applyPostedComponents(ImageGenerationRequestRecord $request): void
+    public function postedAttempts(ImageGenerationRequestRecord $request): Collection
     {
+        $attempts = $request->relationLoaded('attempts') ? $request->attempts : $request->attempts()->get();
         $overrides = $request->price_breakdown[self::EFFECTIVE_PRICES] ?? [];
         if ($overrides === []) {
-            return;
+            return $attempts;
         }
 
-        foreach ($request->attempts as $attempt) {
+        return $attempts->map(function (ImageGenerationAttemptRecord $attempt) use ($overrides): ImageGenerationAttemptRecord {
             $component = $overrides[$attempt->getKey()] ?? null;
             if ($component === null) {
-                continue;
+                return $attempt;
             }
             if (! is_array($component) || ! is_string($component['original'] ?? null)
                 || ! is_int($component['micros'] ?? null) || $component['micros'] < 0
                 || ! in_array($component['currency'] ?? null, ['USD', BillingConfig::CURRENCY], true)) {
                 throw new BillingException('billing_settlement_mismatch', 409);
             }
-            if ($component['original'] === (string) $attempt->price_amount_micros) {
-                $attempt->price_amount_micros = $component['micros'];
-                $attempt->price_currency = $component['currency'];
-            }
-        }
+
+            $priced = clone $attempt;
+            $priced->price_amount_micros = $component['micros'];
+            $priced->price_currency = $component['currency'];
+
+            return $priced;
+        });
     }
 
     private function storeVerifiedCharge(
@@ -440,11 +443,7 @@ final readonly class FallbackBillingPolicy
             return null;
         }
 
-        $attempts = $request->relationLoaded('attempts')
-            ? $request->attempts
-            : ImageGenerationAttemptRecord::query()
-                ->where('request_id', (string) $request->getKey())
-                ->get();
+        $attempts = $this->postedAttempts($request);
 
         $attemptsTotal = $attempts->count();
         if ($attemptsTotal < 2) {

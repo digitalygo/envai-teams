@@ -20,8 +20,9 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Tests\Support\BillingFixtures;
+use Tests\Support\InteractsWithMediaTenancy;
 
-uses(BillingFixtures::class);
+uses(BillingFixtures::class, InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
     config(['billing.enabled' => true, 'envai.media.encryption_enabled' => false]);
@@ -154,6 +155,64 @@ it('uses independent poll proof with an unreadable callback and debits the froze
     expect($result->chargedAmount)->toBe('0.030000000000')
         ->and($result->sourceCurrency)->toBe('USD')
         ->and($this->ledger->walletSnapshot($this->companyId)->balance)->toBe('0.970000000000');
+
+    $this->attempt->update(['price_amount_micros' => 120000, 'price_currency' => 'EUR']);
+    $replay = $this->ledger->settle($this->hold->id);
+    $posted = BillingReservation::findOrFail($this->hold->id);
+    $wallet = $this->ledger->walletSnapshot($this->companyId);
+    expect($replay->chargedAmount)->toBe('0.000000000000')
+        ->and($replay->unknown)->toBeFalse()
+        ->and($replay->sourceAmount)->toBe('0.030000000000')
+        ->and($replay->sourceCurrency)->toBe('USD')
+        ->and($posted->settled_amount)->toBe('0.030000000000')
+        ->and($posted->source_currency)->toBe('USD')
+        ->and($wallet->balance)->toBe('0.970000000000')
+        ->and($wallet->reserved)->toBe('0.000000000000');
+});
+
+it('renders the recovered customer charge alongside unknown supplier billing on authenticated fallback status', function (): void {
+    $this->useMediaProjectKey($this->generation->project);
+    $this->attempt->update(['attempt_number' => 2]);
+    $this->mediaAttempt($this->generation, null, null)->update([
+        'status' => GenerationStatus::Failed,
+        'price_breakdown' => [FallbackBillingPolicy::POLICY_KEY => FallbackBillingPolicy::attemptFailureMarker('provider_poll')],
+    ]);
+    durableBillingCallback($this->attempt, $this->ready + ['cost' => '4']);
+    app(MediaBillingAggregateService::class)->reconcile($this->generation);
+
+    $posted = BillingReservation::findOrFail($this->hold->id);
+    expect($posted->settled_amount)->toBe('0.040000000000')
+        ->and($posted->source_currency)->toBe('USD')
+        ->and($this->ledger->walletSnapshot($this->companyId)->balance)->toBe('0.960000000000');
+
+    $response = $this->getJson("/api/v1/images/generations/{$this->generation->id}")
+        ->assertOk()->assertJsonMissingPath('data.price')->assertJsonMissingPath('data.cost_usd');
+    expect($response->json('data.billing'))->toBe([
+        'observation_unit' => 'generation',
+        'provenance' => 'unknown',
+        'amount' => null,
+        'currency' => 'XXX',
+        'currency_kind' => 'non_currency_unknown_bucket',
+        'cost_category' => 'image_generation',
+        'customer_charge' => [
+            'version' => 'verified-fallback-v1',
+            'scope' => 'verified_components',
+            'provenance' => 'priced',
+            'amount' => $posted->settled_amount,
+            'currency' => $posted->source_currency,
+            'currency_kind' => 'currency',
+            'observation_unit' => 'generation',
+            'cost_category' => 'image_generation',
+            'attempts_total' => 2,
+            'submitted_attempts' => 2,
+            'priced_attempts' => 1,
+            'absorbed_unknown_failed_attempts' => 1,
+            'unresolved_attempts' => 0,
+            'absorption_frozen' => true,
+            'source_cost_provenance' => 'unknown',
+        ],
+    ])->and($this->attempt->fresh()->price_amount_micros)->toBeNull()
+        ->and($this->attempt->fresh()->price_currency)->toBeNull();
 });
 
 it('lets the webhook job settle from its own processing event without waiting', function (): void {

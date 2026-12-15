@@ -395,7 +395,7 @@ final class SourceBindingValidator
             throw new BillingException('billing_settlement_mismatch', 409);
         }
         if ($reservation->status === BillingReservation::STATUS_SETTLED) {
-            $this->fallbackPolicy->applyPostedComponents($request);
+            $request->setRelation('attempts', $this->fallbackPolicy->postedAttempts($request));
 
             return $this->generationEvidence($request, $observationId);
         }
