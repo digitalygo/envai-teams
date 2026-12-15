@@ -22,6 +22,15 @@ final readonly class FallbackBillingPolicy
 
     public const string SCOPE = 'verified_components';
 
+    private const array PRICE_OBSERVATION_STAGES = [
+        'submit_ack',
+        'submit_4xx',
+        'submit_status',
+        'lifecycle_non_terminal',
+        'terminal_succeeded',
+        'terminal_failed',
+    ];
+
     private const array ALLOWED_CERTAINTY_ORIGINS = [
         'provider_webhook',
         'provider_poll',
@@ -79,8 +88,11 @@ final readonly class FallbackBillingPolicy
             $marker['price_evidence_rejected'] = true;
         }
 
-        if ($priceObservation !== null) {
-            $marker['price_observation'] = $priceObservation;
+        $observation = $priceObservation ?? ($marker['price_observation'] ?? null);
+        if (is_array($observation)) {
+            $marker['price_observation'] = self::normalizedPriceObservation($observation);
+        } else {
+            unset($marker['price_observation']);
         }
 
         if ($providerConfirmedFailure) {
@@ -90,9 +102,29 @@ final readonly class FallbackBillingPolicy
 
         if ($marker !== []) {
             $breakdown[self::POLICY_KEY] = $marker;
+        } else {
+            unset($breakdown[self::POLICY_KEY]);
         }
 
         return $breakdown;
+    }
+
+    private static function normalizedPriceObservation(array $observation): array
+    {
+        $stage = $observation['stage'] ?? null;
+        $reason = $observation['rejection_reason'] ?? null;
+        $micros = $observation['amount_micros'] ?? null;
+        $rejected = ($observation['rejected'] ?? false) === true;
+        $amount = ! $rejected && is_int($micros) && $micros >= 0 ? $micros : null;
+
+        return [
+            'stage' => in_array($stage, self::PRICE_OBSERVATION_STAGES, true) ? $stage : null,
+            'settled' => ($observation['settled'] ?? false) === true && $amount !== null
+                && in_array($stage, ['submit_status', 'terminal_succeeded', 'terminal_failed'], true),
+            'rejected' => $rejected,
+            'rejection_reason' => $rejected && in_array($reason, ['unsupported_currency', 'malformed_cost'], true) ? $reason : null,
+            'amount_micros' => $amount,
+        ];
     }
 
     public static function isAttemptConfirmedFailure(ImageGenerationAttemptRecord $attempt): bool

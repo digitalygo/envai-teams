@@ -1816,8 +1816,6 @@ it('retains unsettled BFL ACK valid quote across confirmed costless failure, abs
             'settled' => false,
             'rejected' => false,
             'rejection_reason' => null,
-            'reported_cost' => '3',
-            'reported_currency' => null,
             'amount_micros' => 30_000,
         ]);
 
@@ -1936,8 +1934,6 @@ it('retains untyped BFL HTTP 4xx body cost as unsettled observation without bill
             'settled' => false,
             'rejected' => false,
             'rejection_reason' => null,
-            'reported_cost' => '2.5',
-            'reported_currency' => null,
             'amount_micros' => 25_000,
         ])
         ->and(FallbackBillingPolicy::isAttemptConfirmedFailure($attempt1))->toBeTrue();
@@ -2283,7 +2279,13 @@ it('retains price_observation and price_evidence_rejected on non-terminal poll/w
     $attempt1->refresh();
     expect($attempt1->status)->toBe(GenerationStatus::Processing)
         ->and($attempt1->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_evidence_rejected'] ?? null)->toBeTrue()
-        ->and($attempt1->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation']['reported_currency'] ?? null)->toBe('EUR');
+        ->and($attempt1->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation'] ?? null)->toBe([
+            'stage' => 'lifecycle_non_terminal',
+            'settled' => false,
+            'rejected' => true,
+            'rejection_reason' => 'unsupported_currency',
+            'amount_micros' => null,
+        ]);
 });
 
 it('recomputes fresh price rejection under publishAttempt lock when StateTransitionService commits JPY rejection during artifact I/O', function (): void {
@@ -2396,10 +2398,13 @@ it('recomputes fresh price rejection under publishAttempt lock when StateTransit
         ->and($finalizedAttempt->price_currency)->toBeNull()
         ->and($finalizedAttempt->price_source)->toBeNull()
         ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_evidence_rejected'] ?? null)->toBeTrue()
-        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation']['reported_currency'] ?? null)->toBe('JPY')
-        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation']['rejected'] ?? null)->toBeTrue()
-        ->and(array_key_exists('amount_micros', $finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation'] ?? []))->toBeTrue()
-        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation']['amount_micros'])->toBeNull()
+        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation'] ?? null)->toBe([
+            'stage' => 'lifecycle_non_terminal',
+            'settled' => false,
+            'rejected' => true,
+            'rejection_reason' => 'unsupported_currency',
+            'amount_micros' => null,
+        ])
         ->and($finalizedAttempt->result_files)->toHaveCount(1)
         ->and(MediaStorageObject::query()->where('request_id', (string) $request->getKey())->count())->toBe(1)
         ->and($finalizedRequest->price_amount_micros)->toBeNull()
@@ -2535,10 +2540,87 @@ it('allows an explicit valid settled provider price to win over a concurrent JPY
         ->and($finalizedAttempt->price_currency)->toBe('USD')
         ->and($finalizedAttempt->price_source)->toBe('provider')
         ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_evidence_rejected'] ?? null)->toBeNull()
-        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation']['settled'] ?? null)->toBeTrue()
+        ->and($finalizedAttempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation'] ?? null)->toBe([
+            'stage' => 'terminal_succeeded',
+            'settled' => true,
+            'rejected' => false,
+            'rejection_reason' => null,
+            'amount_micros' => 45_000,
+        ])
         ->and($finalizedAttempt->result_files)->toHaveCount(1)
         ->and(MediaStorageObject::query()->where('request_id', (string) $request->getKey())->count())->toBe(1)
         ->and((int) $finalizedRequest->price_amount_micros)->toBe(45_000);
+});
+
+it('rewrites legacy price observations using only typed billing evidence', function (): void {
+    $legacy = [
+        'stage' => 'submit_ack',
+        'settled' => false,
+        'rejected' => true,
+        'rejection_reason' => 'unsupported_currency',
+        'reported_cost' => '3',
+        'reported_currency' => 'JPY',
+        'amount_micros' => null,
+    ];
+    $breakdown = [FallbackBillingPolicy::POLICY_KEY => [
+        ...FallbackBillingPolicy::attemptFailureMarker('provider_poll'),
+        'price_observation' => $legacy,
+    ]];
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->status = GenerationStatus::Failed;
+    $attempt->price_breakdown = $breakdown;
+    expect(FallbackBillingPolicy::isAttemptConfirmedFailure($attempt))->toBeFalse();
+
+    $rewritten = FallbackBillingPolicy::mergeAttemptMarker($breakdown);
+    expect($rewritten[FallbackBillingPolicy::POLICY_KEY]['price_observation'])->toBe([
+        'stage' => 'submit_ack',
+        'settled' => false,
+        'rejected' => true,
+        'rejection_reason' => 'unsupported_currency',
+        'amount_micros' => null,
+    ]);
+    $attempt->price_breakdown = $rewritten;
+    expect(FallbackBillingPolicy::isAttemptConfirmedFailure($attempt))->toBeFalse();
+
+    $rejected = FallbackBillingPolicy::mergeAttemptMarker($rewritten, $legacy, priceEvidenceRejected: true);
+    $quote = FallbackBillingPolicy::mergeAttemptMarker($rejected, [
+        'stage' => 'lifecycle_non_terminal',
+        'settled' => false,
+        'rejected' => false,
+        'rejection_reason' => null,
+        'amount_micros' => 30_000,
+    ]);
+    expect($quote[FallbackBillingPolicy::POLICY_KEY]['price_evidence_rejected'])->toBeTrue();
+
+    $settled = FallbackBillingPolicy::mergeAttemptMarker($quote, [
+        'stage' => 'terminal_failed',
+        'settled' => true,
+        'rejected' => false,
+        'rejection_reason' => null,
+        'amount_micros' => 0,
+    ], clearRejectedOnSettledPrice: true);
+    expect($settled[FallbackBillingPolicy::POLICY_KEY])->not->toHaveKey('price_evidence_rejected')
+        ->and($settled[FallbackBillingPolicy::POLICY_KEY]['price_observation']['amount_micros'])->toBe(0)
+        ->and($settled[FallbackBillingPolicy::POLICY_KEY]['price_observation']['settled'])->toBeTrue();
+});
+
+it('omits unrecognized categories and does not coerce untyped price metadata', function (): void {
+    $breakdown = FallbackBillingPolicy::mergeAttemptMarker(null, [
+        'stage' => 'pending',
+        'settled' => 'true',
+        'rejected' => 'false',
+        'rejection_reason' => 'unknown',
+        'amount_micros' => '0',
+        'currency' => 'USD',
+    ]);
+
+    expect($breakdown[FallbackBillingPolicy::POLICY_KEY]['price_observation'])->toBe([
+        'stage' => null,
+        'settled' => false,
+        'rejected' => false,
+        'rejection_reason' => null,
+        'amount_micros' => null,
+    ]);
 });
 
 it('preserves existing price_observation on failed finalization without a new price', function (): void {
@@ -2615,8 +2697,6 @@ it('preserves existing price_observation on failed finalization without a new pr
             'settled' => false,
             'rejected' => false,
             'rejection_reason' => null,
-            'reported_cost' => '2.5',
-            'reported_currency' => 'USD',
             'amount_micros' => 25_000,
         ]);
 });

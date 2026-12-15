@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\ProcessProviderWebhookEvent;
 use App\Models\ApiKey;
 use App\Models\ImageGenerationAttemptRecord;
@@ -12,10 +13,16 @@ use App\Models\Project;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\ProviderEventStatus;
 use App\Services\Media\Contracts\MediaKeyStore;
+use App\Services\Media\Exceptions\MediaKeyIntegrityException;
+use App\Services\Media\Exceptions\MediaKeyNotFoundException;
+use App\Services\Media\Exceptions\MediaKeyStoreException;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionRolledBack;
 use Illuminate\Queue\QueueManager;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
 use Tests\Support\InMemoryMediaKeyStore;
 
@@ -33,11 +40,17 @@ afterEach(function (): void {
     config()->set('envai.media.encryption_enabled', $this->originalEncryptionEnabled ?? false);
 });
 
-function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true, ?DateTimeInterface $expiresAt = null): array
+function makeTestRecordAndAttempt(string $callbackToken, string $providerJobId, bool $withProviderIds = true, ?DateTimeInterface $expiresAt = null, ?InMemoryMediaKeyStore $keys = null): array
 {
     $project = Project::factory()->create();
     $apiKey = ApiKey::factory()->for($project)->create();
     $record = new ImageGenerationRequestRecord;
+    if ($keys !== null) {
+        app()->instance(MediaKeyStore::class, $keys);
+        config()->set('envai.media.encryption_enabled', true);
+        $record->id = $record->newUniqueId();
+        $keys->put('generation:'.$record->id, random_bytes(32), now()->addHours(2));
+    }
     $record->project_id = (string) $project->getKey();
     $record->api_key_id = (string) $apiKey->getKey();
     $record->model = 'google/nano-banana-2';
@@ -633,6 +646,211 @@ describe('ProviderWebhook Handle action', function (): void {
 
         expect(DB::table('jobs')->count())->toBe(0);
         expect(ImageGenerationProviderEvent::query()->count())->toBe(0);
+    });
+});
+
+describe('ProviderWebhook durable acknowledgement', function (): void {
+    it('retries a correlation or persistence fault without exposing diagnostic details', function (string $stage): void {
+        makeTestRecordAndAttempt('tok-fault', 'job-fault');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-fault';
+        $payload = ['id' => 'job-fault', 'status' => 'processing', 'body_marker' => 'private-body'];
+        $pending = true;
+        DB::connection()->beforeExecuting(static function (string $sql) use ($stage, &$pending): void {
+            if ($pending && str_contains($sql, $stage)) {
+                $pending = false;
+
+                throw new RuntimeException('private-diagnostic');
+            }
+        });
+        Exceptions::fake();
+
+        $this->postJson($url, $payload)->assertStatus(500)->assertExactJson([
+            'error' => ['type' => 'server_error', 'message' => 'An unexpected error occurred.'],
+        ]);
+        Exceptions::assertReported(static fn (MediaPipelineException $error): bool => $error->getPrevious() === null
+            && $error->getMessage() === MediaPipelineException::retryable()->getMessage());
+        expect($pending)->toBeFalse()
+            ->and(ImageGenerationProviderEvent::query()->count())->toBe(0)
+            ->and(DB::table('jobs')->count())->toBe(0);
+
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(1)
+            ->and(DB::table('jobs')->count())->toBe(1);
+    })->with(['callback_token_lookup', 'insert into "image_generation_provider_events"']);
+
+    it('distinguishes missing keys from faults at correlation, hashing and event encryption', function (string $stage, string $failure): void {
+        $keys = new class extends InMemoryMediaKeyStore
+        {
+            public ?Throwable $fault = null;
+
+            public int $readsBeforeFault = 0;
+
+            public function get(string $keyId): string
+            {
+                if ($this->fault !== null && $this->readsBeforeFault-- === 0) {
+                    throw $this->fault;
+                }
+
+                return parent::get($keyId);
+            }
+        };
+        $setup = makeTestRecordAndAttempt('tok-keystore', 'job-keystore', keys: $keys);
+        $keyId = 'generation:'.$setup['record']->getKey();
+        $expiry = $keys->expiry($keyId);
+        $url = '/api/v1/webhooks/providers/replicate'.($stage === 'match' ? '?callback_token=tok-keystore' : '');
+        $payload = ['id' => 'job-keystore', 'status' => 'processing', 'body_marker' => 'private-body'];
+        $keys->fault = new $failure('private-diagnostic');
+        $keys->readsBeforeFault = $stage === 'write' ? 1 : 0;
+        Exceptions::fake();
+
+        $response = $this->postJson($url, $payload);
+        expect($keys->readsBeforeFault)->toBe(-1)
+            ->and(ImageGenerationProviderEvent::query()->count())->toBe(0)
+            ->and(DB::table('jobs')->count())->toBe(0);
+        if ($failure === MediaKeyNotFoundException::class) {
+            $response->assertOk()->assertExactJson(['status' => 'ok']);
+            Exceptions::assertNothingReported();
+
+            return;
+        }
+
+        $response->assertStatus(500)->assertExactJson([
+            'error' => ['type' => 'server_error', 'message' => 'An unexpected error occurred.'],
+        ]);
+        Exceptions::assertReported(static fn (MediaPipelineException $error): bool => $error->getPrevious() === null
+            && $error->getMessage() === MediaPipelineException::retryable()->getMessage());
+        $keys->fault = null;
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(1)
+            ->and(DB::table('jobs')->count())->toBe(1)
+            ->and($keys->expiry($keyId))->toBe($expiry);
+    })->with(['match', 'hash', 'write'])->with([MediaKeyNotFoundException::class, MediaKeyStoreException::class, MediaKeyIntegrityException::class]);
+
+    it('does not need a key to ignore an expired or mismatched callback', function (bool $expired): void {
+        $keys = new class extends InMemoryMediaKeyStore
+        {
+            public bool $unavailable = false;
+
+            public function get(string $keyId): string
+            {
+                if ($this->unavailable) {
+                    throw new MediaKeyStoreException('private-diagnostic');
+                }
+
+                return parent::get($keyId);
+            }
+        };
+        makeTestRecordAndAttempt('tok-ignored', 'job-ignored', expiresAt: $expired ? now()->subMinute() : null, keys: $keys);
+        $keys->unavailable = true;
+        $this->postJson('/api/v1/webhooks/providers/replicate?callback_token=tok-ignored', [
+            'id' => $expired ? 'job-ignored' : 'different-job', 'status' => 'processing',
+        ])->assertOk()->assertExactJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0)
+            ->and(DB::table('jobs')->count())->toBe(0);
+    })->with([true, false]);
+
+    it('checks request and attempt eligibility again after correlation', function (string $change): void {
+        $setup = makeTestRecordAndAttempt('tok-race', 'job-race');
+        $pending = true;
+        DB::listen(static function (QueryExecuted $query) use ($change, $setup, &$pending): void {
+            if (! $pending || ! str_contains($query->sql, 'callback_token_lookup')) {
+                return;
+            }
+
+            $pending = false;
+            match ($change) {
+                'terminal request' => $setup['record']->update(['status' => GenerationStatus::Succeeded]),
+                'terminal attempt' => $setup['attempt']->update(['status' => GenerationStatus::Failed]),
+                'superseded' => $setup['attempt']->update(['superseded_at' => now()]),
+                'noncurrent' => $setup['record']->update(['current_attempt_id' => null]),
+                'mismatched' => $setup['attempt']->update(['provider_job_id' => 'other-job']),
+            };
+        });
+
+        $this->postJson('/api/v1/webhooks/providers/replicate?callback_token=tok-race', [
+            'id' => 'job-race', 'status' => 'processing',
+        ])->assertOk()->assertExactJson(['status' => 'ok']);
+        expect($pending)->toBeFalse()
+            ->and(ImageGenerationProviderEvent::query()->count())->toBe(0)
+            ->and(DB::table('jobs')->count())->toBe(0);
+    })->with(['terminal request', 'terminal attempt', 'superseded', 'noncurrent', 'mismatched']);
+
+    it('acknowledges an insert conflict only for a durable duplicate or an inactive attempt', function (string $outcome): void {
+        $setup = makeTestRecordAndAttempt('tok-conflict', 'job-conflict');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-conflict';
+        $payload = ['id' => 'job-conflict', 'status' => 'processing'];
+        $this->postJson($url, ['id' => 'job-conflict', 'status' => 'starting'])->assertOk();
+        $other = ImageGenerationProviderEvent::query()->sole();
+        $pending = true;
+        $winner = null;
+        ImageGenerationProviderEvent::creating(static function (ImageGenerationProviderEvent $event) use (&$pending, &$winner, $other): void {
+            if ($pending) {
+                $pending = false;
+                $winner = clone $event;
+                $event->id = $other->getKey();
+            }
+        });
+        Event::listen(TransactionRolledBack::class, static function () use (&$winner, $outcome, $setup): void {
+            if ($winner === null) {
+                return;
+            }
+
+            $event = $winner;
+            $winner = null;
+            if ($outcome === 'duplicate') {
+                $event->save();
+            } elseif ($outcome === 'superseded') {
+                $setup['attempt']->update(['superseded_at' => now()]);
+            }
+        });
+
+        $response = $this->postJson($url, $payload);
+        expect($pending)->toBeFalse()
+            ->and(DB::table('jobs')->count())->toBe(1)
+            ->and(ImageGenerationProviderEvent::query()->count())->toBe($outcome === 'duplicate' ? 2 : 1);
+        if ($outcome === 'unrelated') {
+            $response->assertStatus(500)->assertExactJson([
+                'error' => ['type' => 'server_error', 'message' => 'An unexpected error occurred.'],
+            ]);
+            $this->postJson($url, $payload)->assertOk();
+            expect(ImageGenerationProviderEvent::query()->count())->toBe(2)
+                ->and(DB::table('jobs')->count())->toBe(2);
+
+            return;
+        }
+
+        $response->assertOk()->assertExactJson(['status' => 'ok']);
+    })->with(['duplicate', 'superseded', 'unrelated']);
+
+    it('requires a successful save before acknowledging and dispatching', function (): void {
+        makeTestRecordAndAttempt('tok-save', 'job-save');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-save';
+        $payload = ['id' => 'job-save', 'status' => 'processing'];
+        $cancel = true;
+        ImageGenerationProviderEvent::creating(static function () use (&$cancel): ?bool {
+            return $cancel ? false : null;
+        });
+
+        $this->postJson($url, $payload)->assertStatus(500);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(0)
+            ->and(DB::table('jobs')->count())->toBe(0);
+        $cancel = false;
+        $this->postJson($url, $payload)->assertOk();
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(1)
+            ->and(DB::table('jobs')->count())->toBe(1);
+    });
+
+    it('still acknowledges a durable duplicate if the queue becomes unavailable', function (): void {
+        makeTestRecordAndAttempt('tok-durable', 'job-durable');
+        $url = '/api/v1/webhooks/providers/replicate?callback_token=tok-durable';
+        $payload = ['id' => 'job-durable', 'status' => 'processing'];
+        $this->postJson($url, $payload)->assertOk();
+        config()->set('queue.default', 'sync');
+        $this->postJson($url, $payload)->assertOk()->assertExactJson(['status' => 'ok']);
+        expect(ImageGenerationProviderEvent::query()->count())->toBe(1)
+            ->and(DB::table('jobs')->count())->toBe(1);
     });
 });
 

@@ -1866,8 +1866,6 @@ describe('fallback path nonterminal Ready guard', function (): void {
                 'settled' => false,
                 'rejected' => false,
                 'rejection_reason' => null,
-                'reported_cost' => '3',
-                'reported_currency' => null,
                 'amount_micros' => 30_000,
             ]);
 
@@ -1880,8 +1878,6 @@ describe('fallback path nonterminal Ready guard', function (): void {
                 'settled' => false,
                 'rejected' => true,
                 'rejection_reason' => 'unsupported_currency',
-                'reported_cost' => '3',
-                'reported_currency' => 'JPY',
                 'amount_micros' => null,
             ]);
 
@@ -1889,8 +1885,13 @@ describe('fallback path nonterminal Ready guard', function (): void {
         expect($ackBad->status)->toBe(GenerationStatus::Queued)
             ->and($ackBad->price)->toBeNull()
             ->and($ackBad->priceEvidenceRejected)->toBeTrue()
-            ->and($ackBad->priceObservation['rejected'] ?? null)->toBeTrue()
-            ->and($ackBad->priceObservation['rejection_reason'] ?? null)->toBe('malformed_cost');
+            ->and($ackBad->priceObservation)->toBe([
+                'stage' => 'submit_ack',
+                'settled' => false,
+                'rejected' => true,
+                'rejection_reason' => 'malformed_cost',
+                'amount_micros' => null,
+            ]);
     });
 
     it('captures unsettled observation on BFL explicit 4xx without leaking into ErrorNormalizer and omits on 408 or 5xx', function (): void {
@@ -1923,8 +1924,6 @@ describe('fallback path nonterminal Ready guard', function (): void {
                     'settled' => false,
                     'rejected' => false,
                     'rejection_reason' => null,
-                    'reported_cost' => '2.5',
-                    'reported_currency' => null,
                     'amount_micros' => 25_000,
                 ]);
             $normalized = ErrorNormalizer::fromException($e);
@@ -2020,7 +2019,14 @@ describe('fallback path nonterminal Ready guard', function (): void {
                 ->and($zeroPrice->amountMicros)->toBe(0)
                 ->and($zeroPrice->currency)->toBe('USD')
                 ->and($zeroPrice->source)->toBe('provider')
-                ->and($modelDriver->hasRejectedProviderPriceEvidence(['cost' => $zeroCost, 'currency' => 'USD']))->toBeFalse();
+                ->and($modelDriver->hasRejectedProviderPriceEvidence(['cost' => $zeroCost, 'currency' => 'USD']))->toBeFalse()
+                ->and($modelDriver->extractPriceObservation(['cost' => $zeroCost, 'currency' => 'USD'], 'terminal_failed', true))->toBe([
+                    'stage' => 'terminal_failed',
+                    'settled' => true,
+                    'rejected' => false,
+                    'rejection_reason' => null,
+                    'amount_micros' => 0,
+                ]);
         }
 
         $ordinaryPrice = $modelDriver->extractExplicitProviderPrice(['cost' => 4.5, 'currency' => 'USD']);

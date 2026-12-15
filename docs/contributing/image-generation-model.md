@@ -1,0 +1,176 @@
+# Image generation model mapping
+
+The [checker](../../apps/execution-plane/internal/imagegenerationformal/)
+uses Go 1.26.10 and the standard library only. It does not import the product
+or call providers. The models check separate safety properties, not the
+composition of webhook handling with billing. The policy sources are:
+
+- [Company credit directive](../../apps/control-plane/substrate/directives/billing/DRC-company-credit-and-spend-limits.md)
+  and [customer expectation](../../apps/control-plane/substrate/expectations/billing/EXP-company-credit-and-spend-limits.md)
+- [Async lifecycle](../../apps/control-plane/substrate/directives/images/DRC-async-image-generation-lifecycle.md)
+  and [generation retention](../../apps/control-plane/substrate/directives/images/DRC-generation-scoped-media-retention.md)
+
+`explore.go` starts a breadth-first search at each zero value. It checks every
+input at every reachable state, including retries, rejected inputs and edges
+back to known states. Replies and dispatch effects are checked even on state
+self-loops. The search ends when the queue drains, not at a trace length.
+`checker_test.go` checks the resulting counts and injects incorrect transitions
+that must produce named counterexamples with a trace. Depth is the longest
+shortest path from the root.
+
+| Root | Inputs | States | Edges | Depth |
+| --- | ---: | ---: | ---: | ---: |
+| `fallback{}` | 19 | 2,345 | 44,555 | 10 |
+| `webhook{}` | 18 | 60 | 1,080 | 6 |
+
+## Fallback evidence
+
+`fallback.go` starts before acceptance with no attempts, frozen identities or
+known customer amount. It samples zero to two ordered attempt rows. Each row
+is a snapshot, not an upstream execution. The parent can close even over an
+unfinished snapshot to test rejection. A missing second row differs from a
+terminal row with no submission evidence. Only submitted rows contribute.
+
+`settle` asks for the **exceptional** charge, not the ordinary fully priced
+or legacy path. A false result means no known charge from this policy.
+`freeze` is a separate logical step even when PHP calls both operations
+within one settlement. Each absorbed identity can acquire a late supplier
+price once. Integers stand for exact units at parity: 2 for a priced failure,
+3 for a priced success, 0 for explicit zero, 7 for a late price and -1 for
+missing evidence, never a debit. The model excludes price extraction,
+revisions of non-absorbed amounts, decimal conversion, ledger writes, graph
+purge and corrupted stored masks.
+
+The following mappings use unique Pest title prefixes from
+[FallbackImageBillingPolicyTest](../../apps/control-plane/tests/Feature/Services/Billing/FallbackImageBillingPolicyTest.php).
+PHP entry points are relative to `apps/control-plane/app`.
+
+- `pin`, `legacy`, `invalid`: `Actions/v1/Image/Generate` calls
+  `FallbackBillingPolicy::initialPin`. `serverPinOnlyAtAcceptance` forbids
+  repinning. Cases: `pins new Generate acceptances` and
+  `leaves legacy unmarked and malformed policy versions unchanged`.
+- Attempt snapshots, `terminal`, `expire`, `loseKey`, `freeze`:
+  `Services/Billing/FallbackBillingPolicy::freezeIfEligible` checks the pin,
+  deadline, key, terminal parent and attempts, then classifies submissions.
+  `exactEligibleFailures` requires exactly the submitted, certain, unpriced
+  failures. Ambiguous failures (including missing certainty), rejected price
+  evidence and unpriced successes block the entire exception. Cases:
+  `does not freeze missing`, `rejects frozen charge resolution for non-terminal`,
+  `fails closed and keeps hold open for non-absorbable outcomes`,
+  `preserves sticky ACK rejected JPY`, `freezes only strictly before` and
+  `does not freeze while the generation key is lost`.
+- `settle`, `lateFirst`, `lateSecond`, repeated `freeze` and `settle`:
+  `SourceBindingValidator::mediaSettlementEvidence` consumes
+  `FallbackBillingPolicy::resolveCustomerCharge`. `freezeBeforeKnown`,
+  `immutableAbsorbedSet` and `verifiedSumWithoutRetrocharge` distinguish a
+  known zero from an unresolved hold and exclude even later priced absorbed
+  identities. Cases: `settles verified fallback`, `settles all-failed`,
+  `settles priced zero`, `includes BFL failed reported cost`,
+  `keeps an already frozen mask` and `freezes absorbed attempts before settlement`.
+
+## Provider callbacks
+
+`webhook.go` starts with one active, current, nonterminal attempt and no event,
+job or winner. One callback identity can recur. Authentication and correlation
+are input classes, not implementations of cryptography or lookup. A matched
+callback assumes usable key material. The safe-ignore class includes confirmed
+missing keys, not storage faults. Expiry means `now >= expires_at` and never
+reverses. Supersession removes the attempt from active work.
+
+The model splits commit from dispatch. While dispatch is pending it accepts
+only dispatch success, failure or interruption. A job bit means dispatch has
+occurred and redelivery is possible, not that a queue contains exactly one job.
+A stale lease represents a dead worker, not a second concurrent publisher.
+The worker and poller each offer one terminal outcome. Only the winning
+publication counts. There is no scheduling fairness or eventual delivery claim.
+
+- [HandleTest](../../apps/control-plane/tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php):
+  `Actions/v1/ProviderWebhook/Handle::handle` calls
+  `ProviderDispatcher::parseProviderWebhook` before ingestion.
+  `authenticateFirst` and `safeIgnore` cover `unauthenticated`, `unmatched`,
+  superseded, terminal and expired callbacks. Cases: `rejects webhook when
+  secret is configured`, `acknowledges an unmatched webhook`, `ignores a
+  webhook for a superseded attempt`, `acknowledges a webhook for an expired
+  generation` and `checks request and attempt eligibility again`.
+- `Handle` ingestion and `scheduleDispatch`: `callback` commits queued work
+  before `dispatch`. `noQueue`, `rollback` (ingestion fault) and `conflict`
+  (recheck after an insert conflict) cannot acknowledge a matched active
+  callback without a durable event. `noUndurableSuccess`, `commitBeforeDispatch`
+  and `liveDuplicateIsInert` map to `refuses synchronous fallback`,
+  `retries a correlation or persistence fault`, `requires a successful save`,
+  `acknowledges an insert conflict`, `does not enqueue a job when the transaction
+  rolls back`, `does not enqueue a second job` and `still acknowledges a durable
+  duplicate`. The outer test transaction rollback checks absence of enqueue,
+  not the HTTP error path. `dispatchError` leaves failed work when marking
+  succeeds. Case: `leaves a recoverable event on queue dispatch failure`.
+- [RecoverProviderWebhookEventsTest](../../apps/control-plane/tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php):
+  `Console/Commands/RecoverProviderWebhookEvents::handle` selects failed or
+  stale queued/processing rows while active. `boundedActiveRecovery` models
+  `recover` and `batchFull` as positions 50 and 51 in one ordered selection.
+  `recovers failed, stale queued, and stale processing webhook events within the active window`
+  starts with an empty jobs table. A stale queued row without a job represents
+  the persisted state after `interrupt` and `age`, not a simulated process crash.
+  `dispatches the oldest 50 eligible events and recovers event 51 after the first batch is claimed`
+  creates 51 eligible rows in reverse `updated_at` order with distinct times.
+  It checks the event IDs in job payloads against the oldest 50 events in ascending
+  `updated_at` order and checks that event 51 stays queued without a job. The fixture then
+  gives the first 50 fresh processing leases. A second invocation must enqueue
+  only event 51.
+- [ProcessProviderWebhookEventTest](../../apps/control-plane/tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php):
+  `Jobs/AI/ProcessProviderWebhookEvent::claimEvent` and `execute` map to
+  `claim`, `age`, `fail` and `finish`. `exclusiveLeaseAndReclaim` checks live
+  exclusion and reclaim from 240 seconds, beyond the 180-second job timeout.
+  `noExpiredEffects` blocks work at expiry. Cases: `does not second-process`,
+  `recovers a dead worker`, `no-ops at and after the exact expires_at deadline`,
+  `no-ops when the attempt is superseded` and HandleTest's `marks a live
+  processing error` and `retries a stale processing event`.
+- `poll`, `finish`: `Jobs/AI/PollImageGenerationRequest::handle` and
+  `ProviderWebhookProcessor::process` use the shared finalization path.
+  `oneTerminalWinner` and `terminalConvergence` map to `converges cleanly
+  when polling finalizes` in the worker suite, `does not double count` in
+  HandleTest and `no-ops for a terminal request` and `no-ops without polling`
+  in [PollImageGenerationRequestTest](../../apps/control-plane/tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php).
+
+Recovery dispatches without claiming. Until workers advance the first batch,
+repeated invocations can select the same rows. The test does not run workers
+or assume an order for tied timestamps. The PHP cases exercise representative orderings,
+not all interleavings. Neither the checker nor these mappings establish
+atomicity across database commit, queue publication, expiry during I/O or
+concurrent finalizers. They exclude queue internals, payload handling, real
+clock drift, artifacts, outbound delivery and worker overlap past timeout.
+
+## Run the checks
+
+From the repository root, confirm `go1.26.10` and run the fixed points and
+sensitivity tests:
+
+```bash
+make COMPOSE="podman compose" go ARGS="version"
+make COMPOSE="podman compose" go ARGS="test -count=1 -cover -v ./internal/imagegenerationformal"
+```
+
+Run the [testing database preflight](testing.md) first. Use only a disposable
+`testing` database, with `DB_URL` unset and no cached configuration. Run each
+suite below against the same source revision. To select a single case, pass
+its quoted title prefix as the second argument. These tests use PHP production
+entry points with synthetic data, not live provider calls.
+
+```bash
+conformance() {
+  make COMPOSE="podman compose" \
+    DC="podman compose exec -e DB_DATABASE=testing" \
+    test-laravel ARGS="$1 ${2:+--filter='$2'}"
+}
+conformance tests/Feature/Services/Billing/FallbackImageBillingPolicyTest.php
+conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php
+conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php
+conformance tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php
+conformance tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php
+```
+
+To rerun the two recovery cases individually in the same shell:
+
+```bash
+conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'recovers failed, stale queued'
+conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'dispatches the oldest 50 eligible events'
+```

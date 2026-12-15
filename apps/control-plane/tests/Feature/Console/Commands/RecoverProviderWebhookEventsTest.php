@@ -89,6 +89,8 @@ it('recovers failed, stale queued, and stale processing webhook events within th
     $terminal = createRecoveryFixture(ProviderEventStatus::FailedProcessing->value, now()->subMinutes(5), now()->addHour(), GenerationStatus::Succeeded);
     $nonWebhook = createRecoveryFixture(ProviderEventStatus::FailedProcessing->value, now()->subMinutes(5), now()->addHour(), GenerationStatus::Processing, 'polling');
 
+    expect(DB::table('jobs')->count())->toBe(0);
+
     $this->artisan('envai:recover-provider-webhook-events')->assertExitCode(0);
 
     $jobs = DB::table('jobs')->get();
@@ -103,6 +105,40 @@ it('recovers failed, stale queued, and stale processing webhook events within th
         ->and($dispatchedPayloads)->not->toContain((string) $expired->getKey())
         ->and($dispatchedPayloads)->not->toContain((string) $terminal->getKey())
         ->and($dispatchedPayloads)->not->toContain((string) $nonWebhook->getKey());
+});
+
+it('dispatches the oldest 50 eligible events and recovers event 51 after the first batch is claimed', function (): void {
+    $newest = now()->subSeconds(ProcessProviderWebhookEvent::PROCESSING_LEASE_SECONDS + 1);
+    $eventIds = [];
+    for ($offset = 0; $offset < 51; $offset++) {
+        $eventIds[] = createRecoveryFixture(ProviderEventStatus::Queued->value, $newest->copy()->subSeconds($offset))->getKey();
+    }
+
+    $deferredId = array_shift($eventIds);
+    $firstBatch = array_reverse($eventIds);
+    expect(DB::table('jobs')->count())->toBe(0);
+
+    $this->artisan('envai:recover-provider-webhook-events')->assertExitCode(0);
+
+    $payloads = DB::table('jobs')->orderBy('id')->pluck('payload');
+    expect($payloads)->toHaveCount(50);
+    foreach ($firstBatch as $index => $eventId) {
+        expect($payloads[$index])->toContain($eventId)->not->toContain($deferredId);
+    }
+
+    expect(ImageGenerationProviderEvent::query()->whereKey($deferredId)->firstOrFail()->status)
+        ->toBe(ProviderEventStatus::Queued->value);
+
+    ImageGenerationProviderEvent::query()->whereKey($firstBatch)->update([
+        'status' => ProviderEventStatus::Processing->value,
+        'updated_at' => now(),
+    ]);
+
+    $this->artisan('envai:recover-provider-webhook-events')->assertExitCode(0);
+
+    $jobs = DB::table('jobs')->orderBy('id')->pluck('payload');
+    expect($jobs)->toHaveCount(51)
+        ->and($jobs->last())->toContain($deferredId);
 });
 
 it('fails when queue connection is not durable', function (): void {

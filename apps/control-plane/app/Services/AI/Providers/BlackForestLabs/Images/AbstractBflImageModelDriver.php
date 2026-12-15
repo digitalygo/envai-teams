@@ -596,33 +596,12 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             return null;
         }
 
-        $reportedCurrency = null;
-        if ($hasCurrency) {
-            $reportedCurrency = is_string($rawPayload['currency'])
-                ? mb_substr(strtoupper(trim($rawPayload['currency'])), 0, 16)
-                : '[invalid_type]';
-        }
-
-        $reportedCost = null;
-        if ($hasCost) {
-            $rawCost = $rawPayload['cost'];
-            if (is_bool($rawCost)) {
-                $reportedCost = '[bool]';
-            } elseif (is_int($rawCost) || is_float($rawCost)) {
-                $reportedCost = is_finite((float) $rawCost) ? (string) $rawCost : '[non_finite]';
-            } elseif (is_string($rawCost)) {
-                $reportedCost = mb_substr(trim($rawCost), 0, 32);
-            } else {
-                $reportedCost = '[non_scalar]';
-            }
-        }
-
         $explicitPrice = $this->extractExplicitProviderPrice($rawPayload);
         $rejected = $explicitPrice === null && $this->hasRejectedProviderPriceEvidence($rawPayload);
 
         $rejectionReason = null;
         if ($rejected) {
-            $rejectionReason = ($reportedCurrency !== null && $reportedCurrency !== 'USD')
+            $rejectionReason = $this->hasUnsupportedCurrency($rawPayload)
                 ? 'unsupported_currency'
                 : 'malformed_cost';
         }
@@ -632,8 +611,6 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             'settled' => $settled && $explicitPrice !== null && ! $rejected,
             'rejected' => $rejected,
             'rejection_reason' => $rejectionReason,
-            'reported_cost' => $reportedCost,
-            'reported_currency' => $reportedCurrency,
             'amount_micros' => $explicitPrice?->amountMicros,
         ];
     }
@@ -669,7 +646,7 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             return false;
         }
 
-        if ($hasCurrency && (! is_string($rawPayload['currency']) || strtoupper(trim($rawPayload['currency'])) !== 'USD')) {
+        if ($this->hasUnsupportedCurrency($rawPayload)) {
             return true;
         }
 
@@ -680,10 +657,16 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
         return $this->extractExplicitProviderPrice($rawPayload) === null;
     }
 
-    public function extractExplicitProviderPrice(array $rawPayload): ?PriceData
+    private function hasUnsupportedCurrency(array $rawPayload): bool
     {
         $currency = $rawPayload['currency'] ?? null;
-        if ($currency !== null && (! is_string($currency) || strtoupper(trim($currency)) !== 'USD')) {
+
+        return $currency !== null && (! is_string($currency) || strtoupper(trim($currency)) !== 'USD');
+    }
+
+    public function extractExplicitProviderPrice(array $rawPayload): ?PriceData
+    {
+        if ($this->hasUnsupportedCurrency($rawPayload)) {
             return null;
         }
 
