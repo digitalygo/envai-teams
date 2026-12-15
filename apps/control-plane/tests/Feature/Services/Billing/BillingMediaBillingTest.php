@@ -151,7 +151,7 @@ it('keeps an unknown media hold reserved after purge without any source identifi
         ->and(BillingTransaction::query()->where('kind', 'consumption')->count())->toBe(0);
 });
 
-it('settles a held known media reservation during the purge hook before deleting it', function (): void {
+it('keeps a historical hold unknown when an attempt price exists without an attestation', function (): void {
     $company = $this->billingCompany();
     $admin = $this->billingAdmin($company);
     [$project, $apiKey, $workspace] = $this->billingProject($company, $admin);
@@ -170,11 +170,12 @@ it('settles a held known media reservation during the purge hook before deleting
     $absorbed = $ledger->absorbMediaGeneration((string) $request->getKey());
     $request->delete();
 
-    expect($absorbed->pricedTotal)->toBe('0.002000000000')
-        ->and($absorbed->unknownCount)->toBe(0)
+    expect($absorbed->pricedTotal)->toBe('0.000000000000')
+        ->and($absorbed->unknownCount)->toBe(1)
+        ->and($absorbed->heldTotal)->toBe('0.005000000000')
         ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
-        ->and($ledger->walletSnapshot((string) $company->getKey())->balance)->toBe('0.998000000000')
-        ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.000000000000')
+        ->and($ledger->walletSnapshot((string) $company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot((string) $company->getKey())->reserved)->toBe('0.005000000000')
         ->and(BillingTransaction::query()->where('kind', 'consumption')->count())->toBe(0);
 });
 

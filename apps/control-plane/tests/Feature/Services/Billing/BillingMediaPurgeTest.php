@@ -4,97 +4,258 @@ declare(strict_types=1);
 
 use App\Models\BillingMediaAggregate;
 use App\Models\BillingReservation;
+use App\Models\BillingSpendPeriod;
 use App\Models\BillingTransaction;
-use App\Models\BillingWallet;
 use App\Models\ImageGenerationRequestRecord;
+use App\Models\MediaStorageObject;
+use App\Services\AI\Enums\GenerationStatus;
+use App\Services\Billing\BillingException;
 use App\Services\Billing\BillingLedger;
 use App\Services\Billing\Data\ReservationContext;
+use App\Services\Billing\Data\ReservationSnapshot;
 use App\Services\Billing\Data\ReservationSource;
+use App\Services\Billing\FallbackBillingPolicy;
+use App\Services\Billing\MediaChargeAttestation;
+use App\Services\Cleanup\CleanupException;
+use App\Services\Cleanup\MediaProjectCleanup;
+use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\GenerationPurgeService;
+use App\Services\Media\MediaClock;
+use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\StagedUploadService;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
 use Tests\Support\BillingFixtures;
 
 uses(BillingFixtures::class);
 
 beforeEach(function (): void {
     config()->set('billing.enabled', true);
+    config()->set('envai.media.encryption_enabled', false);
+    Http::fake();
 });
 
-function purgeBillingSource(ImageGenerationRequestRecord $request): ReservationSource
+function reservePurgeGeneration(string $companyId, ImageGenerationRequestRecord $request): ReservationSnapshot
 {
-    return new ReservationSource('media_generation', (string) $request->getKey(), null, null, null);
+    return app(BillingLedger::class)->reserve(
+        new ReservationContext($companyId, $request->project_id, $request->api_key_id, null, null, null, 'media_generation', $request->getKey()),
+        new ReservationSource('media_generation', $request->getKey(), null, null, null),
+        '0.005',
+    );
 }
 
-it('posts known media cost before graph purge and retains only the content-free aggregate', function (): void {
+function setMediaPurgeClock(DateTimeInterface $instant): void
+{
+    DB::statement(sprintf(
+        <<<'SQL'
+        create or replace function public.clock_timestamp() returns timestamptz language sql immutable as $body$ select timestamptz '%s' $body$
+        SQL,
+        $instant->format(DATE_ATOM),
+    ));
+    DB::statement('set local search_path = public, pg_catalog');
+}
+
+it('atomically charges only the live attestation and rolls back a failed graph deletion', function (bool $cleanup): void {
     $company = $this->billingCompany();
-    [$project, $apiKey] = $this->billingProject($company);
+    $admin = $this->billingAdmin($company);
+    [$project, $apiKey] = $this->billingProject($company, $admin);
     $ledger = app(BillingLedger::class);
     $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
-    $this->travelTo(now()->subHours(2)->subSecond());
+    $ledger->setLimit($project->getKey(), null, '1.00', null, $admin);
+    $ledger->setLimit($project->getKey(), $apiKey->getKey(), '1.00', null, $admin);
+    $now = app(MediaClock::class)->now();
+    setMediaPurgeClock($now);
+    $this->travelTo($now->copy()->subHours(2)->addSeconds(2));
     $request = $this->mediaRequest($project, $apiKey);
     $request->forceFill(['request_payload' => ['prompt' => 'private media request']])->save();
-    $this->mediaAttempt($request, 3000, 'USD');
-    $context = new ReservationContext(
-        (string) $company->getKey(),
-        (string) $project->getKey(),
-        (string) $apiKey->getKey(),
-        null,
-        null,
-        null,
-        'media_generation',
-        (string) $request->getKey(),
-    );
-    $reservation = $ledger->reserve($context, purgeBillingSource($request), '0.005');
+    $attempt = $this->mediaAttempt($request, 3000, 'USD');
+    $reservation = reservePurgeGeneration($company->getKey(), $request);
     $this->travelBack();
+    $request->update(['status' => GenerationStatus::Succeeded]);
+    app(FallbackBillingPolicy::class)->freezeIfEligible($request);
+    $snapshot = $request->fresh()->price_breakdown[MediaChargeAttestation::KEY];
+    expect($snapshot['amount'])->toBe('0.003000000000')
+        ->and($snapshot['currency'])->toBe('USD')
+        ->and($snapshot['frozen_at'])->toBeLessThan($request->expires_at->getTimestamp());
+    $attempt->update(['price_amount_micros' => 99999, 'price_currency' => 'EUR']);
+    app(FallbackBillingPolicy::class)->freezeIfEligible($request);
+    expect($request->fresh()->price_breakdown[MediaChargeAttestation::KEY])->toBe($snapshot);
+    setMediaPurgeClock($request->expires_at);
 
-    expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(1)
+    config()->set('envai.media.encryption_enabled', true);
+    $keys = $this->mock(MediaKeyStore::class);
+    $keys->shouldNotReceive('get', 'put');
+    $keys->shouldReceive('delete')->with(StagedUploadService::generationKeyId($request->getKey()))->once();
+    $fail = true;
+    DB::listen(function (QueryExecuted $query) use (&$fail): void {
+        if (str_contains($query->sql, 'from "image_generation_attempts"')) {
+            throw new LogicException('unexpected_attempt_read');
+        }
+        if ($fail && str_starts_with($query->sql, 'delete from "image_generation_requests"')) {
+            $fail = false;
+            throw new RuntimeException('synthetic_delete_failure');
+        }
+    });
+    $purge = function () use ($cleanup, $project): void {
+        if ($cleanup) {
+            app(MediaProjectCleanup::class)->purge($project->getKey());
+        } else {
+            app(GenerationPurgeService::class)->purgeExpiredRequests();
+        }
+    };
+    $periods = fn () => BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->get();
+    if ($cleanup) {
+        $object = MediaStorageObject::query()->create([
+            'object_kind' => 'generation_output',
+            'scope_id' => $request->getKey(),
+            'request_id' => $request->getKey(),
+            'disk' => 'synthetic',
+            'object_key' => 'media/retry',
+            'delete_state' => MediaObjectJournal::STATE_WRITTEN,
+            'written_at' => now(),
+        ]);
+        $disk = Mockery::mock();
+        Storage::shouldReceive('disk')->with('synthetic')->twice()->andReturn($disk);
+        $disk->shouldReceive('delete')->with('media/retry')->twice()->andReturn(true);
+        $disk->shouldReceive('exists')->with('media/retry')->twice()->andReturn(true, false);
+
+        expect($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
+        expect($fail)->toBeTrue()
+            ->and($object->fresh())->not->toBeNull()
+            ->and($request->fresh())->not->toBeNull()
+            ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
+            ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+            ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
+            ->and(BillingMediaAggregate::query()->count())->toBe(0)
+            ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.005000000000', '0.005000000000']);
+    }
+
+    expect($purge)->toThrow(RuntimeException::class, 'synthetic_delete_failure');
+    if ($cleanup) {
+        expect($object->fresh())->toBeNull();
+    }
+    expect(fn () => DB::transaction(function () use ($purge, $request, $keys): void {
+        $purge();
+        expect(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse();
+        $keys->shouldNotHaveReceived('delete');
+        throw new RuntimeException('synthetic_outer_rollback');
+    }))->toThrow(RuntimeException::class, 'synthetic_outer_rollback');
+    expect($request->fresh())->not->toBeNull()
+        ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
+        ->and(BillingMediaAggregate::query()->count())->toBe(0)
+        ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.005000000000', '0.005000000000']);
+
+    $purge();
+    $purge();
+    Http::assertNothingSent();
+    expect($periods()->pluck('spent_amount')->all())->toBe(['0.003000000000', '0.003000000000'])
+        ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.000000000000', '0.000000000000'])
         ->and(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse()
         ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
-        ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('balance_amount'))->toBe('0.997000000000')
-        ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('reserved_amount'))->toBe('0.000000000000')
-        ->and(BillingTransaction::query()->where('kind', 'consumption')->count())->toBe(0);
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('0.997000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.000000000000')
+        ->and(BillingTransaction::query()->whereIn('kind', ['consumption', 'consumption_adjustment'])->count())->toBe(0);
 
-    $aggregate = BillingMediaAggregate::query()->where('project_id', $project->getKey())->firstOrFail();
-
+    $aggregate = BillingMediaAggregate::query()->where('project_id', $project->getKey())->sole();
     expect($aggregate->priced_total)->toBe('0.003000000000')
         ->and($aggregate->priced_observations)->toBe(1)
         ->and($aggregate->unknown_observations)->toBe(0)
         ->and(array_intersect(['request_id', 'generation_id', 'opaque_id'], array_keys($aggregate->getAttributes())))->toBe([])
+        ->and($aggregate->toJson())->not->toContain($request->getKey(), $attempt->getKey(), $reservation->id, 'private media request')
         ->and(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(0);
-});
+})->with(['scheduled purge' => false, 'project cleanup' => true]);
 
-it('preserves only an unknown aggregate hold when purging an unpriced generation', function (): void {
+it('preserves only an unknown aggregate hold when purging an unpriced generation', function (bool $cleanup): void {
     $company = $this->billingCompany();
     [$project, $apiKey] = $this->billingProject($company);
     $ledger = app(BillingLedger::class);
     $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
     $this->travelTo(now()->subHours(2)->subSecond());
     $request = $this->mediaRequest($project, $apiKey);
-    $context = new ReservationContext(
-        (string) $company->getKey(),
-        (string) $project->getKey(),
-        (string) $apiKey->getKey(),
-        null,
-        null,
-        null,
-        'media_generation',
-        (string) $request->getKey(),
-    );
-    $reservation = $ledger->reserve($context, purgeBillingSource($request), '0.005');
+    $reservation = reservePurgeGeneration($company->getKey(), $request);
     $this->travelBack();
 
-    expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(1)
-        ->and(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse()
+    if ($cleanup) {
+        app(MediaProjectCleanup::class)->purge($project->getKey());
+    } else {
+        expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(1);
+    }
+    expect(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse()
         ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
-        ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('balance_amount'))->toBe('1.000000000000')
-        ->and(BillingWallet::query()->where('company_id', $company->getKey())->value('reserved_amount'))->toBe('0.005000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
         ->and(BillingTransaction::query()->where('kind', 'consumption')->count())->toBe(0);
 
-    $aggregate = BillingMediaAggregate::query()->where('project_id', $project->getKey())->firstOrFail();
-
+    $aggregate = BillingMediaAggregate::query()->where('project_id', $project->getKey())->sole();
     expect($aggregate->priced_total)->toBe('0.000000000000')
         ->and($aggregate->priced_observations)->toBe(0)
         ->and($aggregate->unknown_observations)->toBe(1)
         ->and($aggregate->held_total)->toBe('0.005000000000')
         ->and($aggregate->held_observations)->toBe(1)
         ->and(array_intersect(['request_id', 'generation_id', 'opaque_id'], array_keys($aggregate->getAttributes())))->toBe([]);
+})->with(['scheduled purge' => false, 'project cleanup' => true]);
+
+it('distinguishes a verified zero from missing, copied, tampered, and late evidence', function (): void {
+    $company = $this->billingCompany();
+    [$project, $apiKey] = $this->billingProject($company);
+    $ledger = app(BillingLedger::class);
+    $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+    $now = app(MediaClock::class)->now();
+    setMediaPurgeClock($now);
+    $this->travelTo($now->copy()->subHours(2)->addSeconds(3));
+    $policy = app(FallbackBillingPolicy::class);
+    $first = null;
+    foreach (['zero', 'copy', 'negative', 'currency', 'deadline', 'tampered', 'missing', 'late'] as $case) {
+        $request = $this->mediaRequest($project, $apiKey);
+        $reservation = reservePurgeGeneration($company->getKey(), $request);
+        $attempt = $this->mediaAttempt($request, $case === 'zero' ? 0 : 3000, 'EUR');
+        $request->update(['status' => GenerationStatus::Succeeded]);
+        if ($case === 'late') {
+            $request->update([
+                'price_amount_micros' => 3000,
+                'price_currency' => 'EUR',
+                'usage' => [MediaChargeAttestation::KEY => $first],
+                'request_payload' => ['billing' => ['customer_charge' => $first]],
+            ]);
+            BillingReservation::query()->whereKey($reservation->id)->update([
+                'settlement_key' => 'media:'.$request->getKey().':all',
+                'source_amount' => '0.003000000000',
+                'source_currency' => 'EUR',
+            ]);
+
+            continue;
+        }
+        $policy->freezeIfEligible($request);
+        $snapshot = $request->fresh()->price_breakdown[MediaChargeAttestation::KEY];
+        $first ??= $snapshot;
+        $changed = match ($case) {
+            'copy' => $first,
+            'negative' => ['amount' => '-1.000000000000'] + $snapshot,
+            'currency' => ['currency' => 'JPY'] + $snapshot,
+            'deadline' => ['frozen_at' => $request->expires_at->getTimestamp()] + $snapshot,
+            'tampered' => ['amount' => '0.004000000000'] + $snapshot,
+            'missing' => null,
+            default => $snapshot,
+        };
+        $request->update(['price_breakdown' => [MediaChargeAttestation::KEY => $changed]]);
+    }
+    setMediaPurgeClock($request->expires_at);
+    $policy->freezeIfEligible($request);
+    expect($request->fresh()->price_breakdown)->toBeNull()
+        ->and(fn () => $ledger->settle($reservation->id, '0.003', 'EUR', $attempt->getKey()))->toThrow(BillingException::class, 'billing source expired');
+    $this->travelBack();
+
+    expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(8);
+    $aggregate = BillingMediaAggregate::query()->sole();
+    expect($aggregate->priced_total)->toBe('0.000000000000')
+        ->and($aggregate->priced_observations)->toBe(1)
+        ->and($aggregate->unknown_observations)->toBe(7)
+        ->and($aggregate->held_observations)->toBe(7)
+        ->and($aggregate->held_total)->toBe('0.035000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.035000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000');
 });

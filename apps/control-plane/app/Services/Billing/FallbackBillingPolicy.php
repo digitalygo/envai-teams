@@ -4,14 +4,20 @@ declare(strict_types=1);
 
 namespace App\Services\Billing;
 
+use App\Models\BillingReservation;
 use App\Models\ImageGenerationAttemptRecord;
+use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Responses\PriceData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Lifecycle\AttemptPriceOutcome;
+use App\Services\AI\Lifecycle\DurableAttemptPriceEvidence;
 use App\Services\Media\MediaClock;
 use App\Services\Media\StagedUploadService;
 use Brick\Math\BigInteger;
-use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 final readonly class FallbackBillingPolicy
@@ -21,6 +27,8 @@ final readonly class FallbackBillingPolicy
     public const string VERSION = 'verified-fallback-v1';
 
     public const string SCOPE = 'verified_components';
+
+    private const string EFFECTIVE_PRICES = '_envai_charge_components_v1';
 
     private const array PRICE_OBSERVATION_STAGES = [
         'submit_ack',
@@ -176,48 +184,165 @@ final readonly class FallbackBillingPolicy
         return is_array($pin) && ($pin['version'] ?? null) === self::VERSION;
     }
 
-    public function freezeIfEligible(ImageGenerationRequestRecord $request): void
+    public function freezeIfEligible(ImageGenerationRequestRecord $request): bool
     {
-        if (! $this->hasValidPolicyPin($request)) {
+        $view = $this->firstChargeView($request);
+        if ($view === null) {
+            return false;
+        }
+
+        $request->setRawAttributes($view->getAttributes(), true);
+
+        return true;
+    }
+
+    public function firstChargeView(ImageGenerationRequestRecord $request, ?string $observationId = null): ?ImageGenerationRequestRecord
+    {
+        return DB::transaction(function () use ($request, $observationId): ?ImageGenerationRequestRecord {
+            $locked = $this->activeLockedRequest($request);
+            if ($locked === null || ! $this->retentionActive($locked->expires_at)) {
+                return null;
+            }
+
+            $pin = $locked->price_breakdown[self::POLICY_KEY] ?? null;
+            $reservation = Schema::hasTable('billing_reservations')
+                ? BillingReservation::query()->where('image_generation_request_id', $locked->getKey())->first()
+                : null;
+            if ($reservation?->status === BillingReservation::STATUS_SETTLED
+                || ($reservation !== null && MediaChargeAttestation::verifiedAmount($locked, $reservation) !== null)) {
+                return $locked;
+            }
+            if (($pin['absorption_frozen'] ?? false) === true) {
+                $this->applyPostedComponents($locked);
+
+                return $locked;
+            }
+            if (! $this->generationKeyAvailable($locked) || ! $this->prepareLiveCharge($locked, $reservation, $observationId)) {
+                return null;
+            }
+
+            return $locked;
+        });
+    }
+
+    private function prepareLiveCharge(ImageGenerationRequestRecord $locked, ?BillingReservation $reservation, ?string $observationId): bool
+    {
+        if ($this->hasPolicyPin($locked) && ! $this->hasValidPolicyPin($locked)) {
+            return true;
+        }
+
+        $attempts = $locked->attempts()->orderBy('attempt_number')->orderBy('id')->get();
+        $locked->setRelation('attempts', $attempts);
+        $resolver = app(DurableAttemptPriceEvidence::class);
+        $overrides = [];
+        $selected = $observationId === null ? $this->submittedAttempts($attempts) : $attempts->only([$observationId]);
+        foreach ($selected as $attempt) {
+            $events = ImageGenerationProviderEvent::query()
+                ->where('request_id', $locked->getKey())->where('attempt_id', $attempt->getKey())
+                ->where('provider', $attempt->provider)->whereIn('event_kind', ['webhook', 'polling'])
+                ->cursor();
+            $price = $resolver->resolve($locked, $attempt, $events);
+            if ($price === AttemptPriceOutcome::Unknown) {
+                return false;
+            }
+            if ($price instanceof PriceData && ((string) $price->amountMicros !== (string) $attempt->price_amount_micros
+                || $price->currency !== strtoupper(trim((string) $attempt->price_currency)))) {
+                $overrides[$attempt->getKey()] = [
+                    'micros' => $price->amountMicros,
+                    'currency' => $price->currency,
+                    'original' => (string) $attempt->price_amount_micros,
+                ];
+                $attempt->price_amount_micros = $price->amountMicros;
+                $attempt->price_currency = $price->currency;
+            }
+        }
+
+        if ($locked->status->isTerminal() && $this->hasValidPolicyPin($locked)) {
+            $this->freezeAbsorbedAttempts($locked, $attempts);
+        }
+
+        if ($reservation === null) {
+            return true;
+        }
+
+        $attest = $locked->status->isTerminal() && $observationId === null && $reservation->settlement_key === null
+            && MediaChargeAttestation::bound($locked, $reservation)
+            && $attempts->every(fn (ImageGenerationAttemptRecord $attempt): bool => $attempt->status->isTerminal());
+        if (! $attest && $overrides === []) {
+            return true;
+        }
+
+        return $this->storeVerifiedCharge($locked, $reservation, $observationId, $overrides, $attest);
+    }
+
+    public function applyPostedComponents(ImageGenerationRequestRecord $request): void
+    {
+        $overrides = $request->price_breakdown[self::EFFECTIVE_PRICES] ?? [];
+        if ($overrides === []) {
             return;
         }
 
-        if (! $this->retentionActive($request->expires_at)) {
-            return;
+        foreach ($request->attempts as $attempt) {
+            $component = $overrides[$attempt->getKey()] ?? null;
+            if ($component === null) {
+                continue;
+            }
+            if (! is_array($component) || ! is_string($component['original'] ?? null)
+                || ! is_int($component['micros'] ?? null) || $component['micros'] < 0
+                || ! in_array($component['currency'] ?? null, ['USD', BillingConfig::CURRENCY], true)) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+            if ($component['original'] === (string) $attempt->price_amount_micros) {
+                $attempt->price_amount_micros = $component['micros'];
+                $attempt->price_currency = $component['currency'];
+            }
+        }
+    }
+
+    private function storeVerifiedCharge(
+        ImageGenerationRequestRecord $locked,
+        BillingReservation $reservation,
+        ?string $observationId,
+        array $overrides,
+        bool $attest,
+    ): bool {
+        $breakdown = $locked->price_breakdown ?? [];
+        if (! is_array($breakdown) || array_key_exists(MediaChargeAttestation::KEY, $breakdown)) {
+            return false;
         }
 
-        if (! $this->generationKeyAvailable($request)) {
-            return;
+        $evidence = app(SourceBindingValidator::class)->generationEvidence($locked, $observationId);
+        if (! $evidence->known || $evidence->amount->isNegative() || ! in_array($evidence->sourceCurrency, ['USD', 'EUR'], true)) {
+            return true;
+        }
+        if ($overrides !== []) {
+            $breakdown[self::EFFECTIVE_PRICES] = $overrides;
+        }
+        if (! $attest) {
+            return $this->storeLiveBreakdown($locked, $breakdown);
         }
 
-        $pin = $request->price_breakdown[self::POLICY_KEY];
-        if (($pin['absorption_frozen'] ?? false) === true) {
-            return;
+        $snapshot = [
+            'amount' => $evidence->amount->toDecimalString(),
+            'currency' => $evidence->sourceCurrency,
+            'frozen_at' => ($this->clock ?? new MediaClock)->now()->getTimestamp(),
+        ];
+        $breakdown[MediaChargeAttestation::KEY] = $snapshot;
+        if (! $this->storeLiveBreakdown($locked, $breakdown)) {
+            return false;
+        }
+        $written = BillingReservation::query()->whereKey($reservation->getKey())
+            ->where('status', BillingReservation::STATUS_HELD)->whereNull('settlement_key')
+            ->update(['settlement_key' => MediaChargeAttestation::bindingKey($locked, $reservation, $snapshot)]);
+        if ($written !== 1) {
+            throw new BillingException('billing_reservation_conflict', 409);
         }
 
-        $locked = $this->activeLockedRequest($request);
+        return true;
+    }
 
-        if ($locked === null || ! $this->hasValidPolicyPin($locked)) {
-            return;
-        }
-
-        $lockedPin = $locked->price_breakdown[self::POLICY_KEY];
-        if (($lockedPin['absorption_frozen'] ?? false) === true) {
-            $request->setRawAttributes($locked->getAttributes(), true);
-
-            return;
-        }
-
-        if (! ($locked->status instanceof GenerationStatus && $locked->status->isTerminal())) {
-            return;
-        }
-
-        $attempts = ImageGenerationAttemptRecord::query()
-            ->where('request_id', (string) $locked->getKey())
-            ->orderBy('attempt_number')
-            ->orderBy('id')
-            ->get();
-
+    private function freezeAbsorbedAttempts(ImageGenerationRequestRecord $locked, Collection $attempts): void
+    {
         if ($attempts->count() < 2) {
             return;
         }
@@ -264,11 +389,24 @@ final readonly class FallbackBillingPolicy
             'version' => self::VERSION,
             'absorption_frozen' => true,
             'absorbed_attempt_ids' => $absorbedIds,
-            'frozen_at' => CarbonImmutable::now('UTC')->toIso8601String(),
+            'frozen_at' => ($this->clock ?? new MediaClock)->now()->utc()->toIso8601String(),
         ];
 
-        $locked->forceFill(['price_breakdown' => $breakdown])->save();
-        $request->setRawAttributes($locked->getAttributes(), true);
+        $this->storeLiveBreakdown($locked, $breakdown);
+    }
+
+    private function storeLiveBreakdown(ImageGenerationRequestRecord $locked, array $breakdown): bool
+    {
+        $written = ImageGenerationRequestRecord::query()->whereKey($locked->getKey())
+            ->whereRaw('expires_at > clock_timestamp()')
+            ->update(['price_breakdown' => json_encode($breakdown, JSON_THROW_ON_ERROR)]);
+        if ($written !== 1) {
+            return false;
+        }
+
+        $locked->forceFill(['price_breakdown' => $breakdown])->syncOriginalAttribute('price_breakdown');
+
+        return true;
     }
 
     public function resolveCustomerCharge(ImageGenerationRequestRecord $request): ?array
@@ -426,21 +564,21 @@ final readonly class FallbackBillingPolicy
 
     private function submittedAttempts(Collection $attempts): Collection
     {
-        return $attempts->filter(function (ImageGenerationAttemptRecord $attempt): bool {
-            if ($attempt->submitted_at !== null
-                || $attempt->provider_request_id !== null
-                || $attempt->provider_job_id !== null
-                || $attempt->price_amount_micros !== null) {
-                return true;
-            }
+        return $attempts->filter(self::wasSubmitted(...));
+    }
 
-            return in_array($attempt->status, [
+    private static function wasSubmitted(ImageGenerationAttemptRecord $attempt): bool
+    {
+        return $attempt->submitted_at !== null
+            || $attempt->getRawOriginal('provider_request_id') !== null
+            || $attempt->getRawOriginal('provider_job_id') !== null
+            || $attempt->price_amount_micros !== null
+            || in_array($attempt->status, [
                 GenerationStatus::Submitted,
                 GenerationStatus::Queued,
                 GenerationStatus::Processing,
                 GenerationStatus::Succeeded,
             ], true);
-        });
     }
 
     private function hasValidSupportedPrice(ImageGenerationAttemptRecord $attempt): bool

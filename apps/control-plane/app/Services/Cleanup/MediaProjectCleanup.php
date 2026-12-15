@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace App\Services\Cleanup;
 
-use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
-use App\Services\AI\Enums\GenerationStatus;
-use App\Services\Media\MediaBillingAggregateService;
+use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\StagedUploadService;
 use Illuminate\Support\Facades\DB;
@@ -20,34 +18,18 @@ final class MediaProjectCleanup
 {
     public function __construct(
         private readonly StagedUploadService $stagedUploads,
-        private readonly MediaBillingAggregateService $billing,
+        private readonly GenerationPurgeService $generations,
     ) {}
 
     public function purge(string $projectId): void
     {
-        $requests = ImageGenerationRequestRecord::query()
+        $deleteRequests = ImageGenerationRequestRecord::query()
             ->where('project_id', $projectId)
+            ->whereRaw('expires_at <= clock_timestamp()')
             ->orderBy('id')
-            ->get();
-        $deleteRequests = [];
+            ->pluck('id')->all();
 
-        foreach ($requests as $request) {
-            if ($request->expires_at->greaterThan(now())) {
-                continue;
-            }
-
-            if (! $this->neverSubmitted($request)) {
-                if ($this->terminal($request)) {
-                    $this->billing->reconcile($request);
-                } else {
-                    $this->billing->captureUnknown($request);
-                }
-            }
-
-            $deleteRequests[] = (string) $request->getKey();
-        }
-
-        $deleteUploads = ImageUploadRecord::query()
+        $uploadIds = ImageUploadRecord::query()
             ->where('project_id', $projectId)
             ->where(function ($query) use ($deleteRequests): void {
                 $query->where(function ($unbound): void {
@@ -59,9 +41,9 @@ final class MediaProjectCleanup
                 }
             })
             ->orderBy('id')
-            ->get();
+            ->pluck('id')->all();
 
-        $journalIds = $this->journalQuery($deleteRequests, $deleteUploads->modelKeys())
+        $journalIds = $this->journalQuery($deleteRequests, $uploadIds)
             ->orderBy('id')
             ->pluck('id')
             ->all();
@@ -70,62 +52,35 @@ final class MediaProjectCleanup
             throw new CleanupException('cleanup_media_unconfirmed');
         }
 
-        DB::transaction(function () use ($deleteRequests, $deleteUploads): void {
-            if ($deleteUploads->isNotEmpty()) {
+        DB::transaction(function () use ($projectId, $deleteRequests, $uploadIds): void {
+            foreach ($deleteRequests as $requestId) {
+                $this->generations->purgeExpiredRequest((string) $requestId, $projectId);
+            }
+
+            if ($uploadIds !== []) {
                 ImageUploadRecord::query()
-                    ->whereIn('id', $deleteUploads->modelKeys())
-                    ->orderBy('id')
-                    ->lockForUpdate()
-                    ->get();
+                    ->where('project_id', $projectId)
+                    ->whereIn('id', $uploadIds)
+                    ->whereNull('request_id')
+                    ->where('expires_at', '<=', now())
+                    ->delete();
             }
 
-            if ($deleteRequests !== []) {
-                ImageGenerationRequestRecord::query()
-                    ->whereIn('id', $deleteRequests)
-                    ->orderBy('id')
-                    ->lockForUpdate()
-                    ->get();
+            if ($this->journalQuery($deleteRequests, $uploadIds)->exists()) {
+                throw new CleanupException('cleanup_media_unconfirmed');
             }
 
-            if ($deleteUploads->isNotEmpty()) {
-                ImageUploadRecord::query()->whereIn('id', $deleteUploads->modelKeys())->delete();
-            }
-
-            ImageGenerationRequestRecord::query()->whereIn('id', $deleteRequests)->delete();
+            DB::afterCommit(function () use ($uploadIds): void {
+                foreach ($uploadIds as $uploadId) {
+                    try {
+                        $this->stagedUploads->deleteStagingKey((string) $uploadId);
+                    } catch (Throwable) {
+                    }
+                }
+            });
         });
 
-        foreach ($deleteRequests as $requestId) {
-            try {
-                $this->stagedUploads->deleteGenerationKey($requestId);
-            } catch (Throwable) {
-            }
-        }
-
-        foreach ($deleteUploads->modelKeys() as $uploadId) {
-            try {
-                $this->stagedUploads->deleteStagingKey((string) $uploadId);
-            } catch (Throwable) {
-            }
-        }
-
         $this->assertNoContentRemains($projectId);
-    }
-
-    private function terminal(ImageGenerationRequestRecord $request): bool
-    {
-        return $request->status instanceof GenerationStatus && $request->status->isTerminal();
-    }
-
-    private function neverSubmitted(ImageGenerationRequestRecord $request): bool
-    {
-        if ($request->status !== GenerationStatus::Accepted || $request->submitted_at !== null) {
-            return false;
-        }
-
-        return ! ImageGenerationAttemptRecord::query()
-            ->where('request_id', $request->getKey())
-            ->whereNotNull('submitted_at')
-            ->exists();
     }
 
     private function journalQuery(array $requestIds, array $uploadIds)

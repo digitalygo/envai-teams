@@ -2,8 +2,9 @@
 
 The [checker](../../apps/execution-plane/internal/imagegenerationformal/)
 uses Go 1.26.10 and the standard library only. It does not import the product
-or call providers. The models check separate safety properties, not the
-composition of webhook handling with billing. The policy sources are:
+or call providers. The charge model connects durable evidence to billing and
+deletion. It starts after ingestion, not inside the webhook dispatch model.
+The policy sources are:
 
 - [Company credit directive](../../apps/control-plane/substrate/directives/billing/DRC-company-credit-and-spend-limits.md)
   and [customer expectation](../../apps/control-plane/substrate/expectations/billing/EXP-company-credit-and-spend-limits.md)
@@ -14,7 +15,7 @@ composition of webhook handling with billing. The policy sources are:
 input at every reachable state, including retries, rejected inputs and edges
 back to known states. Replies and dispatch effects are checked even on state
 self-loops. The search ends when the queue drains, not at a trace length.
-`checker_test.go` checks the resulting counts and injects incorrect transitions
+`checker_test.go` and `charge_test.go` check counts and inject transitions
 that must produce named counterexamples with a trace. Depth is the longest
 shortest path from the root.
 
@@ -22,6 +23,7 @@ shortest path from the root.
 | --- | ---: | ---: | ---: | ---: |
 | `fallback{}` | 21 | 2,346 | 49,266 | 10 |
 | `webhook{}` | 18 | 62 | 1,116 | 6 |
+| `charge{}` | 20 | 6,659 | 133,180 | 12 |
 
 ## Fallback evidence
 
@@ -38,8 +40,10 @@ within one settlement. Each absorbed identity can acquire a late supplier
 price once. Integers stand for exact units at parity: 2 for a priced failure,
 3 for a priced success, 0 for explicit zero, 7 for a late price and -1 for
 missing evidence, never a debit. `known` means already accounted, not merely
-computable. `frozenAmount` represents the exact sum implied by stable,
-normalized financial facts, not a stored PHP amount. The model excludes price
+computable. `frozenAmount` represents the exact sum at a successful live attestation.
+Here a nonempty mask assumes that attestation succeeded. A stored mask alone
+does not imply it. The charge model separates the legacy mask from a snapshot.
+The fallback model excludes price
 extraction, revisions of non-absorbed amounts, decimal conversion, physical
 storage, ledger internals and corrupted stored masks.
 
@@ -52,8 +56,9 @@ PHP entry points are relative to `apps/control-plane/app`.
   repinning. Cases: `pins new Generate acceptances` and
   `leaves legacy unmarked and malformed policy versions unchanged`.
 - Attempt snapshots, `terminal`, `expire`, `loseKey`, `freeze`:
-  `Services/Billing/FallbackBillingPolicy::freezeIfEligible` checks the pin,
-  deadline, key, terminal parent and attempts, then classifies submissions.
+  `Services/Billing/FallbackBillingPolicy::freezeIfEligible` enters
+  `firstChargeView`. `prepareLiveCharge` resolves submitted components before
+  `freezeAbsorbedAttempts` classifies eligible failures.
   `exactEligibleFailures` requires exactly the submitted, certain, unpriced
   failures. Ambiguous failures (including missing certainty), rejected price
   evidence and unpriced successes block the entire exception. Cases:
@@ -83,15 +88,14 @@ other change after expiry except the first `purge`.
 - `read` represents an authorized status read. `guardedReads` forbids success
   after expiry or key loss and forbids raw content access by billing. See
   `Actions/v1/Image/Get::asController` and [GetActionTest](../../apps/control-plane/tests/Feature/Http/Actions/v1/Image/GetActionTest.php),
-  `returns status one second before` and `returns 404 when the generation key is no longer available`.
+  `returns status one second before` and
+  `returns 404 when the generation key is no longer available`.
 - `purge` models one successful deletion transaction for one reservation.
   `Services/Media/GenerationPurgeService::purgeExpiredRequests` locks an expired
-  request and calls `BillingLedger::absorbMediaGeneration` before deleting it.
-  `BillingReservationService::absorbMediaGeneration` calls `settle` only for a
-  held reservation. `purgeFrozenCharge` permits and requires first posting of
-  the pre-expiry verified sum, including a known zero. Exact addition of
-  unchanged normalized amounts is not repricing. No raw reread, reconstruction,
-  key restoration, retention extension or wait for evidence is allowed.
+  request through `purgeExpiredRequest`, which calls
+  `BillingLedger::absorbMediaGeneration` before deletion. `purgeFrozenCharge`
+  requires first posting of the pre-expiry attestation, including a known
+  zero, without summing attempts at deletion.
 - `liveDebitDelta` checks the debit on live settlement and retries.
   `accountedOnce` rejects a second posting during purge. `unknownBookkeeping`
   and `noChargeFromUnknown` preserve an unresolved hold without a debit or a
@@ -106,30 +110,118 @@ other change after expiry except the first `purge`.
 
 `TestFallbackPurge` and `FallbackImageBillingPolicyTest` case
 `purges expired fallback billing exactly once` cover first posting, prior
-settlement and a missed freeze. The PHP fixture supplies the pre-expiry mask
-and unchanged prices, then checks wallet, held and priced aggregates, supplier
-unknown counts, graph deletion and a second purge. It does not exercise the
-freeze write itself. [BillingMediaPurgeTest](../../apps/control-plane/tests/Feature/Services/Billing/BillingMediaPurgeTest.php)
-checks the ordinary known and unknown aggregate paths separately.
+settlement and a missed freeze. The PHP case also includes an ID-only legacy
+mask. It writes the live snapshot through `freezeIfEligible` in the attested
+cases, changes the priced attempt from 40,000 USD micros to 93,000 EUR micros,
+then checks balances, aggregates, deletion and replay after the deadline.
 
-### Conformance limits at 5d21b1c
+## First charge and atomic deletion
 
-Full conformance is blocked. `frozenFinancialFacts` assumes stable priced
-components. `freezeIfEligible` persists absorbed IDs and a timestamp, not the
-sum or a snapshot of non-absorbed prices. `resolveCustomerCharge` sums current
-attempt amounts. The `freezes absorbed attempts before settlement` case changes
-40,000 to 50,000 micros after freeze and observes a live adjustment. It does
-not show a price change during purge, but the mask alone cannot establish
-amount immutability. The unchanged-price purge case cannot close that gap.
+`charge.go` checks the 2026-12-15 decision in the company credit directive.
+One root selects one held reservation and one terminal submitted attempt:
+`ordinary` has no settled price, `ordinaryEUR` has a persisted price of 2 EUR,
+and `fallback` has a confirmed failed attempt plus a fixed successful peer
+worth 3 USD units under a valid pin. `legacyMask` starts expired with only
+absorbed IDs. Units represent exact normalized amounts, not floating point.
+An empty currency means no attestation. Zero with a currency is known.
 
-`submittedAttempts` and `SourceBindingValidator::wasSubmitted` can access
-provider identifiers when `submitted_at` is absent. With encryption enabled,
-`EncryptedGenerationIdentifier::get` can request a key and decrypt a non-null
-identifier. The model's raw-read prohibition is not proof that PHP avoids
-that path. Also, `Services/Cleanup/MediaProjectCleanup::purge` can call
-`MediaBillingAggregateService::reconcile` and `settleMediaGeneration` before
-its separate deletion transaction. That path does not map to the atomic
-`purge` edge. The checker cannot establish deletion-only settlement there.
+### Evidence before freeze
+
+Eight independent bits record the presence of durable same-attempt facts:
+callback and poll each offer 0 USD, 2 USD or unreadable evidence, plus a
+rejected price and a provisional unsettled quote. Repeated inputs are
+idempotent. `unrelated` covers a different attempt, job or irrelevant event.
+`freeze` reads the current set while live. `resolveBeforeFreeze` checks the
+result against a separate case table, not a preferred source or arrival order.
+
+- Equal verified pairs count once. Amount or currency disagreement and
+  rejected prices block both attestation and absorption. For unreadable
+  evidence the sampled independent proof is an exact observation from the
+  other channel. A quote alone cannot supply that proof. With no relevant
+  price or blocker, only the confirmed fallback failure is absorbed. A
+  verified failed component, including zero, is priced instead.
+- `liveChargeIntegrity` protects the pair and absorption decision from late
+  facts, repeated freeze and posting retries. `post` is the first live debit
+  and release after freeze. Both steps can occur within one PHP call. A
+  failed resolution leaves the hold intact. `expire` closes the live window,
+  including equality. `closedAtExpiry` rejects even a new evidence read.
+- `Services/AI/Lifecycle/DurableAttemptPriceEvidence::resolve` filters and
+  combines observations in `evaluate`, `pertinent` and `combine`.
+  [DurableAttemptPriceEvidenceTest](../../apps/control-plane/tests/Unit/Services/AI/Lifecycle/DurableAttemptPriceEvidenceTest.php)
+  covers `test_concordant_sources_and_duplicates_produce_one_exact_price_in_either_order`,
+  `test_rejected_or_conflicting_evidence_does_not_select_a_winner`,
+  `test_unreadable_callback_needs_independent_poll_verification`,
+  `test_unrelated_events_and_unsettled_quotes_do_not_change_failure_certainty`
+  and `test_expiry_before_and_during_evaluation_prevents_access_or_use`.
+- `FallbackBillingPolicy::prepareLiveCharge` passes resolved components to
+  `storeVerifiedCharge`. `SourceBindingValidator::mediaSettlementEvidence`
+  checks the bound snapshot on first settlement.
+  [DurableCallbackBillingTest](../../apps/control-plane/tests/Feature/Services/Billing/DurableCallbackBillingTest.php)
+  maps to `debits a single exact verified price`, `never settles or absorbs`,
+  `charges a verified failed component`, `uses independent poll proof` and
+  `lets the webhook job settle from its own processing event`. These cases
+  distinguish original attempt data from the effective price, check later
+  events and exercise an unrelated live correction after posting.
+
+### Deletion transaction
+
+`purge` and `cleanup` represent scheduled deletion and project cleanup.
+`Services/Cleanup/MediaProjectCleanup::purge` passes the project ID to the
+same `GenerationPurgeService::purgeExpiredRequest` used by the scheduler.
+The outer transaction locks the expired row, calls billing and deletes the
+graph. `BillingReservationService::absorbLockedGeneration` calls
+`MediaChargeAttestation::verifiedAmount` for a held, unaggregated reservation.
+It checks the amount, currency, freeze time, identity and reservation binding,
+not the mutable attempts. Key deletion after commit is not key recovery.
+
+- `deleteWithoutRecovery` requires graph removal without evidence retrieval.
+  `exactAttestedDebit` checks the pair and release together. `retainUnknownHold`
+  requires an unknown aggregate without debit or release when the snapshot
+  is absent. `noRepost` and `inertReplay` forbid a second posting. Outcomes
+  are edge effects. The deleted sink contains no financial or source data.
+- `rollbackPurge` and `rollbackCleanup` model a failed graph delete after
+  accounting. `atomicRollback` requires the entire prior state and no visible
+  effects. Either path may retry.
+  [BillingMediaPurgeTest](../../apps/control-plane/tests/Feature/Services/Billing/BillingMediaPurgeTest.php)
+  exercises both callers in `atomically charges only the live attestation`
+  and `preserves only an unknown aggregate hold`. The former injects a delete
+  failure, checks rollback, retries and checks wallet, both cap periods and
+  aggregate. It rejects attempt reads, key retrieval and HTTP calls.
+  `distinguishes a verified zero` checks missing, copied, tampered and late
+  evidence on scheduled deletion.
+- [BillingMediaBillingTest](../../apps/control-plane/tests/Feature/Services/Billing/BillingMediaBillingTest.php)
+  covers `keeps a historical hold unknown` despite a mutable price.
+  [ContentCleanupServiceTest](../../apps/control-plane/tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php)
+  covers `keeps the project intent pending while a live generation remains`,
+  `holds an ambiguous in-flight generation` and `reconciles an already paid
+  generation exactly before purging it`. The last case checks a supplier
+  aggregate, not a wallet debit.
+
+### Sensitivity and proof limits
+
+`TestChargeCounterexamples` requires 21 named mutations to yield nonempty
+traces with the expected invariant. For example, `ordinary callback0 poll2
+freeze` exposes either source preference. Other faults include absorbing an
+unreadable quote, repricing, changing currency, releasing an unknown hold,
+leaking a rolled-back debit and replaying deletion. The fixed point includes
+109,042 self-loops. No fairness, delivery or deletion latency is assumed.
+
+The checker assumes normalized evidence, correct correlation, a live key,
+valid binding on successful freeze and serialized transaction outcomes. It
+does not verify payload parsing, storage integrity, SQL isolation, expiry
+inside a transaction, object erasure or key custody. BFL event recovery in
+PHP is not evidence of equivalent behavior for other providers. A late fact
+models information available after freeze, not permission to ingest a late
+webhook. The checker excludes live adjustments of unrelated posted components,
+provider-specific catalog fallback and invalid snapshot encodings. It does
+not compose arbitrary multi-attempt graphs with queue interleavings.
+
+The model tracks currency on the debit to check snapshot identity. PHP
+validates the pair but applies the amount to the EUR wallet at parity. Wallet
+totals alone cannot establish source currency. The PHP cases sample paths,
+not every combination of callback, freeze, rollback and cross-path replay.
+The mapping is not a conformance result. Both checker and production tests
+must run on the same revision.
 
 ## Provider callbacks
 
@@ -175,7 +267,8 @@ publication counts. There is no scheduling fairness or eventual delivery claim.
   when marking succeeds. Case: `leaves a recoverable event on queue dispatch failure`.
 - `callback`, `expire`, `dispatch`: `Handle::scheduleDispatch` calls
   `activeRequest` after commit, before `dispatchDurably`. The HandleTest case
-  `acknowledges without dispatch when the database clock reaches the deadline after commit`
+  `acknowledges without dispatch when the database clock reaches the
+  deadline after commit`
   sets the database clock to the original deadline at that recheck. It checks
   the generic reply, one queued event, the unchanged deadline and zero jobs.
   `immutableDeadline` and `expiredAfterCommit` reject ignoring expiry while
@@ -185,15 +278,17 @@ publication counts. There is no scheduling fairness or eventual delivery claim.
   `Console/Commands/RecoverProviderWebhookEvents::handle` selects failed or
   stale queued/processing rows while active. `boundedActiveRecovery` models
   `recover` and `batchFull` as positions 50 and 51 in one ordered selection.
-  `recovers failed, stale queued, and stale processing webhook events within the active window`
+  `recovers failed, stale queued, and stale processing webhook events
+  within the active window`
   starts with an empty jobs table. A stale queued row without a job represents
   the persisted state after `interrupt` and `age`, not a simulated process crash.
-  `dispatches the oldest 50 eligible events and recovers event 51 after the first batch is claimed`
+  `dispatches the oldest 50 eligible events and recovers event 51 after
+  the first batch is claimed`
   creates 51 eligible rows in reverse `updated_at` order with distinct times.
   It checks the event IDs in job payloads against the oldest 50 events in ascending
-  `updated_at` order and checks that event 51 stays queued without a job. The fixture then
-  gives the first 50 fresh processing leases. A second invocation must enqueue
-  only event 51.
+  `updated_at` order and checks that event 51 stays queued without a job.
+  The fixture then gives the first 50 fresh processing leases. A second
+  invocation must enqueue only event 51.
 - [ProcessProviderWebhookEventTest](../../apps/control-plane/tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php):
   `Jobs/AI/ProcessProviderWebhookEvent::claimEvent` and `execute` map to
   `claim`, `age`, `fail` and `finish`. `exclusiveLeaseAndReclaim` checks live
@@ -241,6 +336,10 @@ conformance() {
 }
 conformance tests/Feature/Services/Billing/FallbackImageBillingPolicyTest.php
 conformance tests/Feature/Services/Billing/BillingMediaPurgeTest.php
+conformance tests/Feature/Services/Billing/BillingMediaBillingTest.php
+conformance tests/Feature/Services/Billing/DurableCallbackBillingTest.php
+conformance tests/Unit/Services/AI/Lifecycle/DurableAttemptPriceEvidenceTest.php
+conformance tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php
 conformance tests/Feature/Http/Actions/v1/Image/GetActionTest.php
 conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php
 conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php
@@ -251,7 +350,9 @@ conformance tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php
 To rerun the after-commit recheck and recovery cases individually in the same shell:
 
 ```bash
-conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php 'acknowledges without dispatch when the database clock reaches the deadline after commit'
-conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'recovers failed, stale queued'
-conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php 'dispatches the oldest 50 eligible events'
+conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php \
+  'acknowledges without dispatch when the database clock reaches'
+recovery=tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php
+conformance "$recovery" 'recovers failed, stale queued'
+conformance "$recovery" 'dispatches the oldest 50 eligible events'
 ```

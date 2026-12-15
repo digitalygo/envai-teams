@@ -16,6 +16,7 @@ use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Cleanup\CleanupException;
 use App\Services\Cleanup\ContentCleanupService;
 use App\Services\Cleanup\WorkspaceContentCleanup;
+use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Reporting\UsageReport;
 use App\Services\Wiki\WikiState;
@@ -23,6 +24,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
 use Tests\Support\InteractsWithContentCleanup;
@@ -224,6 +226,7 @@ describe('Content cleanup durability', function (): void {
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->last_error_code)->toBe('cleanup_media_pending');
 
+        advanceToCleanupDeadline($generation);
         $this->travel(3)->hours();
         $this->processCleanup();
 
@@ -266,6 +269,19 @@ describe('Content cleanup durability', function (): void {
             ->and($projectIntent->last_error_code)->toBe('cleanup_media_unconfirmed')
             ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeTrue()
             ->and(collect($response->json('data.cleanup'))->pluck('status'))->toContain(ContentCleanupIntent::STATUS_PENDING);
+
+        $this->processCleanup();
+        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($projectIntent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed')
+            ->and($generation->fresh())->not->toBeNull();
+
+        $disk = Storage::fake('not-configured-disk');
+        $disk->put('media/unknown-object', 'synthetic');
+        $this->processCleanup();
+        $disk->assertMissing('media/unknown-object');
+        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($generation->fresh())->toBeNull()
+            ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeFalse();
     });
 
     it('keeps the project intent pending while a live generation remains', function (): void {
@@ -691,6 +707,7 @@ describe('Content cleanup durability', function (): void {
             ->and(DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->exists())->toBeFalse()
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_PENDING);
 
+        advanceToCleanupDeadline($generation);
         $this->travel(3)->hours();
         $this->processCleanup();
 
@@ -775,6 +792,7 @@ describe('Content cleanup durability', function (): void {
             ->withArgs(fn (string $message, array $context): bool => $message === 'content_cleanup_overrun'
                 && $context['intent_id'] === $intent->getKey());
 
+        advanceToCleanupDeadline($generation);
         $this->travel(3)->hours();
         $this->processCleanup();
 
@@ -795,12 +813,15 @@ describe('Content cleanup durability', function (): void {
         $project = $this->createProject($company);
         [$key] = $this->projectKey($project);
         [$workspace] = $this->conversation($project);
-        $generation = ImageGenerationRequestRecord::factory()->expired()->create([
+        $generation = ImageGenerationRequestRecord::factory()->create([
             'project_id' => $project->getKey(),
             'api_key_id' => $key->getKey(),
             'status' => GenerationStatus::Succeeded,
         ]);
-        cleanupTerminalAttempt($generation, 1_500_000, 'USD');
+        $attempt = cleanupTerminalAttempt($generation, 1_500_000, 'USD');
+        app(MediaBillingAggregateService::class)->reconcile($generation);
+        $attempt->update(['price_amount_micros' => 2_500_000]);
+        advanceToCleanupDeadline($generation);
         new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
         config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
 
@@ -819,6 +840,17 @@ describe('Content cleanup durability', function (): void {
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
     });
 });
+
+function advanceToCleanupDeadline(ImageGenerationRequestRecord $request): void
+{
+    DB::statement(sprintf(
+        <<<'SQL'
+        create or replace function public.clock_timestamp() returns timestamptz language sql immutable as $body$ select timestamptz '%s' $body$
+        SQL,
+        $request->expires_at->toIso8601String(),
+    ));
+    DB::statement('set local search_path = public, pg_catalog');
+}
 
 function cleanupTerminalAttempt(ImageGenerationRequestRecord $request, int $amountMicros, string $currency): ImageGenerationAttemptRecord
 {

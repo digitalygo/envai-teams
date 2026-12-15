@@ -158,6 +158,23 @@ By explicit user approval on 20 November 2026, a narrow financial scope exceptio
   - No attempt IDs, prompt or media content, or credentials may appear in `billing.customer_charge`.
 - **Source binding and aggregates**: `SourceBinding` money settlement consumes the verified `billing.customer_charge` policy evidence when present. Original `MediaSource` aggregates are never converted to known and preserve their `unknown` observation counters, while `BillingMediaAggregate` (or existing JSON storage, without forcing a new schema) can track the separate customer-charged amount. No permanent per-generation financial evidence or retention extension is added, and existing idempotency, tenancy, fences, and native SDK-only transport rules remain intact.
 
+### Deletion-time billing reconciliation and pre-charge evidence decision record (PR #62, 2026-12-15)
+
+Authoritative decisions confirmed by Luca on 2026-12-15 (Orca item 36, `e250`) for PR #62 (`fix/cost-format` -> `alpha`). This subsection is a docs-only decision record and does not claim code implementation or runtime verification.
+
+- **Deletion-time billing reconciliation**:
+  - Both deletion paths may first debit only an exact customer amount and currency that were already attested and frozen before immutable expiry (`expires_at`), atomically with deletion, once.
+  - Deletion-time reconciliation must never use unwrapping keys or key material, call providers, recompute pricing, perform historical backfill, or delay deletion or purge.
+  - Historical ordinary holds (without an attested frozen customer charge) and fallback-pinned records without attestation become an unknown aggregate without charge and without hold release.
+  - Already-settled generations incur no re-debit.
+  - Live semantics while `now < expires_at` are otherwise preserved, and supplier accounting remains separate from customer charge.
+- **Pre-charge evidence admissibility**:
+  - Before the first charge, consider recoverable, durable, relevant, same-attempt evidence with no automatic source preference.
+  - Apply a single canonical verified price or concordant price once.
+  - An unresolved admissible conflict, or evidence that is irrecoverable and not independently verified, stays unknown without charging.
+  - Duplicate evidence, unrelated evidence, or the absence of relevant evidence do not by themselves block.
+  - The API contract and existing frozen or posted records do not reopen.
+
 ### ATP v3 events and HTTP error
 
 - Two new additive v3 event types: `billing.limit_reached` (scope `project` or `api_key`, currency EUR, nullable `reset_at`) and `billing.credit_exhausted` (company credit unavailable). Reasons distinguish a truly exhausted balance, temporarily reserved funds, and credit that is positive but insufficient for the next step, and never claim a false balance.
@@ -257,6 +274,10 @@ not apply to other companies or to shared or deployed environments.
 | Credit exhausted mid-turn | Event with the real turn ID, no extra terminal event |
 | Money channel unavailable | New paid steps refused, reads, SSE, Stop work |
 | Media purge with an unknown hold | Aggregate survives, hold not auto-released |
+| Deletion path with exact customer amount and currency attested and frozen before `expires_at` | Debits that exact frozen amount and currency atomically with deletion once, without key/material use, provider calls, recompute, backfill, or delay |
+| Deletion path on historical ordinary hold or fallback pin without attestation | Becomes unknown aggregate without charge and without hold release; already-settled records incur no re-debit |
+| Pre-charge evidence with single canonical verified or concordant price (no automatic source preference) | Applies that single canonical verified or concordant price once; duplicates, unrelated evidence, or no relevant evidence do not by themselves block |
+| Pre-charge evidence with unresolved admissible conflict or irrecoverable unverified evidence | Outcome stays unknown without charging; API contract and existing frozen or posted records do not reopen |
 | Top-up after a failed message | Message not resent |
 
 ## Acceptance criteria
@@ -279,6 +300,8 @@ not apply to other companies or to shared or deployed environments.
 - [ ] Media keeps no per-generation financial record after purge, only the allowed aggregate.
 - [ ] Version-pinned fallback image generations (`verified-fallback-v1`, at least two attempts) separate `billing.customer_charge` (verified priced attempt sum at `decimal:12` 1:1 USD/EUR parity, `unresolved_attempts: 0`, `absorption_frozen: true`, `priced_attempts + absorbed_unknown_failed_attempts == submitted_attempts`, no attempt IDs/content/credentials) from original `billing` supplier cost/provenance (`cost_usd` `null` when unknown), while `MediaSource` unknown observation counters remain unconverted and `BillingMediaAggregate` tracks customer-charged amounts separately.
 - [ ] Legacy unmarked image operations, direct non-fallback generations, and the three historical unknown-cost holds remain untouched and non-retroactive; ambiguous, uncertain, cancelled, unpriced-success, and unsupported-currency outcomes are never absorbed and retain unknown holds, and frozen absorbed attempts are never retroactively charged to the customer if supplier prices arrive later.
+- [ ] Under the 2026-12-15 PR #62 decision record (Luca, Orca item 36 `e250`), both deletion paths may first debit only an exact customer amount and currency already attested and frozen before `expires_at`, atomically with deletion once, with no key/material use, provider use, recompute, historical backfill, or delay; historical ordinary holds and fallback pins without attestation become unknown aggregates without charge or release, already-settled generations incur no re-debit, live semantics are otherwise preserved, and supplier accounting remains separate.
+- [ ] Under the 2026-12-15 PR #62 decision record (Luca, Orca item 36 `e250`), pre-charge resolution considers recoverable, durable, relevant, same-attempt evidence with no automatic source preference, applies a single canonical verified or concordant price once, leaves unresolved admissible conflicts or irrecoverable unverified evidence unknown, does not block solely on duplicates, unrelated evidence, or absence of relevant evidence, and never reopens the API contract or existing frozen or posted records.
 - [ ] `events-v2.json` is unchanged and the feature is off by default until explicit configuration.
 - [ ] Bounded local demo activation (`envai-console-demo-20261022`, prepared in `/home/lorenzo/.cache/envai-demo-billing-20261030` and not yet promoted) backs up the two preserved demo databases (`console_demo` and `envai_fake_filesystem`, never the disposable Pest `testing` database) and records only backup targets and PDO/database snapshot metadata (not dump content) first, runs only the two incremental billing migrations with zero provider or payment calls, and preserves all existing users, passwords, roles, permissions, projects, keys, cache/queue/HMAC worker settings, and data without reset, reseed, or free credit.
 - [ ] Postflight on an activated local demo confirms Laravel (`billing.enabled`) and Go (`BILLING_ENABLED`) gates are enabled together while shipped defaults outside the demo remain `false`, unfunded companies with automatic top-up off receive typed `402` on new paid work while reads, SSE, and Stop continue to work, and enabling `billing_payments.enabled` in test mode (`livemode = false`) leaves payment readiness false (`enabled: true` and `payments_configured: false` in the wallet JSON) until Stripe test secrets, `stripe.tax_code`, and return URLs are supplied.
@@ -292,6 +315,7 @@ not apply to other companies or to shared or deployed environments.
 - No demo fixture reset, no unrequested demo mutation outside the explicitly authorized local demo activation (`envai-console-demo-20261022`), no real payment, and no credential in this directive.
 - No actual cost approximation beyond the temporary Sprites exception, no automatic paid retry, no schema change in the provider billing changes beyond the narrow incremental migration permitting zero-valued Mistral OCR admission records (with no live migration or database reset in the policy or source slice), no new DOCX renderer for Wiki or direct/historical runs (superseded only for new protected chat DOCX attachments rendered locally in isolation to a validated `docx_pdf` PDF), and no free credit from the provider billing changes.
 - No claim of production deployment, verified real Stripe account operation, or live payment.
+- No claim of code implementation or runtime verification for the 2026-12-15 PR #62 decision record (Luca, Orca item 36 `e250`), and no reopening of the API contract or existing frozen or posted records.
 
 ## Open questions
 

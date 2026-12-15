@@ -42,6 +42,7 @@ use App\Services\Billing\BillingLedger;
 use App\Services\Billing\Data\ReservationContext;
 use App\Services\Billing\Data\ReservationSource;
 use App\Services\Billing\FallbackBillingPolicy;
+use App\Services\Billing\MediaChargeAttestation;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\StagedUploadService;
@@ -714,16 +715,16 @@ function fallbackPolicyFrozenPin(ImageGenerationRequestRecord $request): array
     return $request->fresh()->price_breakdown[FallbackBillingPolicy::POLICY_KEY] ?? [];
 }
 
-it('purges expired fallback billing exactly once', function (bool $frozen, bool $settled): void {
+it('purges expired fallback billing exactly once', function (bool $frozen, bool $settled, bool $legacy): void {
     $company = $this->billingCompany();
     [$project, $apiKey, $workspace] = $this->billingProject($company);
     $ledger = app(BillingLedger::class);
     $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
 
-    $this->travelTo(databaseClockNow()->subHours(2)->subMinute());
-    [$request, $failed, , $reservation] = eligiblePinnedRequest($company, $project, $apiKey, $workspace);
+    $this->travelTo(databaseClockNow()->subHours(2)->addSeconds($frozen ? 2 : -1));
+    [$request, $failed, $priced, $reservation] = eligiblePinnedRequest($company, $project, $apiKey, $workspace);
     $deadline = $request->expires_at;
-    if ($frozen) {
+    if ($legacy) {
         $request->update(['price_breakdown' => [
             FallbackBillingPolicy::POLICY_KEY => [
                 'version' => FallbackBillingPolicy::VERSION,
@@ -734,6 +735,12 @@ it('purges expired fallback billing exactly once', function (bool $frozen, bool 
         ]]);
         $pin = fallbackPolicyFrozenPin($request);
         expect(CarbonImmutable::parse($pin['frozen_at'])->lt($deadline))->toBeTrue();
+    } elseif ($frozen) {
+        app(FallbackBillingPolicy::class)->freezeIfEligible($request);
+        $snapshot = $request->fresh()->price_breakdown[MediaChargeAttestation::KEY];
+        expect($snapshot['amount'])->toBe('0.040000000000')
+            ->and($snapshot['currency'])->toBe('USD')
+            ->and($snapshot['frozen_at'])->toBeLessThan($deadline->getTimestamp());
     } else {
         expect(fallbackPolicyFrozenPin($request))->toBe(FallbackBillingPolicy::initialPin());
     }
@@ -741,6 +748,8 @@ it('purges expired fallback billing exactly once', function (bool $frozen, bool 
         $ledger->settle($reservation->id);
     }
     $this->travelBack();
+    $priced->update(['price_amount_micros' => 93000, 'price_currency' => 'EUR']);
+    DB::selectOne('SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (expires_at - clock_timestamp())))) FROM image_generation_requests WHERE id = ?', [$request->getKey()]);
 
     $wallet = $ledger->walletSnapshot((string) $company->getKey());
     expect($request->fresh()->expires_at->equalTo($deadline))->toBeTrue()
@@ -778,9 +787,10 @@ it('purges expired fallback billing exactly once', function (bool $frozen, bool 
     }
     Http::assertNothingSent();
 })->with([
-    'first charge from absorption frozen before expiry' => [true, false],
-    'no second charge for an already settled fallback' => [true, true],
-    'unknown hold without a pre-expiry freeze' => [false, false],
+    'first charge from absorption frozen before expiry' => [true, false, false],
+    'no second charge for an already settled fallback' => [true, true, false],
+    'unknown hold without a pre-expiry freeze' => [false, false, false],
+    'unknown hold with a legacy ID-only pin' => [false, false, true],
 ]);
 
 it('freezes only strictly before the original retention deadline and never extends the deadline', function (string $offset, bool $shouldFreeze): void {
