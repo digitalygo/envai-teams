@@ -14,7 +14,7 @@ func fixedPoint[S comparable](t *testing.T, got exploration[S], states, inputs, 
 }
 
 func TestFallbackFixedPoint(t *testing.T) {
-	fixedPoint(t, explore(fallback{}, fallbackInputs, fallbackStep, checkFallback), 2345, 19, 10)
+	fixedPoint(t, explore(fallback{}, fallbackInputs, fallbackStep, checkFallback), 2346, 21, 10)
 }
 
 func TestWebhookFixedPoint(t *testing.T) {
@@ -22,23 +22,52 @@ func TestWebhookFixedPoint(t *testing.T) {
 }
 
 func TestFallbackCounterexamples(t *testing.T) {
-	for _, rule := range []string{"serverPinOnlyAtAcceptance", "exactEligibleFailures", "freezeBeforeKnown", "immutableAbsorbedSet", "verifiedSumWithoutRetrocharge"} {
+	for _, rule := range []string{
+		"serverPinOnlyAtAcceptance", "exactEligibleFailures", "freezeBeforeKnown", "immutableAbsorbedSet",
+		"verifiedSumWithoutRetrocharge", "guardedReads", "noExpiredEffects", "purgeDeletesGraph",
+		"noChargeFromUnknown", "accountedOnce", "purgeFrozenCharge", "frozenFinancialFacts",
+		"immutableDeadline", "unknownBookkeeping", "closedEvidence", "lateSupplierEvidence", "liveDebitDelta",
+	} {
 		t.Run(rule, func(t *testing.T) {
-			mutant := func(s fallback, input string) (fallback, bool) {
-				next, known := fallbackStep(s, input)
+			mutant := func(s fallback, input string) (fallback, fallbackEffects) {
+				next, out := fallbackStep(s, input)
 				switch {
 				case rule == "serverPinOnlyAtAcceptance" && s.policy == "legacy" && input == "pin":
 					next.policy = "pin"
 				case rule == "exactEligibleFailures" && input == "freeze" && s.terminal && s.attempts == [2]string{"certain", "rejectedPrice"}:
 					next.frozen = 3
 				case rule == "freezeBeforeKnown" && input == "settle" && s.terminal && s.frozen == 0:
-					next.known, known = true, true
+					next.known, out.resolved = true, true
 				case rule == "immutableAbsorbedSet" && s.late != 0 && input == "freeze":
 					next.frozen = 0
-				case rule == "verifiedSumWithoutRetrocharge" && known && s.late != 0:
+				case rule == "verifiedSumWithoutRetrocharge" && out.resolved && s.late != 0 && !s.expired:
 					next.amount += 7
+				case rule == "guardedReads" && s.expired && input == "purge" && s.frozen != 0:
+					out.rawRead = true
+				case rule == "noExpiredEffects" && s.expired && input == "freeze" && s.frozen == 0 && s.attempts == [2]string{"certain", "pricedSuccess"} && s.terminal && s.policy == "pin":
+					next.frozen = 1
+				case rule == "purgeDeletesGraph" && s.expired && input == "purge" && !s.purged:
+					next = s
+				case rule == "unknownBookkeeping" && input == "ambiguous" && next.unresolved && !s.expired:
+					next.unresolved = false
+				case rule == "noChargeFromUnknown" && out.unknownHold:
+					out.resolved, out.debit = true, 3
+				case rule == "accountedOnce" && s.expired && input == "purge" && s.amount > 0:
+					out.debit = s.amount
+				case rule == "purgeFrozenCharge" && s.expired && out.resolved && s.late != 0:
+					out.debit += 7
+				case rule == "frozenFinancialFacts" && input == "lateFirst" && s.frozen != 0 && !s.expired:
+					next.frozenAmount++
+				case rule == "closedEvidence" && input == "expire" && !s.expired && s.frozen != 0:
+					next.frozen = 0
+				case rule == "lateSupplierEvidence" && input == "lateFirst" && s.frozen == 1 && !s.expired:
+					next.late = 0
+				case rule == "liveDebitDelta" && input == "settle" && !s.expired && s.amount > 0:
+					out.debit = s.amount
+				case rule == "immutableDeadline" && s.policy == "pin" && input == "expire" && !s.expired:
+					next.expired = false
 				}
-				return next, known
+				return next, out
 			}
 			got := explore(fallback{}, fallbackInputs, mutant, checkFallback)
 			if got.violation != rule || len(got.trace) == 0 {

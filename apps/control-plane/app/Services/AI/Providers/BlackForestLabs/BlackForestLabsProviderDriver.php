@@ -152,8 +152,6 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
                 'bfl_status' => $bflStatus,
                 'bfl_polling_url' => $data['polling_url'] ?? null,
                 'bfl_cost' => $data['cost'] ?? null,
-                'bfl_input_mp' => $data['input_mp'] ?? null,
-                'bfl_output_mp' => $data['output_mp'] ?? null,
                 'raw_response' => $data,
             ],
             providerConfirmedFailure: $isTerminalFailure,

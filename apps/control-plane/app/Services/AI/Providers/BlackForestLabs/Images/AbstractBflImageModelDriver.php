@@ -723,8 +723,6 @@ abstract class AbstractBflImageModelDriver extends AbstractImageModelDriver
             source: 'provider',
             breakdown: [
                 'bfl_cost_credits' => $decimal->toFloat(),
-                'bfl_input_mp' => $rawPayload['input_mp'] ?? null,
-                'bfl_output_mp' => $rawPayload['output_mp'] ?? null,
             ],
         );
     }

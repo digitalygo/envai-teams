@@ -8,6 +8,7 @@ use App\Jobs\AI\PollImageGenerationRequest;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\BillingMediaAggregate;
 use App\Models\BillingReservation;
+use App\Models\BillingTransaction;
 use App\Models\BillingWallet;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationDeliveryEvent;
@@ -41,6 +42,7 @@ use App\Services\Billing\BillingLedger;
 use App\Services\Billing\Data\ReservationContext;
 use App\Services\Billing\Data\ReservationSource;
 use App\Services\Billing\FallbackBillingPolicy;
+use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\StagedUploadService;
 use App\Services\Tenancy\ProjectContext;
@@ -711,6 +713,75 @@ function fallbackPolicyFrozenPin(ImageGenerationRequestRecord $request): array
 {
     return $request->fresh()->price_breakdown[FallbackBillingPolicy::POLICY_KEY] ?? [];
 }
+
+it('purges expired fallback billing exactly once', function (bool $frozen, bool $settled): void {
+    $company = $this->billingCompany();
+    [$project, $apiKey, $workspace] = $this->billingProject($company);
+    $ledger = app(BillingLedger::class);
+    $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+
+    $this->travelTo(databaseClockNow()->subHours(2)->subMinute());
+    [$request, $failed, , $reservation] = eligiblePinnedRequest($company, $project, $apiKey, $workspace);
+    $deadline = $request->expires_at;
+    if ($frozen) {
+        $request->update(['price_breakdown' => [
+            FallbackBillingPolicy::POLICY_KEY => [
+                'version' => FallbackBillingPolicy::VERSION,
+                'absorption_frozen' => true,
+                'absorbed_attempt_ids' => [(string) $failed->getKey()],
+                'frozen_at' => now('UTC')->toIso8601String(),
+            ],
+        ]]);
+        $pin = fallbackPolicyFrozenPin($request);
+        expect(CarbonImmutable::parse($pin['frozen_at'])->lt($deadline))->toBeTrue();
+    } else {
+        expect(fallbackPolicyFrozenPin($request))->toBe(FallbackBillingPolicy::initialPin());
+    }
+    if ($settled) {
+        $ledger->settle($reservation->id);
+    }
+    $this->travelBack();
+
+    $wallet = $ledger->walletSnapshot((string) $company->getKey());
+    expect($request->fresh()->expires_at->equalTo($deadline))->toBeTrue()
+        ->and($deadline->lte(databaseClockNow()))->toBeTrue()
+        ->and(BillingReservation::query()->findOrFail($reservation->id)->status)
+        ->toBe($settled ? BillingReservation::STATUS_SETTLED : BillingReservation::STATUS_HELD)
+        ->and($wallet->balance)->toBe($settled ? '0.960000000000' : '1.000000000000')
+        ->and($wallet->reserved)->toBe($settled ? '0.000000000000' : '0.200000000000')
+        ->and(BillingMediaAggregate::query()->where('project_id', $project->getKey())->count())->toBe($settled ? 1 : 0);
+
+    $purge = app(GenerationPurgeService::class);
+    foreach ([1, 0] as $expectedPurged) {
+        expect($purge->purgeExpiredRequests())->toBe($expectedPurged)
+            ->and(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse()
+            ->and(ImageGenerationAttemptRecord::query()->where('request_id', $request->getKey())->exists())->toBeFalse()
+            ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
+            ->and(BillingTransaction::query()->whereIn('kind', ['consumption', 'consumption_adjustment'])->exists())->toBeFalse();
+
+        $wallet = $ledger->walletSnapshot((string) $company->getKey());
+        $aggregate = BillingMediaAggregate::query()->where('project_id', $project->getKey())->sole();
+        $supplier = MediaBillingAggregate::query()->where('project_id', $project->getKey())->sole();
+        expect($wallet->balance)->toBe($frozen ? '0.960000000000' : '1.000000000000')
+            ->and($wallet->reserved)->toBe($frozen ? '0.000000000000' : '0.200000000000')
+            ->and($aggregate->api_key_id)->toBe($apiKey->getKey())
+            ->and($aggregate->admission_day->toDateString())->toBe($request->created_at->copy()->utc()->toDateString())
+            ->and($aggregate->currency)->toBe('EUR')
+            ->and($aggregate->cost_category)->toBe('image_generation')
+            ->and($aggregate->priced_total)->toBe($frozen ? '0.040000000000' : '0.000000000000')
+            ->and($aggregate->priced_observations)->toBe($frozen ? 1 : 0)
+            ->and($aggregate->unknown_observations)->toBe($frozen ? 0 : 1)
+            ->and($aggregate->held_total)->toBe($wallet->reserved)
+            ->and($aggregate->held_observations)->toBe($frozen ? 0 : 1)
+            ->and($supplier->unknown_observations)->toBe(1)
+            ->and($supplier->priced_observations)->toBe(0);
+    }
+    Http::assertNothingSent();
+})->with([
+    'first charge from absorption frozen before expiry' => [true, false],
+    'no second charge for an already settled fallback' => [true, true],
+    'unknown hold without a pre-expiry freeze' => [false, false],
+]);
 
 it('freezes only strictly before the original retention deadline and never extends the deadline', function (string $offset, bool $shouldFreeze): void {
     $company = $this->billingCompany();

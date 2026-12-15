@@ -18,6 +18,54 @@ func TestFrozenPrices(t *testing.T) {
 	}
 }
 
+func TestFallbackPurge(t *testing.T) {
+	for _, tc := range []struct {
+		name, other string
+		live        []string
+		want        fallbackEffects
+	}{
+		{"first charge", "pricedSuccess", []string{"freeze"}, fallbackEffects{resolved: true, debit: 3}},
+		{"late absorbed price", "pricedFailure", []string{"freeze", "lateFirst", "loseKey"}, fallbackEffects{resolved: true, debit: 2}},
+		{"known zero", "certain", []string{"freeze", "lateSecond"}, fallbackEffects{resolved: true}},
+		{"already accounted", "pricedSuccess", []string{"freeze", "settle", "settle"}, fallbackEffects{}},
+		{"missed freeze", "pricedSuccess", nil, fallbackEffects{unknownHold: true}},
+		{"ambiguous", "ambiguous", []string{"freeze"}, fallbackEffects{unknownHold: true}},
+		{"lost before freeze", "pricedSuccess", []string{"loseKey", "freeze"}, fallbackEffects{unknownHold: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state fallback
+			for _, input := range []string{"pin", "certain", tc.other, "terminal"} {
+				state, _ = fallbackStep(state, input)
+			}
+			if next, out := fallbackStep(state, "read"); next != state || !out.read {
+				t.Fatal("expected live status")
+			}
+			for _, input := range tc.live {
+				next, out := fallbackStep(state, input)
+				if input == "settle" && (!out.resolved || out.debit != 3-state.amount) {
+					t.Fatalf("unexpected live settlement: %+v", out)
+				}
+				state = next
+			}
+			state, _ = fallbackStep(state, "expire")
+			for _, input := range []string{"read", "settle", "freeze", "lateFirst", "terminal"} {
+				if next, out := fallbackStep(state, input); next != state || out != (fallbackEffects{}) {
+					t.Fatalf("%s after expiry: %+v %+v", input, next, out)
+				}
+			}
+			deleted, out := fallbackStep(state, "purge")
+			if deleted != (fallback{expired: true, purged: true}) || out != tc.want {
+				t.Fatalf("unexpected purge: %+v %+v", deleted, out)
+			}
+			for _, input := range fallbackInputs {
+				if next, out := fallbackStep(deleted, input); next != deleted || out != (fallbackEffects{}) {
+					t.Fatalf("%s after deletion: %+v %+v", input, next, out)
+				}
+			}
+		})
+	}
+}
+
 func TestExpiryBeforeDispatchRecheck(t *testing.T) {
 	committed, out := webhookStep(webhook{}, "callback")
 	if committed != (webhook{event: "queued", pending: true}) || out != (effects{}) {

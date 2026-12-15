@@ -141,8 +141,11 @@ describe('BlackForestLabsProviderDriver submit', function (): void {
         expect($result->meta['bfl_status'])->toBe('Pending');
         expect($result->meta['bfl_polling_url'])->toBe('https://api.bfl.ai/v1/get_result?id=req-abc-123');
         expect($result->meta['bfl_cost'])->toEqual(3.0);
-        expect($result->meta['bfl_input_mp'])->toEqual(1.0);
-        expect($result->meta['bfl_output_mp'])->toEqual(1.0);
+        expect($result->meta)->not->toHaveKey('bfl_input_mp');
+        expect($result->meta)->not->toHaveKey('bfl_output_mp');
+        expect($result->price)->toBeNull();
+        expect($result->priceObservation['amount_micros'])->toBe(30_000);
+        expect($result->priceObservation['settled'])->toBeFalse();
     });
 
     it('maps Ready status to Succeeded', function (): void {
@@ -1053,6 +1056,8 @@ describe('pricing calculations', function (): void {
         expect($price)->not->toBeNull();
         expect($price->source)->toBe('provider');
         expect($price->amountMicros)->toBe(70_000);
+        expect($price->currency)->toBe('USD');
+        expect($price->breakdown)->toBe(['bfl_cost_credits' => 7.0]);
     });
 
     it('Flux2Flex charges $0.05 per MP for both output and input', function (): void {
