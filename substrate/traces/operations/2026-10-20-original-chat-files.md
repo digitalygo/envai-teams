@@ -1,9 +1,10 @@
 ---
 status: completed
 created_at: 2026-10-20
+updated_at: 2026-12-09
 files_edited: [apps/control-plane/app/Services/ChatAttachments, apps/control-plane/app/Services/Wiki/SourceUploadService.php, apps/control-plane/app/Services/Wiki/RawObjectStore.php, apps/control-plane/app/Console/Commands/CleanupChatAttachments.php, apps/control-plane/database/migrations/2026_10_20_000001_add_original_file_pipeline_metadata.php, apps/control-plane/database/migrations/2026_10_20_000002_refine_chat_message_input_deadline_precision.php, apps/execution-plane/internal/attachments, apps/execution-plane/internal/chat, apps/execution-plane/internal/orchestrator, apps/execution-plane/internal/completions, apps/execution-plane/internal/gateway, packages/contracts/openapi.yaml, packages/contracts/wiki.json, docs/openapi.yaml, docs/guides/chat-attachments.md, docs/reference/errors.md, compose.yaml]
 rationale: [Deliver original chat files to native model input without automatic OCR, Preserve scoped private accepted content and bounded retention, Keep optional original inbox staging separate from ordinary wiki conversion]
-supporting_docs: [../plans/2026-10-20-original-chat-files.md, ../../../docs/guides/chat-attachments.md]
+supporting_docs: [../plans/2026-10-20-original-chat-files.md, ../plans/2026-12-04-ocr-first-protected-chat-documents.md, ../../../docs/guides/chat-attachments.md]
 ---
 
 # Original chat files without automatic OCR
@@ -51,3 +52,11 @@ The repository has no pull request template. AGENTS.md, CONTRIBUTING.md and the 
 Review native payload hash equality, no converter jobs in either original path, private snapshot crash/replay/cleanup, exact expiry, model capability failures, trusted routing and provider-error redaction. Apply migrations with the control plane before starting matching gateway consumers; preserve the documented least-privilege grants and perform the existing deployment preflights. Publish the SDK, update consumers, and coordinate server capability activation. Do not silently fall back to OCR when a component is older.
 
 Rollback is a reviewed forward compatibility change or the established backed-up deployment procedure, never a destructive schema rollback or erasure of pending storage obligations. Original-only sources remain staged until an explicitly requested future workflow handles them. This operation records verified source readiness, not a live-provider acceptance claim.
+
+## Update 2026-12-09: stage originals without managed Wiki
+
+`WIKI_ORIGINAL_SOURCES_ENABLED` now enables only the existing private `processing=original` upload and scoped metadata read when managed Wiki is off. Both planes require the literal value `true`; the default is off. A shared visibility guard covers GET and upload replay, including withdrawal. Download authorization, the managed Wiki worker, OCR, PII and billing are unchanged. No schema change or new endpoint.
+
+Independent verification passed 608 PHP tests and 3,797 assertions on disposable PostgreSQL, 100% statement coverage in the affected actions, requests and helpers, Pint on 40 files, four scoped Go race suites and vet, the unchanged OCR checker (13,996 states, 531,848 transitions, no violations) and 92 cross-plane conformance assertions. Quality and defensive review passed for the corrected code. See the [OCR plan checkpoint](../plans/2026-12-04-ocr-first-protected-chat-documents.md) for scope and results.
+
+The local gateway was rebuilt and the previous image retained. BudgetMind's authenticated preflight confirmed ATP v3 and the expected disabled attachment capabilities. Both Wiki flags remain off; the update did not enable any real provider, upload a file or send a turn. Activation with a writable bucket requires replacement and verified revocation of the exposed project key. No commit, push or remote deployment.

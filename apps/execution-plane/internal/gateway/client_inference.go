@@ -858,9 +858,21 @@ func (a *api) clientInferenceReauthorize(identity auth.Identity, target auth.Cha
 	}
 }
 
+func liveClientInferenceEnabled() bool {
+	return os.Getenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED") == "true"
+}
+
+func (a *api) clientInferenceLiveChat(w http.ResponseWriter, r *http.Request) {
+	a.serveClientInference(w, r, true)
+}
+
 func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
+	a.serveClientInference(w, r, false)
+}
+
+func (a *api) serveClientInference(w http.ResponseWriter, r *http.Request, live bool) {
 	config, configured := clientInferenceSimulatorConfig()
-	if !configured {
+	if (live && !liveClientInferenceEnabled()) || (!live && !configured) {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 		return
 	}
@@ -875,7 +887,7 @@ func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
 		return
 	}
-	if !simulatorDeviceAuthorized(r, config.digests) {
+	if !live && !simulatorDeviceAuthorized(r, config.digests) {
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "simulator device authentication required")
 		return
 	}
@@ -883,7 +895,7 @@ func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if identity.ProjectID != config.projectID || target.ProjectID != config.projectID {
+	if !live && (identity.ProjectID != config.projectID || target.ProjectID != config.projectID) {
 		writeError(w, http.StatusForbidden, "forbidden", "simulator project mismatch")
 		return
 	}
@@ -891,7 +903,7 @@ func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if a.startClientInference == nil {
+	if !live && a.startClientInference == nil {
 		writeError(w, http.StatusServiceUnavailable, "server_error", "client inference unavailable")
 		return
 	}
@@ -916,7 +928,15 @@ func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
 	if err != nil || messageType != websocket.TextMessage {
 		return
 	}
-	message, rootSource, rootModel, modelSet, valid := decodeClientInferenceBegin(raw)
+	var message, rootSource, rootModel, turnProof string
+	var modelSet, valid bool
+	var toolNames []string
+	if live {
+		rootSource = orchestrator.ClientInferenceSourcePlan
+		message, rootModel, turnProof, toolNames, valid = decodeLiveClientInferenceBegin(raw)
+	} else {
+		message, rootSource, rootModel, modelSet, valid = decodeClientInferenceBegin(raw)
+	}
 	broker := newClientInferenceBrokerWithPingInterval(conn, a.clientInferencePingInterval)
 	defer broker.close()
 	if !valid {
@@ -932,10 +952,18 @@ func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
 	turnCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	provider := &clientInferenceProvider{broker: broker, reauthorize: a.clientInferenceReauthorize(identity, target)}
-	turnID, err := a.startClientInference(turnCtx, c, message, rootSource, rootModel, provider)
+	var turnID string
+	if live {
+		turnID, err = c.StartTurnWithLiveClientInference(turnCtx, message, rootModel, provider, sha256.Sum256([]byte(turnProof)), toolNames)
+	} else {
+		turnID, err = a.startClientInference(turnCtx, c, message, rootSource, rootModel, provider)
+	}
 	if err != nil {
 		broker.writeErrorFrame("", clientInferenceAdmissionCode(err))
 		return
+	}
+	if live && turnID != "" {
+		defer c.RevokeLiveClientInferenceTurnProof(turnID)
 	}
 	if turnID == "" {
 		broker.writeErrorFrame("", "session_unavailable")

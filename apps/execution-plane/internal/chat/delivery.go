@@ -65,6 +65,8 @@ type turnOptions struct {
 	turnProofHash        [sha256.Size]byte
 	turnProofBound       bool
 	skipBillingAdmission bool
+	anonymize            bool
+	dictionary           map[string]string
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {

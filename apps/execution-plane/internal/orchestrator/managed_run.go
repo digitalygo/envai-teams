@@ -91,7 +91,7 @@ func (r *ManagedRunner) RunFile(ctx context.Context, actor wiki.Actor, file wiki
 			if callErr != nil {
 				output = StructuredToolError("managed_task_failed", "managed assignment failed")
 			}
-			history = append(history, Message{Role: "tool", ToolCallID: call.ID, Content: output})
+			history = append(history, approvedToolResultMessage(call, output))
 			if delegated && callErr != nil {
 				return callErr
 			}
@@ -155,7 +155,7 @@ func (r *ManagedRunner) runChild(ctx context.Context, actor wiki.Actor, file wik
 				}
 				output = encoded
 			}
-			history = append(history, Message{Role: "tool", ToolCallID: call.ID, Content: output})
+			history = append(history, approvedToolResultMessage(call, output))
 		}
 	}
 	return "", fmt.Errorf("managed %s subagent iteration limit", actor.Role())

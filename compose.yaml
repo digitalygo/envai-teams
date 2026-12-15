@@ -83,6 +83,9 @@ services:
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED: "${CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
             CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES: "${CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES:-1000000000}"
@@ -93,6 +96,7 @@ services:
             CHAT_ATTACHMENTS_MAX_DERIVED_BYTES: "${CHAT_ATTACHMENTS_MAX_DERIVED_BYTES:-67108864}"
             CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS: "${CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS:-24}"
             CHAT_ATTACHMENTS_RETENTION_DAYS: "${CHAT_ATTACHMENTS_RETENTION_DAYS:-14}"
+            PII_DICTIONARY_RETENTION_DAYS: "${PII_DICTIONARY_RETENTION_DAYS:-14}"
             XDEBUG_MODE: "${SAIL_XDEBUG_MODE:-off}"
             XDEBUG_CONFIG: "${SAIL_XDEBUG_CONFIG:-client_host=host.docker.internal}"
             IGNITION_LOCAL_SITES_PATH: "${PWD}/apps/control-plane"
@@ -105,6 +109,7 @@ services:
             BLACK_FOREST_LABS_WEBHOOK_SECRET: "${BLACK_FOREST_LABS_WEBHOOK_SECRET:-}"
             BYTEPLUS_API_KEY: "${BYTEPLUS_API_KEY:-}"
             FAKESYSTEM_API_URL: "${FAKESYSTEM_API_URL:-}"
+            WIKI_ORIGINAL_SOURCES_ENABLED: "${WIKI_ORIGINAL_SOURCES_ENABLED:-false}"
             WIKI_SUMMARY_MODEL: "${WIKI_SUMMARY_MODEL:-scaledown/summarize}"
             WIKI_SUMMARY_PROMPT_VERSION: "${WIKI_SUMMARY_PROMPT_VERSION:-wiki-summary-v2}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
@@ -160,6 +165,9 @@ services:
             CHAT_CRON_MAX_DURATION_DAYS: "30"
             CRON_GATEWAY_URL: "http://gateway:8081"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED: "${CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
             CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES: "${CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES:-1000000000}"
@@ -170,6 +178,7 @@ services:
             CHAT_ATTACHMENTS_MAX_DERIVED_BYTES: "${CHAT_ATTACHMENTS_MAX_DERIVED_BYTES:-67108864}"
             CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS: "${CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS:-24}"
             CHAT_ATTACHMENTS_RETENTION_DAYS: "${CHAT_ATTACHMENTS_RETENTION_DAYS:-14}"
+            PII_DICTIONARY_RETENTION_DAYS: "${PII_DICTIONARY_RETENTION_DAYS:-14}"
             BILLING_ENABLED: "${BILLING_ENABLED:-false}"
             BILLING_PAYMENTS_ENABLED: "${BILLING_PAYMENTS_ENABLED:-false}"
             BILLING_STRIPE_TAX_CODE: "${BILLING_STRIPE_TAX_CODE:-}"
@@ -196,7 +205,7 @@ services:
             - redis
             - mailpit
 
-    queue-worker:
+    queue-worker: &queue-worker
         build:
             context: ./apps/control-plane/docker/8.5
             dockerfile: Dockerfile
@@ -204,7 +213,7 @@ services:
                 WWWGROUP: "${WWWGROUP:-1000}"
         image: sail-8.5/app
         command: php artisan queue:work --timeout=180
-        environment:
+        environment: &queue-worker-environment
             APP_URL: "${APP_URL:-http://localhost}"
             WWWUSER: "${WWWUSER:-1000}"
             LARAVEL_SAIL: 1
@@ -212,6 +221,9 @@ services:
             CHAT_CRON_MAX_DURATION_DAYS: "30"
             CRON_GATEWAY_URL: "http://gateway:8081"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED: "${CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED:-false}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_DISK: "${CHAT_ATTACHMENTS_DISK:-s3}"
             CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES: "${CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES:-1000000000}"
@@ -222,6 +234,7 @@ services:
             CHAT_ATTACHMENTS_MAX_DERIVED_BYTES: "${CHAT_ATTACHMENTS_MAX_DERIVED_BYTES:-67108864}"
             CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS: "${CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS:-24}"
             CHAT_ATTACHMENTS_RETENTION_DAYS: "${CHAT_ATTACHMENTS_RETENTION_DAYS:-14}"
+            PII_DICTIONARY_RETENTION_DAYS: "${PII_DICTIONARY_RETENTION_DAYS:-14}"
             BILLING_ENABLED: "${BILLING_ENABLED:-false}"
             BILLING_PAYMENTS_ENABLED: "${BILLING_PAYMENTS_ENABLED:-false}"
             BILLING_STRIPE_TAX_CODE: "${BILLING_STRIPE_TAX_CODE:-}"
@@ -248,6 +261,20 @@ services:
             - redis
             - mailpit
 
+    protected-ocr-worker:
+        <<: *queue-worker
+        command: php artisan queue:work protected-ocr
+        environment:
+            <<: *queue-worker-environment
+            CHAT_ATTACHMENTS_DOCX_PDF_URL: "${CHAT_ATTACHMENTS_DOCX_PDF_URL-http://docx-renderer:3000}"
+        networks:
+            - sail
+            - docx-renderer-internal
+        depends_on:
+            - pgsql
+            - redis
+            - mailpit
+
     # --- execution plane (Go gateway) ---
     gateway:
         build:
@@ -260,6 +287,7 @@ services:
             - "${GATEWAY_PORT:-8081}:8081"
         environment:
             GATEWAY_ADDR: ":8081"
+            ENVAI_CLIENT_INFERENCE_RELAY_ENABLED: "${ENVAI_CLIENT_INFERENCE_RELAY_ENABLED:-false}"
             DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgbouncer:6432/${DB_DATABASE:-laravel}?sslmode=disable"
             DIRECT_DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgsql:5432/${DB_DATABASE:-laravel}?sslmode=disable"
             REDIS_URL: "redis://redis:6379/0"
@@ -274,6 +302,9 @@ services:
             OPENROUTER_ACCOUNT_ID: "${OPENROUTER_ACCOUNT_ID:-default}"
             OPENROUTER_DECISIONS_URL: "${OPENROUTER_DECISIONS_URL:-https://openrouter.ai/api/alpha/decisions}"
             CHAT_ATTACHMENTS_ENABLED: "${CHAT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED:-false}"
+            CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED: "${CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED:-false}"
+            CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED: "${CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED:-false}"
             CHAT_ATTACHMENTS_CONTROL_URL: "${CHAT_ATTACHMENTS_CONTROL_URL:-http://control-plane}"
             CHAT_ATTACHMENTS_SERVICE_TOKEN: "${CHAT_ATTACHMENTS_SERVICE_TOKEN:-}"
             CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES: "${CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES:-20971520}"
@@ -285,6 +316,7 @@ services:
             WIKI_FALLBACK_COOLDOWN: "${WIKI_FALLBACK_COOLDOWN:-30s}"
             WIKI_CIRCUIT_FAILURES: "${WIKI_CIRCUIT_FAILURES:-3}"
             WIKI_ENABLED: "${WIKI_ENABLED:-false}"
+            WIKI_ORIGINAL_SOURCES_ENABLED: "${WIKI_ORIGINAL_SOURCES_ENABLED:-false}"
             EXECUTION_USAGE_REDIS_PREFIX: "envai:local:execution-usage"
             WIKI_CONTROL_PLANE_URL: "${WIKI_CONTROL_PLANE_URL:-http://control-plane}"
             WIKI_SERVICE_TOKEN: "${WIKI_SERVICE_TOKEN:-}"
@@ -305,6 +337,15 @@ services:
             WIKI_DECISIONS_MAX_INPUT_BYTES: "${WIKI_DECISIONS_MAX_INPUT_BYTES:-8388608}"
             WIKI_QUERY_THRESHOLD: "${WIKI_QUERY_THRESHOLD:-0.5}"
             EXA_API_KEY: "${EXA_API_KEY:-}"
+            PII_ANALYSIS_TIMEOUT: "${PII_ANALYSIS_TIMEOUT:-90s}"
+            PII_API_TOKEN: "${PII_API_TOKEN:-}"
+            PII_API_URL: "${PII_API_URL:-http://pii:5005}"
+            PII_DICTIONARY_KEK: "${PII_DICTIONARY_KEK:-}"
+            PII_DICTIONARY_KEY_ID: "${PII_DICTIONARY_KEY_ID:-v1}"
+            PII_DICTIONARY_PREVIOUS_KEYS: "${PII_DICTIONARY_PREVIOUS_KEYS:-}"
+            PII_DICTIONARY_RETENTION_DAYS: "${PII_DICTIONARY_RETENTION_DAYS:-14}"
+            PII_PROTECTED_FILE_IP: "${PII_PROTECTED_FILE_IP:-}"
+            PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID: "${PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID:-}"
             CHAT_COMPACTION_THRESHOLD: "${CHAT_COMPACTION_THRESHOLD:-0.65}"
             EXECUTION_SIGNING_KEK: "${EXECUTION_SIGNING_KEK:-}"
             ENVAI_CRON_SERVICE_SECRET: "${ENVAI_CRON_SERVICE_SECRET:-}"
@@ -316,6 +357,7 @@ services:
             ENVAI_BILLING_SERVICE_SECRET: "${ENVAI_BILLING_SERVICE_SECRET:-}"
         networks:
             - sail
+            - pii-internal
         depends_on:
             pgbouncer:
                 condition: service_started
@@ -323,6 +365,45 @@ services:
                 condition: service_healthy
             control-plane:
                 condition: service_started
+
+    pii:
+        build:
+            context: "${PII_BUILD_CONTEXT:-../envai-pii}"
+            dockerfile: Dockerfile
+        image: envai-pii:local
+        user: "10001:10001"
+        environment:
+            HF_HUB_OFFLINE: "1"
+            OMP_NUM_THREADS: "2"
+            PII_API_TOKEN: "${PII_API_TOKEN:-}"
+            PII_HOST: "0.0.0.0"
+            PII_PORT: "5005"
+            TRANSFORMERS_OFFLINE: "1"
+        tmpfs:
+            - "/home/app:rw,noexec,nosuid,size=64m,mode=1777"
+            - "/tmp:rw,noexec,nosuid,size=256m,mode=1777"
+        networks:
+            - pii-internal
+        healthcheck:
+            test: ["CMD-SHELL", "python -c \"import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:'+os.environ['PII_PORT']+'/health', timeout=4).status==200 else 1)\""]
+            interval: 30s
+            timeout: 10s
+            retries: 10
+            start_period: 180s
+        restart: unless-stopped
+        mem_limit: 6G
+        cpus: "2.0"
+        pids_limit: 512
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
 
     # --- execution plane: Go dev/test toolchain (NOT started by `up`) ---
     # The production gateway image intentionally has no Go toolchain. All local Go
@@ -363,6 +444,8 @@ services:
             context: ./apps/console
             dockerfile: ../../Dockerfile.console
             target: console-runtime
+            args:
+                NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED: "${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED:-false}"
         image: envai-console:local
         user: "65534:65534"
         working_dir: /srv
@@ -496,6 +579,53 @@ services:
         profiles:
             - console-dev
 
+    docx-renderer:
+        image: gotenberg/gotenberg:9.13.0-libreoffice@sha256:a38a3414a8b22b78eb8f912a6160907907a6c9fd66db0bd2c0295089b469d33a
+        hostname: docx-renderer
+        user: "1001:1001"
+        environment:
+            API_BODY_LIMIT: "6MB"
+            API_DISABLE_DOWNLOAD_FROM: "true"
+            API_TIMEOUT: "120s"
+            LIBREOFFICE_DENY_PRIVATE_IPS: "true"
+            LIBREOFFICE_DENY_PUBLIC_IPS: "true"
+            LIBREOFFICE_ENABLE_MACROS: "false"
+            LIBREOFFICE_MAX_MEMORY: "1GB"
+            LOG_LEVEL: "error"
+            PDF_DISABLE_ROUTES: "true"
+            PDF_DISABLE_STAGES: "true"
+            WEBHOOK_DISABLE: "true"
+        expose:
+            - "3000"
+        tmpfs:
+            - /tmp:rw,noexec,nosuid,size=1g
+        networks:
+            - docx-renderer-internal
+        healthcheck:
+            test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+            interval: 10s
+            timeout: 3s
+            retries: 12
+            start_period: 10s
+        restart: unless-stopped
+        deploy:
+            resources:
+                limits:
+                    cpus: "2.00"
+                    memory: 2G
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        read_only: true
+        logging:
+            driver: json-file
+            options:
+                max-size: "10m"
+                max-file: "3"
+        profiles:
+            - docx-pdf
+
     # --- edge (optional, use directly via ports in dev) ---
     # Caddy routes by path so stream never goes through php.
     # In local dev you can call control-plane:80 and gateway:8081 directly.
@@ -525,6 +655,12 @@ services:
 networks:
     sail:
         driver: bridge
+    pii-internal:
+        driver: bridge
+        internal: true
+    docx-renderer-internal:
+        driver: bridge
+        internal: true
 
 volumes:
     sail-pgsql:

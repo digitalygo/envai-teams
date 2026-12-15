@@ -11,11 +11,12 @@ If you are connecting to an Envai-hosted workspace or a cluster operated by some
 
 Install these tools on your host before cloning the repository:
 
-- A container runtime with Compose support: either Podman with an external Compose provider (`podman compose` backed by `podman-compose` or Docker Compose v2) or Docker Engine with Docker Compose v2 (`docker compose`). Prefer Podman when it is available and compatible on your workstation, without replacing Docker daemon sockets or altering host security privileges. Confirm the Compose provider works by running `podman compose version` for Podman or `docker compose version` for Docker.
+- A container runtime with Compose support: either Podman with an external Compose provider (`podman compose` backed by `podman-compose` or Docker Compose v2) or Docker Engine with Docker Compose v2 (`docker compose`). Prefer Podman when it is available and compatible on your workstation, without replacing Docker daemon sockets or altering host security privileges. Confirm the Compose provider works by running `podman compose version` for Podman or `docker compose version` for Docker. Service-name DNS resolution across Compose networks also requires a working container DNS backend (such as `aardvark-dns` when Podman uses `netavark`), so make sure your host container packaging provides it before starting the stack.
 - Bash, `git`, and GNU `make`.
 - `curl` `7.76` or newer (`--fail-with-body` is used in the API walkthrough).
 - `jq` for formatting JSON responses and constructing request payloads.
-- Outbound HTTPS access to pull container images, install Composer and Go dependencies, and reach OpenRouter.
+- Outbound HTTPS access and sufficient local disk space to pull container images, install Composer and Go dependencies, download CPU Python wheels and the Hugging Face `v1.5.0` model snapshot (`rizzoaiacademy/rizzo-pii-0.3B`) during the initial `pii` image build, and reach OpenRouter. Subsequent `pii` builds reuse cached container layers, and the `pii` container runs offline at runtime (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`) without downloading from Hugging Face.
+- A local checkout of the companion `envai-pii` repository for building the `pii` (`envai-pii:local`) service, placed at `../envai-pii` (or at a custom path exported via `PII_BUILD_CONTEXT`) on the compatible `feature/teams-pii-integration` branch (`0fd115c`, PR 1) or a compatible merged revision.
 - An OpenRouter API key (`OPENROUTER_API_KEY`) with available credits or access to a tool-capable model.
 
 Verify your local tool versions in Bash:
@@ -36,6 +37,8 @@ git clone https://github.com/digitalygo/envai-teams.git
 cd envai-teams
 ```
 
+`compose.yaml` also builds the internal `pii` service (`envai-pii:local`) from `${PII_BUILD_CONTEXT:-../envai-pii}`. Place the companion `envai-pii` checkout alongside `envai-teams` at `../envai-pii` on the compatible `feature/teams-pii-integration` branch (`0fd115c`, PR 1) or a compatible merged revision, or export `PII_BUILD_CONTEXT=/path/to/envai-pii` in your shell before running `make up` or `make up-edge`.
+
 Run every lifecycle and operational command from the repository root through `make`. Do not run `vendor/bin/sail`.
 
 ## Choose your container command and host ports
@@ -44,7 +47,7 @@ The root `Makefile` defaults to `COMPOSE="docker compose"` and `DC="docker compo
 
 Podman requires the bind-mounted repository files, including `.env` with mode `600`, to be readable inside the containers. That depends on a compatible rootless UID and GID mapping (`WWWUSER` and `WWWGROUP` default to `id -u` and `id -g` in `Makefile`). If a container cannot read `.env` with mode `600`, fix the rootless UID and GID mapping in your container runtime rather than widening file permissions or switching to rootful containers.
 
-By default, `compose.yaml` maps the control-plane HTTP container to host port `80` (`APP_PORT=80`), the Go execution gateway to `8081` (`GATEWAY_PORT=8081`), and the Caddy edge proxy to `8111` (`EDGE_PORT=8111`). Rootless Podman on Linux and many macOS setups reject binding privileged ports below `1024`. Export unprivileged overrides in your shell before running `make`. Compose interpolates these variables across every service that references them, and because they are runtime settings rather than secrets, keep them in your shell environment rather than `.env`:
+By default, `compose.yaml` maps the control-plane HTTP container to host port `80` (`APP_PORT=80`), the Go execution gateway to `8081` (`GATEWAY_PORT=8081`), and the Caddy edge proxy to `8111` (`EDGE_PORT=8111`); the `pii` container listens only on `:5005` inside its dedicated internal Compose network and publishes no host port. Rootless Podman on Linux and many macOS setups reject binding privileged ports below `1024`. Export unprivileged overrides (and `PII_BUILD_CONTEXT` if your `envai-pii` checkout is not at `../envai-pii`) in your shell before running `make`. Compose interpolates these variables across every service that references them, and because they are runtime or build settings rather than secrets, keep them in your shell environment rather than `.env`:
 
 ```bash
 export APP_PORT=8080
@@ -74,12 +77,13 @@ Edit `OPENROUTER_API_KEY` directly in your text editor. Do not pass secret keys 
 
 ### Minimal versus optional runtime settings
 
-A minimal local text-agent evaluation requires only a valid `OPENROUTER_API_KEY` and the core containers (`pgsql`, `redis`, `pgbouncer`, `control-plane`, `gateway`, and `edge`). Keep `WIKI_ENABLED=false` and leave the optional subsystem credentials blank:
+A minimal local text-agent evaluation requires a valid `OPENROUTER_API_KEY`, the companion `envai-pii` build context for `compose.yaml`, and the local Compose containers (`pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `pii`, `gateway`, and `edge`). Keep `WIKI_ENABLED=false` and leave the optional subsystem credentials blank:
 
 - `FAKESYSTEM_API_URL`: when empty, the Go gateway falls back to an isolated in-memory filesystem created per chat. That fallback is sufficient for text-only turns, but files written to `/wiki`, `/skills`, or `/MEMORY.md` exist only inside that single chat's resident memory, disappear on idle eviction or gateway restart, and are never shared across chats or visible to the control plane. `compose.yaml` does not start a remote fake-filesystem service.
 - `WIKI_ENABLED`: defaults to `false`. Leave it `false` unless you have deployed a compatible remote fake-filesystem service, private S3 storage, and scoped wiki service tokens.
 - `SPRITES_TOKEN`: required only when subagents invoke the sandboxed `execute` tool on Fly.io Sprites.
 - `EXECUTION_SIGNING_KEK`: required only to sign outgoing client-tool invocations. When empty, the gateway starts normally with client-tool signing disabled.
+- `PII_API_TOKEN` and `PII_DICTIONARY_KEK`: `make up` and `make up-edge` always start the internal `pii` service (`envai-pii:local`) on a dedicated internal network with `gateway` (no Compose profile, no published host port, and no hard startup `depends_on` from `gateway` to `pii`) and set `PII_API_URL` on `gateway` to `${PII_API_URL:-http://pii:5005}`. When `PII_API_TOKEN` and `PII_DICTIONARY_KEK` are left blank in `.env`, `gateway` logs `PII anonymization opt-in disabled: invalid configuration` at startup and keeps opt-in anonymization disabled: default turns (`anonymize: false` or omitted) make zero calls to `pii`, while `anonymize: true` returns `503 pii_unavailable`. Nothing auto-generates PII secrets. To enable `anonymize: true` locally, set a non-empty `PII_API_TOKEN` (shared only by `gateway` and `pii`) and a base64-encoded 32-byte `PII_DICTIONARY_KEK` (read only by `gateway`) in `.env` and re-run `make ... up-edge`; see [Opt-in PII anonymization](../guides/pii-anonymization.md).
 - `EXA_API_KEY` and media provider keys (such as `REPLICATE_API_TOKEN` or `OPENAI_API_KEY`): optional and unused in the starter tutorial.
 
 See [Configuration reference](../reference/configuration.md) for the full list of environment variables and defaults.
@@ -112,19 +116,20 @@ Confirm all containers are running:
 make COMPOSE="podman compose" DC="podman compose exec" ps
 ```
 
-You should see `pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `gateway`, and `edge` in the running state.
+You should see `pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `pii`, `gateway`, and `edge` in the running state.
 
 ## Verify health probes
 
-Check the Caddy edge proxy, the Laravel control plane (through the edge proxy), and the Go execution gateway:
+Check the Caddy edge proxy, the Laravel control plane (through the edge proxy), the Go execution gateway, and the internal `pii` service (which has no published host port and is probed through `compose exec`):
 
 ```bash
 curl --fail-with-body --silent --show-error http://localhost:8111/healthz && echo
 curl --fail-with-body --silent --show-error http://localhost:8111/api/v1/up | jq -e '.data.status == "up"'
 curl --fail-with-body --silent --show-error http://localhost:8081/health | jq -e '.status == "up"'
+podman compose exec -T pii python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:5005/health', timeout=4).read().decode())" | jq -e '.status == "ok" and .model_loaded == true'
 ```
 
-The first command prints `OK`, and both `jq -e` checks print `true` with exit status `0`.
+The first command prints `OK`, and the three `jq -e` checks print `true` with exit status `0` (Docker users replace `podman compose` with `docker compose` on the `pii` probe).
 
 During process initialization, the Go gateway configures the execution-usage Redis spool (`EXECUTION_USAGE_REDIS_PREFIX`, set to `envai:local:execution-usage` in `compose.yaml`) and executes a startup write-and-delete probe against Redis. If Redis is unreachable or the prefix is invalid, the gateway fails closed before listening on `:8081`. By contrast, PostgreSQL pool connections, JWKS key fetches, and OpenRouter requests run on demand when API requests arrive. Passing `/health` therefore confirms container liveness and Redis spool initialization, not PostgreSQL query permissions or `OPENROUTER_API_KEY` validity.
 

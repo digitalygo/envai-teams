@@ -589,4 +589,86 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.initial_provider', 'openai')
             ->assertJsonPath('data.routed', true);
     });
+
+    it('returns legacy plain status when encryption is disabled and require_encryption is omitted', function (): void {
+        config()->set('envai.media.encryption_enabled', false);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_payload = [
+            'model' => 'google/nano-banana-2',
+            'provider' => 'replicate',
+            'prompt' => 'Legacy plain prompt',
+            'images' => [],
+        ];
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}")
+            ->assertStatus(200)
+            ->assertJsonPath('data.result.prompt', 'Legacy plain prompt');
+    });
+
+    it('returns 404 when require_encryption=1 is requested and encryption is disabled', function (): void {
+        config()->set('envai.media.encryption_enabled', false);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_payload = [
+            'model' => 'google/nano-banana-2',
+            'provider' => 'replicate',
+            'prompt' => 'Plain prompt',
+            'images' => [],
+        ];
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}?require_encryption=1")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
+
+    it('returns 200 with private no-store cache header when require_encryption=1 and generation key is valid', function (): void {
+        config()->set('envai.media.encryption_enabled', true);
+
+        $keys = new InMemoryMediaKeyStore;
+        app()->instance(MediaKeyStore::class, $keys);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
+        $record->save();
+
+        $keys->put(StagedUploadService::generationKeyId((string) $record->getKey()), random_bytes(32), now()->addHour());
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}?require_encryption=1");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.id', (string) $record->getKey());
+
+        expect($response->headers->get('Cache-Control'))
+            ->toContain('private')
+            ->toContain('no-store');
+    });
+
+    it('returns 404 when require_encryption=1 and generation key is missing on encrypted runtime', function (): void {
+        config()->set('envai.media.encryption_enabled', true);
+        app()->instance(MediaKeyStore::class, new InMemoryMediaKeyStore);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $this->assignMediaGenerationScope($record, $this->user, now()->addHour());
+        $record->save();
+
+        $this->getJson("/api/v1/images/generations/{$record->getKey()}?require_encryption=1")
+            ->assertStatus(404)
+            ->assertJsonPath('error.type', 'not_found');
+    });
 });

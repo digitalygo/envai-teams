@@ -2,8 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
@@ -77,6 +80,43 @@ func (st *turnState) wikiActor() wiki.Actor {
 	}
 	return actor
 }
+func isNativeListing(name string) bool {
+	switch name {
+	case "list", "wiki_ls", "wiki_list_categories", "wiki_get_category_index":
+		return true
+	}
+	return false
+}
+
+func isWikiRead(name string) bool {
+	return name == "wiki_read_source" || name == "wiki_read_artifact"
+}
+
+func protectWikiReadResult(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	row, ok := value.(map[string]any)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	out := make(map[string]any, len(row))
+	for _, k := range sortedSchemaKeys(row) {
+		v := row[k]
+		if k == "path" || k == "handle" {
+			out[k] = v // native document identifiers, not file contents
+			continue
+		}
+		var err error
+		if k == "document" {
+			out[k], err = protectWikiReadResult(ctx, turn, v)
+		} else {
+			out[k], err = protectDataValue(ctx, turn, v)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
 	args, err := ParseToolArguments(call.Arguments)
 	if err != nil {
@@ -88,11 +128,39 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	}
 	result, err := service.Execute(ctx, st.wikiActor(), call.Name, args)
 	if err != nil {
+		if errors.Is(err, ErrPrivacyBoundary) {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
 		return StructuredToolError(wiki.ErrorCode(err), err.Error()), true
 	}
 	encoded, err := marshalWikiModelResult(result)
 	if err != nil {
 		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
+	}
+	if st.req.PrivacyTurn != nil && !isNativeListing(call.Name) {
+		decoded, decodeErr := decodeJSONValue(encoded)
+		if decodeErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		var protected any
+		var protectErr error
+		if isWikiRead(call.Name) {
+			protected, protectErr = protectWikiReadResult(ctx, st.req.PrivacyTurn, decoded)
+		} else {
+			protected, protectErr = protectDataValue(ctx, st.req.PrivacyTurn, decoded)
+		}
+		if protectErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		protectedBytes, marshalErr := json.Marshal(protected)
+		if marshalErr != nil {
+			st.failPrivacy()
+			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+		}
+		encoded = string(protectedBytes)
 	}
 	return encoded, false
 }

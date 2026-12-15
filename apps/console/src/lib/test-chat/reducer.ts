@@ -30,6 +30,12 @@ type PendingChatCronWakeup = ChatCronWakeup & {
   seq: number;
 };
 
+export type ChatTurnPrivacy = {
+  mode: 'protected';
+  status: 'pending' | 'processed' | 'preflight_failed' | 'unconfirmed';
+  revision: number | null;
+};
+
 export type ChatTurn = {
   id: string;
   input: string;
@@ -37,11 +43,13 @@ export type ChatTurn = {
   cronWakeups: ChatCronWakeup[];
   status: 'running' | 'stopping' | 'completed' | 'cancelled' | 'failed';
   assistant: string;
+  assistantFinal?: boolean;
   agents: ChatAgentActivity[];
   tools: ChatToolActivity[];
   usage: ChatUsage | null;
   cost: number | null;
   failureCode: string | null;
+  privacy?: ChatTurnPrivacy;
 };
 
 export type ChatState = {
@@ -56,6 +64,8 @@ export type ChatState = {
 };
 
 const maximumRecentEvents = 512;
+
+export const protectedUnconfirmedFailureCode = 'protected_unconfirmed';
 
 export function createChatState(chatId: string): ChatState {
   return {
@@ -105,8 +115,27 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
     event.kind === 'turn.cancelled' ||
     event.kind === 'turn.failed'
   ) {
+    const preflightFailed =
+      event.kind === 'turn.failed' && event.data.code === 'pii_preflight_failed';
+    const privacy = preflightFailed
+      ? ({
+          mode: 'protected',
+          status: 'preflight_failed',
+          revision: turn.privacy?.revision ?? null,
+        } satisfies ChatTurnPrivacy)
+      : turn.privacy;
     return {
       ...turn,
+      ...(preflightFailed
+        ? {
+            input: '',
+            assistant: '',
+            assistantFinal: false,
+            agents: [],
+            tools: [],
+            cronWakeups: [],
+          }
+        : {}),
       status:
         event.kind === 'turn.completed'
           ? 'completed'
@@ -115,8 +144,31 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
             : 'failed',
       usage: event.data.usage,
       cost: event.data.cost,
-      failureCode: event.kind === 'turn.failed' ? event.data.code : null,
+      failureCode:
+        event.kind === 'turn.failed'
+          ? turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed'
+            ? protectedUnconfirmedFailureCode
+            : event.data.code
+          : null,
+      ...(privacy === undefined ? {} : { privacy }),
     };
+  }
+  if (event.kind === 'turn.dictionary.delta') {
+    if (turn.privacy !== undefined && turn.privacy.status !== 'pending') {
+      return turn;
+    }
+    const revision = event.data.dictionary_revision;
+    const existing = turn.privacy;
+    return {
+      ...turn,
+      privacy:
+        existing === undefined
+          ? { mode: 'protected', status: 'pending', revision }
+          : { ...existing, revision },
+    };
+  }
+  if (turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed') {
+    return turn;
   }
   const source = event.agent;
   if (source === null) {
@@ -153,7 +205,7 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
         event.kind === 'agent.text.done' ? event.data.text : agent.text + event.data.delta;
       const updated = updateAgent(turn, agent.id, { text });
       return agent.role === 'orchestrator' && agent.parentId === null
-        ? { ...updated, assistant: text }
+        ? { ...updated, assistant: text, assistantFinal: event.kind === 'agent.text.done' }
         : updated;
     }
     case 'agent.done':
@@ -199,7 +251,63 @@ function applyTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
   }
 }
 
+export function applyQuarantinedTurnEvent(turn: ChatTurn, event: ChatEvent): ChatTurn {
+  return applyTurnEvent(turn, event);
+}
+
+export function resolveProtectedTurn(
+  state: ChatState,
+  turnId: string,
+  input: string,
+  revision: number,
+): ChatState {
+  return {
+    ...state,
+    turns: state.turns.map((turn) =>
+      turn.id === turnId && turn.privacy?.mode === 'protected' && turn.privacy.status === 'pending'
+        ? {
+            ...turn,
+            input,
+            privacy: { mode: 'protected', status: 'processed', revision },
+          }
+        : turn,
+    ),
+  };
+}
+
+export function markProtectedTurnUnconfirmed(state: ChatState, turnId: string): ChatState {
+  return {
+    ...state,
+    turns: state.turns.map((turn) =>
+      turn.id === turnId &&
+      turn.privacy?.mode === 'protected' &&
+      turn.privacy.status !== 'preflight_failed'
+        ? {
+            ...turn,
+            input: '',
+            assistant: '',
+            assistantFinal: false,
+            agents: [],
+            tools: [],
+            cronWakeups: [],
+            failureCode:
+              turn.status === 'failed' ? protectedUnconfirmedFailureCode : turn.failureCode,
+            privacy: { ...turn.privacy, status: 'unconfirmed' },
+          }
+        : turn,
+    ),
+  };
+}
+
 export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
+  return applyChatEvent(state, event, false);
+}
+
+export function reduceProtectedChatEvent(state: ChatState, event: ChatEvent): ChatState {
+  return applyChatEvent(state, event, true);
+}
+
+function applyChatEvent(state: ChatState, event: ChatEvent, protectUserTurn: boolean): ChatState {
   if (event.chat_id !== state.chatId || event.kind === 'ping') {
     return state;
   }
@@ -246,7 +354,16 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
     return next;
   }
   if (event.kind === 'chat.title.updated') {
-    return { ...next, title: event.data.title };
+    const latestTurn = state.turns[state.turns.length - 1];
+    const suppressTitle =
+      (latestTurn?.privacy?.mode === 'protected' && latestTurn.privacy.status !== 'processed') ||
+      state.turns.some(
+        (turn) =>
+          isChatTurnActive(turn) &&
+          turn.privacy?.mode === 'protected' &&
+          turn.privacy.status !== 'processed',
+      );
+    return suppressTitle ? next : { ...next, title: event.data.title };
   }
   if (event.kind === 'chat.cron.wakeup') {
     const turnId = event.turn_id;
@@ -268,6 +385,9 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
     };
     const turn = next.turns.find((item) => item.id === turnId);
     if (turn !== undefined) {
+      if (turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed') {
+        return next;
+      }
       return {
         ...next,
         turns: next.turns.map((item) =>
@@ -279,6 +399,9 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
             : item,
         ),
       };
+    }
+    if (protectUserTurn) {
+      return next;
     }
     return {
       ...next,
@@ -297,6 +420,7 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
     const pendingCronWakeups = next.pendingCronWakeups.filter(
       (wakeup) => wakeup.turnId === event.data.turn_id,
     );
+    const protectTurn = protectUserTurn;
     return {
       ...next,
       pendingCronWakeups: next.pendingCronWakeups.filter(
@@ -306,20 +430,26 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
         ...state.turns,
         {
           id: event.data.turn_id,
-          input: event.data.input,
+          input: protectTurn ? '' : event.data.input,
           source: event.data.source ?? 'user',
-          cronWakeups: pendingCronWakeups.map(({ occurrenceId, prompt, dispatchMode }) => ({
-            occurrenceId,
-            prompt,
-            dispatchMode,
-          })),
+          cronWakeups: protectTurn
+            ? []
+            : pendingCronWakeups.map(({ occurrenceId, prompt, dispatchMode }) => ({
+                occurrenceId,
+                prompt,
+                dispatchMode,
+              })),
           status: 'running',
           assistant: '',
+          assistantFinal: false,
           agents: [],
           tools: [],
           usage: null,
           cost: null,
           failureCode: null,
+          ...(protectTurn
+            ? { privacy: { mode: 'protected', status: 'pending', revision: null } }
+            : {}),
         },
       ],
     };
@@ -330,6 +460,7 @@ export function reduceChatEvent(state: ChatState, event: ChatEvent): ChatState {
   }
   if (
     isChatTurnActive(turn) &&
+    !(turn.privacy?.mode === 'protected' && turn.privacy.status !== 'processed') &&
     event.agent !== null &&
     event.kind !== 'agent.started' &&
     !turn.agents.some((agent) => agent.id === event.agent?.instance_id)

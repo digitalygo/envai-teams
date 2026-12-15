@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Models\ChatAttachment;
 use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\ChatAttachments\ProtectedOcrAttemptService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -18,6 +19,7 @@ final class CleanupChatAttachments extends Command
 
     public function handle(): int
     {
+        $this->pruneReceipts();
         ChatAttachment::query()->where('lifecycle', '!=', 'deleted')->where(fn ($query) => $query->where('expires_at', '<=', now())->orWhere('lifecycle', 'deleting'))->orderBy('id')->chunkById(100, function ($sources): void {
             foreach ($sources as $source) {
                 try {
@@ -30,6 +32,15 @@ final class CleanupChatAttachments extends Command
         $this->pruneInputs();
 
         return self::SUCCESS;
+    }
+
+    private function pruneReceipts(): void
+    {
+        try {
+            app(ProtectedOcrAttemptService::class)->pruneExpired();
+        } catch (\Throwable) {
+            $this->warn('protected_ocr_receipt_cleanup_pending');
+        }
     }
 
     private function pruneInputs(): void

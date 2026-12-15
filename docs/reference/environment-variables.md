@@ -14,7 +14,7 @@ Colonne: **Segreta** indica se il valore è un segreto (non committare mai valor
 - **`MAX_TOKENS`**: non esiste come variabile e non è configurabile per agente. I limiti si applicano per turno nel runtime.
 - **Variabili `_FILE`**: supportate solo dove indicato nella sezione [Scenario e harness di test](#scenario-e-harness-di-test). Il gateway normale (`cmd/gateway`) non generalizza `_FILE`.
 - **Fuori scope**: variabili di terze parti non lette dal nostro codice (ad esempio quelle di Swarm esterno), variabili generiche del sistema operativo (`HOME`, `PATH`, `XDG_*`) e documentazione storica in `docs/envai-aaas-*.md`. I default fissi non-env (ad esempio la tariffa di billing) non sono variabili.
-- **Console**: il frontend Next.js non legge variabili `NEXT_PUBLIC_` né variabili prodotto dal browser. Non esporre mai chiavi lato client. Esiste solo `PORT` per il server e2e.
+- **Console**: il frontend Next.js è un export statico che non legge variabili runtime dal browser e non deve mai esporre segreti o chiavi lato client. Esiste solo l'argomento di build non segreto `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` (default `false`, solo sullo stage `console-build`) e `PORT` per il server e2e.
 
 ## Client API
 
@@ -285,6 +285,16 @@ Letti da PHP (`config/chat_attachments.php`) e, per le voci indicate, dal gatewa
 | `CHAT_ATTACHMENTS_MAX_DERIVED_BYTES` | No | `67108864` | Massimo per derivato |
 | `CHAT_ATTACHMENTS_DRAFT_RETENTION_HOURS` | No | `24` | Ore di retention delle bozze |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Giorni di retention |
+| `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED` | No | `false` | Abilita l'upload e la preparazione di PDF digitali protetti (PHP e Go, solo il valore `true` letterale abilita Go). Da impostare in modo omogeneo su control plane, scheduler, queue worker e gateway, con `true` anche per `CHAT_ATTACHMENTS_ENABLED`. Spento di default, non cambia il comportamento esistente. Vedi [Attachments in team chats](../guides/chat-attachments.md) |
+| `PII_PROTECTED_FILE_IP` | No | vuoto (protected resta spento) | Solo gateway, configurazione non segreta in `environment` di Compose, non `env_file`. Letterale IP privato o loopback approvato per l'analyzer PII, usato per chiamate file multipart e analisi JSON dello stesso servizio. Dopo un turno con file protetti, lo scope del dizionario PII porta il marker duraturo `pin_required` e i fork lo ereditano: le successive chiamate anonime solo testuali su scope marcati, inclusi i fork, falliscono chiuse senza trasporto pinnato. Vuoto significa protezione spenta. Da mantenere mentre esiste uno scope con marker `pin_required`, un input protetto trattenuto o un fork protetto; spegnere `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED` non autorizza a rimuovere il pin né a rimuovere gli schemi additivi finché i dati sono trattenuti. Vedi [Attachments in team chats](../guides/chat-attachments.md) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_BYTES` | No | `5242880` | Massimo per file protetto, 5 MiB (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_TOTAL_BYTES` | No | `8388608` | Totale protetto per turno, 8 MiB, allineato al limite analyzer PII (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_PAGES` | No | `200` | Pagine massime per PDF protetto (solo PHP) |
+| `CHAT_ATTACHMENTS_MAX_PROTECTED_EXTRACTED_BYTES` | No | `16777216` | Byte massimi di testo estratto per controllo di eleggibilità (solo PHP) |
+
+## Relay di inferenza client
+
+`ENVAI_CLIENT_INFERENCE_RELAY_ENABLED=true` sul gateway Go abilita l'endpoint ATP v3 e la capability `client_inference_relay`. In Compose la variabile è inoltrata al servizio `gateway` e vale `false` per impostazione predefinita. Il relay è indipendente dal simulatore. Vedi [Client inference relay](../guides/client-inference-relay.md).
 
 ## Simulazione client inference Smidja
 
@@ -318,9 +328,12 @@ Spento di default. L'attivazione reale non è dichiarata dalla documentazione. L
 
 Attiva con `WIKI_ENABLED=true`. Con la wiki attiva il gateway rifiuta l'avvio se mancano URL, token con scope, modelli di ruolo o `OPENROUTER_API_KEY`. Dettagli in [Configuration](configuration.md).
 
+Lo staging dei soli originali si attiva con `WIKI_ORIGINAL_SOURCES_ENABLED=true` ed è indipendente da `WIKI_ENABLED`: non avvia il worker Wiki Go, il fake filesystem, provider esterni o il catalogo modelli, e non richiede nuovi token o credenziali.
+
 | Variabile | Segreta | Default | Descrizione |
 | --- | --- | --- | --- |
 | `WIKI_ENABLED` | No | `false` | Abilita la wiki (PHP e Go, `true` letterale) |
+| `WIKI_ORIGINAL_SOURCES_ENABLED` | No | `false` (Compose: `control-plane` e `gateway`) | Abilita lo staging dei soli originali Wiki (`processing=original`) con `WIKI_ENABLED=false`. Non avvia worker Wiki, fake filesystem, provider esterni o catalogo modelli, e non cambia `WIKI_ENABLED`. Il gateway annuncia `wiki_original_sources` solo sul contratto 3, con `WIKI_ENABLED=true` oppure con questa variabile a `true` (letterale minuscolo, unico valore accettato dal gateway). Gli originali restano nel disco privato `WIKI_SOURCE_DISK` (default `s3`), mantengono il controllo su progetto e workspace e non creano conversioni, code, indicizzazione o chiamate a provider, quindi lo staging non spende nulla |
 | `WIKI_SOURCE_DISK` | No | `s3` | Disco degli originali caricati |
 | `WIKI_WAITING_CAPACITY` | No | `20` | Operazioni in attesa per workspace |
 | `WIKI_INBOX_BATCH_SIZE` | No | `25` | Solo metadato di compatibilità, ignorato dal raggruppamento singolo |
@@ -489,6 +502,7 @@ Gli argomenti di build non sono variabili d'ambiente a runtime.
 | `REVISION` | No | `local` | Argomento di build (revisione VCS) |
 | `NODE_IMAGE` | No | immagine `node:24` fissata per digest | Argomento di build di `Dockerfile.console` |
 | `BUN_VERSION` | No | `1.4.3` | Versione Bun nella build console |
+| `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` | No | `false` (`Dockerfile.console` stage `console-build` e `Compose: false`) | Argomento di build non segreto per `console-build`; mantenere `false` su HTTP locale. L'attivazione (`true`) richiede rebuild della console e migrazioni prima di servire, oltre alla verifica operativa che il path fisso HTTPS pubblico same-origin `/api/v1/atp/v3/image-generations/notifications` risponda `204` dal worker attraverso l'edge (senza chiamate esterne ai provider) |
 | `NODE_VERSION` | No | `24` | Argomento di build solo sviluppo di `apps/control-plane/docker/8.5/Dockerfile` |
 | `MYSQL_CLIENT` | No | `mysql-client` | Argomento di build solo sviluppo, pacchetto client database della stessa immagine |
 | `POSTGRES_VERSION` | No | `18` | Argomento di build solo sviluppo, versione del client PostgreSQL |

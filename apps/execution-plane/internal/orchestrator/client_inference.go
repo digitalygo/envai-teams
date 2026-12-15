@@ -16,9 +16,10 @@ const (
 var ErrClientInferenceUnavailable = errors.New("orchestrator: client inference unavailable")
 
 type ClientInference struct {
-	Source   string
-	Model    string
-	Provider StreamingProvider
+	Source              string
+	Model               string
+	Provider            StreamingProvider
+	ClientToolAllowlist map[string]bool
 }
 
 func isNilStreamingProvider(provider StreamingProvider) bool {
@@ -40,6 +41,18 @@ func (binding *ClientInference) isLivePlan() bool {
 
 func (binding *ClientInference) hasLiveRelay() bool {
 	return binding != nil && !isNilStreamingProvider(binding.Provider)
+}
+
+func (binding *ClientInference) IsProductionRelay() bool {
+	return binding != nil && binding.ClientToolAllowlist != nil
+}
+
+func (st *turnState) exposeClientTools() bool {
+	return !st.hasLiveRelay() || st.req.ClientInference.IsProductionRelay()
+}
+
+func (st *turnState) permitsRelayClientTool(name string) bool {
+	return !st.hasLiveRelay() || st.req.ClientInference.ClientToolAllowlist[name]
 }
 
 func (binding *ClientInference) isPlan() bool {
@@ -100,7 +113,7 @@ func (st *turnState) rootProvider() Provider {
 	if st.isPlanTurn() {
 		return st.req.ClientInference.Provider
 	}
-	return st.rt.provider
+	return st.provider
 }
 
 func hasPlanDescendant(team TeamDefinition) bool {

@@ -28,7 +28,7 @@ API consumers and the [First agent team](../getting-started/first-agent-team.md)
 | `BASE_URL` | `http://localhost:8111` | Full service origin without a trailing slash or `/api/v1` suffix |
 | `ENVAI_API_KEY` | `envai_sk_<ulid><jwt>` | One-time bearer token sent in `Authorization: Bearer $ENVAI_API_KEY` |
 
-## Local host port and UID/GID overrides
+## Local container and build overrides
 
 `Makefile` and `compose.yaml` read these host-side variables when starting local containers. `COMPOSE` and `DC` are the exception: the `Makefile` assigns them with `:=`, so exported environment values are ignored and you must pass them on the command line (for example `make COMPOSE="podman compose" DC="podman compose exec" ps`). Export only the other host variables in your shell rather than writing them into `.env`:
 
@@ -48,6 +48,7 @@ API consumers and the [First agent team](../getting-started/first-agent-team.md)
 | `FORWARD_MAILPIT_PORT` | `1025` | Host port forwarded to `mailpit:1025` (SMTP) |
 | `FORWARD_MAILPIT_DASHBOARD_PORT` | `8025` | Host port forwarded to `mailpit:8025` (HTTP UI) |
 | `VITE_PORT` | `5173` | Host and container port for Vite dev server |
+| `PII_BUILD_CONTEXT` | `../envai-pii` | Local build context directory for the `pii` (`envai-pii:local`) container image (compatible `feature/teams-pii-integration` branch at `0fd115c`, PR 1, or a compatible merged revision) |
 
 ## Core control-plane, edge, and datastore settings
 
@@ -165,6 +166,35 @@ podman compose exec gateway /usr/local/bin/gateway check-client-tool-signing
 
 This command runs offline from any LLM, fails closed (exiting nonzero on a missing or invalid `EXECUTION_SIGNING_KEK`, a missing or corrupt active envelope in `signing_keys`, or an unavailable or mismatched JWKS key), and outputs stage-only diagnostics without exposing keys, signatures, or connection strings. It checks gateway configuration, envelope decryption, Ed25519 signing, and JWKS public-key verification, but it does not prove end-to-end client-tool delivery during a turn.
 
+### Opt-in PII anonymization (`PII_*`)
+
+Defined in `apps/execution-plane/internal/gateway/pii.go` and `apps/control-plane/config/pii.php`. In the standalone Go binary, opt-in anonymization is cleanly disabled without a warning when `PII_API_URL`, `PII_API_TOKEN`, and `PII_DICTIONARY_KEK` are all empty. In local development, root `compose.yaml` always starts the internal `pii` service (`envai-pii:local`, built from `${PII_BUILD_CONTEXT:-../envai-pii}`, with no Compose profile and no published host port) on a dedicated internal network shared with `gateway`, sets `PII_API_URL` on `gateway` to `${PII_API_URL:-http://pii:5005}`, and has no hard startup `depends_on` from `gateway` to `pii`. Because `.env.example` leaves `PII_API_TOKEN` and `PII_DICTIONARY_KEK` blank and nothing auto-generates them, a newly started local `gateway` sees a populated `PII_API_URL` with empty secrets, logs `PII anonymization opt-in disabled: invalid configuration`, and keeps opt-in disabled (`anonymize: false` or omitted turns make zero calls to `pii`, and `anonymize: true` fails closed with `503 pii_unavailable`) until both secrets are configured in root `.env`.
+
+| Variable | Secret | Default in code | Compose value | Consumers | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| `PII_API_URL` | No | Empty | `${PII_API_URL:-http://pii:5005}` | `gateway` | Base URL of the private PII analysis service (the gateway appends `/api/v1/analyses`). Local Compose defaults to `http://pii:5005` on the dedicated internal network; production deployments set the operator's private analyzer URL |
+| `PII_API_TOKEN` | Yes | Empty | `${PII_API_TOKEN:-}` | `gateway`, `pii` | Shared bearer token authenticating `gateway` requests to `pii` (`POST /api/v1/analyses`); must be set manually in `.env` before opt-in works |
+| `PII_DICTIONARY_KEK` | Yes | Empty | `${PII_DICTIONARY_KEK:-}` | `gateway` | Base64 of 32 bytes; AES-256-GCM key for `pii_dictionary_scopes` and `pii_dictionary_turns` (read only by `gateway`, never passed to `pii`); must be set manually in `.env` before opt-in works |
+| `PII_DICTIONARY_KEY_ID` | No | `v1` | `${PII_DICTIONARY_KEY_ID:-v1}` | `gateway` | Identifier of the active key |
+| `PII_DICTIONARY_PREVIOUS_KEYS` | Yes | Empty | `${PII_DICTIONARY_PREVIOUS_KEYS:-}` | `gateway` | Optional JSON object of retired key IDs to base64 32-byte keys, used by `gateway` to decrypt older envelopes during rotation |
+| `PII_DICTIONARY_RETENTION_DAYS` | No | `14` | `${PII_DICTIONARY_RETENTION_DAYS:-14}` | `gateway`, `control-plane`, `queue-worker`, `scheduler` | Retention in days (`>= 1`); the daily `PrunePiiDictionaries` job deletes expired rows |
+| `PII_ANALYSIS_TIMEOUT` | No | `90s` | `${PII_ANALYSIS_TIMEOUT:-90s}` | `gateway` | Per analysis HTTP call timeout (`> 0`, at most `5m`) |
+| `PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID` | No (operator-private config) | Empty (disabled) | `${PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID:-}` | `gateway` | Server-owned switch for the single approved BudgetMind read-tool exception; see [Approved BudgetMind project exception](#approved-budgetmind-project-exception) below |
+
+`.env.example` lists only blank secrets (`PII_API_TOKEN`, `PII_DICTIONARY_KEK`, `PII_DICTIONARY_PREVIOUS_KEYS`); Compose supplies the non-secret defaults (`PII_API_URL`, `PII_DICTIONARY_KEY_ID`, `PII_DICTIONARY_RETENTION_DAYS`, `PII_ANALYSIS_TIMEOUT`, and the host-side build context `${PII_BUILD_CONTEXT:-../envai-pii}`). Only `PII_API_TOKEN` is shared between `gateway` and `pii`; `PII_DICTIONARY_KEK` and `PII_DICTIONARY_PREVIOUS_KEYS` are passed exclusively to `gateway`. Size limits (`10000` dictionary entries, `4096` characters per original, `1048576` aggregate characters, `8 MiB` protected bodies, `100000` characters per analyzer call) are code constants, so Laravel `pii.dictionary.*` values do not raise the Go limits. Back up `PII_DICTIONARY_KEK` separately from PostgreSQL and Redis. See [Opt-in PII anonymization](../guides/pii-anonymization.md) for the activation order and [Production deployment](../self-hosting/deployment.md) for the PostgreSQL grants.
+
+#### Approved BudgetMind project exception
+
+`PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID` is private, server-owned operator configuration only: set it in the deployment environment (or the root `.env` that Compose interpolation reads), never from a client, model output, tool name or kind, or serialized state. The canonical `gateway` service in `compose.yaml` interpolates `${PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID:-}`, so the exception is default-off until an operator explicitly configures a project. The value must be exactly one strict `prj_<ulid>` project id (surrounding whitespace is trimmed); the gateway validates it at startup and fails closed on any other shape. At turn time it is confirmed against the trusted authenticated turn scope, so an identically named client tool in any other project receives no exception.
+
+When configured, the exception covers only bounded protected display buffering for the authenticated user: in a protected turn, genuine foreground parent/child display text is fully buffered under the code bound (`pii.MaxRequestBytes`, 8 MiB), validated for UTF-8, size, and unsafe binary forms before any chunk is published, and only then shown to the authorized authenticated chat audience; unknown, malformed, or trailing bracket literals (such as `[wide_header_1]` or an unmapped `[EMAIL_999]`) are ordinary display text and are shown unchanged, while known-placeholder validation remains in force for tool-call arguments and every model-bound context. Over-bound or invalid buffered text fails closed with nothing published. Title generation, compaction, detached and background delegates, and reasoning or other destinations keep masking.
+
+The exception does not apply to model-inbound content: everything sent back to the model (later history, tool outputs, compaction, and title generation) still passes the provider-bound anonymization boundary, except that only known bounded paging fields of a proposal verified in the same trusted project may skip semantic scanning in later in-turn history, via unexported provenance. Restored or imported history cannot mint that provenance (a serialized and restored tool call loses its mark and keeps full scanning), and unverified, other-kind, and cross-project history keeps full scanning.
+
+For a verified approved proposal, the gateway accepts only a bounded supported-provider tool call id (`call_` or `toolu_` prefix, ASCII alphanumeric suffix), rejects repeated provider ids within one response, and mints one opaque gateway correlation token per call. That token replaces the provider id in both the protected assistant copy and the protected tool result copy bound for history and later model requests, so the original provider id never reaches durable history, the next prompt, or diagnostics. The signed client-tool dispatch is unchanged: it still carries the original approved arguments and its own broker-generated signed call id. Re-keying is safe for OpenRouter because chat completion requests are stateless: the next request simply echoes the assistant `tool_calls` id and the matching tool `tool_call_id` supplied by the gateway, and OpenRouter does not require that id to match a server-side issued call. The assistant and tool copies stay linked by the same opaque token within the turn, and both marks are bound to the exact project, turn, and approved tool; the result mark carries no raw arguments.
+
+Setting this variable does not promote any pre-existing diagnostic artifact to user-visible output: the older `pii_protection_failed` log diagnostic stays log-only, and no such promotion is done or claimed by this activation path.
+
 ### Web search, image generation, media custody, and S3 storage
 
 Defined in `apps/execution-plane/internal/orchestrator/exa.go`, `apps/control-plane/config/services.php`, `apps/control-plane/config/envai.php`, and `apps/control-plane/config/filesystems.php`:
@@ -187,6 +217,10 @@ Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment c
 | `CHAT_ATTACHMENTS_MAX_ORIGINAL_BYTES` | No | `20971520` | Per-file native transport limit |
 | `CHAT_ATTACHMENTS_MAX_TOTAL_ORIGINAL_BYTES` | No | `25165824` | Total native original bytes in one provider request |
 | `CHAT_ATTACHMENTS_RETENTION_DAYS` | No | `14` | Accepted private snapshot retention |
+| `CHAT_ATTACHMENTS_DOCX_PDF_URL` | No | `http://docx-renderer:3000` on `protected-ocr-worker` when unset | Trusted internal base URL of the isolated LibreOffice renderer. Only `protected-ocr-worker` receives it from Compose and shares the internal `docx-renderer-internal` network with `docx-renderer`; an explicit empty value disables DOCX to PDF rendering and fails closed. Start the renderer with the `docx-pdf` profile alongside `protected-ocr-worker`, for example `docker compose --profile docx-pdf up -d docx-renderer protected-ocr-worker` |
+| `CHAT_ATTACHMENTS_DOCX_PDF_TIMEOUT_SECONDS` | No | `120` | Bounded renderer request timeout in seconds |
+| `CHAT_ATTACHMENTS_DOCX_PDF_MAX_INPUT_BYTES` | No | `5242880` | Maximum staged DOCX bytes sent to the renderer; keep the renderer `API_BODY_LIMIT` at least this large plus multipart overhead |
+| `CHAT_ATTACHMENTS_DOCX_PDF_MAX_OUTPUT_BYTES` | No | `67108864` | Maximum streamed renderer PDF bytes accepted before the transfer aborts |
 
 ### Smidja client inference simulation (`SMIDJA_PLAN_SIMULATION_*`)
 
@@ -217,6 +251,7 @@ Defined in `apps/execution-plane/internal/gateway/wiki.go`, `apps/control-plane/
 | Variable | Secret | Default | Consumer and behavior |
 | --- | --- | --- | --- |
 | `WIKI_ENABLED` | No | `false` | Enables managed wiki endpoints in PHP and the background wiki worker in Go |
+| `WIKI_ORIGINAL_SOURCES_ENABLED` | No | `false` (`compose.yaml` for `control-plane` and `gateway`, `.env.example`) | Shared non-secret switch for originals-only Wiki source staging (`processing=original`) while `WIKI_ENABLED=false`. It needs no new token or credential. It does not start the Go wiki worker, the fake filesystem companion, an external provider or the model catalog, and it does not change `WIKI_ENABLED`, so full Wiki behavior is unchanged. The gateway advertises `wiki_original_sources` on contract 3 only, when `WIKI_ENABLED=true` or `WIKI_ORIGINAL_SOURCES_ENABLED=true`; set the literal lowercase `true`, because the gateway accepts only that exact value. Originals stay in the private `WIKI_SOURCE_DISK` (default `s3`), keep the existing project and workspace guard, add no Wiki download extension, and create no conversion job, queue work, indexing, usage scope or provider call, so staging spends nothing |
 | `WIKI_CONTROL_PLANE_URL` | No | `http://control-plane` (`.env.example` / `compose.yaml`) | Internal control-plane base URL called by the Go wiki worker (required when `WIKI_ENABLED=true`) |
 | `WIKI_SERVICE_TOKEN` | Yes | Empty | Shared internal bearer token authenticating Go wiki worker requests to `/api/v1/internal/wiki/*` |
 | `WIKI_FFS_API_URL` | No | Falls back to `FAKESYSTEM_API_URL` | Control-plane fake-filesystem base URL in `config/wiki.php` |

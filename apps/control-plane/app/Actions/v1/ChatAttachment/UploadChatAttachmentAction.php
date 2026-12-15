@@ -20,7 +20,7 @@ final class UploadChatAttachmentAction
 
     public function handle(Collection $data, Chat $chat, ?ChatAttachment $source = null): array
     {
-        return app(AttachmentService::class)->describe(app(AttachmentService::class)->accept($chat, $data['file'], $data['idempotency_key'], app(ProjectContext::class)));
+        return app(AttachmentService::class)->describe(app(AttachmentService::class)->accept($chat, $data['file'], $data['idempotency_key'], app(ProjectContext::class), $data['mode'] ?? 'native'));
     }
 
     public function asController(UploadChatAttachmentRequest $request, Workspace $workspace, Chat $chat): JsonResponse

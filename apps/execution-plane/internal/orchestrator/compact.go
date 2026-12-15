@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"errors"
 	"fmt"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"log"
@@ -77,6 +78,9 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return err
 	}
 	compact, err := rt.compactHistory(st, idx)
+	if errors.Is(err, ErrPrivacyBoundary) {
+		return err
+	}
 	if err != nil {
 		// Compaction failure must not kill the turn: log, skip, retry at the
 		// next boundary once the estimated tokens grow.
@@ -90,7 +94,7 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
 	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
 	st.syncHistory()
-	if err := st.emit(EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+	if err := st.emitDisplayTextWithProducer(st.ctx, EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"turn_id":        st.turnID,
 		"new_context":    compact,
 		"context_tokens": tokens,
@@ -104,9 +108,21 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 // non-streaming provider call: a system summarization prompt plus the
 // conversation rendered as text. The call's usage is billed to the turn.
 func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
+	history := st.history[:idx]
+	if st.req.PrivacyTurn != nil {
+		protected := make([]Message, len(history))
+		for i, message := range history {
+			var err error
+			protected[i], err = ProtectMessage(withoutForegroundPrivacyApproval(st.ctx), st.req.PrivacyTurn, message)
+			if err != nil {
+				return "", PrivacyBoundaryError(err)
+			}
+		}
+		history = protected
+	}
 	msgs := []Message{
-		{Role: "system", Content: contextCompactionSystemPrompt},
-		{Role: "user", Content: renderConversation(st.history[:idx]), Files: nativeFiles(st.history[:idx])},
+		{Role: "system", Content: contextCompactionSystemPrompt, piiPrepared: true},
+		{Role: "user", Content: renderConversation(history), Files: nativeFiles(history), piiPrepared: st.req.PrivacyTurn != nil},
 	}
 	if hasAttachmentContext(msgs) {
 		if err := validateNativeFiles(st.ctx, rt.resolver, st.model, msgs); err != nil {
@@ -114,7 +130,7 @@ func (rt *Runtime) compactHistory(st *turnState, idx int) (string, error) {
 		}
 	}
 	finishCost := usage.BeginCost(st.ctx)
-	res, err := rt.provider.Chat(usage.WithPurpose(st.ctx, "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
+	res, err := st.provider.Chat(usage.WithPurpose(withoutForegroundPrivacyApproval(st.ctx), "compaction", st.team.Orchestrator.ID), st.model, msgs, nil)
 	finishCost(providerCostObservation(res, err))
 	st.lifecycle.addUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 	if err != nil {

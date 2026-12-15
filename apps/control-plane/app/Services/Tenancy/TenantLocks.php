@@ -171,6 +171,11 @@ final class TenantLocks
         return DB::select($sql, [$apiKeyId, $projectId]) !== [];
     }
 
+    public function lockLiveApiKeyExclusiveForContent(string $projectId, string $apiKeyId): bool
+    {
+        return DB::select('SELECT id FROM api_keys WHERE id = ? AND project_id = ? FOR UPDATE', [$apiKeyId, $projectId]) !== [];
+    }
+
     private function liveWorkspaceExists(string $projectId, string $workspaceId): bool
     {
         return DB::select(

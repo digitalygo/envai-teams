@@ -1,12 +1,14 @@
 package chat
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 // ErrInvalidRestoreContext reports an orchestrator_context that does not
@@ -35,9 +37,59 @@ type RestoreEntry struct {
 // replaced (compact_at_seq null). With an active turn it answers
 // ErrTurnInProgress; a malformed context answers ErrInvalidRestoreContext.
 func (c *Chat) Restore(entries []RestoreEntry) error {
+	return c.RestoreWithContext(context.Background(), entries)
+}
+
+func (c *Chat) RestoreWithContext(ctx context.Context, entries []RestoreEntry) error {
 	msgs, err := mapRestoreEntries(entries)
 	if err != nil {
 		return err
+	}
+	hasPlaceholderReferences := false
+	for _, message := range msgs {
+		if pii.HasPlaceholderReferences(message.Content) || pii.HasPlaceholderReferences(message.ToolCallID) {
+			hasPlaceholderReferences = true
+		}
+		for _, call := range message.ToolCalls {
+			if pii.HasPlaceholderReferences(call.Arguments) || pii.HasPlaceholderReferences(call.ID) || pii.HasPlaceholderReferences(call.Name) {
+				hasPlaceholderReferences = true
+			}
+			decoded, err := hasDecodedJSONReferences(call.Arguments)
+			if err != nil {
+				return ErrInvalidRestoreContext
+			}
+			if decoded {
+				hasPlaceholderReferences = true
+			}
+		}
+	}
+	var dictionary map[string]string
+	if hasPlaceholderReferences && c.manager.cfg.PIIService != nil {
+		snapshot, recoverErr := c.manager.cfg.PIIService.Recover(ctx, pii.Scope{ProjectID: c.projectID, WorkspaceID: c.workspaceID, ChatID: c.chatID}, "")
+		if recoverErr == nil {
+			dictionary = snapshot.Dictionary
+		} else if !errors.Is(recoverErr, pii.ErrNotFound) {
+			return ErrInvalidRestoreContext
+		}
+	}
+	for _, message := range msgs {
+		if err := pii.ValidatePlaceholderReferences(message.Content, dictionary); err != nil {
+			return ErrInvalidRestoreContext
+		}
+		if err := pii.ValidatePlaceholderReferences(message.ToolCallID, dictionary); err != nil {
+			return ErrInvalidRestoreContext
+		}
+		for _, call := range message.ToolCalls {
+			if err := validateToolCallArgumentsReferences(call.Arguments, dictionary); err != nil {
+				return ErrInvalidRestoreContext
+			}
+			if err := pii.ValidatePlaceholderReferences(call.ID, dictionary); err != nil {
+				return ErrInvalidRestoreContext
+			}
+			if err := pii.ValidatePlaceholderReferences(call.Name, dictionary); err != nil {
+				return ErrInvalidRestoreContext
+			}
+		}
 	}
 	c.mu.Lock()
 	if c.invalidated {
@@ -70,7 +122,7 @@ func mapRestoreEntries(entries []RestoreEntry) ([]orchestrator.Message, error) {
 		return nil, ErrInvalidRestoreContext
 	}
 	first := entries[0]
-	if first.Kind != "compacted" || strings.TrimSpace(first.Content) == "" {
+	if first.Kind != "compacted" || strings.TrimSpace(first.Content) == "" || len(first.ToolCalls) > 0 {
 		return nil, ErrInvalidRestoreContext
 	}
 	msgs := []orchestrator.Message{{Role: "system", Content: first.Content, Compact: true, Attachment: first.Attachment, Files: append([]attachments.NativeFile(nil), first.Files...), ToolCalls: append([]orchestrator.ToolCall(nil), first.ToolCalls...), ToolCallID: first.ToolCallID}}

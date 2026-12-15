@@ -15,6 +15,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/trace"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -74,8 +75,20 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
 	store := orchestrator.NewStore(pool)
+	approvedProjectID, err := orchestrator.ApprovedBudgetMindProjectFromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
+	if err := rt.SetApprovedBudgetMindProjectID(approvedProjectID); err != nil {
+		return nil, nil, err
+	}
 	rt.SetChatTitleStore(store)
+	piiService, piiConfigErr := piiServiceFromEnv(pool)
+	if piiConfigErr != nil {
+		log.Printf("PII anonymization opt-in disabled: invalid configuration")
+	}
+	rt.SetPIIService(piiService)
 	contentGuard := vfsguard.NewGuard(pool, vfsguard.DefaultLockWait)
 
 	ctw := wireClientTools(pool, os.Getenv("EXECUTION_SIGNING_KEK"))
@@ -111,6 +124,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	mgrCfg.Billing = billing
 	configureRouterAdapters(rt, &mgrCfg, mode)
 	mgrCfg.OnClose = wikiShutdown
+	mgrCfg.PIIService = piiService
 	// Event trace: every buffered event, sanitized, metadata only, written
 	// best-effort by an async writer with a bounded queue and a background
 	// flusher, so a slow database never blocks the stream. Conversation
@@ -127,7 +141,18 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	// broker fail-closed with clienttools.ErrSignerNotConfigured.
 	mgrCfg.RequestSigner = ctw.signer
 
-	api := &api{authDB: db, modelCatalog: store, cronClient: cronClient, cronAuth: cron.NewAuthenticator(cronConfig.ServiceSecret), classifier: newPhaseClassifier(pool, usageRecorder, billing), startClientInference: defaultClientInferenceStarter, startLocalDelegation: defaultLocalDelegationStarter}
+	api := &api{
+		authDB:                     db,
+		modelCatalog:               store,
+		cronClient:                 cronClient,
+		cronAuth:                   cron.NewAuthenticator(cronConfig.ServiceSecret),
+		classifier:                 newPhaseClassifier(pool, usageRecorder, billing),
+		piiService:                 piiService,
+		clientToolSignerConfigured: ctw.signer != nil,
+		messageBodyLimit:           cfg.CompletionBodyLimit,
+		startClientInference:       defaultClientInferenceStarter,
+		startLocalDelegation:       defaultLocalDelegationStarter,
+	}
 	if mode == productionRouter {
 		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
@@ -153,6 +178,13 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 				setter.SetFileResolver(resolver)
 			}
 		}
+		if resolver, ok := api.messageInputs.(chat.ProtectedTextResolver); ok {
+			mgrCfg.ProtectedText = resolver
+		}
+		if resolver, ok := api.messageInputs.(chat.DirectTextResolver); ok {
+			mgrCfg.DirectText = resolver
+		}
+		mgrCfg.ProtectedOCR = api.protectedOCRResolver()
 	}
 	mgr := chat.NewManager(rt, store, mgrCfg)
 	api.mgr = mgr
@@ -184,10 +216,12 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Post("/api/v1/chats/{chat_id}/fork", authMW.Wrap(bodyLimit(http.HandlerFunc(api.forkChat))).ServeHTTP)
 	r.Post("/api/v1/chats/{chat_id}/restore", authMW.Wrap(bodyLimit(http.HandlerFunc(api.restoreChat))).ServeHTTP)
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
-	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesChat))).ServeHTTP)
+	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(withBodyLimit(pii.MaxRequestBytes)(http.HandlerFunc(api.messagesChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages-with-model", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesWithModelChat))).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference", authMW.Wrap(http.HandlerFunc(api.clientInferenceChat)).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference-live", authMW.Wrap(http.HandlerFunc(api.clientInferenceLiveChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
+	r.Get("/api/v1/atp/v3/chats/{chat_id}/dictionary", withNoStore(authMW.Wrap(http.HandlerFunc(api.dictionaryChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/cancel", authMW.Wrap(http.HandlerFunc(api.cancelChat)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/steer", authMW.Wrap(bodyLimit(http.HandlerFunc(api.steerChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/tool-output", authMW.Wrap(bodyLimit(http.HandlerFunc(api.toolOutputChat))).ServeHTTP)
@@ -244,6 +278,13 @@ func wireClientTools(pool clientToolsPool, kekBase64 string) clientToolsWiring {
 // withBodyLimit returns a handler wrapper limiting the request body to limit
 // bytes via http.MaxBytesReader, so JSON handlers reject oversized payloads
 // with 413.
+func withNoStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withBodyLimit(limit int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

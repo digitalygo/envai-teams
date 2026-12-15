@@ -76,11 +76,16 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		}
 		return results, nil
 	}
+	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
+	if err != nil {
+		st.failPrivacy()
+		return nil, err
+	}
 	var fg []int
 	fgArgs := make([]delegateArgs, len(calls))
 	accepted := 0
 
-	for i, tc := range calls {
+	for i, tc := range outbound {
 		if err := st.reauthorizeAdmission(); err != nil {
 			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 			continue
@@ -91,6 +96,13 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			if err != nil {
 				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
+			}
+			if st.req.PrivacyTurn != nil {
+				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
+				if err != nil {
+					st.failPrivacy()
+					return nil, PrivacyBoundaryError(err)
+				}
 			}
 			if a.TaskID != "" {
 				if st.foregroundOnlyBoundTurn() {
@@ -129,7 +141,7 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			st.lifecycle.addRootToolCall()
 		case deleteArtifactToolName:
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
-				if st.hasLiveRelay() {
+				if !st.permitsRelayClientTool(tc.Name) {
 					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
 					continue
 				}
@@ -154,7 +166,7 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			// tool call stays the message binding: the loop pairs each
 			// result with the matching ToolCall.ID.
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
-				if st.hasLiveRelay() {
+				if !st.permitsRelayClientTool(tc.Name) {
 					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
 					continue
 				}
@@ -305,6 +317,9 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	child.clientProvider = clientProvider
 	child.localDelegation = localDelegation
 	childCtx, cancel := context.WithCancel(st.ctx)
+	if st.req.PrivacyTurn != nil {
+		childCtx = withDisplayPrivacyBinding(childCtx, st.req.ProjectID, rt.approvedBudgetMindProject())
+	}
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {
 		cancel()
@@ -358,6 +373,9 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	switch {
 	case taskErr == nil:
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
+	case errors.Is(taskErr, ErrPrivacyBoundary):
+		st.failPrivacy()
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "privacy protection failed"), isError: true}
 	case errors.Is(taskErr, errChildCancelled):
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
 	case errors.Is(taskErr, errToolLoop):

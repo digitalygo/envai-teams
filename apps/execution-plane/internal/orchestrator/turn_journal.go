@@ -3,9 +3,11 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
@@ -18,6 +20,12 @@ func (rt *Runtime) SetJournal(j *completions.Journal) {
 	}
 }
 func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*completions.Claim, error) {
+	rt.mu.Lock()
+	admission := rt.turnAdmission
+	rt.mu.Unlock()
+	if admission != nil {
+		return admission(ctx, req)
+	}
 	if req.ProtocolVersion == 0 {
 		req.ProtocolVersion = protocol.Current
 	}
@@ -30,11 +38,15 @@ func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*comp
 		}
 		return nil, nil
 	}
-	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true}
+	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true, Anonymize: req.Anonymize}
 	var claim completions.Claim
 	var err error
 	if req.InputID != "" {
-		claim, err = rt.journal.AcceptInput(ctx, record, req.InputID, req.ContextSnapshot)
+		if req.Anonymize {
+			claim, err = rt.journal.AcceptProtectedInput(ctx, record, req.InputID)
+		} else {
+			claim, err = rt.journal.AcceptInput(ctx, record, req.InputID, req.ContextSnapshot)
+		}
 	} else {
 		claim, err = rt.journal.Accept(ctx, record)
 	}
@@ -76,7 +88,7 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 			return err
 		}
 		code, _ := event.Payload["code"].(string)
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(st.lifecycle.ctx), 10*time.Second)
 		defer cancel()
 		return rt.journal.Finish(ctx, completions.Terminal{Claim: *claim, Record: RecordFromCompletion(*parent), EventType: event.Type, Payload: payload, ErrorCode: code})
 	}
@@ -92,6 +104,11 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 			case <-st.lifecycle.done():
 				return
 			case <-ticker.C:
+				select {
+				case <-st.lifecycle.done():
+					return
+				default:
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				err := rt.journal.Renew(ctx, *claim)
 				cancel()
@@ -106,6 +123,25 @@ func (rt *Runtime) journalLifecycle(st *turnState, claim *completions.Claim) {
 }
 
 func (rt *Runtime) HasJournal() bool { return rt.journal != nil }
+
+func (rt *Runtime) RenewClaim(ctx context.Context, claim *completions.Claim) error {
+	if claim == nil {
+		return completions.ErrTurnClaim
+	}
+	if rt.journal == nil {
+		return nil
+	}
+	return rt.journal.Renew(ctx, *claim)
+}
+func explicitZeroDictionaryRevision(payload map[string]any) bool {
+	revision, present := payload["dictionary_revision"]
+	if !present {
+		return false
+	}
+	value, numeric := revision.(float64)
+	return numeric && value == 0
+}
+
 func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (Event, error) {
 	_ = rt.journal.Recover(ctx)
 	raw, err := rt.journal.TerminalSnapshot(ctx, req.CompletionID, req.ProjectID, req.APIKeyID, req.WorkspaceID, req.ChatID, req.TeamID)
@@ -132,6 +168,25 @@ func (rt *Runtime) RecoverTerminal(ctx context.Context, req CompletionRequest) (
 		return Event{}, protocol.ErrInvalidSnapshot
 	}
 	event := Event{V: snapshot.Version, ID: snapshot.ID, Type: snapshot.Type, Timestamp: snapshot.Time, Payload: snapshot.Payload}
+	if anonymize, _ := event.Payload["anonymize"].(bool); anonymize {
+		rt.mu.Lock()
+		service := rt.piiService
+		rt.mu.Unlock()
+		if service == nil {
+			return Event{}, pii.ErrInvalidConfig
+		}
+		state, recoverErr := service.Recover(ctx, pii.Scope{ProjectID: req.ProjectID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID}, req.CompletionID)
+		if recoverErr != nil {
+			if !errors.Is(recoverErr, pii.ErrNotFound) || !explicitZeroDictionaryRevision(event.Payload) {
+				return Event{}, recoverErr
+			}
+			event.Payload["dictionary_delta"] = map[string]string{}
+			event.Payload["dictionary_revision"] = int64(0)
+		} else {
+			event.Payload["dictionary_delta"] = state.Delta
+			event.Payload["dictionary_revision"] = state.Revision
+		}
+	}
 	if event.V == protocol.Legacy {
 		validation := event
 		validation.ChatID = req.ChatID

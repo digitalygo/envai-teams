@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -65,6 +66,9 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	if st.req.DetachedTasks.Start == nil {
 		return toolResult{content: StructuredToolError("task_rejected", "detached tasks are not configured"), isError: true}
 	}
+	if st.req.Anonymize && st.req.PrivacyTurn == nil {
+		return toolResult{content: StructuredToolError("task_rejected", "privacy protection failed"), isError: true}
+	}
 	parentEffective := st.model
 	if st.isPlanTurn() {
 		parentEffective = ""
@@ -75,7 +79,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	}
 	child := rt.newChildTask(st, member, st.derivePermissions(member), a, model)
 	task := DetachedTask{TaskID: child.id, ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, OriginTurnID: st.turnID, Description: a.Description, AgentName: member.Agent.Name, Scheduling: a.Scheduling}
-	state := &turnState{rt: rt, req: st.req, team: st.team, parent: child.completion, turnID: child.id, parentInstanceID: child.completion.InstanceID, model: st.model, perms: st.perms, fs: st.fs, depth: st.depth + 1, clientDefs: st.clientDefs}
+	state := &turnState{rt: rt, req: st.req, team: st.team, parent: child.completion, turnID: child.id, parentInstanceID: child.completion.InstanceID, model: st.model, perms: st.perms, fs: st.fs, depth: st.depth + 1, clientDefs: st.clientDefs, provider: st.provider}
 	state.req.CompletionID = child.id
 	state.req.Claim = nil
 	state.req.PrepareTerminal = nil
@@ -127,9 +131,14 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 		execution.Context = context.WithoutCancel(st.ctx)
 	}
 	taskCtx, taskCancel := context.WithCancel(auth.CopyReauthorization(st.ctx, execution.Context))
+	state.cancel = taskCancel
 	stop := context.AfterFunc(admissionCtx, taskCancel)
 	scope := usage.Scope{ProjectID: task.ProjectID, APIKeyID: task.APIKeyID, WorkspaceID: task.WorkspaceID, ChatID: task.ChatID, OriginType: "turn", OriginID: task.TaskID, Purpose: "subagent"}
 	taskCtx = usage.WithScope(taskCtx, scope)
+	if st.req.PrivacyTurn != nil {
+		taskCtx = pii.WithTurn(taskCtx, st.req.PrivacyTurn)
+		taskCtx = withoutForegroundPrivacyApproval(taskCtx)
+	}
 	state.ctx, state.sink, state.clientTools = taskCtx, execution.Sink, execution.Broker
 	if execution.Sink == nil {
 		state.sink = discardDetachedEvents{}
@@ -182,20 +191,42 @@ func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution De
 	if taskErr == nil {
 		output, taskErr = rt.executeChild(st.ctx, st.team, child.member, child.derived, child.prompt, st.model, child)
 	}
-	if st.ctx.Err() != nil {
+	privacyFailed := errors.Is(taskErr, ErrPrivacyBoundary)
+	if !privacyFailed {
+		st.lifecycle.mu.Lock()
+		if st.lifecycle.intent != nil && st.lifecycle.intent.code == "pii_protection_failed" {
+			privacyFailed = true
+		}
+		st.lifecycle.mu.Unlock()
+	}
+	if privacyFailed {
+		if !errors.Is(taskErr, ErrPrivacyBoundary) {
+			taskErr = PrivacyBoundaryError(errors.New("privacy protection failed"))
+		}
+		output = ""
+	} else if st.ctx.Err() != nil {
 		taskErr = errChildCancelled
+		output = ""
 	}
 	summary := output
-	if taskErr != nil {
+	if privacyFailed {
+		summary = "privacy protection failed"
+	} else if taskErr != nil {
 		summary = sanitizeError(taskErr)
 	}
 	st.lifecycle.finishChild(child, taskErr, summary)
 	child.settle(agentStatusFor(taskErr), finishReasonFor(taskErr))
 	completion := *child.completion
+	completion.Anonymize = st.req.Anonymize
+	if st.req.PrivacyTurn != nil {
+		completion.DictionaryRevision = st.req.PrivacyTurn.Revision()
+	} else {
+		completion.DictionaryRevision = st.req.DictionaryRevision
+	}
 	switch {
 	case taskErr == nil:
 		completion.Status = StatusSucceeded
-	case errors.Is(taskErr, context.Canceled):
+	case errors.Is(taskErr, context.Canceled) && !privacyFailed:
 		completion.Status = StatusCanceled
 	default:
 		completion.Status = StatusFailed
@@ -219,7 +250,11 @@ func (rt *Runtime) executeDetached(child *childTask, st *turnState, execution De
 		cancel()
 	}
 	if execution.Finish != nil {
-		execution.Finish(DetachedResult{Task: *child.detached, Completion: completion, Output: output, Error: sanitizeError(taskErr)})
+		errText := sanitizeError(taskErr)
+		if privacyFailed {
+			errText = "privacy protection failed"
+		}
+		execution.Finish(DetachedResult{Task: *child.detached, Completion: completion, Output: output, Error: errText})
 	}
 }
 
