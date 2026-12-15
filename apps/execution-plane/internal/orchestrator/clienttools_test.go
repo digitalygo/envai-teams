@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/jackc/pgx/v5"
 )
 
 // fakeClientSigner is a scripted clienttools.RequestSigner.
@@ -676,5 +678,56 @@ func TestClientToolsIsolatedPerProject(t *testing.T) {
 	}
 	if got := reg.seenProjects(); len(got) != 2 || got[0] != "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV" || got[1] != "prj_other" {
 		t.Errorf("ForProject calls = %v, want [prj_01ARZ3NDEKTSV4RRFFQ69G5FAV prj_other]", got)
+	}
+}
+
+type failingRow struct{ err error }
+
+func (r failingRow) Scan(...any) error { return r.err }
+
+type failingRowQueryer struct{ err error }
+
+func (q failingRowQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return failingRow(q)
+}
+
+func TestClientToolsDBErrorRedactedInToolError(t *testing.T) {
+	t.Parallel()
+
+	rawDBErr := errors.New("failed to connect to `host=pg.internal port=6432 user=envai_ro password=supersecret database=prod`: FATAL: permission denied for table signing_keys")
+	kek := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	ks, err := clienttools.NewDBKeySource(failingRowQueryer{err: rawDBErr}, kek, clienttools.WithKeyCacheTTL(0))
+	if err != nil {
+		t.Fatalf("NewDBKeySource() error = %v", err)
+	}
+	broker := clienttools.NewBroker(clienttools.NewSigner(ks), "cmpl_redaction_test")
+
+	rt := &Runtime{}
+	st := &turnState{
+		ctx:         context.Background(),
+		clientTools: broker,
+	}
+	res := rt.executeParentClientTool(st, clientToolCall("call_1", "send_email", `{}`), clientToolDef("send_email", time.Minute))
+	if !res.isError {
+		t.Fatalf("executeParentClientTool() isError = false, want true (content=%q)", res.content)
+	}
+
+	var parsed struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(res.content), &parsed); err != nil {
+		t.Fatalf("unmarshal tool error %q: %v", res.content, err)
+	}
+	if parsed.Error != "client_tools_error" {
+		t.Fatalf("error code = %q, want client_tools_error", parsed.Error)
+	}
+	if !strings.Contains(parsed.Message, clienttools.ErrKeyLoadFailed.Error()) {
+		t.Fatalf("message = %q, want %q", parsed.Message, clienttools.ErrKeyLoadFailed.Error())
+	}
+	for _, forbidden := range []string{"pg.internal", "6432", "envai_ro", "supersecret", "permission denied", "signing_keys"} {
+		if strings.Contains(res.content, forbidden) {
+			t.Fatalf("tool error %q leaked untrusted DB diagnostic %q", res.content, forbidden)
+		}
 	}
 }

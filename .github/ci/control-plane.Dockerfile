@@ -1,6 +1,6 @@
 FROM docker.io/library/composer:2.10.3@sha256:af98f42dfff7c68ba8d53c2164fd9fde1087b7d449514baa38c418b1f6bc4bac AS composer
 
-FROM docker.io/library/php:8.5.12-cli@sha256:595a7cbb1e0547336319f228c4dc991c2a199350ab12b1c8fda05f73abd06e6b
+FROM docker.io/library/php:8.5.13-cli@sha256:feab1da432e89e2de60c795400be1f4b00d6bc76f50c79c0692c186fa3cce0b1
 
 COPY --from=composer /usr/bin/composer /usr/bin/composer
 
@@ -9,6 +9,7 @@ RUN apt-get update \
         docker-cli \
         docker-compose \
         ffmpeg \
+        fonts-dejavu-core \
         git \
         libfreetype6-dev \
         libicu-dev \
@@ -19,6 +20,7 @@ RUN apt-get update \
         libzip-dev \
         poppler-utils \
         python3 \
+        python3-reportlab \
         qpdf \
         unzip \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
@@ -29,7 +31,7 @@ RUN apt-get update \
     && tar -xzf /tmp/redis.tgz -C /usr/src/php/ext/redis --strip-components=1 \
     && docker-php-ext-install -j"$(nproc)" redis \
     && printf 'memory_limit = 1G\n' > /usr/local/etc/php/conf.d/99-ci.ini \
-    && php -r 'exit(PHP_VERSION === "8.5.12" && ini_get("memory_limit") === "1G" ? 0 : 1);' \
+    && php -r 'exit(PHP_VERSION === "8.5.13" && ini_get("memory_limit") === "1G" ? 0 : 1);' \
     && for extension in gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis; do \
         if ! php -m | grep -qx "$extension"; then \
             printf 'Missing required PHP extension: %s\n' "$extension" >&2; \

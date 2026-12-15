@@ -49,6 +49,10 @@ func Capabilities() CapabilitiesResponse {
 	}
 }
 
+func wikiOriginalSourcesAdvertised() bool {
+	return os.Getenv("WIKI_ENABLED") == "true" || os.Getenv("WIKI_ORIGINAL_SOURCES_ENABLED") == "true"
+}
+
 func CapabilitiesFor(version int) CapabilitiesResponse {
 	return CapabilitiesWithExtensions(version, false)
 }
@@ -56,7 +60,7 @@ func CapabilitiesFor(version int) CapabilitiesResponse {
 func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesResponse {
 	response := Capabilities()
 	if version == 3 {
-		response.EventTypes = append(response.EventTypes, orchestrator.EventAgentArtifact)
+		response.EventTypes = append(response.EventTypes, orchestrator.EventAgentArtifact, orchestrator.EventAgentArtifactMutation)
 		response.Features = append(response.Features, "agent_artifacts")
 		if nativeTasks {
 			response.EventTypes = append(response.EventTypes, "task.started", "task.event", "task.completed", "task.failed", "task.cancelled", "chat.delivery.queued", "chat.delivery.delivered")
@@ -66,13 +70,14 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
 			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
 		}
-		if os.Getenv("WIKI_ENABLED") == "true" {
+		if wikiOriginalSourcesAdvertised() {
 			response.Features = append(response.Features, "wiki_original_sources")
 		}
 		response.ProtocolVersion = 3
 		response.ContractVersion = 3
 		response.SupportedContractVersions = []int{2, 3}
 		response.LegacyV2Mode = "historical_reads_replay_only"
+		return response
 	}
 	return response
 }

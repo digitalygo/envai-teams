@@ -42,13 +42,15 @@ type contextToolCall struct {
 }
 
 type contextEntry struct {
-	Role       string                   `json:"role"`
-	Content    string                   `json:"content"`
-	Compact    bool                     `json:"compact,omitempty"`
-	Attachment bool                     `json:"attachment,omitempty"`
-	Files      []attachments.NativeFile `json:"files,omitempty"`
-	ToolCalls  []contextToolCall        `json:"tool_calls,omitempty"`
-	ToolCallID string                   `json:"tool_call_id,omitempty"`
+	Role                  string                   `json:"role"`
+	Content               string                   `json:"content"`
+	Compact               bool                     `json:"compact,omitempty"`
+	Attachment            bool                     `json:"attachment,omitempty"`
+	Files                 []attachments.NativeFile `json:"files,omitempty"`
+	ToolCalls             []contextToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID            string                   `json:"tool_call_id,omitempty"`
+	PIIPreparedTail       int                      `json:"pii_prepared_tail,omitempty"`
+	PIIPreparedToolResult bool                     `json:"pii_prepared_tool_result,omitempty"`
 }
 
 // encodeContext serializes the orchestrator history into the chat_contexts
@@ -56,7 +58,7 @@ type contextEntry struct {
 func encodeContext(history []orchestrator.Message) ([]byte, error) {
 	entries := make([]contextEntry, 0, len(history))
 	for _, m := range history {
-		entry := contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment, ToolCallID: m.ToolCallID, Files: append([]attachments.NativeFile(nil), m.Files...)}
+		entry := contextEntry{Role: m.Role, Content: m.Content, Compact: m.Compact, Attachment: m.Attachment, ToolCallID: m.ToolCallID, Files: append([]attachments.NativeFile(nil), m.Files...), PIIPreparedTail: m.PIIPreparedTail, PIIPreparedToolResult: m.PIIPreparedToolResult}
 		for _, call := range m.ToolCalls {
 			entry.ToolCalls = append(entry.ToolCalls, contextToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 		}
@@ -75,7 +77,7 @@ func decodeContext(raw []byte) ([]orchestrator.Message, error) {
 	}
 	msgs := make([]orchestrator.Message, 0, len(entries))
 	for _, e := range entries {
-		message := orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment, ToolCallID: e.ToolCallID, Files: append([]attachments.NativeFile(nil), e.Files...)}
+		message := orchestrator.Message{Role: e.Role, Content: e.Content, Compact: e.Compact, Attachment: e.Attachment, ToolCallID: e.ToolCallID, Files: append([]attachments.NativeFile(nil), e.Files...), PIIPreparedTail: e.PIIPreparedTail, PIIPreparedToolResult: e.PIIPreparedToolResult}
 		for _, call := range e.ToolCalls {
 			message.ToolCalls = append(message.ToolCalls, orchestrator.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 		}
@@ -158,6 +160,9 @@ func (c *Chat) traceRecord(e orchestrator.Event) trace.Record {
 	data := trace.Sanitize(e.Payload)
 	if e.Type == orchestrator.EventChatTitleUpdated {
 		delete(data, "title")
+	}
+	if e.Type == orchestrator.EventTurnAnonymizationFinished {
+		delete(data, "status")
 	}
 	rec := trace.Record{
 		ID:            e.ID,

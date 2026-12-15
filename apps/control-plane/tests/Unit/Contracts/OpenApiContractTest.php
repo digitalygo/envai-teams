@@ -378,20 +378,120 @@ describe('OpenAPI contract', function (): void {
             ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
     });
 
-    it('carries project and key provenance on the internal service endpoints without user identity', function (): void {
+    it('carries project and key provenance on internal wiki dispatch without user identity', function (): void {
         $document = openApiDocument('contracts');
 
         $dispatch = $document['components']['schemas']['InternalWikiDispatchRequest'];
         expect($dispatch['required'])->toContain('project_id', 'api_key_id', 'workspace_id', 'actor', 'action', 'arguments')
             ->and($dispatch['properties'])->not->toHaveKey('user_id');
+    });
 
-        $resolve = $document['components']['schemas']['InternalAttachmentResolveRequest'];
-        expect($resolve['required'])->toContain('project_id', 'api_key_id')
-            ->and($resolve['properties'])->not->toHaveKey('user_id');
+    it('preserves preparation and native and legacy protected snapshot reads in both copies', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $schemas = openApiDocument($copy)['components']['schemas'];
+            $resolve = $schemas['InternalAttachmentResolveRequest'];
+            $nativeFields = ['input_id', 'attachment_id', 'revision', 'sha256', 'bytes'];
+            $contentAlternatives = $resolve['properties']['content']['oneOf'];
 
-        $prepared = $document['components']['schemas']['InternalAttachmentResolveResource']['properties']['data']['properties'];
-        expect($prepared['project_id']['type'])->toBe('string')
-            ->and($prepared['api_key_id']['type'])->toBe('string');
+            expect($resolve['required'])->toBe(['project_id', 'api_key_id', 'workspace_id', 'chat_id'])
+                ->and($resolve['properties'])->not->toHaveKey('user_id')
+                ->and(array_column($resolve['oneOf'], 'required'))->toBe([['message', 'idempotency_key', 'attachment_ids'], ['content']])
+                ->and($contentAlternatives)->toHaveCount(4)
+                ->and($contentAlternatives[0]['required'])->toBe($nativeFields)
+                ->and(array_keys($contentAlternatives[0]['properties']))->toBe($nativeFields)
+                ->and($contentAlternatives[0]['additionalProperties'])->toBeFalse()
+                ->and($contentAlternatives[0]['properties']['bytes']['minimum'])->toBe(0)
+                ->and($contentAlternatives[1]['required'])->toBe([...$nativeFields, 'purpose', 'turn_id', 'claim_token', 'fence'])
+                ->and($contentAlternatives[1]['properties']['purpose']['const'])->toBe('protected_text')
+                ->and($contentAlternatives[2]['required'])->toBe([...$nativeFields, 'purpose', 'turn_id', 'claim_token', 'fence'])
+                ->and($contentAlternatives[2]['properties']['purpose']['const'])->toBe('direct_text')
+                ->and($contentAlternatives[2]['properties']['bytes']['minimum'])->toBe(1)
+                ->and($contentAlternatives[2]['properties']['fence']['minimum'])->toBe(1);
+
+            $legacy = $schemas['InternalAttachmentResolveLegacyData'];
+            expect($legacy['anyOf'])->toHaveCount(2)
+                ->and($legacy['anyOf'][0]['required'])->toContain('message', 'prepared_input', 'manifest', 'accepted')
+                ->and($legacy['anyOf'][1]['required'])->toContain('attachment_id', 'data_base64', 'sha256')
+                ->and($legacy['additionalProperties'])->toBeFalse()
+                ->and($legacy['properties'])->not->toHaveKey('status')
+                ->and($legacy['properties'])->not->toHaveKey('text')
+                ->and($legacy['properties']['project_id']['type'])->toBe('string')
+                ->and($legacy['properties']['api_key_id']['type'])->toBe('string')
+                ->and($legacy['properties']['original_name']['description'])->toContain('protected.pdf')
+                ->and($legacy['properties']['original_name']['description'])->toContain('protected.txt')
+                ->and($legacy['properties']['mode']['enum'])->toBe(['protected_text', 'direct_text'])
+                ->and($legacy['properties']['mode']['description'])->toContain('direct-text')
+                ->and($legacy['properties']['mode']['description'])->toContain('native reads never return');
+        }
+    });
+
+    it('requires an active turn claim for internal OCR polls without adding a public upload mode', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $resolve = $schemas['InternalAttachmentResolveRequest'];
+            $ocr = $schemas['InternalAttachmentOcrPollRequest'];
+
+            expect($resolve['properties']['content']['oneOf'][3]['$ref'])->toBe('#/components/schemas/InternalAttachmentOcrPollRequest')
+                ->and($resolve['if']['properties']['content']['properties']['purpose']['const'])->toBe('ocr_text')
+                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids']])
+                ->and(array_column($resolve['then']['not']['anyOf'], 'required'))->toBe([
+                    ['anonymize'], ['dictionary'], ['model'], ['native_tasks'], ['strict_model'], ['user_id'],
+                ])
+                ->and($ocr['additionalProperties'])->toBeFalse()
+                ->and($ocr['required'])->toBe(['input_id', 'attachment_id', 'revision', 'sha256', 'bytes', 'purpose', 'turn_id', 'claim_token', 'fence'])
+                ->and($ocr['properties']['purpose']['const'])->toBe('ocr_text')
+                ->and($ocr['properties']['bytes']['minimum'])->toBe(1)
+                ->and($ocr['properties']['fence'])->toBe(['type' => 'integer', 'minimum' => 1])
+                ->and($ocr['properties']['claim_token']['writeOnly'])->toBeTrue()
+                ->and($schemas['InternalAttachmentManifest']['properties']['mode']['enum'])->toContain('ocr_text')
+                ->and($schemas['InternalAttachmentManifest']['properties']['mode']['enum'])->toContain('direct_text')
+                ->and($schemas['InternalAttachmentManifest']['properties']['original_name']['description'])->toContain('protected.txt')
+                ->and($schemas['Capabilities']['properties']['features']['description'])->toContain('chat_attachment_ocr_pii')
+                ->and($schemas['Capabilities']['properties']['features']['description'])->toContain('chat_attachment_direct_text_pii')
+                ->and($schemas['CapabilitiesLegacy']['properties']['features']['items']['enum'])->not->toContain('chat_attachment_ocr_pii')
+                ->and($schemas['CapabilitiesLegacy']['properties']['features']['items']['enum'])->not->toContain('chat_attachment_direct_text_pii')
+                ->and($schemas['ChatAttachmentUploadRequest']['properties']['mode']['enum'])->toBe(['native', 'protected_text'])
+                ->and($schemas['ChatAttachmentUploadRequest']['properties']['mode']['description'])->toContain('deprecated protected_text')
+                ->and($schemas['ChatAttachment']['properties']['mode']['deprecated'])->toBeTrue();
+        }
+    });
+
+    it('discriminates OCR 200 responses by status and permits text only when ready', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $operation = $document['paths']['/internal/chat-attachments/resolve']['post'];
+            $success = $operation['responses']['200'];
+            $cache = $success['headers']['Cache-Control'];
+            $pattern = '~'.$cache['schema']['pattern'].'~';
+            $resource = $schemas['InternalAttachmentResolveResource'];
+            $ocr = $schemas['InternalAttachmentOcrPollData'];
+            $binding = ['status', 'input_id', 'attachment_id', 'revision', 'sha256', 'bytes', 'turn_id'];
+
+            expect($operation['security'])->toBe([['internalServiceBearer' => []]])
+                ->and($operation['requestBody']['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/InternalAttachmentResolveRequest')
+                ->and($success['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/InternalAttachmentResolveResource')
+                ->and($cache['required'])->toBeTrue()
+                ->and(preg_match($pattern, 'no-store'))->toBe(1)
+                ->and(preg_match($pattern, 'no-store, private'))->toBe(1)
+                ->and(preg_match($pattern, 'private'))->toBe(0)
+                ->and($resource['required'])->toBe(['data'])
+                ->and($resource['additionalProperties'])->toBeFalse()
+                ->and(array_column($resource['properties']['data']['oneOf'], '$ref'))->toBe([
+                    '#/components/schemas/InternalAttachmentResolveLegacyData',
+                    '#/components/schemas/InternalAttachmentOcrPollData',
+                ])
+                ->and($ocr['required'])->toBe($binding)
+                ->and(array_keys($ocr['properties']))->toBe([...$binding, 'text'])
+                ->and($ocr['additionalProperties'])->toBeFalse()
+                ->and($ocr['properties']['text']['type'])->toBe('string')
+                ->and($ocr['oneOf'])->toBe([
+                    ['properties' => ['status' => ['const' => 'pending']], 'not' => ['required' => ['text']]],
+                    ['properties' => ['status' => ['const' => 'ready']], 'required' => ['text']],
+                    ['properties' => ['status' => ['const' => 'failed']], 'not' => ['required' => ['text']]],
+                ]);
+        }
     });
 
     it('documents the bounded optional image idempotency header and status correlation hash without exposing raw keys', function (): void {

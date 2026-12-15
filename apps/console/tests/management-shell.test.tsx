@@ -994,7 +994,10 @@ describe('ManagementShell navigation accessibility', () => {
     const navigation = await screen.findByRole('navigation', { name: shellMessages.nav.label });
     await within(navigation).findByRole('link', { name: shellMessages.nav.fatturazione });
     const links = within(navigation).getAllByRole('link');
-    expect(links).toHaveLength(10);
+    expect(links).toHaveLength(11);
+    expect(
+      within(navigation).getByRole('link', { name: shellMessages.nav.immagini }),
+    ).toBeInTheDocument();
     expect(
       within(navigation).getByRole('link', { name: shellMessages.nav.panoramica }),
     ).toHaveAttribute('aria-current', 'page');

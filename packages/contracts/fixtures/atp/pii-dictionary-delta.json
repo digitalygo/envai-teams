@@ -1,0 +1,17 @@
+{
+  "v": 3,
+  "id": "evt_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "seq": 2,
+  "ts": "2026-10-18T00:00:00Z",
+  "chat_id": "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "agent": null,
+  "type": "turn.dictionary.delta",
+  "data": {
+    "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+    "dictionary_delta": {
+      "[EMAIL_1]": "alice@example.test"
+    },
+    "dictionary_revision": 2
+  }
+}

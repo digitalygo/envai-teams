@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-08-25
-updated_at: 2026-08-27
+updated_at: 2026-12-01
 files_edited:
   - apps/control-plane/database/migrations/2026_08_25_000001_create_workspace_tools_table.php
   - apps/control-plane/database/migrations/2026_08_25_000002_add_execution_private_key_envelope_to_signing_keys_table.php
@@ -43,9 +43,18 @@ files_edited:
   - packages/contracts/openapi.yaml
   - debug-ui/index.html
   - infra/edge/Caddyfile
-rationale: chiudere il gap client_tools annunciato in capabilities ma stub (tool-output 409), implementando registrazione workspace-scoped, firma EdDSA, pausa/ripresa runtime e idempotenza come da direttiva DRC-envai-aaas-client-tools; revisione 2026-08-27: il registro passa da workspace-scoped a user-scoped (user_tools) su decisione del proprietario del prodotto
+  - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md
+  - apps/execution-plane/internal/atp/scoped_schema_test.go
+  - apps/execution-plane/internal/chat/client_tool_scope_test.go
+  - apps/execution-plane/internal/gateway/capabilities_scope_test.go
+  - apps/execution-plane/internal/trace/writer_scoped_test.go
+  - docs/guides/client-tools.md
+rationale: chiudere il gap client_tools annunciato in capabilities ma stub (tool-output 409), implementando registrazione workspace-scoped, firma EdDSA, pausa/ripresa runtime e idempotenza come da direttiva DRC-envai-aaas-client-tools; revisione 2026-08-27: il registro passa da workspace-scoped a user-scoped (user_tools) su decisione del proprietario del prodotto; estensione 2026-12-01: autenticare chat e turno per i client tool ATP v3 mantenendo la firma storica
 supporting_docs:
   - apps/control-plane/substrate/directives/streaming/DRC-envai-aaas-client-tools.md
+  - docs/guides/client-tools.md
+  - packages/contracts/events.json
+  - https://github.com/digitalygo/envai-teams/pull/50
 ---
 
 # Client tools end-to-end
@@ -95,3 +104,24 @@ Deploy coordinato richiesto: un binario Go pre-migrazione interroga `workspace_t
 - OpenAPI: yaml parse, `/tools` + `/tools/{name}`, `$ref` tutti risolti, `additionalProperties: false` 4→7.
 - Quality gate dedicata: round 1-3 FAIL (metadati package, commenti inline in migration, test migration che mirroravano invece di eseguire, schemi OpenAPI aperti, liste routing edge, commenti nei test Go), correzioni delegate e re-review; round 4 PASS (artifact `/tmp/quality-delta-v4.diff`, SHA-256 `e0c3468707c34da6db6620c6d3b572dff43447c598c0447e09acdc20862360b1`, 63 file, +1582/-1451).
 - Security gate dedicata: PASS senza findings (binding user-scoped, policy, mass assignment, query parametrizzata, cache per utente, preflight migration, routing edge verificati).
+
+## Aggiornamento 2026-12-01: firma vincolata a chat e turno
+
+### Modifiche
+
+Sulla branch `feature/pii-anonymization`, baseline `7a67d0a`, il gateway aggiunge `signature.scoped` v1 alle nuove richieste `agent.tool.request` dei turni foreground ATP v3. La capability `client_tool_scope_signature_v1` è annunciata solo in ATP v3 con signer configurato. La firma legacy resta disponibile per gli integratori compatibili con campi additivi. Le attività detached, prive di un `turn_id` foreground nell'envelope, non rientrano nella nuova garanzia. Questa modifica riguarda la firma, non la proprietà del registro: il registro attuale è per progetto, non per utente.
+
+### Motivazione
+
+Il broker usa gli ID effettivi della chat e del turno e deriva la firma e gli argomenti emessi da un solo oggetto JSON canonico. Argomenti non validi o errori di firma impediscono di emettere e registrare la chiamata; la firma legacy non sostituisce la prova richiesta. I due `kid` possono differire durante una rotazione. La protezione PII conserva gli argomenti già mascherati e le firme; il trace omette gli argomenti e i valori delle firme.
+
+### Impatto
+
+Nessuna migrazione, modifica ai permessi o agli endpoint. Nessuna modifica alle verifiche nel PHP SDK o in BudgetMind BE: per beneficiare della protezione, entrambi dovranno adottare la prova e rifiutare richieste senza una firma valida per chat e turno attesi. ATP v2 resta invariato. Nessun commit, push o deploy; il gateway condiviso non è stato riavviato mentre i consumer non applicano ancora la garanzia. Trivy non era disponibile: nessuna attestazione di scansione per il rilascio.
+
+### Verifica
+
+- Suite Go host: `go test -race -count=1 -covermode=atomic ./...` passata. Copertura delle funzioni modificate: `Request` 94,2%, `scopedCanonicalArgs` 81,8%, costruttore e validatori 100%, `capabilities` 100%.
+- `make COMPOSE='docker compose' go ARGS='test -count=1 ./internal/clienttools ./internal/chat ./internal/gateway ./internal/trace'`: passata. La suite Go completa è stata verificata sull'host; il toolchain container non monta tutti i documenti dei test e ha differenze nella classificazione MIME. Non sono stati eseguiti test live con provider.
+- `make test-debug-ui test-scenario-example`: 170 test debug UI e 23 test scenario passati. Markdown lint mirato e `git diff --check` passati. Gli OpenAPI coincidono; l'hash del contratto ATP v2 è invariato.
+- Quality review e security review della modifica Teams: `PASS`. La verifica d'integrazione con i consumer e la preparazione al rilascio rimangono separate.

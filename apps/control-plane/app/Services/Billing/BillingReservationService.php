@@ -244,6 +244,66 @@ final class BillingReservationService
         });
     }
 
+    public function admitProtectedTurnMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        if (DB::transactionLevel() === 0) {
+            throw new BillingException('billing_transaction_required', 409);
+        }
+
+        $this->config->assertEnabled();
+        $key = $idempotencyKey ?? 'reserve:'.$source->kind.':'.$source->sourceId;
+
+        if (trim($key) === '') {
+            throw new BillingException('billing_reservation_conflict', 422);
+        }
+
+        return DB::transaction(function () use ($context, $source, $key): ReservationSnapshot {
+            $binding = $this->sources->assertProtectedTurnMistralOcrAdmission($context, $source);
+            $wallet = $this->wallets->lockOrCreate($binding->companyId);
+            $existing = BillingReservation::query()
+                ->where('company_id', $binding->companyId)
+                ->where('idempotency_key', $key)
+                ->first();
+
+            if ($existing !== null) {
+                throw new BillingException('billing_reservation_conflict', 409);
+            }
+
+            $bySource = BillingReservation::query()
+                ->where('source_kind', $binding->sourceKind)
+                ->where('source_id', $binding->sourceId)
+                ->first();
+
+            if ($bySource !== null) {
+                throw new BillingException('billing_reservation_conflict', 409);
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $projectLimit = $this->limits->lockLimit($binding->projectId, null);
+            $apiKeyLimit = $this->limits->lockLimit($binding->projectId, $binding->apiKeyId);
+            $projectPeriod = $projectLimit === null ? null : $this->limits->reservationPeriod($projectLimit, $now);
+            $apiKeyPeriod = $apiKeyLimit === null ? null : $this->limits->reservationPeriod($apiKeyLimit, $now);
+
+            $this->assertNoHoldCapacity($wallet, $projectLimit, $projectPeriod, $apiKeyLimit, $apiKeyPeriod);
+
+            $reservation = $this->createReservation(
+                $binding,
+                $source,
+                $key,
+                Money::zero()->toDecimalString(),
+                BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD,
+                $projectPeriod,
+                $apiKeyPeriod,
+                $now,
+            );
+
+            return ReservationSnapshot::fromModel($reservation);
+        });
+    }
+
     public function recheckMistralOcrAdmission(
         ReservationContext $context,
         ReservationSource $source,

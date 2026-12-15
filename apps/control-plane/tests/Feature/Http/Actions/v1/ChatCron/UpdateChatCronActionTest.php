@@ -313,6 +313,75 @@ describe('Update Chat Cron endpoint', function (): void {
         expect($cron->fresh()->prompt)->toBe($prompt);
     });
 
+    it('updates a prompt-only patch when factory creation crosses a second boundary', function (): void {
+        $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
+
+        $user = User::factory()->create();
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        $cron = ChatCron::factory()->forChat($chat)->make();
+
+        $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:02', 'UTC'));
+        $cron->save();
+
+        $prompt = "Résumé 東京\nMorning check";
+
+        $this->actingAs($user)->patchJson(
+            "/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}",
+            ['prompt' => $prompt],
+        )
+            ->assertOk()
+            ->assertJsonPath('data.prompt', $prompt);
+
+        expect($cron->fresh()->prompt)->toBe($prompt)
+            ->and($cron->fresh()->created_at->toIso8601String())->toBe('2026-06-01T10:00:00+00:00')
+            ->and($cron->fresh()->max_until->toIso8601String())->toBe('2026-07-01T10:00:00+00:00');
+    });
+
+    it('derives max_until from an explicit created_at alone', function (): void {
+        $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
+        config(['envai.crons.max_duration_days' => 7]);
+
+        $user = User::factory()->create();
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        $cron = ChatCron::factory()->forChat($chat)->create(['created_at' => '2026-06-01 09:00:00']);
+
+        expect($cron->max_until->toIso8601String())->toBe('2026-06-08T09:00:00+00:00');
+
+        $this->actingAs($user)->patchJson(
+            "/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}",
+            ['prompt' => 'Created-at-only prompt'],
+        )
+            ->assertOk()
+            ->assertJsonPath('data.prompt', 'Created-at-only prompt');
+
+        expect($cron->fresh()->prompt)->toBe('Created-at-only prompt');
+    });
+
+    it('rejects a prompt-only patch when the stored schedule horizon is malformed', function (): void {
+        $this->travelTo(CarbonImmutable::parse('2026-06-01 10:00:00', 'UTC'));
+
+        $user = User::factory()->create();
+        $workspace = cronWorkspaceFor($user);
+        $chat = Chat::factory()->create(['workspace_id' => $workspace->getKey(), 'project_id' => $workspace->project_id]);
+        $cron = ChatCron::factory()->forChat($chat)->create([
+            'created_at' => '2026-06-01 09:00:00',
+            'max_until' => '2026-07-01 09:00:30',
+            'prompt' => 'Existing prompt',
+        ]);
+
+        $this->actingAs($user)->patchJson(
+            "/api/v1/workspaces/{$workspace->getKey()}/crons/{$cron->getKey()}",
+            ['prompt' => 'New prompt'],
+        )
+            ->assertStatus(422)
+            ->assertJsonPath('error.type', 'validation_error')
+            ->assertJsonStructure(['error' => ['details' => ['schedule']]]);
+
+        expect($cron->fresh()->prompt)->toBe('Existing prompt');
+    });
+
     it('returns 409 for completed crons, 404 for cancelled and foreign crons', function (): void {
         $this->freezeTime();
 

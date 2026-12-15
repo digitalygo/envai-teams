@@ -225,7 +225,7 @@ func TestLargeAttachmentContextUsesModelBudget(t *testing.T) {
 	if err := rt.ValidateAttachmentContext(context.Background(), "u", "w", "c", "", history); err != nil {
 		t.Fatal(err)
 	}
-	resolver.windows["small"] = 280000
+	resolver.windows["small"] = 60000
 	if err := rt.ValidateAttachmentContext(context.Background(), "u", "w", "c", "", history); err == nil || !reflect.DeepEqual(history[0], original) {
 		t.Fatal("member budget was not enforced without mutation", err)
 	}

@@ -88,6 +88,14 @@ final class BillingLedger
         return $this->reservations->admitMistralOcr($context, $source, $idempotencyKey);
     }
 
+    public function admitProtectedTurnMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        return $this->reservations->admitProtectedTurnMistralOcr($context, $source, $idempotencyKey);
+    }
+
     public function recheckMistralOcrAdmission(
         ReservationContext $context,
         ReservationSource $source,

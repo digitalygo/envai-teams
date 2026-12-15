@@ -1,6 +1,9 @@
 {
 	admin off
 	auto_https off
+	servers {
+		trusted_proxies static {$EDGE_TRUSTED_PROXIES}
+	}
 	log {
 		output stdout
 		format filter {
@@ -19,6 +22,12 @@
 
 {$EDGE_ADDRESS::80} {
 	log
+
+	@untrusted_proxy not remote_ip {$EDGE_TRUSTED_PROXIES}
+	request_header -X-Forwarded-For
+	request_header -X-Forwarded-Host
+	request_header -Forwarded
+	request_header @untrusted_proxy -X-Forwarded-Port
 
 	@healthz path /healthz
 	handle @healthz {

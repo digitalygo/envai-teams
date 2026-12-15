@@ -130,6 +130,8 @@ The browser calls same-origin `/api/v1/atp/v3/*` with Bearer authorization, `X-E
 
 The presentation adapts the controlled conversation pattern from the Next.js kit at `cb2e016a6b76a0f6306ccff0b3753ae7cb178300`: user bubbles, coordinator response, collapsible tool/member activity above streamed Markdown, and send/stop in the composer. It deliberately does not reuse the kit's stable ATP v2 transport. Streamdown 2.6.0 is the only new direct dependency; raw HTML, remote media, and non-HTTP(S) links are disabled. Tool arguments, outputs, and hidden reasoning are not rendered, and client tools are never executed by this panel.
 
+An approved `Anonimizza dati personali` opt-in control in the composer (default off, documented without claiming live verification or production deployment) is available only when the gateway advertises compatible ATP v3 support. When enabled, explicit `Invia` sends `anonymize: true` with no silent fallback to unanonymized requests; the UI shows anonymization status rather than implying LLM output compliance and relies solely on the gateway-configured PII provider. Under explicit user approval (superseding the prior Console no-display rule for this UI only, without changing gateway outbound de-anonymization rules), each completed turn defaults to masked `[LABEL_N]` placeholders and offers an explicit per-turn show/hide toggle that fetches the full chat dictionary via the existing project-key `GET /api/v1/atp/v3/chats/{chat_id}/dictionary` endpoint without storing it, revealing originals only as ephemeral inert text inside confirmed processed terminal user text and the final completed root assistant response (never in logs, storage, transcripts, outbound requests, chat titles, or tools) and reverting to masked placeholders on dictionary unavailability, disconnect, or expiry. Activating this feature requires completing the fleet rollout precondition (draining pre-PII gateway replicas first) defined in the [opt-in PII anonymization directive](../../apps/control-plane/substrate/directives/security/DRC-opt-in-pii-anonymization.md).
+
 This first scope opens fresh chats only. The API exposes no persistent text-transcript endpoint; RAM replay is bounded and may have gaps or restart resets. Missing history is surfaced explicitly rather than presented as complete. Attachments, steering, approval decisions, client-tool result submission, and transcript restoration across reload are outside this feature. The project Eventi/Attività pages remain available for sanitized telemetry.
 
 The separate private preview replaces both the Axios API adapter and native ATP transport with deterministic in-memory fixtures. It never issues or asks for a real key or calls a production backend. Preview scaffolding is not part of the product source.
@@ -217,10 +219,21 @@ Read the account email and password from the seeder source. This guide does not 
 
 The workflow `.github/workflows/console-ci.yml` runs install, lint, format check, typecheck, tests with coverage, build, `console-e2e`, and a `console-runtime` image build. `.github/workflows/release.yml` calls it as the `Console CI` job, and the release publish job depends on it.
 
-Two limits matter:
+Two points matter for release publication and CI:
 
-- The console image is built by CI and by `make console-image`, but it is not published. `.github/workflows/docker-publish.yml` builds and scans exactly three existing components (control-plane, execution-plane, and edge), and no registry publish exists for the console.
+- `Dockerfile.console` target `console-runtime` (build context `apps/console`, serving static files via Caddy on internal port `8080` as `65534:65534`) is the fourth release artifact alongside `control-plane`, `execution-plane`, and `edge`. Do not publish `console`'s internal port `8080`; `edge` and `console` share a private network (`CONSOLE_UPSTREAM`, default `console:8080`) while Laravel routes stay same-origin. Publishing from an exact release in `.github/workflows/docker-publish.yml` builds and pushes each image by digest (`@sha256:...`), runs vulnerability and secret scans on those digests, and only tags scanned images as `ghcr.io/digitalygo/envai-teams-console` (derived from `github.repository`, `digitalygo/envai-teams`), without deploying automatically.
 - Having the workflow in the repository does not mean it has passed on GitHub. Local verification does not replace a GitHub run, and the workflow only counts as green after it runs on a pushed branch.
+
+### Build-time image notification flag
+
+`NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` is wired as a non-secret build argument only on the `console-build` stage of `Dockerfile.console` (default `false`) and passed explicitly from `compose.yaml` (`${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED:-false}`). The `console-tooling` and `console-e2e` targets do not receive it, keeping mocked unit and Playwright tests isolated.
+
+Because Next.js static export (`output: 'export'`) inlines `NEXT_PUBLIC_*` values at build time, changing this flag requires rebuilding the static bundle and console image (`make console-image` or `compose build console`) before serving. Keep `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=false` on local HTTP stacks (`resolvePlatformWebhook` also disables platform webhook URLs when the browser origin is not `https:`).
+
+Operator checks before enabling `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=true` on a public HTTPS deployment:
+
+- Run control-plane database migrations (`make migrate` or `php artisan migrate`) and rebuild the console image before serving.
+- Verify that the same-origin public HTTPS fixed callback path `/api/v1/atp/v3/image-generations/notifications` routes through the edge proxy to the execution-plane worker and returns `204` (`No Content`) on `POST` without needing an actual external provider call.
 
 ## Change checklist
 

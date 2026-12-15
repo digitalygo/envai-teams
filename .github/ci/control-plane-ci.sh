@@ -87,7 +87,7 @@ case "$command_name" in
     fi
     docker exec -i "$CI_CONTAINER_NAME" bash -e -o pipefail -s <<'PHP_GUARD'
 command -v php
-php -r 'fwrite(STDOUT, "PHP_VERSION=" . PHP_VERSION . " MEMORY_LIMIT=" . ini_get("memory_limit") . PHP_EOL); exit(PHP_VERSION === "8.5.12" && ini_get("memory_limit") === "1G" ? 0 : 1);'
+php -r 'fwrite(STDOUT, "PHP_VERSION=" . PHP_VERSION . " MEMORY_LIMIT=" . ini_get("memory_limit") . PHP_EOL); exit(PHP_VERSION === "8.5.13" && ini_get("memory_limit") === "1G" ? 0 : 1);'
 for extension in gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis; do
   if ! php -m | grep -qx "$extension"; then
     printf 'Missing required PHP extension: %s\n' "$extension" >&2

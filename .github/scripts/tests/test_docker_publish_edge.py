@@ -20,9 +20,11 @@ BASE_IMAGE = "ghcr.io/example/envai-teams"
 CP_IMAGE = f"{BASE_IMAGE}-control-plane"
 EP_IMAGE = f"{BASE_IMAGE}-execution-plane"
 EDGE_IMAGE = f"{BASE_IMAGE}-edge"
+CONSOLE_IMAGE = f"{BASE_IMAGE}-console"
 CP_DIGEST = "sha256:" + "ab12" * 16
 EP_DIGEST = "sha256:" + "cd34" * 16
 EDGE_DIGEST = "sha256:" + "12ab" * 16
+CONSOLE_DIGEST = "sha256:" + "34cd" * 16
 RELEASE = "v1.2.3"
 SHA = "8360b2b7e4178fc6b538aab5b248ed3082c169d3"
 SHORT_SHA = SHA[:12]
@@ -33,14 +35,15 @@ def build_evidence_set():
         "control-plane": helper.BuildEvidence("control-plane", CP_IMAGE, CP_DIGEST, RELEASE, SHA),
         "execution-plane": helper.BuildEvidence("execution-plane", EP_IMAGE, EP_DIGEST, RELEASE, SHA),
         "edge": helper.BuildEvidence("edge", EDGE_IMAGE, EDGE_DIGEST, RELEASE, SHA),
+        "console": helper.BuildEvidence("console", CONSOLE_IMAGE, CONSOLE_DIGEST, RELEASE, SHA),
     }
 
 
 class TestFixedComponentSet(unittest.TestCase):
-    def test_expected_components_are_exactly_three_in_order(self):
-        self.assertEqual(helper.EXPECTED_COMPONENTS, ("control-plane", "execution-plane", "edge"))
+    def test_expected_components_are_exactly_four_in_order(self):
+        self.assertEqual(helper.EXPECTED_COMPONENTS, ("control-plane", "execution-plane", "edge", "console"))
 
-    def test_write_read_roundtrip_includes_edge(self):
+    def test_write_read_roundtrip_includes_edge_and_console(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "edge.json")
             written = helper.write_evidence(
@@ -56,24 +59,53 @@ class TestFixedComponentSet(unittest.TestCase):
             self.assertEqual(loaded.image, EDGE_IMAGE)
             self.assertEqual(loaded.digest, EDGE_DIGEST)
 
-    def test_validate_accepts_three_component_set(self):
+            console_path = os.path.join(tmp, "console.json")
+            written_console = helper.write_evidence(
+                component="console",
+                image=CONSOLE_IMAGE,
+                digest=CONSOLE_DIGEST,
+                release=RELEASE,
+                sha=SHA,
+                output_path=console_path,
+            )
+            loaded_console = helper.load_evidence(console_path)
+            self.assertEqual(written_console.component, "console")
+            self.assertEqual(loaded_console.image, CONSOLE_IMAGE)
+            self.assertEqual(loaded_console.digest, CONSOLE_DIGEST)
+
+    def test_validate_accepts_four_component_set(self):
         validated = helper.validate_evidence_set(
             list(build_evidence_set().values()),
             expected_image_base=BASE_IMAGE,
             expected_release=RELEASE,
             expected_sha=SHA,
         )
-        self.assertEqual(list(validated), ["control-plane", "execution-plane", "edge"])
+        self.assertEqual(list(validated), ["control-plane", "execution-plane", "edge", "console"])
 
-    def test_validate_rejects_two_component_set(self):
+    def test_validate_rejects_missing_console_evidence(self):
         components = build_evidence_set()
         with self.assertRaises(helper.DockerPublishError):
             helper.validate_evidence_set(
-                [components["control-plane"], components["edge"]],
+                [components["control-plane"], components["execution-plane"], components["edge"]],
                 expected_image_base=BASE_IMAGE,
                 expected_release=RELEASE,
                 expected_sha=SHA,
             )
+
+    def test_load_evidence_rejects_malformed_console_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_json = os.path.join(tmp, "console-bad.json")
+            Path(bad_json).write_text("{not-json", encoding="utf-8")
+            with self.assertRaises(helper.DockerPublishError):
+                helper.load_evidence(bad_json)
+
+            bad_digest = os.path.join(tmp, "console-bad-digest.json")
+            Path(bad_digest).write_text(
+                f'{{"component":"console","image":"{CONSOLE_IMAGE}","digest":"bad","release":"{RELEASE}","sha":"{SHA}"}}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(helper.DockerPublishError):
+                helper.load_evidence(bad_digest)
 
 
 class TestPromotionPlan(unittest.TestCase):
@@ -93,19 +125,24 @@ class TestPromotionPlan(unittest.TestCase):
             (EP_IMAGE, f"1.2.3-{SHORT_SHA}"),
             (EDGE_IMAGE, "1.2.3"),
             (EDGE_IMAGE, f"1.2.3-{SHORT_SHA}"),
+            (CONSOLE_IMAGE, "1.2.3"),
+            (CONSOLE_IMAGE, f"1.2.3-{SHORT_SHA}"),
             (CP_IMAGE, "1.2"),
             (EP_IMAGE, "1.2"),
             (EDGE_IMAGE, "1.2"),
+            (CONSOLE_IMAGE, "1.2"),
             (CP_IMAGE, "1"),
             (EP_IMAGE, "1"),
             (EDGE_IMAGE, "1"),
+            (CONSOLE_IMAGE, "1"),
             (CP_IMAGE, "latest"),
             (EP_IMAGE, "latest"),
             (EDGE_IMAGE, "latest"),
+            (CONSOLE_IMAGE, "latest"),
         ]
         self.assertEqual(actual, expected)
 
-    def test_promotion_writes_edge_outputs(self):
+    def test_promotion_writes_edge_and_console_outputs(self):
         fake = _EmptyRegistryRunner()
         with tempfile.TemporaryDirectory() as tmp:
             out_file = os.path.join(tmp, "gh_out.txt")
@@ -122,11 +159,14 @@ class TestPromotionPlan(unittest.TestCase):
             content = Path(out_file).read_text(encoding="utf-8")
             self.assertIn(f"edge_reference={EDGE_IMAGE}@{EDGE_DIGEST}\n", content)
             self.assertIn(f"edge_digest={EDGE_DIGEST}\n", content)
+            self.assertIn(f"console_reference={CONSOLE_IMAGE}@{CONSOLE_DIGEST}\n", content)
+            self.assertIn(f"console_digest={CONSOLE_DIGEST}\n", content)
             self.assertIn(f"execution_plane_reference={EP_IMAGE}@{EP_DIGEST}\n", content)
 
-    def test_promote_requires_all_three_components(self):
+    def test_promote_requires_all_four_components(self):
         components = build_evidence_set()
-        del components["edge"]
+        del components["console"]
+        fake = _EmptyRegistryRunner()
         with self.assertRaises(helper.DockerPublishError):
             helper.promote_images(
                 components,
@@ -135,8 +175,9 @@ class TestPromotionPlan(unittest.TestCase):
                 sha=SHA,
                 short_sha=SHORT_SHA,
                 alias_eligible=False,
-                runner=_EmptyRegistryRunner(),
+                runner=fake,
             )
+        self.assertEqual(fake.calls, [])
 
 
 class _EmptyRegistryRunner:

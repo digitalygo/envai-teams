@@ -32,6 +32,8 @@ use App\Services\Media\StagedUploadService;
 use App\Services\Media\UploadContentReader;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
+use App\Services\Tenancy\TenantMutationGuard;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +41,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Throwable;
 
 final class Generate
@@ -60,6 +63,7 @@ final class Generate
         private readonly MediaBillingAggregateService $billingAggregates,
         private readonly ImageGenerationIdempotency $idempotency,
         private readonly BillingIntegrationService $billing,
+        private readonly TenantMutationGuard $tenantGuard,
     ) {}
 
     public function handle(
@@ -97,6 +101,12 @@ final class Generate
 
         try {
             DB::transaction(function () use ($data, $requestPayload, $normalized, $routingDecision, $projectId, $apiKeyId, $actorUserId, $encryptionEnabled, $uploadIds, $requestId, $idempotencyKeyHash, &$record, &$attempt, &$generationKey, &$replayed): void {
+                try {
+                    $this->tenantGuard->lockProject($projectId);
+                } catch (ModelNotFoundException) {
+                    throw new NotFoundHttpException;
+                }
+
                 if ($idempotencyKeyHash !== null) {
                     $this->idempotency->lock($projectId, $idempotencyKeyHash);
                     $existing = $this->idempotency->replay($projectId, $idempotencyKeyHash, $requestPayload, true);
@@ -179,6 +189,12 @@ final class Generate
                     $this->bindUploads($uploads, $journals, $record, $generationKey);
                 }
             });
+        } catch (NotFoundHttpException $e) {
+            if ($generationKey !== null) {
+                $this->deleteGenerationKeyQuietly($requestId);
+            }
+
+            throw $e;
         } catch (ValidationException|ConflictHttpException $e) {
             if ($generationKey !== null) {
                 $this->deleteGenerationKeyQuietly($requestId);

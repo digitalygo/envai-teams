@@ -105,6 +105,7 @@ test.describe('api keys management', () => {
   test('lists keys, creates one with a one-time reveal, survives reload and revokes', async ({
     page,
   }) => {
+    await page.clock.setFixedTime(new Date('2026-10-24T09:00:00.000Z'));
     const requests: LoggedRequest[] = [];
     await mockAuthApi(page, { requests, user: demoUser, management: { apiKeys: [demoApiKey] } });
 

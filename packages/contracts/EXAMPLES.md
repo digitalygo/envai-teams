@@ -35,7 +35,7 @@ Each sequence below shows the Server-Sent Events wire format (`data: <json>`) se
 
 Unless a heading says it is a complete simple turn, the sequences below are excerpts with partial lifecycles: they do not show every `agent.done` or terminal event and are not fixed expected sequences. Signatures, hashes, and identifiers in them are synthetic, and the `sig` values are inert 64-byte base64url strings that do not verify against any live JWKS key.
 
-The schema declares 30 event types, of which the current gateway runtime emits and advertises 19. Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
+The current gateway runtime emits and advertises the base turn, agent, chat, cron, and billing event types (plus `agent.artifact` under contract version 3, `turn.anonymization.started`, `turn.anonymization.finished`, and `turn.dictionary.delta` when opt-in PII anonymization is configured, and `task.*` and `chat.delivery.*` when native detached tasks are enabled). Sequences that include reserved declaration-only types (`agent.plan`, `agent.reasoning.delta`, `agent.escalate`, `approval.*`, `agent.escalation.result`) are explicitly labeled below.
 
 ### Complete simple turn (emitted runtime events)
 
@@ -167,8 +167,11 @@ data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyj","seq":17,"ts":"2026-10-15T14:
 
 ```text
 data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyq","seq":23,"ts":"2026-10-15T14:08:00Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","tool_name":"lookup_order","kind":"client","args":{"order_id":"ord_123"},"signature":{"alg":"EdDSA","kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw"}}}
-data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxyr","seq":24,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.request","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","tool_name":"lookup_order","kind":"client","args":{"order_id":"ord_123"},"signature":{"alg":"EdDSA","kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw","scoped":{"version":1,"kid":"sig_01j5abcdefghjkmnpqrstvwxyz","sig":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-Pw"}}}}
+data: {"v":3,"id":"evt_01j5abcdefghjkmnpqrstvwxys","seq":25,"ts":"2026-10-15T14:08:05Z","chat_id":"cht_01j5abcdefghjkmnpqrstvwxyz","turn_id":"cmpl_01j5abcdefghjkmnpqrstvwxyc","agent":{"instance_id":"ag_01j5abcdefghjkmnpqrstvwxye","name":"researcher","role":"member","parent_id":"ag_01j5abcdefghjkmnpqrstvwxyd"},"type":"agent.tool.result","data":{"call_id":"tc_01j5abcdefghjkmnpqrstvwxyz","output":"{\"order_id\":\"ord_123\",\"total_cents\":4900}","is_error":false}}
 ```
+
+The first `agent.tool.request` shows the legacy `signature` shape retained by historical events and `task.event` detached task wrappers (`turn_id: null`). The second shows the additive `signature.scoped` (`{ version: 1, kid, sig }`) block emitted on new signing-enabled foreground ATP v3 turns (including `anonymize: true` turns) when `client_tool_scope_signature_v1` is configured.
 
 If no output is submitted to `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` before the tool's `timeout_seconds` deadline (default 120 seconds, maximum 600), the gateway emits an error `agent.tool.result` and resumes the branch:
 
@@ -211,6 +214,31 @@ Response (`202 Accepted` with `X-Envai-Contract-Version: 3`):
   "turn_id": "cmpl_01j5abcdefghjkmnpqrstvwxyz"
 }
 ```
+
+### Send an opted-in message with a seed overlay
+
+Requires the `pii_anonymization` capability. The `dictionary` seed is optional, an empty `{}` is accepted, and a non-empty one without `anonymize: true` fails with `422 invalid_dictionary`.
+
+```bash
+curl --fail-with-body -X POST "$BASE_URL/api/v1/atp/v3/chats/cht_01j5abcdefghjkmnpqrstvwxyz/messages" \
+  -H "Authorization: Bearer $ENVAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "X-Envai-Contract-Version: 3" \
+  -d '{"message":"Email alice@example.test","anonymize":true,"dictionary":{"[FULLNAME_1]":"Mario Rossi"}}'
+```
+
+Response (`202 Accepted`):
+
+```json
+{
+  "status": "accepted",
+  "turn_id": "cmpl_01j5abcdefghjkmnpqrstvwxyz",
+  "attachment_ids": [],
+  "anonymize": true
+}
+```
+
+Recover the dictionary after a disconnect with `GET /api/v1/atp/v3/chats/{chat_id}/dictionary` (full map) or `...?turn_id=cmpl_...` (turn delta). See [`fixtures/atp/pii-dictionary-delta.json`](fixtures/atp/pii-dictionary-delta.json), [`fixtures/atp/pii-dictionary-full.json`](fixtures/atp/pii-dictionary-full.json), and [`fixtures/atp/pii-dictionary-turn.json`](fixtures/atp/pii-dictionary-turn.json), and the [PII anonymization guide](../../docs/guides/pii-anonymization.md).
 
 ### Stream events
 
@@ -363,7 +391,7 @@ Response (`200 OK` with `X-Envai-Contract-Version: 3`):
 }
 ```
 
-The base feature list is exactly the eight values above. When the corresponding pipelines are enabled, the response also lists `chat_attachments`, `chat_attachment_originals`, and `wiki_original_sources`. `steer` and `approval` are never advertised.
+The base feature list is exactly the eight values above. When the corresponding pipelines are enabled, the response also lists `chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and `client_tool_scope_signature_v1`. `steer` and `approval` are never advertised.
 
 ## 4. Control-plane client tools, agent authorization, and chat crons
 
@@ -456,14 +484,17 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 
 ## 6. Event type index
 
-`events.json` declares 30 event types; the `Emitted` column shows the 19 types emitted and advertised by the current gateway runtime.
+The `Emitted` column shows which types in `events.json` are emitted and advertised by the current gateway runtime (`turn.anonymization.started`, `turn.anonymization.finished`, and `turn.dictionary.delta` are emitted only when opt-in PII anonymization is configured).
 
 | Family | Type | Key data fields | Emitted |
 | --- | --- | --- | --- |
+| Turn | `turn.anonymization.started` | `turn_id` | only when PII is configured |
+| Turn | `turn.anonymization.finished` | `turn_id`, `status` (`succeeded`, `failed`, `cancelled`) | only when PII is configured |
 | Turn | `turn.started` | `turn_id`, `input`, `source?` | yes |
 | Turn | `turn.completed` | `turn_id`, `usage`, `cost`, `chat_usage`, `chat_cost`, `finish_reason`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.cancelled` | `turn_id`, `reason`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
 | Turn | `turn.failed` | `turn_id`, `code`, `message`, `usage`, `cost`, `chat_usage`, `chat_cost`, optional `billing`, `usage_cost` | yes |
+| Turn | `turn.dictionary.delta` | `turn_id`, `dictionary_delta`, `dictionary_revision` | only when PII is configured |
 | Turn | `turn.steered` | `turn_id`, `text`, `target_agent_id?` | yes |
 | Chat | `chat.title.updated` | `title` | yes |
 | Chat | `chat.cron.wakeup` | `cron_id`, `occurrence_id`, `scheduled_at`, `delivered_at`, `prompt`, `target_mode`, `dispatch_mode` | yes |
@@ -483,6 +514,7 @@ For additional schema-validated examples, inspect the JSON fixtures in [`fixture
 | Agent | `agent.escalate` | `escalation_id`, `agent_id`, `reason`, `tool_name`, `args` | no |
 | Agent | `agent.escalation.result` | `escalation_id`, `approve`, `reason` | no |
 | Agent | `agent.artifact` | `artifact_id`, `name`, `media_type`, `size` | no |
+| Agent | `agent.artifact.mutation` | `artifact_id`, `path`, `operation` | no |
 | Agent | `agent.context.compacting` | optional `turn_id`, `reason`, `context_tokens`, `threshold_tokens`, `window_tokens`, `threshold` | yes |
 | Agent | `agent.context.compacted` | `new_context`, optional `turn_id`, `context_tokens` | yes |
 | Agent | `agent.done` | `status`, `summary`, `usage`, `duration_ms` | yes |

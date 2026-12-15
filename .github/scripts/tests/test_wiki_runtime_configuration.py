@@ -49,7 +49,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertRegex(dockerfile, r"apt-get install[^\n]*\bffmpeg\b")
         self.assertRegex(dockerfile, r"apt-get install[^\n]*\bpoppler-utils\b")
         ci_dockerfile = (ROOT / ".github/ci/control-plane.Dockerfile").read_text(encoding="utf-8")
-        for token in ("ffmpeg", "poppler-utils", "qpdf", "docker-cli", "docker-compose"):
+        for token in ("ffmpeg", "poppler-utils", "qpdf", "fonts-dejavu-core", "python3-reportlab", "docker-cli", "docker-compose"):
             self.assertRegex(ci_dockerfile, rf"\b{re.escape(token)}\b")
         workflow = (ROOT / ".github/workflows/control-plane-ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 ../../.github/scripts/provision-media-tools.py --check", workflow)
@@ -69,7 +69,10 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIsNotNone(composer_pin)
         self.assertIsNotNone(redis_sha)
         self.assertIn(f"FROM docker.io/library/{composer_pin.group(1)} AS composer", ci_dockerfile)
-        self.assertIn(f"FROM docker.io/library/{php_pin.group(1)}", ci_dockerfile)
+        self.assertIn(
+            "FROM docker.io/library/php:8.5.13-cli@sha256:feab1da432e89e2de60c795400be1f4b00d6bc76f50c79c0692c186fa3cce0b1",
+            ci_dockerfile.splitlines(),
+        )
         self.assertIn("COPY --from=composer /usr/bin/composer /usr/bin/composer", ci_dockerfile)
         self.assertNotIn("COPY --from=composer:", ci_dockerfile)
         self.assertIn("https://pecl.php.net/get/redis-6.3.0.tgz", ci_dockerfile)
@@ -78,7 +81,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIn("memory_limit = 1G", ci_dockerfile)
         self.assertIn("/usr/local/etc/php/conf.d/99-ci.ini", ci_dockerfile)
         self.assertNotIn("memory_limit = -1", ci_dockerfile)
-        self.assertIn('PHP_VERSION === "8.5.12"', ci_dockerfile)
+        self.assertIn('PHP_VERSION === "8.5.13"', ci_dockerfile)
         self.assertIn('ini_get("memory_limit") === "1G"', ci_dockerfile)
         self.assertIn("exit 1;", ci_dockerfile)
 
@@ -91,7 +94,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIn("--security-opt=no-new-privileges", ci_helper)
         self.assertIn('--user "$(id -u):$(id -g)"', ci_helper)
         self.assertIn("CI_SERVICE_NETWORK", ci_helper)
-        self.assertIn('PHP_VERSION === "8.5.12"', ci_helper)
+        self.assertIn('PHP_VERSION === "8.5.13"', ci_helper)
         self.assertIn('ini_get("memory_limit") === "1G"', ci_helper)
         self.assertNotIn("docker.sock", ci_helper)
         self.assertNotIn("GITHUB_TOKEN", ci_helper)
@@ -430,7 +433,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                     "  printf '%s\\n' ${FAKE_PHP_MODULES:-gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis}",
                     "  exit 0",
                     "fi",
-                    "if [ \"${FAKE_PHP_VERSION:-8.5.12}\" = \"8.5.12\" ] && [ \"${FAKE_PHP_MEMORY_LIMIT:-1G}\" = \"1G\" ]; then exit 0; fi",
+                    "if [ \"${FAKE_PHP_VERSION:-8.5.13}\" = \"8.5.13\" ] && [ \"${FAKE_PHP_MEMORY_LIMIT:-1G}\" = \"1G\" ]; then exit 0; fi",
                     "exit 1",
                 )) + "\n",
                 encoding="utf-8",
@@ -463,7 +466,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
 
             bad_php = subprocess.run(
                 ["bash", str(helper), "verify"],
-                env=dict(base_env, FAKE_PHP_VERSION="8.5.11"),
+                env=dict(base_env, FAKE_PHP_VERSION="8.5.12"),
                 capture_output=True,
                 text=True,
             )

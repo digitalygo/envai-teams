@@ -12,10 +12,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 )
 
-// scriptedProvider serves orchestrator calls (offered the delegate_task
-// tool) and subagent child calls (knowledge tools) from separate FIFO queues
-// of canned responses, so a child goroutine never races the parent turn for a
-// scripted response.
 type scriptedProvider struct {
 	mu     sync.Mutex
 	parent []orchestrator.ProviderResponse
@@ -27,7 +23,7 @@ func (p *scriptedProvider) Chat(_ context.Context, _ string, _ []orchestrator.Me
 	defer p.mu.Unlock()
 	isParent := false
 	for _, t := range tools {
-		if t.Name == "delegate_task" {
+		if t.Name == "set_chat_title" {
 			isParent = true
 			break
 		}

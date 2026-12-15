@@ -179,20 +179,25 @@ With `chat_attachments` enabled, retain the message idempotency key and exact te
 | Code | Meaning |
 | --- | --- |
 | `unsupported_native_format` (`422`) | The uploaded original has no native chat mapping. Upload is rejected before storage; accepted chat upload formats are MD, TXT, CSV, PDF, MP3 and MP4. |
-| `attachment_not_ready` (`409`) | A selected legacy conversion is pending, or the original is not ready. |
+| `invalid_upload_mode` (`422`) | The upload mode was not native or protected_text. |
+| `protected_text_requires_pdf` (`422`) | Protected-text upload requires a PDF. |
+| `protected_text_pdf_invalid` (`422`) | The protected-text PDF failed validation: it is encrypted, malformed, over the page limit, carries a page without extractable text, or contains a detected raster image. Upload is rejected before storage. |
+| `attachment_not_ready` (`409`) | A selected legacy conversion is pending, the original is not ready, or a protected-text PDF is not ready with lifecycle ready and conversion status completed. |
 | `attachment_failed` (`409`) | A selected legacy conversion failed; resolve it or explicitly remove that file. |
 | `attachment_unavailable` (`409`) | The selected original is withdrawn or expired. |
-| `attachment_retry_not_permitted` (`409`) | Native attachments cannot be retried. Legacy conversions are rejected when successful, still scheduled, uncertain, withdrawn, expired, or otherwise ineligible for another attempt. |
+| `attachment_retry_not_permitted` (`409`) | Native and protected-text attachments cannot be retried; only the original is available for protected-text PDFs and no derived content exists. Legacy conversions are rejected when successful, still scheduled, uncertain, withdrawn, expired, or otherwise ineligible for another attempt. |
 | `attachment_original_resource_limit` (`422`) | One original or the total original byte budget exceeds the configured native transport limit. No paid request starts. |
+| `attachment_protected_resource_limit` (`422`) | One protected-text PDF or the per-turn protected total exceeds the configured protected limits. No paid request starts. |
+| `attachment_anonymization_unsupported` (`422`) | A native attachment was requested with `anonymize: true`, or a protected-text PDF was requested without `anonymize: true`. No accepted snapshot is created. |
 | `attachment_format_unsupported` (`422`) | The original format has no native provider mapping. No paid request starts. |
 | `attachment_model_unsupported` (`422`) | The resolved model does not advertise the required input modality. The model is never changed automatically. |
 | `attachment_capability_unavailable` (`503`) | Model capability metadata could not be resolved. The turn fails closed before provider transport. |
 | `attachment_checksum_mismatch` (`409` or `503`) | A requested or stored accepted-input checksum or length does not match. No bytes are sent. |
 | `attachment_input_unavailable` (`404`) | The accepted private snapshot is missing, unfinished, not yet accepted or past retention. |
-| `attachment_input_preparation_pending` (`503`) | A native input snapshot is incomplete or its original is unavailable. No turn was accepted; retry the same message key while the source remains available. |
+| `attachment_input_preparation_pending` (`503`) | A native input snapshot is incomplete or its original is unavailable, or a protected or sealed replay is past captured draft or accepted retention or retention is uncertain before decryption. No turn was accepted; retry the same message key while the source remains available and retained. |
 | `attachment_context_limit_exceeded` (`422`) | Complete context does not fit; no turn starts and no implicit truncation occurs. |
-| `idempotency_conflict` (`409`) | The key was reused with changed input, including a changed attachment order. |
-| `chat_attachments_unavailable` (`426`) | The gateway does not support enabled attachment preparation. |
+| `idempotency_conflict` (`409`) | The key was reused with changed input, including a changed attachment order or a changed upload mode. |
+| `chat_attachments_unavailable` (`426`) | The gateway does not support enabled attachment preparation. Protected-text preparation and replay also require CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED checked before decryption. |
 | `attachment_preparation_failed` (`503`) | Preparation could not be completed; preserve the key and reconcile. |
 
 Wiki infrastructure failures may leave a file outcome `deferred` while the converted source remains in the inbox for another explicit operation. `wiki_orchestrator_unavailable` identifies supervisor unavailability; it does not prove a defective document. Provider diagnostics expose stable sanitized codes, without raw bodies or signed URLs.

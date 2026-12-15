@@ -8,38 +8,42 @@ import (
 )
 
 const (
-	EventTurnStarted            = "turn.started"
-	EventTurnCompleted          = "turn.completed"
-	EventTurnCancelled          = "turn.cancelled"
-	EventTurnFailed             = "turn.failed"
-	EventTurnSteered            = "turn.steered"
-	EventChatTitleUpdated       = "chat.title.updated"
-	EventChatCronWakeup         = "chat.cron.wakeup"
-	EventBillingLimitReached    = "billing.limit_reached"
-	EventBillingCreditExhausted = "billing.credit_exhausted"
-	EventAgentStarted           = "agent.started"
-	EventAgentPlan              = "agent.plan"
-	EventAgentTextDelta         = "agent.text.delta"
-	EventAgentTextDone          = "agent.text.done"
-	EventAgentReasoningDelta    = "agent.reasoning.delta"
-	EventAgentReasoningDone     = "agent.reasoning.done"
-	EventAgentDelegated         = "agent.delegated"
-	EventAgentToolStart         = "agent.tool.start"
-	EventAgentToolDelta         = "agent.tool.delta"
-	EventAgentToolComplete      = "agent.tool.complete"
-	EventAgentToolRequest       = "agent.tool.request"
-	EventAgentToolResult        = "agent.tool.result"
-	EventAgentEscalate          = "agent.escalate"
-	EventAgentEscalationResult  = "agent.escalation.result"
-	EventAgentArtifact          = "agent.artifact"
-	EventAgentContextCompacting = "agent.context.compacting"
-	EventAgentContextCompacted  = "agent.context.compacted"
-	EventAgentDone              = "agent.done"
-	EventAgentFailed            = "agent.failed"
-	EventApprovalRequest        = "approval.request"
-	EventApprovalResponse       = "approval.response"
-	EventApprovalExpire         = "approval.expire"
-	EventPing                   = "ping"
+	EventTurnStarted               = "turn.started"
+	EventTurnCompleted             = "turn.completed"
+	EventTurnCancelled             = "turn.cancelled"
+	EventTurnFailed                = "turn.failed"
+	EventTurnSteered               = "turn.steered"
+	EventTurnDictionaryDelta       = "turn.dictionary.delta"
+	EventTurnAnonymizationStarted  = "turn.anonymization.started"
+	EventTurnAnonymizationFinished = "turn.anonymization.finished"
+	EventChatTitleUpdated          = "chat.title.updated"
+	EventChatCronWakeup            = "chat.cron.wakeup"
+	EventBillingLimitReached       = "billing.limit_reached"
+	EventBillingCreditExhausted    = "billing.credit_exhausted"
+	EventAgentStarted              = "agent.started"
+	EventAgentPlan                 = "agent.plan"
+	EventAgentTextDelta            = "agent.text.delta"
+	EventAgentTextDone             = "agent.text.done"
+	EventAgentReasoningDelta       = "agent.reasoning.delta"
+	EventAgentReasoningDone        = "agent.reasoning.done"
+	EventAgentDelegated            = "agent.delegated"
+	EventAgentToolStart            = "agent.tool.start"
+	EventAgentToolDelta            = "agent.tool.delta"
+	EventAgentToolComplete         = "agent.tool.complete"
+	EventAgentToolRequest          = "agent.tool.request"
+	EventAgentToolResult           = "agent.tool.result"
+	EventAgentEscalate             = "agent.escalate"
+	EventAgentEscalationResult     = "agent.escalation.result"
+	EventAgentArtifact             = "agent.artifact"
+	EventAgentArtifactMutation     = "agent.artifact.mutation"
+	EventAgentContextCompacting    = "agent.context.compacting"
+	EventAgentContextCompacted     = "agent.context.compacted"
+	EventAgentDone                 = "agent.done"
+	EventAgentFailed               = "agent.failed"
+	EventApprovalRequest           = "approval.request"
+	EventApprovalResponse          = "approval.response"
+	EventApprovalExpire            = "approval.expire"
+	EventPing                      = "ping"
 )
 
 // AgentRef identifies one agent instance of a turn: the per-turn instance
@@ -94,18 +98,21 @@ type Usage struct {
 // (cmpl_<ulid>) of the turn the event belongs to and is null for wire-only
 // pings. Payload holds the type-specific fields.
 type Event struct {
-	V             int            `json:"v"`
-	ID            string         `json:"id"`
-	Seq           int64          `json:"seq"`
-	Timestamp     time.Time      `json:"ts"`
-	ChatID        string         `json:"chat_id"`
-	TurnID        *string        `json:"turn_id"`
-	Agent         *AgentRef      `json:"agent"`
-	Type          string         `json:"type"`
-	Payload       map[string]any `json:"data"`
-	ProjectID     string         `json:"-"`
-	APIKeyID      string         `json:"-"`
-	ActorAPIKeyID string         `json:"-"`
+	V                     int            `json:"v"`
+	ID                    string         `json:"id"`
+	Seq                   int64          `json:"seq"`
+	Timestamp             time.Time      `json:"ts"`
+	ChatID                string         `json:"chat_id"`
+	TurnID                *string        `json:"turn_id"`
+	Agent                 *AgentRef      `json:"agent"`
+	Type                  string         `json:"type"`
+	Payload               map[string]any `json:"data"`
+	ProjectID             string         `json:"-"`
+	APIKeyID              string         `json:"-"`
+	ActorAPIKeyID         string         `json:"-"`
+	displayTextProvenance bool
+	providerOutput        bool // Set only by internal provider-output producers; never serialized.
+	preparedToolMetadata  bool // The native dispatcher prepared this metadata/result.
 }
 
 // EventSink receives native stream events. Implementations must be safe for

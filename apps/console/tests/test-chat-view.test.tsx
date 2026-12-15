@@ -69,17 +69,22 @@ function emptyChat(): ReturnType<typeof useTestChat> {
     transcript: null,
     error: null,
     hasCredential: false,
+    canAnonymize: false,
     pendingMessage: null,
+    pendingProtectedTurn: false,
     outcomeUnknown: false,
     billingNotices: [],
     isActive: false,
     canSend: false,
     canStop: false,
     canReconnect: false,
+    canReveal: false,
+    revealEpoch: 0,
     start: vi.fn().mockResolvedValue(true),
     send: vi.fn().mockResolvedValue(true),
     stop: vi.fn().mockResolvedValue(true),
     reconnect: vi.fn().mockResolvedValue(true),
+    fetchTurnDictionary: vi.fn().mockResolvedValue({}),
     close: vi.fn(),
   };
 }
@@ -489,5 +494,48 @@ describe('TestChatSession connection and leave protection', () => {
     expect(chat.close).toHaveBeenCalledOnce();
     expect(chat.stop).not.toHaveBeenCalled();
     expect(screen.getByRole('textbox')).toHaveValue('');
+  });
+
+  it('keeps checked anonymize intention visible on reconnect capability loss and blocks sending until turned off or support returns', async () => {
+    const sendSpy = vi.fn().mockResolvedValue(true);
+    connectChat({ canAnonymize: true, send: sendSpy });
+    const { rerender } = renderWithProviders(<Session />);
+
+    const checkbox = screen.getByRole('checkbox', { name: copy.anonymizeLabel });
+    await userEvent.click(checkbox);
+    expect(checkbox).toBeChecked();
+    const textbox = screen.getByRole('textbox');
+    await userEvent.type(textbox, 'alice@example.test');
+
+    connectChat({ canAnonymize: false, send: sendSpy });
+    rerender(<Session />);
+
+    const retainedCheckbox = screen.getByRole('checkbox', { name: copy.anonymizeLabel });
+    expect(retainedCheckbox).toBeVisible();
+    expect(retainedCheckbox).toBeChecked();
+    expect(retainedCheckbox).toBeEnabled();
+    expect(screen.getByText(copy.anonymizeUnavailable)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: copy.send })).toBeDisabled();
+
+    await userEvent.type(screen.getByRole('textbox'), '{Enter}');
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    connectChat({ canAnonymize: true, send: sendSpy });
+    rerender(<Session />);
+    expect(screen.getByRole('button', { name: copy.send })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: copy.send }));
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith('alice@example.test', { anonymize: true });
+
+    await userEvent.type(screen.getByRole('textbox'), 'plain draft');
+    connectChat({ canAnonymize: false, send: sendSpy });
+    rerender(<Session />);
+    expect(screen.getByRole('button', { name: copy.send })).toBeDisabled();
+    await userEvent.click(screen.getByRole('checkbox', { name: copy.anonymizeLabel }));
+    expect(screen.queryByRole('checkbox', { name: copy.anonymizeLabel })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: copy.send })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: copy.send }));
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(sendSpy).toHaveBeenLastCalledWith('plain draft');
   });
 });

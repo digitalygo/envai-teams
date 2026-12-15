@@ -17,6 +17,7 @@ use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Http\Middleware\RequireProjectKey;
 use App\Http\Middleware\RequireVerifiedHumanEmail;
 use App\Http\Middleware\ResolveProjectContext;
+use App\Http\Middleware\StartSessionWithoutAuthorization;
 use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
@@ -78,6 +79,12 @@ return Application::configure(basePath: dirname(__DIR__))
             EncryptCookies::class,
             AddQueuedCookiesToResponse::class,
             StartSession::class,
+        ]);
+
+        $middleware->group('human.session.bearer_stateless', [
+            EncryptCookies::class,
+            AddQueuedCookiesToResponse::class,
+            StartSessionWithoutAuthorization::class,
         ]);
 
         $middleware->trustProxies(

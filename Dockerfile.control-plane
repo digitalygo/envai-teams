@@ -53,6 +53,7 @@ FROM php:8.5.12-apache@sha256:e25ab14ef2cfec3bab9dd66c6cf871691146f428fbd72241b1
 
 ARG VERSION=dev
 ARG REVISION=local
+ARG DIGITALYGO_CONTAINER_VERSION=${VERSION}
 
 LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams" \
     org.opencontainers.image.revision="${REVISION}" \
@@ -60,7 +61,8 @@ LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams
     org.opencontainers.image.title="Envai AaaS control plane" \
     org.opencontainers.image.description="Envai AaaS control plane: Laravel api for agents, teams, workspaces, chats, api keys, wiki, skills and models."
 
-ENV QUEUE_WORKER_TIMEOUT=180 \
+ENV DIGITALYGO_CONTAINER_VERSION="${DIGITALYGO_CONTAINER_VERSION}" \
+    QUEUE_WORKER_TIMEOUT=180 \
     DB_QUEUE_RETRY_AFTER=240 \
     REDIS_QUEUE_RETRY_AFTER=240
 
@@ -71,6 +73,9 @@ RUN apt-get update \
         ffmpeg \
         poppler-utils \
         qpdf \
+        python3 \
+        python3-reportlab \
+        fonts-dejavu-core \
         libcap2-bin \
         procps \
         tini \

@@ -1,8 +1,28 @@
 ---
 status: completed
 created_at: 2026-09-03
-updated_at: 2026-11-09
+updated_at: 2026-12-08
 files_edited:
+  - .github/scripts/provision-media-tools.py
+  - .github/scripts/tests/test_media_tool_provisioning.py
+  - .github/scripts/tests/test_pii_runtime_configuration.py
+  - apps/control-plane/tests/Support/TenancyPiiMigration.php
+  - apps/execution-plane/internal/attachments/client.go
+  - apps/execution-plane/internal/chat/privacy.go
+  - apps/execution-plane/internal/chat/protected_text_test.go
+  - apps/execution-plane/internal/pii/file_client_test.go
+  - apps/execution-plane/internal/protectedocrformal/invariants.go
+  - apps/console/.dockerignore
+  - apps/console/caddy/go.mod
+  - apps/console/caddy/go.sum
+  - apps/console/caddy/main.go
+  - infra/resendbox/resendbox.test.mjs
+  - apps/console/bun.lock
+  - apps/control-plane/bun.lock
+  - .github/ci-spec.md
+  - Dockerfile.console
+  - docs/contributing/console.md
+  - docs/self-hosting/upgrades.md
   - .github/CODEOWNERS
   - .github/renovate.json
   - .github/scripts/docker-publish.py
@@ -190,6 +210,8 @@ files_edited:
   - apps/control-plane/public/js/filament/tables/tables.js
 rationale: Implement the canonical Digitalygo CI bundle adapted to the existing alpha/beta/main branches, with separated plane CI pipelines, a collision-safe standalone release engine and its behavior-split tests, a fail-closed docker publish guard, manual trigger, Renovate and CODEOWNERS, validated locally without live automation; follow-up work on 2026-09-03 resolved every uncapped execution-plane golangci-lint finding in code and removed the lint base mechanism so the pinned CI job blocks on full-tree linting; follow-up work on 2026-09-07 implemented the docker publish scan gate with a digest-only build, two blocking Trivy scans on the remote digest and crane promotion of the scanned digest, keeping the fail-closed root Dockerfile prerequisite, the no-dev adaptation, Renovate and the manual trigger unchanged; follow-up work on 2026-09-10 delivered dual-image production publication after the repository rename to digitalygo/1-1-5-envai-aaas, with root Dockerfile.control-plane and Dockerfile.execution-plane built from app-local contexts, parallel digest-only build and scan legs, pair-wide pin preflight and serial promotion, exact version, pin and channel tags, one swarm dispatch and KChat notification, recording v1.0.0-alpha.3 as the first fully scanned and promoted pair while alpha.2 stayed blocked by vulnerability scans before any tag or dispatch; follow-up work on 2026-10-06 aligns module, import, OCI and active documentation identities with digitalygo/envai-teams and records the explicitly authorized verified repo-admin publication path without changing application behavior; subsequent CI maintenance on 2026-10-06 resolves the CommonMark image-scan blocker and remaining dependency advisories, adopts vetted compatible Renovate updates, derives edge provenance expectations from module manifests, and waits for the final compaction snapshot in tests; follow-up work on 2026-11-09 adds and verifies a least-privilege manual probe of the dedicated non-root self-hosted runner without moving existing hosted CI jobs
 supporting_docs:
+  - .github/ci-spec.md
+  - docs/contributing/console.md
   - /var/home/luca/.hermes/skills/software-development/digitalygo-ci-templates/SKILL.md
   - .github/CONTRIBUTING.md
   - AGENTS.md
@@ -591,3 +613,82 @@ The push also invoked the unchanged [ordinary CI workflow](https://github.com/di
 - Independent quality judgment is PASS, with non-blocking suggestions for future exact-label and failure-suppression mutation assertions. The current workflow has exactly the approved labels and no failure-suppressing configuration. Focused read-only security judgment is PASS with no blocking finding.
 - GitHub job 129113506478 confirms runner ID 138, group ID 3, all four expected labels, successful setup, successful probe, and successful completion against the published SHA. Logs confirm `github-runner`, UID 999, Linux x86_64, Git 2.47.3, Python 3.13.5, and the final success marker.
 - No provider calls, package installation, source checkout, build, deployment, host configuration change, or secret dump was performed by the smoke workflow. Temporary local command fixtures were cleaned up; small coverage evidence remains under `/tmp/envai-teams-runner-smoke-nlMDth9O/`.
+
+## Update 2026-11-28: Console release image
+
+### Summary of changes
+
+The local `alpha` change adds `Dockerfile.console` target `console-runtime` to the release pipeline as `ghcr.io/digitalygo/envai-teams-console`. The [CI specification](../../../.github/ci-spec.md) records the user's approval to keep GitHub-hosted runners for the five jobs in `docker-publish.yml` only.
+
+### Technical reasoning
+
+The edge already expects the console as a separate static upstream. The release workflow now builds and pushes four images by digest, scans each remote digest for vulnerabilities and secrets, and requires all four evidence files before tagging. It checks that the release event commit and the fully qualified release tag match before any build. Each image retains the normalized version in its runtime environment; the console browser build does not receive it.
+
+### Impact assessment
+
+The changes are local and uncommitted. No release, push, or registry publish occurred. The Swarm repository, manifests, runtime, and existing dispatch payload were not changed. Image availability after a future release will not itself fix a deployment that lacks the console service.
+
+### Validation steps
+
+- Python compilation, all 306 release automation tests, `actionlint`, and `git diff --check` passed. All three changed executable Python lines were covered. The actual release-validation and KChat shell steps were tested locally with temporary fixtures.
+- `make test-console-make`, isolated `make test-edge`, and `make console-image` passed. Inspecting the local console runtime confirmed the prerelease version in `DIGITALYGO_CONTAINER_VERSION` and UID/GID `65534:65534`. Docker was used for the isolated build and integration test after the Podman attempt was incompatible. Temporary containers and networks were removed.
+- Independent quality and security reviews passed. Remote build, Trivy image scans, tag promotion, and delivery were not run. The local dependency scan remains a prerequisite before publishing.
+
+## Update 2026-11-29: Release dependency preflight
+
+### Summary of changes
+
+The console lockfile resolves `follow-redirects` to `1.16.2` for CVE-2026-116689. The control-plane asset lockfile resolves patched Axios, Concurrently, Vite, and their dependencies within the existing manifest ranges. The application source, Dockerfiles, deployment manifests, and workflows are unchanged by the dependency fixes.
+
+### Technical reasoning
+
+The initial Trivy filesystem scan found a fixable high-severity finding in the console lockfile. Including development dependencies also revealed one critical and 17 high findings in the control-plane lockfile, which is installed in the production asset build stage. Updating the locked dependency graph keeps the existing scan enabled and the build reproducible.
+
+### Impact assessment
+
+The full filesystem scan reports no remaining fixable high or critical findings across the inventoried roots. Lower-severity findings still present in the console, PHP, and Go inventories are not remediated by this dependency update. No registry image scan or rollout is implied. The existing release workflow can dispatch Renovate to Swarm after a successful promotion, and this integration remains unchanged.
+
+### Validation steps
+
+- Trivy 0.75.0 with `--include-dev-deps --scanners vuln --ignore-unfixed` detected six dependency inventories and no findings in the updated control-plane JavaScript lockfile. The vulnerability database was updated at 2026-11-28 19:00 UTC. The report digest is `f18a08137bfef6bd7f2c30c77293738310e660ae46a5130538685f29a19ba644`.
+- The isolated control-plane image assets stage passed the Bun 1.4.2 frozen install and Vite 8.4.0 build. The manifest points to both generated CSS and JavaScript assets. All 306 release automation tests passed. The console frozen install, typecheck, export, and 93 targeted API and authentication tests passed.
+- Quality and security review passed for the lockfile changes. Changed executable line coverage does not apply to the lockfiles.
+
+## Update 2026-11-29: Console runtime scan remediation
+
+### Summary of changes
+
+The [alpha release image workflow](https://github.com/digitalygo/envai-teams/actions/runs/46289477768) built the console, but Trivy rejected the Alpine packages and dependencies embedded in the upstream Caddy binary. Promotion and Swarm dispatch were skipped. The console now compiles upstream Caddy 2.11.9 from source with the pinned Go 1.26.10 toolchain and uses a digest-pinned Alpine runtime with package updates.
+
+### Technical reasoning
+
+Updating the official Caddy image and its Alpine packages still left CVE-2026-78661 in `golang.org/x/net` 0.60.0. The console's dedicated Go module resolves `x/net` to 0.62.0 and `go-jose/v4` to 4.1.6, following the edge's source-build approach without coupling their contexts. The Dockerfile verifies module checksums and builds without modifying the module graph. The resulting binary has no file capabilities.
+
+### Impact assessment
+
+The console still serves the static export as `65534:65534` on port `8080`. The prebuilt and ResendBox variants continue to use the same base stage. Routing, release gates, and Swarm integration are unchanged. No commit, push, release, or deployment was performed for this update.
+
+### Validation steps
+
+- The actual console release target built locally. Its binary reports Go 1.26.10, Caddy 2.11.9, `x/net` 0.62.0 and `go-jose/v4` 4.1.6. Trivy 0.75.0 found no fixable high or critical vulnerabilities and no secrets in the local image archive using the release scan policy. Remote digest scanning remains unverified for this update.
+- All 308 release automation tests, seven ResendBox tests, `make test-console-make`, and the isolated `make test-edge` passed. The Caddy entry point ran in HTTP integration tests; statement coverage was not instrumented. Quality and security reviews passed.
+
+### Follow-up: Workspace browser test synchronization
+
+The [release run for the Caddy correction](https://github.com/digitalygo/envai-teams/actions/runs/46295160695) stopped before publication. One of 226 browser tests counted a legitimate asynchronous workspace skill read as an extra request during a later invalid navigation. The test now waits for the saved file content in the editor before capturing the request count. The strict no-request assertion remains unchanged. The four filesystem tests passed five consecutive repetitions locally with retries disabled. No application code or deployment configuration changed in this follow-up.
+
+## Update 2026-12-08: Repair the three failing PR checks locally
+
+The [Teams OCR PR](https://github.com/digitalygo/envai-teams/pull/50) had three failing jobs at `81bfcf4`. The local candidate reads anchored service blocks without changing the retention assertions, checks spreadsheet renderer prerequisites and provisions missing ReportLab into a job-local Python environment, and makes the tenancy test helper roll back its dependent migrations newest first. The five Go lint findings were fixed without suppressions. Production migrations, runner selection, workflow permissions, and release gates are unchanged.
+
+Verification included 354 Python tests, full-tree golangci-lint with no findings, 129 focused PHP tests with 1,354 assertions, and offline OCR conformance with 92 assertions. The earlier complete PHP test run covered all 5,117 passing tests; the independent final full run did not finish. An ordinary full reverse migration on disposable PostgreSQL succeeded. The OCR model retained 13,996 states and 531,848 transitions with zero violations.
+
+Publication was initially blocked because the [CI specification](../../../.github/ci-spec.md) did not cover the existing hosted PR jobs and the media fallback still used the host package manager. No check was bypassed.
+
+### Follow-up: Authorize PR #50 and isolate media provisioning
+
+The requester authorized the eight existing Ubuntu 24.04 hosted jobs for the `pull_request` event of PR #50 only. The CI specification records the temporary exception separately from the release-publish exception. Workflow files, permissions, runner routing, and release gates are unchanged.
+
+The media helper now constructs its fallback in a disposable, digest-pinned Ubuntu container from a fixed signed Noble snapshot. Only six validated media wrappers are exported to the job; their library path is process-local. Python wheels are hash-checked and use a job-local environment. Tool, font, and renderer checks run before activation. The host package manager is no longer used.
+
+The final candidate passed 387 Python tests, 5,117 PHPUnit tests with 13 skips, the scoped Pint check, and the 92-assertion offline OCR conformance case. The Noble bootstrap was verified without preinstalled media tools. The unchanged Go delta retained its pinned lint, test, and formal model evidence. Independent quality and defensive reviews passed. Fresh dependency and secret scans found no fixable high or critical findings and no secrets. No release or deployment was authorized.

@@ -126,9 +126,9 @@ class ManagedWorkspaceFileReader
             ->map(fn (WikiSource $source): array => $this->sourceMetadata($source, $jobs->get($source->id), $source->lifecycle === 'raw'))
             ->values()
             ->all();
-        $documents = $this->inventoryDocuments($workspace, 'raw', $startedAt, $revision);
-        $entries = $sources
-            ->filter(fn (WikiSource $source): bool => $source->lifecycle === 'raw' && $source->withdrawn_at === null)
+        $readableSources = $sources->filter(fn (WikiSource $source): bool => $source->lifecycle === 'raw' && $source->withdrawn_at === null);
+        $documents = $this->inventoryDocuments($workspace, 'raw', $startedAt, $revision, $readableSources->isEmpty());
+        $entries = $readableSources
             ->map(fn (WikiSource $source): WorkspaceFileData => $this->entry($this->sourceDocument($source, $documents)))
             ->sortBy(fn (WorkspaceFileData $entry): string => $entry->name)
             ->values()
@@ -144,7 +144,7 @@ class ManagedWorkspaceFileReader
     private function artifactDirectory(Workspace $workspace, int $startedAt, int $revision): array
     {
         $artifacts = $this->artifacts($workspace, $startedAt, $revision);
-        $documents = $this->inventoryDocuments($workspace, 'artifact', $startedAt, $revision);
+        $documents = $this->inventoryDocuments($workspace, 'artifact', $startedAt, $revision, $artifacts->isEmpty());
         $entries = $artifacts
             ->map(fn (WikiArtifact $artifact): WorkspaceFileData => $this->entry($this->artifactDocument($artifact, $documents)))
             ->sortBy(fn (WorkspaceFileData $entry): string => $entry->name)
@@ -516,7 +516,7 @@ class ManagedWorkspaceFileReader
         return $items;
     }
 
-    private function inventoryDocuments(Workspace $workspace, string $kind, int $startedAt, int $revision): array
+    private function inventoryDocuments(Workspace $workspace, string $kind, int $startedAt, int $revision, bool $allowUnregisteredScope): array
     {
         $cursor = '';
         $seen = [];
@@ -530,11 +530,19 @@ class ManagedWorkspaceFileReader
             $this->assertCatalogRevision($workspace->getKey(), $revision);
             $this->assertPageBudget(++$pages);
             $this->assertScope($workspace);
-            $page = $this->filesystem->inventory($workspace->getKey(), [
-                'kind' => $kind,
-                'limit' => self::INVENTORY_LIMIT,
-                'cursor' => $cursor,
-            ]);
+            try {
+                $page = $this->filesystem->inventory($workspace->getKey(), [
+                    'kind' => $kind,
+                    'limit' => self::INVENTORY_LIMIT,
+                    'cursor' => $cursor,
+                ]);
+            } catch (WikiException $exception) {
+                if ($allowUnregisteredScope && $cursor === '' && $exception->status === 404 && $exception->errorCode === 'not_found') {
+                    return [];
+                }
+
+                throw $exception;
+            }
             $this->assertScope($workspace);
             $this->assertInventoryPage($page);
 
@@ -575,7 +583,9 @@ class ManagedWorkspaceFileReader
             $cursor = $next;
         }
 
-        return $documents;
+        return $kind === 'raw'
+            ? array_filter($documents, fn (array $stored): bool => str_starts_with($stored['path'], 'raw/'))
+            : $documents;
     }
 
     private function assertInventoryPage(array $page): void
@@ -602,13 +612,13 @@ class ManagedWorkspaceFileReader
         }
 
         $path = $stored['path'] ?? null;
-        $prefix = $kind === 'artifact' ? 'artifacts/' : 'raw/';
+        $prefixes = $kind === 'artifact' ? ['artifacts/'] : ['inbox/', 'raw/', 'outbox/'];
 
         if (
             ! is_string($stored['handle'] ?? null)
             || $stored['handle'] === ''
             || ! is_string($path)
-            || ! str_starts_with($path, $prefix)
+            || ! array_any($prefixes, fn (string $prefix): bool => str_starts_with($path, $prefix))
             || ! str_ends_with($path, '.md')
             || str_contains($path, '..')
             || str_contains($path, '\\')

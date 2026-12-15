@@ -11,7 +11,8 @@ const repoRoot = path.resolve(sandboxDir, '..', '..');
 const baseFile = 'compose.yaml';
 const overlayFile = 'compose.resendbox.yaml';
 const nodeDigest = 'sha256:1681862882da07ee5476fee047bcf34138833f1df42633bb25bcb0f438d5bf3d';
-const caddyImage = 'caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f';
+const goBuilderImage = 'golang:1.26.10-alpine3.24@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca';
+const alpineImage = 'alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b';
 const mailApps = ['control-plane', 'scheduler', 'queue-worker'];
 
 function resolveComposeCommand() {
@@ -242,7 +243,7 @@ test('the overlay pins a hardened loopback-only Caddy UI proxy with a readonly c
     assert.match(block, /image: envai-resendbox-ui:local/);
     assert.doesNotMatch(block, /image: \S*\/caddy:|image: caddy:/, 'resendbox-ui must never pull the raw upstream Caddy image');
     assert.ok(!block.includes('pull_policy'), 'resendbox-ui must rely on its locally built image');
-    assert.ok(!/cap_add:/.test(block), 'resendbox-ui must not gain any capability; the stage strips the file cap instead');
+    assert.ok(!/cap_add:/.test(block), 'resendbox-ui must not gain any capability; the stage builds a capless binary and verifies no file capability remains');
     assert.match(block, /container_name: envai-resendbox-ui/);
     assert.match(block, /hostname: resendbox-ui/);
     assert.match(block, /user: 65534:65534/);
@@ -287,13 +288,34 @@ test('the overlay pins a hardened loopback-only Caddy UI proxy with a readonly c
     assert.ok(!servicesSection.includes('npx'));
 
     const consoleDockerfile = readFileSync(path.join(repoRoot, 'Dockerfile.console'), 'utf8');
-    const stageStart = consoleDockerfile.indexOf(`FROM caddy:2.11.7-alpine@${caddyImage.split('@')[1]} AS console-runtime-base`);
-    assert.notEqual(stageStart, -1, 'Dockerfile.console must pin the console-runtime-base stage to the exact Caddy digest');
+    assert.ok(!consoleDockerfile.includes('FROM caddy:'), 'Dockerfile.console must never pull the raw upstream Caddy image');
+    const builderStart = consoleDockerfile.indexOf(`FROM ${goBuilderImage} AS console-caddy-builder`);
+    assert.notEqual(builderStart, -1, 'Dockerfile.console must build Caddy from source with the pinned Go builder');
+    const builderStage = consoleDockerfile.slice(builderStart, consoleDockerfile.indexOf(`FROM ${alpineImage} AS console-runtime-base`));
+    assert.match(builderStage, /GOTOOLCHAIN=local/, 'the builder must use the local toolchain');
+    assert.match(builderStage, /COPY caddy\/go\.mod caddy\/go\.sum \.\//, 'the builder must copy the dedicated console Caddy module');
+    assert.match(builderStage, /go mod download/, 'the builder must download modules');
+    assert.match(builderStage, /go mod verify/, 'the builder must verify modules');
+    assert.match(builderStage, /COPY caddy\/main\.go \.\//, 'the builder must copy the standard-modules entrypoint');
+    assert.match(builderStage, /go build -mod=readonly/, 'the builder must build readonly');
+    const caddyGoMod = readFileSync(path.join(repoRoot, 'apps/console/caddy/go.mod'), 'utf8');
+    assert.match(caddyGoMod, /require github\.com\/caddyserver\/caddy\/v2 v2\.11\.9/, 'the console Caddy module must pin Caddy 2.11.9');
+    assert.match(caddyGoMod, /golang\.org\/x\/net v0\.62\.0/, 'the console Caddy module must carry the patched x/net');
+    assert.ok(!caddyGoMod.includes('golang.org/x/net v0.60.0'), 'the console Caddy module must not carry the vulnerable x/net');
+    const caddyMainGo = readFileSync(path.join(repoRoot, 'apps/console/caddy/main.go'), 'utf8');
+    assert.match(caddyMainGo, /modules\/standard/, 'the console Caddy entrypoint must keep the standard modules');
+    const stageStart = consoleDockerfile.indexOf(`FROM ${alpineImage} AS console-runtime-base`);
+    assert.notEqual(stageStart, -1, 'Dockerfile.console must pin the console-runtime-base stage to the exact clean Alpine digest');
     const stage = consoleDockerfile.slice(stageStart, consoleDockerfile.indexOf('FROM console-runtime-base AS'));
+    assert.match(stage, /COPY --from=console-caddy-builder \/out\/caddy \/usr\/bin\/caddy/, 'the stage must install the source-built Caddy binary');
+    assert.match(stage, /apk upgrade --no-cache/, 'the stage must upgrade the Alpine base packages in the existing root layer');
+    assert.match(stage, /ca-certificates/, 'the stage must install CA certificates');
+    assert.match(stage, /mkdir -p \/etc\/caddy \/srv/, 'the stage must create the Caddy config directory missing from clean Alpine');
     assert.match(stage, /USER 0:0/, 'the stage builds as root and the compose service overrides it to 65534');
-    assert.match(stage, /setcap -r \/usr\/bin\/caddy/, 'the stage must strip the upstream cap_net_bind_service file capability');
-    assert.match(stage, /! getcap \/usr\/bin\/caddy \| grep -q cap_net_bind_service/, 'the stage must verify no file capability remains');
+    assert.match(stage, /test -z "\$\(getcap \/usr\/bin\/caddy\)"/, 'the stage must verify the source-built binary carries no file capability');
     assert.ok(!/setcap cap_/.test(stage), 'the stage must not grant any new file capability');
+    assert.match(stage, /EXPOSE 8080/, 'the stage must keep exposing 8080');
+    assert.match(stage, /HEALTHCHECK .*wget/, 'the stage must keep the wget healthcheck');
     assert.match(stage, /ENTRYPOINT \["caddy"\]/, 'the stage must keep the native caddy entrypoint');
 
     const caddyfile = readFileSync(path.join(sandboxDir, 'Caddyfile'), 'utf8');

@@ -177,7 +177,7 @@ func wireWikiWithUsageAndModelCatalog(ctx context.Context, rt *orchestrator.Runt
 		stopRecovery()
 		return nil, nil, err
 	}
-	classifier := &wiki.Classifier{Provider: newDecisionsClient(config, recorder, billing), MaxInputBytes: config.MaxInputBytes}
+	classifier := &wiki.Classifier{Provider: privacyDecisionProvider{provider: newDecisionsClient(config, recorder, billing)}, MaxInputBytes: config.MaxInputBytes}
 	service := &wiki.Service{Domain: wiki.NewDomainClient(config.ControlURL, config.ServiceToken), Guard: contentGuard, Classifier: classifier, QueryThreshold: config.QueryThreshold}
 	service.Filesystem = func(actor wiki.Actor) (wiki.ManagedFS, error) {
 		token := config.RetrievalToken

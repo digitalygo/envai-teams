@@ -107,6 +107,45 @@ func (f *ProjectSkillsFilesystem) Write(ctx context.Context, p string, data []by
 	return f.base.Write(ctx, normalized, data)
 }
 
+func (f *ProjectSkillsFilesystem) WriteWithReceipt(ctx context.Context, p string, data []byte) (MutationReceipt, bool, error) {
+	normalized, err := normalizePath(p)
+	if err != nil {
+		return MutationReceipt{}, false, err
+	}
+	if f.protectedProjectPath(normalized) {
+		return MutationReceipt{}, false, ErrReadOnly
+	}
+	if f.base == nil {
+		return MutationReceipt{}, false, ErrNotFound
+	}
+	mutating, ok := f.base.(MutationFilesystem)
+	if !ok {
+		if err := f.base.Write(ctx, normalized, data); err != nil {
+			return MutationReceipt{}, false, err
+		}
+		return MutationReceipt{}, false, nil
+	}
+	return mutating.WriteWithReceipt(ctx, normalized, data)
+}
+
+func (f *ProjectSkillsFilesystem) DeleteFile(ctx context.Context, p string) (MutationReceipt, error) {
+	normalized, err := normalizePath(p)
+	if err != nil {
+		return MutationReceipt{}, err
+	}
+	if f.protectedProjectPath(normalized) {
+		return MutationReceipt{}, ErrReadOnly
+	}
+	if f.base == nil {
+		return MutationReceipt{}, ErrNotFound
+	}
+	mutating, ok := f.base.(MutationFilesystem)
+	if !ok {
+		return MutationReceipt{}, ErrMutationUnsupported
+	}
+	return mutating.DeleteFile(ctx, normalized)
+}
+
 func (f *ProjectSkillsFilesystem) List(ctx context.Context, dir string) ([]Entry, error) {
 	normalized, err := normalizePath(dir)
 	if err != nil {
