@@ -170,9 +170,13 @@ it('uses independent poll proof with an unreadable callback and debits the froze
         ->and($wallet->reserved)->toBe('0.000000000000');
 });
 
-it('renders the recovered customer charge alongside unknown supplier billing on authenticated fallback status', function (): void {
+it('renders the posted customer charge alongside unknown supplier billing on authenticated fallback status', function (bool $concordant): void {
     $this->useMediaProjectKey($this->generation->project);
     $this->attempt->update(['attempt_number' => 2]);
+    if ($concordant) {
+        $this->attempt->update(['price_amount_micros' => 40000, 'price_currency' => 'USD', 'price_source' => 'provider']);
+        $this->recorder->recordPolling($this->generation->id, $this->attempt->id, $this->attempt->provider, null, 'job-a', $this->ready + ['cost' => '4']);
+    }
     $this->mediaAttempt($this->generation, null, null)->update([
         'status' => GenerationStatus::Failed,
         'price_breakdown' => [FallbackBillingPolicy::POLICY_KEY => FallbackBillingPolicy::attemptFailureMarker('provider_poll')],
@@ -184,6 +188,18 @@ it('renders the recovered customer charge alongside unknown supplier billing on 
     expect($posted->settled_amount)->toBe('0.040000000000')
         ->and($posted->source_currency)->toBe('USD')
         ->and($this->ledger->walletSnapshot($this->companyId)->balance)->toBe('0.960000000000');
+
+    if ($concordant) {
+        $this->attempt->update(['price_amount_micros' => 90000, 'price_currency' => 'EUR']);
+        $replay = $this->ledger->settle($posted->id);
+        expect($replay->chargedAmount)->toBe('0.000000000000')
+            ->and($replay->unknown)->toBeFalse()
+            ->and($replay->sourceAmount)->toBe('0.040000000000')
+            ->and($replay->sourceCurrency)->toBe('USD')
+            ->and($posted->fresh()->settled_amount)->toBe($posted->settled_amount)
+            ->and($posted->fresh()->source_currency)->toBe($posted->source_currency)
+            ->and($this->ledger->walletSnapshot($this->companyId)->balance)->toBe('0.960000000000');
+    }
 
     $response = $this->getJson("/api/v1/images/generations/{$this->generation->id}")
         ->assertOk()->assertJsonMissingPath('data.price')->assertJsonMissingPath('data.cost_usd');
@@ -211,9 +227,12 @@ it('renders the recovered customer charge alongside unknown supplier billing on 
             'absorption_frozen' => true,
             'source_cost_provenance' => 'unknown',
         ],
-    ])->and($this->attempt->fresh()->price_amount_micros)->toBeNull()
-        ->and($this->attempt->fresh()->price_currency)->toBeNull();
-});
+    ])->and($this->attempt->fresh()->price_amount_micros)->toBe($concordant ? '90000' : null)
+        ->and($this->attempt->fresh()->price_currency)->toBe($concordant ? 'EUR' : null);
+})->with([
+    'recovered callback' => [false],
+    'concordant persisted, poll and callback prices' => [true],
+]);
 
 it('lets the webhook job settle from its own processing event without waiting', function (): void {
     $this->attempt->update(['status' => GenerationStatus::Processing, 'completed_at' => null]);

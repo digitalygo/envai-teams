@@ -241,12 +241,12 @@ final readonly class FallbackBillingPolicy
                 ->where('request_id', $locked->getKey())->where('attempt_id', $attempt->getKey())
                 ->where('provider', $attempt->provider)->whereIn('event_kind', ['webhook', 'polling'])
                 ->cursor();
-            $price = $resolver->resolve($locked, $attempt, $events);
+            $durablyVerified = false;
+            $price = $resolver->resolve($locked, $attempt, $events, $durablyVerified);
             if ($price === AttemptPriceOutcome::Unknown) {
                 return false;
             }
-            if ($price instanceof PriceData && ((string) $price->amountMicros !== (string) $attempt->price_amount_micros
-                || $price->currency !== strtoupper(trim((string) $attempt->price_currency)))) {
+            if ($price instanceof PriceData && $durablyVerified) {
                 $overrides[$attempt->getKey()] = [
                     'micros' => $price->amountMicros,
                     'currency' => $price->currency,

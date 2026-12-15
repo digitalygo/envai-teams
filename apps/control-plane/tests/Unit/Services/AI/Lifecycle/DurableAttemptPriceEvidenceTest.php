@@ -65,6 +65,21 @@ final class DurableAttemptPriceEvidenceTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_durable_verification_distinguishes_concordant_evidence_from_a_provider_label(): void
+    {
+        $this->persist('40000', 'USD');
+        $this->attempt->price_breakdown = null;
+        $verified = true;
+        $event = $this->event('webhook', ['status' => 'Failed', 'cost' => '4']);
+        self::assertSame(40000, $this->resolve([], $verified)->amountMicros);
+        self::assertFalse($verified);
+        self::assertSame(40000, $this->resolve([$event], $verified)->amountMicros);
+        self::assertTrue($verified);
+        $this->attempt->price_currency = 'EUR';
+        self::assertSame(AttemptPriceOutcome::Unknown, $this->resolve([$event], $verified));
+        self::assertFalse($verified);
+    }
+
     public function test_terminal_success_has_to_pass_driver_normalization_without_catalog_estimation(): void
     {
         $this->attempt->status = GenerationStatus::Succeeded;
@@ -159,7 +174,9 @@ final class DurableAttemptPriceEvidenceTest extends TestCase
         $observation['stage'] = 'terminal_failed';
         $observation['settled'] = true;
         $this->attempt->price_breakdown = FallbackBillingPolicy::mergeAttemptMarker(null, $observation);
-        self::assertSame(15000, $this->resolve([])->amountMicros);
+        $verified = false;
+        self::assertSame(15000, $this->resolve([], $verified)->amountMicros);
+        self::assertTrue($verified);
         $this->persist('12', 'USD');
         self::assertSame(AttemptPriceOutcome::Unknown, $this->resolve([]));
         $this->attempt->price_breakdown = FallbackBillingPolicy::mergeAttemptMarker(null, priceEvidenceRejected: true);
@@ -244,8 +261,8 @@ final class DurableAttemptPriceEvidenceTest extends TestCase
         ]);
     }
 
-    private function resolve(iterable $events): PriceData|AttemptPriceOutcome
+    private function resolve(iterable $events, bool &$verified = false): PriceData|AttemptPriceOutcome
     {
-        return app(DurableAttemptPriceEvidence::class)->resolve($this->request, $this->attempt, $events);
+        return app(DurableAttemptPriceEvidence::class)->resolve($this->request, $this->attempt, $events, $verified);
     }
 }

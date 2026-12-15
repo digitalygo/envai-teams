@@ -32,7 +32,9 @@ final readonly class DurableAttemptPriceEvidence
         ImageGenerationRequestRecord $lockedRequest,
         ImageGenerationAttemptRecord $attempt,
         iterable $events,
+        bool &$durablyVerified = false,
     ): PriceData|AttemptPriceOutcome {
+        $durablyVerified = false;
         if (! $lockedRequest->getKey() || ! $attempt->getKey()
             || $attempt->request_id !== $lockedRequest->getKey()
             || ! in_array($attempt->status, [GenerationStatus::Succeeded, GenerationStatus::Failed], true)
@@ -48,18 +50,25 @@ final readonly class DurableAttemptPriceEvidence
             if (! $this->clock->isActive($lockedRequest->expires_at)) {
                 return AttemptPriceOutcome::Unknown;
             }
-            $result = $this->evaluate($lockedRequest, $attempt, $events);
+            $verified = false;
+            $result = $this->evaluate($lockedRequest, $attempt, $events, $verified);
         } catch (MediaKeyStoreException|UnknownModelException) {
             return AttemptPriceOutcome::Unknown;
         }
 
-        return $this->clock->isActive($lockedRequest->expires_at) ? $result : AttemptPriceOutcome::Unknown;
+        if (! $this->clock->isActive($lockedRequest->expires_at)) {
+            return AttemptPriceOutcome::Unknown;
+        }
+        $durablyVerified = $verified;
+
+        return $result;
     }
 
     private function evaluate(
         ImageGenerationRequestRecord $request,
         ImageGenerationAttemptRecord $attempt,
         iterable $events,
+        bool &$verified,
     ): PriceData|AttemptPriceOutcome {
         $marker = $attempt->price_breakdown[FallbackBillingPolicy::POLICY_KEY] ?? [];
         $observation = $marker['price_observation'] ?? [];
@@ -83,7 +92,8 @@ final readonly class DurableAttemptPriceEvidence
             $price = AttemptPriceOutcome::Absent;
         }
 
-        if (($observation['settled'] ?? false) === true) {
+        $settledObservation = ($observation['settled'] ?? false) === true;
+        if ($settledObservation) {
             $micros = $observation['amount_micros'] ?? null;
             if (! is_int($micros) || $micros < 0
                 || ! in_array($observation['stage'] ?? null, ['submit_status', 'terminal_succeeded', 'terminal_failed'], true)) {
@@ -154,6 +164,8 @@ final readonly class DurableAttemptPriceEvidence
         if ($price === AttemptPriceOutcome::Absent && $estimate !== null) {
             return $attempt->status === GenerationStatus::Succeeded ? $estimate : AttemptPriceOutcome::Unknown;
         }
+
+        $verified = $settledObservation || $pollVerified || $callbackVerified;
 
         return $price;
     }
