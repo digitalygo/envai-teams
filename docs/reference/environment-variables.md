@@ -14,7 +14,7 @@ Colonne: **Segreta** indica se il valore è un segreto (non committare mai valor
 - **`MAX_TOKENS`**: non esiste come variabile e non è configurabile per agente. I limiti si applicano per turno nel runtime.
 - **Variabili `_FILE`**: supportate solo dove indicato nella sezione [Scenario e harness di test](#scenario-e-harness-di-test). Il gateway normale (`cmd/gateway`) non generalizza `_FILE`.
 - **Fuori scope**: variabili di terze parti non lette dal nostro codice (ad esempio quelle di Swarm esterno), variabili generiche del sistema operativo (`HOME`, `PATH`, `XDG_*`) e documentazione storica in `docs/envai-aaas-*.md`. I default fissi non-env (ad esempio la tariffa di billing) non sono variabili.
-- **Console**: il frontend Next.js non legge variabili `NEXT_PUBLIC_` né variabili prodotto dal browser. Non esporre mai chiavi lato client. Esiste solo `PORT` per il server e2e.
+- **Console**: il frontend Next.js è un export statico che non legge variabili runtime dal browser e non deve mai esporre segreti o chiavi lato client. Esiste solo l'argomento di build non segreto `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` (default `false`, solo sullo stage `console-build`) e `PORT` per il server e2e.
 
 ## Client API
 
@@ -488,6 +488,7 @@ Gli argomenti di build non sono variabili d'ambiente a runtime.
 | `REVISION` | No | `local` | Argomento di build (revisione VCS) |
 | `NODE_IMAGE` | No | immagine `node:24` fissata per digest | Argomento di build di `Dockerfile.console` |
 | `BUN_VERSION` | No | `1.4.3` | Versione Bun nella build console |
+| `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` | No | `false` (`Dockerfile.console` stage `console-build` e `Compose: false`) | Argomento di build non segreto per `console-build`; mantenere `false` su HTTP locale. L'attivazione (`true`) richiede rebuild della console e migrazioni prima di servire, oltre alla verifica operativa che il path fisso HTTPS pubblico same-origin `/api/v1/atp/v3/image-generations/notifications` risponda `204` dal worker attraverso l'edge (senza chiamate esterne ai provider) |
 | `NODE_VERSION` | No | `24` | Argomento di build solo sviluppo di `apps/control-plane/docker/8.5/Dockerfile` |
 | `MYSQL_CLIENT` | No | `mysql-client` | Argomento di build solo sviluppo, pacchetto client database della stessa immagine |
 | `POSTGRES_VERSION` | No | `18` | Argomento di build solo sviluppo, versione del client PostgreSQL |

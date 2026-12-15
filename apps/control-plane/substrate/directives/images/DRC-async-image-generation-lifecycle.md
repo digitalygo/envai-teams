@@ -158,6 +158,14 @@ Physical object deletion runs from one durable, content-free journal. The journa
 - `media_storage_objects` rows are content-free, carry no cascade foreign key to the generation graph, and are removed immediately after the corresponding object absence is confirmed. A failed physical delete keeps the row, raises an alert, and retries. After completion, only aggregate content-free operational counters remain; no per-generation audit is retained.
 - The boundary guard and the purge share one transactional guard so an expiry-time webhook and the purge cannot both mutate the generation into an inconsistent state.
 
+### Planned summary projection sync (not yet implemented)
+
+- Under the planned console image dashboard extension (not yet implemented), a separate project-scoped typed no-TTL summary projection will be created in the admission transaction and updated only for explicit typed fields (`provider`, `status`, `submitted_at`, `completed_at`) inside authoritative state-transition transactions (submission, fallback, finalization, and cancellation).
+- Jobs, finalizers, callbacks, and purge will never re-insert summary rows, and the projection will carry no foreign key to `image_generation_requests`, so the two-hour hard deletion of `image_generation_requests`, `image_generation_attempts`, `image_generation_provider_events`, and `image_generation_delivery_events` stays unchanged.
+- Unobserved or unreliable timestamps will remain `null`; recorded timestamps and derivable durations represent Envai-measured lifecycle timings rather than provider execution metrics.
+- The seven canonical lifecycle states remain unchanged and are never mutated on the API record at `expires_at` (any expired-without-outcome label for an in-progress generation past `expires_at` is console presentation only).
+- The summary projection will never store costs, `api_key_id`, `idempotency_key_hash`, prompts, URLs, or payloads, and deleting a company or project will cut access immediately and clean up summary rows without waiting on S3.
+
 ### Public and provider endpoints
 
 The lifecycle must use these endpoint roles:
@@ -170,9 +178,12 @@ The lifecycle must use these endpoint roles:
   - returns current lifecycle state
   - returns final normalized payload when terminal and successful
   - returns normalized error payload when terminal and failed
+  - continues to return `404` at and after `expires_at`
 - `POST /api/v1/webhooks/providers/{provider}`
   - provider-level callback ingestion endpoint
   - must not require a public `model` parameter in the route
+
+Planned session-only endpoints (`GET /api/v1/images/generations` and `GET /api/v1/images/history/{record}`, not yet implemented) will serve verified human sessions authorized on the live project without granting any new project API key (`ProjectKeyPrincipal`) history right. Console image generation will continue to require a mandatory `webhook_url` using a fixed, platform-managed same-stack HTTPS receipt per environment, with real submission disabled until HTTPS reachability is verified in the target deployment.
 
 ### Canonical lifecycle states
 
@@ -480,7 +491,7 @@ Drivers must not be considered testable enough until both webhook and polling pa
 ## Constraints / Non-goals
 
 - This directive defines image-generation async lifecycle behavior only.
-- Retention deadline, encryption, key custody, and physical object deletion are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`; this directive states how lifecycle records observe the generation `expires_at`.
+- Retention deadline, encryption, key custody, and physical object deletion are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`; this directive states how lifecycle records observe the generation `expires_at`. The planned typed no-TTL summary projection is not yet implemented and never retains prompts, payloads, URLs, keys, idempotency hashes, or costs.
 - This directive does not retain orphan provider events or unmatched webhook payloads for any period.
 - This directive does not move model definitions into the database.
 - This directive does not define tenant billing or pricing behavior.

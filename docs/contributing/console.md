@@ -224,6 +224,17 @@ Two points matter for release publication and CI:
 - `Dockerfile.console` target `console-runtime` (build context `apps/console`, serving static files via Caddy on internal port `8080` as `65534:65534`) is the fourth release artifact alongside `control-plane`, `execution-plane`, and `edge`. Do not publish `console`'s internal port `8080`; `edge` and `console` share a private network (`CONSOLE_UPSTREAM`, default `console:8080`) while Laravel routes stay same-origin. Publishing from an exact release in `.github/workflows/docker-publish.yml` builds and pushes each image by digest (`@sha256:...`), runs vulnerability and secret scans on those digests, and only tags scanned images as `ghcr.io/digitalygo/envai-teams-console` (derived from `github.repository`, `digitalygo/envai-teams`), without deploying automatically.
 - Having the workflow in the repository does not mean it has passed on GitHub. Local verification does not replace a GitHub run, and the workflow only counts as green after it runs on a pushed branch.
 
+### Build-time image notification flag
+
+`NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED` is wired as a non-secret build argument only on the `console-build` stage of `Dockerfile.console` (default `false`) and passed explicitly from `compose.yaml` (`${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED:-false}`). The `console-tooling` and `console-e2e` targets do not receive it, keeping mocked unit and Playwright tests isolated.
+
+Because Next.js static export (`output: 'export'`) inlines `NEXT_PUBLIC_*` values at build time, changing this flag requires rebuilding the static bundle and console image (`make console-image` or `compose build console`) before serving. Keep `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=false` on local HTTP stacks (`resolvePlatformWebhook` also disables platform webhook URLs when the browser origin is not `https:`).
+
+Operator checks before enabling `NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=true` on a public HTTPS deployment:
+
+- Run control-plane database migrations (`make migrate` or `php artisan migrate`) and rebuild the console image before serving.
+- Verify that the same-origin public HTTPS fixed callback path `/api/v1/atp/v3/image-generations/notifications` routes through the edge proxy to the execution-plane worker and returns `204` (`No Content`) on `POST` without needing an actual external provider call.
+
 ## Change checklist
 
 Before you finish a console change, run `console-lint`, `console-formatcheck`, `console-typecheck`, `console-test`, `console-build`, and `console-e2e`, plus `test-edge` when you touch `Dockerfile.console`, the edge `Caddyfile`, or routing. For documentation-only changes, tests and coverage are N/A: run `markdownlint`, check link targets, and run `git diff --check`.

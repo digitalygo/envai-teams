@@ -257,8 +257,10 @@ See [Image generation](../guides/image-generation.md) for the client workflow. `
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/images/models` | `listImageModels` | Control | Bearer or verified session | List the canonical image model catalog, providers, price classes, and `model_settings`. |
 | `POST` | `/api/v1/images/uploads` | `uploadImage` | Control | Bearer (project key) | Upload a staged input image (`upl_<ulid>`, 2-hour staging window, single-generation binding). |
+| `GET` | `/api/v1/images/generations` | `listImageGenerations` | Control | Verified session only | List permanent non-content image generation metadata summaries for the project (`created_at DESC, id DESC`, cursor-paginated with `per_page` default 20 and maximum 50, strict absolute RFC 3339 date bounds, canonical cursor, `Cache-Control: private, no-store`). |
 | `POST` | `/api/v1/images/generations` | `createImageGeneration` | Control | Bearer (project key) | Start an asynchronous image generation (`igr_<ulid>`, `202 Accepted`, 2-hour retention window, optional `Idempotency-Key`). |
 | `GET` | `/api/v1/images/generations/{record}` | `getImageGeneration` | Control | Bearer or verified session | Get image generation lifecycle status, normalized result, and signed artifact download URLs. |
+| `GET` | `/api/v1/images/history/{record}` | `getImageGenerationHistory` | Control | Verified session only | Get a single permanent non-content image generation metadata summary (`Cache-Control: private, no-store`). |
 | `GET` | `/api/v1/artifacts/download` | `downloadArtifact` | Control | Signed URL query | Download a generated artifact before `expires_at` (`generation`, `artifact`, `expires`, `signature`). |
 | `POST` | `/api/v1/webhooks/providers/{provider}` | `handleProviderWebhook` | Control | Provider signature | Inbound callback endpoint for upstream image providers (`fal`, `replicate`, `bfl`, etc.). |
 | `POST` | `/api/v1/tests/images/generate` | `testGenerateImage` | Control | Local/testing only | Bootstrap dry-run test route restricted to `local` and `testing` environments (`404` elsewhere). |

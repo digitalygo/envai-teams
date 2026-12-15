@@ -8,6 +8,8 @@ import ApiKeysPage from '@/app/(management)/api-keys/page';
 import BillingPage from '@/app/(management)/billing/page';
 import DashboardPage from '@/app/(management)/dashboard/page';
 import EventsPage from '@/app/(management)/events/page';
+import ImagesPage from '@/app/(management)/images/page';
+import ImageGeneratePage from '@/app/(management)/images/generate/page';
 import ProjectCreatePage from '@/app/(management)/projects/new/page';
 import CompanySettingsPage from '@/app/(management)/settings/company/page';
 import CompanyBillingSettingsPage from '@/app/(management)/settings/company/billing/page';
@@ -32,6 +34,8 @@ const routeExports = [
   ['billing bookmark', BillingPage],
   ['dashboard', DashboardPage],
   ['events', EventsPage],
+  ['images', ImagesPage],
+  ['images generate', ImageGeneratePage],
   ['project create', ProjectCreatePage],
   ['company settings', CompanySettingsPage],
   ['company billing settings', CompanyBillingSettingsPage],
