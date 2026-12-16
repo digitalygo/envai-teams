@@ -10,6 +10,8 @@ use App\Models\ImageGenerationDeliveryEvent;
 use App\Models\ImageGenerationProviderEvent;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\Project;
+use App\Services\AI\Base\AbstractProviderDriver;
+use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\ProviderEventRecorder;
@@ -18,6 +20,8 @@ use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\AI\ProviderDispatcher;
 use App\Services\AI\ProviderRegistry;
+use App\Services\AI\Providers\Fal\Images\AbstractFalImageModelDriver;
+use App\Services\AI\Providers\Fal\Images\NanoBanana2;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
@@ -363,6 +367,73 @@ it('records a polling error and throws a generic retryable exception on transpor
     expect(ImageGenerationProviderEvent::query()->where('event_kind', 'polling-error')->count())->toBeGreaterThanOrEqual(1);
 });
 
+it('correlates typed poll responses before recording or interpreting them', function (
+    ?string $attemptJob,
+    ?string $returnedJob,
+    ?string $returnedRequest,
+    bool $accepted,
+    array $parentChanges = [],
+    array $attemptChanges = [],
+): void {
+    [$record, $attempt] = pollRecordAndAttempt([], [
+        'provider_job_id' => $attemptJob,
+        'provider_request_id' => 'submission-id',
+    ]);
+    $provider = $this->createMock(AbstractProviderDriver::class);
+    $provider->method('key')->willReturn('fal');
+    $provider->method('models')->willReturn([NanoBanana2::model() => NanoBanana2::class]);
+    $provider->expects($this->once())->method('poll')->willReturnCallback(function () use ($record, $attempt, $parentChanges, $attemptChanges, $returnedRequest, $returnedJob): ProviderWebhookEnvelopeData {
+        if ($parentChanges !== []) {
+            $record->forceFill($parentChanges)->save();
+        }
+        if ($attemptChanges !== []) {
+            $attempt->forceFill($attemptChanges)->save();
+        }
+
+        return new ProviderWebhookEnvelopeData(
+            providerEventId: null,
+            providerRequestId: $returnedRequest,
+            providerJobId: $returnedJob,
+            callbackToken: null,
+            payload: ['status' => 'IN_PROGRESS'],
+        );
+    });
+
+    if (! $accepted) {
+        $model = $this->createMock(AbstractFalImageModelDriver::class);
+        $model->expects($this->never())->method('interpretLifecyclePayload');
+        $this->app->instance(NanoBanana2::class, $model);
+    }
+
+    (new PollImageGenerationRequest((string) $record->getKey()))->handle(
+        new ProviderRegistry([$provider]),
+        app(ProviderDispatcher::class),
+        app(StateTransitionService::class),
+        app(ResultFinalizer::class),
+        app(FallbackOrchestrator::class),
+        app(ProviderEventRecorder::class),
+    );
+
+    $events = ImageGenerationProviderEvent::query()->where('request_id', $record->getKey());
+    expect($events->count())->toBe($accepted ? 1 : 0)
+        ->and($attempt->refresh()->status)->toBe($accepted ? GenerationStatus::Processing : GenerationStatus::Submitted)
+        ->and($attempt->last_polled_at !== null)->toBe($accepted)
+        ->and($attempt->price_amount_micros)->toBeNull()
+        ->and($record->refresh()->status)->toBe(GenerationStatus::Submitted)
+        ->and($record->billing_contribution_amount)->toBeNull()
+        ->and($record->billing_contribution_provenance)->toBeNull();
+})->with([
+    'different job despite matching submission' => ['req-int-poll', 'other-job', 'submission-id', false],
+    'different job from parent target alone' => [null, 'other-job', null, false],
+    'different attempt from parent target' => ['other-job', 'req-int-poll', null, false],
+    'different current attempt' => ['req-int-poll', 'req-int-poll', null, false, ['current_attempt_id' => null]],
+    'changed provider' => ['req-int-poll', 'req-int-poll', null, false, [], ['provider' => 'replicate']],
+    'changed job during poll' => ['req-int-poll', 'req-int-poll', null, false, [], ['provider_job_id' => 'new-job']],
+    'matching job with separate request identifier' => ['req-int-poll', 'req-int-poll', 'poll-id', true],
+    'only parent target known' => [null, 'req-int-poll', 'req-int-poll', true],
+    'no identifiers echoed' => ['req-int-poll', null, null, true],
+]);
+
 it('stops after polling when the attempt was superseded by another connection', function (): void {
     [$record, $attempt] = pollRecordAndAttempt();
 
@@ -386,7 +457,8 @@ it('stops after polling when the attempt was superseded by another connection', 
         app(ProviderEventRecorder::class),
     );
 
-    expect($attempt->refresh()->last_polled_at)->toBeNull();
+    expect($attempt->refresh()->last_polled_at)->toBeNull()
+        ->and(ImageGenerationProviderEvent::query()->where('request_id', $record->getKey())->exists())->toBeFalse();
 });
 
 it('finalizes the parent when a terminal failure has no fallback candidate', function (): void {
