@@ -162,6 +162,12 @@ result against a separate case table, not a preferred source or arrival order.
   `lets the webhook job settle from its own processing event`. These cases
   distinguish original attempt data from the effective price, check later
   events and exercise an unrelated live correction after posting.
+  `settles a pinned terminal single attempt` maps to `ordinary`: a valid pin
+  alone does not permit absorption. The test records the callback and poll
+  in both insertion orders before calling `BillingLedger::settle`. Agreement
+  charges USD 0.04 once. A one-micro difference leaves the full hold in place.
+  Retrying changes neither wallet balance nor reserved funds. These are
+  sequential writes, not a guarantee of query order or a worker interleaving.
 
 ### Deletion transaction
 

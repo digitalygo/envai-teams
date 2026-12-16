@@ -99,6 +99,55 @@ it('debits a single exact verified price and keeps the original attempt unchange
     'zero' => [null, null, null, '0', '0.000000000000'],
 ]);
 
+it('settles a pinned terminal single attempt independently of durable evidence insertion order', function (bool $callbackFirst, string $callbackCost, bool $concordant): void {
+    $callback = $this->ready + ['cost' => $callbackCost, 'currency' => 'USD'];
+    if ($callbackFirst) {
+        durableBillingCallback($this->attempt, $callback);
+    }
+    $this->recorder->recordPolling($this->generation->id, $this->attempt->id, $this->attempt->provider, null, 'job-a', $this->ready + ['cost' => '4']);
+    if (! $callbackFirst) {
+        durableBillingCallback($this->attempt, $callback);
+    }
+
+    expect(ImageGenerationProviderEvent::query()->where('attempt_id', $this->attempt->id)->pluck('event_kind')->all())
+        ->toEqualCanonicalizing(['polling', 'webhook']);
+    $first = $this->ledger->settle($this->hold->id);
+    $beforeRetry = $this->ledger->walletSnapshot($this->companyId);
+    expect($first->unknown)->toBe(! $concordant)
+        ->and($first->chargedAmount)->toBe($concordant ? '0.040000000000' : '0.000000000000');
+
+    $retry = $this->ledger->settle($this->hold->id);
+    $reservation = BillingReservation::findOrFail($this->hold->id);
+    $wallet = $this->ledger->walletSnapshot($this->companyId);
+    $breakdown = $this->generation->fresh()->price_breakdown;
+    expect($retry->chargedAmount)->toBe('0.000000000000')
+        ->and($retry->unknown)->toBe(! $concordant)
+        ->and($wallet->balance)->toBe($beforeRetry->balance)
+        ->and($wallet->reserved)->toBe($beforeRetry->reserved)
+        ->and($breakdown[FallbackBillingPolicy::POLICY_KEY])->not->toHaveKey('absorption_frozen');
+
+    if ($concordant) {
+        expect($breakdown[MediaChargeAttestation::KEY]['amount'])->toBe('0.040000000000')
+            ->and($breakdown[MediaChargeAttestation::KEY]['currency'])->toBe('USD')
+            ->and($reservation->status)->toBe(BillingReservation::STATUS_SETTLED)
+            ->and($reservation->settled_amount)->toBe('0.040000000000')
+            ->and($reservation->source_currency)->toBe('USD')
+            ->and($wallet->balance)->toBe('0.960000000000')
+            ->and($wallet->reserved)->toBe('0.000000000000');
+    } else {
+        expect($breakdown)->not->toHaveKey(MediaChargeAttestation::KEY)
+            ->and($reservation->status)->toBe(BillingReservation::STATUS_UNKNOWN)
+            ->and($reservation->settled_amount)->toBeNull()
+            ->and($wallet->balance)->toBe('1.000000000000')
+            ->and($wallet->reserved)->toBe('0.200000000000');
+    }
+})->with([
+    'concordant poll then callback' => [false, '4', true],
+    'concordant callback then poll' => [true, '4', true],
+    'divergent poll then callback' => [false, '4.0001', false],
+    'divergent callback then poll' => [true, '4.0001', false],
+]);
+
 it('never settles or absorbs a conflicting or unverified component', function (array $payload, ?string $currency, bool $unreadable): void {
     $this->attempt->update([
         'status' => GenerationStatus::Failed,
