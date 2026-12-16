@@ -47,6 +47,47 @@ it('reclaims a delete pending object and removes the content free journal row', 
     Storage::disk('local')->assertMissing('media/v1/local/generated/object.enc');
 });
 
+it('fences a stale legacy absence result when compensation re-arms the original reservation', function (): void {
+    $storage = Storage::disk('local');
+    $request = ImageGenerationRequestRecord::factory()->create();
+    $service = app(MediaObjectJournal::class);
+    [$journal] = $service->reserveOutput('attempt', $request->getKey(), 'local');
+    $request->delete();
+    MediaStorageObject::query()->whereKey($journal->getKey())->update(['write_expires_at' => now()->subHour()]);
+
+    $staleToken = null;
+    $armed = false;
+    $disk = Mockery::mock(Filesystem::class);
+    $disk->shouldReceive('delete')->once()->with($journal->object_key)->andReturnFalse();
+    $disk->shouldReceive('exists')->once()->with($journal->object_key)->andReturnUsing(function (string $key) use ($storage, $journal, $service, &$staleToken, &$armed): bool {
+        $exists = $storage->exists($key);
+        $staleToken = $journal->fresh()->reclaim_token;
+        $storage->put($key, 'synthetic');
+        $armed = $service->ensureLegacyIntent($journal, 'artifact_compensation_failed');
+
+        return $exists;
+    });
+    Storage::shouldReceive('disk')->with('local')->andReturn($disk, $storage);
+
+    $worker = app(MediaObjectReclaimer::class);
+    expect($worker->reclaim())->toBe(0)
+        ->and($staleToken)->toBeString()->not->toBeEmpty()
+        ->and($armed)->toBeTrue();
+    $retry = MediaStorageObject::query()->sole();
+    expect($retry->getKey())->toBe($journal->getKey())
+        ->and($retry->object_key)->toBe($journal->object_key)
+        ->and($retry->delete_state)->toBe(MediaObjectJournal::STATE_DELETE_PENDING)
+        ->and($retry->reclaim_token)->toBeNull()
+        ->and($retry->reclaim_expires_at)->toBeNull()
+        ->and($retry->next_attempt_at)->not->toBeNull()
+        ->and($retry->delete_attempts)->toBe(0)
+        ->and(DB::table('pending_media_removals')->count())->toBe(0);
+    $storage->assertExists($journal->object_key);
+    expect($worker->reclaim())->toBe(1)
+        ->and(MediaStorageObject::query()->count())->toBe(0);
+    $storage->assertMissing($journal->object_key);
+});
+
 it('keeps the journal row and backs off when the storage delete fails', function (): void {
     $disk = Mockery::mock(Filesystem::class);
     $disk->shouldReceive('delete')->once()->andThrow(new RuntimeException('s3 unavailable'));

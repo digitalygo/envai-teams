@@ -368,7 +368,11 @@ checks graphs and uploads before `MediaRemovalCoverage::clear`.
 [ContentCleanupServiceTest](../../apps/control-plane/tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php)
 covers `never promotes an unqualified historical project`, `rechecks covered
 projects and missing children`, `checks graph and pending references again`,
-`fences stale claims` and `alerts once when an intent exceeds its deadline`.
+and `alerts once when an intent exceeds its deadline`.
+`rejects covered project completion at lease expiry and after replacement`
+checks the 300-second boundary before a replacement claim, then rejects the
+old attempt and completes the current one. The separate workspace case is
+`fences stale claims from completing or failing the current attempt`.
 These are separate cases, not one concurrent run of the three projections.
 
 `restoreWithoutContinuity` imposes external isolation of new admissions and

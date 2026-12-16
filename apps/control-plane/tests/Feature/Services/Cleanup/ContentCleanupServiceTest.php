@@ -538,6 +538,31 @@ describe('Content cleanup durability', function (): void {
             ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
     });
 
+    it('rejects covered project completion at lease expiry and after replacement', function (): void {
+        config(['envai.media.synthetic_writer_epoch' => true]);
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        DB::table('media_writer_epochs')->insert(['project_id' => $project->getKey(), 'covered_from_birth' => true]);
+        [$intent] = app(ContentCutService::class)->deleteProject($admin, $project->getKey());
+        $service = app(ContentCleanupService::class);
+        $this->freezeSecond();
+        $stale = $service->claim($intent->getKey());
+        expect($stale->intent->kind)->toBe(ContentCleanupIntent::KIND_PROJECT);
+
+        $this->travel(300)->seconds();
+        expect($service->complete($stale, true))->toBeFalse()
+            ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PROCESSING)
+            ->and($intent->fresh()->attempts)->toBe($stale->attempt);
+
+        $current = $service->claim($intent->getKey());
+        expect($current->attempt)->toBe($stale->attempt + 1)
+            ->and($service->complete($stale, true))->toBeFalse()
+            ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PROCESSING)
+            ->and($service->complete($current, true))->toBeTrue()
+            ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+    });
+
     it('fences stale claims from completing or failing the current attempt', function (): void {
         $company = $this->createCompany();
         $admin = $this->companyAdmin($company);

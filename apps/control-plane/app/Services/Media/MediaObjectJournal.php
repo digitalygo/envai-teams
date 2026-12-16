@@ -231,7 +231,28 @@ final class MediaObjectJournal
             throw new RuntimeException('Media reservation identity unavailable.');
         }
 
-        $existing = $this->identity($journal)->whereNull('send_state')->first();
+        return DB::transaction(function () use ($journal, $errorCode): bool {
+            $existing = $this->lockLegacyIntent($journal, $errorCode);
+            if ($existing->reclaim_token !== null || $existing->delete_state !== self::STATE_DELETE_PENDING) {
+                return $existing->update([
+                    'delete_state' => self::STATE_DELETE_PENDING,
+                    'write_token' => null,
+                    'write_expires_at' => null,
+                    'reclaim_token' => null,
+                    'reclaim_expires_at' => null,
+                    'next_attempt_at' => $this->clock->now(),
+                    'last_error_code' => $errorCode,
+                ]);
+            }
+
+            return true;
+        });
+    }
+
+    private function lockLegacyIntent(MediaStorageObject $journal, string $errorCode): MediaStorageObject
+    {
+        $identity = $this->identity($journal)->whereNull('send_state')->lockForUpdate();
+        $existing = $identity->first();
         if ($existing === null) {
             $now = $this->clock->now();
             DB::table('media_storage_objects')->insertOrIgnore([
@@ -247,13 +268,13 @@ final class MediaObjectJournal
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
-            $existing = $this->identity($journal)->whereNull('send_state')->first();
+            $existing = $identity->first();
         }
         if ($existing === null || DB::table('pending_media_removals')->where('media_storage_object_id', $journal->getKey())->exists()) {
             throw new RuntimeException('Media reservation identity mismatch.');
         }
 
-        return $existing->reclaim_token === null;
+        return $existing;
     }
 
     public function writeLeaseSeconds(): int
