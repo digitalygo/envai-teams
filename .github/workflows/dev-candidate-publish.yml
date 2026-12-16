@@ -34,8 +34,11 @@ jobs:
     steps:
       - name: Verify runner prerequisites
         run: |
-          for tool in docker jq gh python3; do command -v "$tool" >/dev/null || exit 1; done
-          docker info >/dev/null
+          set -euo pipefail
+          for tool in docker python3; do
+            command -v "$tool" >/dev/null || { echo "::error::ci-contabo is missing $tool"; exit 1; }
+          done
+          docker info >/dev/null || { echo "::error::Docker engine is not available on ci-contabo"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -45,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 .github/scripts/dev_candidate.py check-head --sha "$GITHUB_SHA"
       - name: Allocate isolated credential and scan directories
         run: |
           set -euo pipefail
@@ -156,8 +159,11 @@ jobs:
     steps:
       - name: Verify runner prerequisites
         run: |
-          for tool in docker jq gh python3; do command -v "$tool" >/dev/null || exit 1; done
-          docker info >/dev/null
+          set -euo pipefail
+          for tool in docker python3; do
+            command -v "$tool" >/dev/null || { echo "::error::ci-contabo is missing $tool"; exit 1; }
+          done
+          docker info >/dev/null || { echo "::error::Docker engine is not available on ci-contabo"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -167,7 +173,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 .github/scripts/dev_candidate.py check-head --sha "$GITHUB_SHA"
       - name: Allocate isolated credential and scan directories
         run: |
           set -euo pipefail
@@ -207,7 +213,7 @@ jobs:
           python3 .github/scripts/dev_candidate.py promote --sha "$GITHUB_SHA" --evidence "$TEAMS_SCRATCH/evidence" --output "$TEAMS_SCRATCH/manifest.json"
           {
             printf '## Dev candidate %s\n' "$GITHUB_SHA"
-            jq -r '.images | to_entries[] | "- " + .value.reference' "$TEAMS_SCRATCH/manifest.json"
+            python3 -c 'import json,sys; [print("- " + x["reference"]) for x in json.load(open(sys.argv[1]))["images"].values()]' "$TEAMS_SCRATCH/manifest.json"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

@@ -1,8 +1,11 @@
 import argparse
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 COMPONENTS = ("control-plane", "execution-plane", "edge", "console")
 IMAGE_BASE = "ghcr.io/digitalygo/envai-teams-dev"
@@ -75,9 +78,28 @@ def promote(sha: str, evidence: Path) -> dict:
     return {"sha": sha, "tag": tag, "images": images}
 
 
+
+def check_head(sha: str) -> None:
+    if not re.fullmatch(r"[a-f0-9]{40}", sha):
+        raise ValueError("invalid expected Dev revision")
+    if os.environ.get("GITHUB_REPOSITORY") != "digitalygo/envai-teams":
+        raise ValueError("Dev candidates are only published by digitalygo/envai-teams")
+    request = Request(
+        "https://api.github.com/repos/digitalygo/envai-teams/git/ref/heads/dev",
+        headers={"Accept": "application/vnd.github+json",
+                 "Authorization": "Bearer " + os.environ["GH_TOKEN"]},
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            current = json.load(response)["object"]["sha"]
+    except (URLError, ValueError, KeyError) as err:
+        raise RuntimeError("could not verify the current Dev revision through GitHub") from err
+    if current != sha:
+        raise ValueError("Dev revision changed before this candidate could be published")
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("verify", "record", "promote"))
+    parser.add_argument("command", choices=("check-head", "verify", "record", "promote"))
     parser.add_argument("--component", choices=COMPONENTS)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--digest")
@@ -86,6 +108,9 @@ def main() -> int:
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     try:
+        if args.command == "check-head":
+            check_head(args.sha)
+            return 0
         if args.command == "promote":
             if args.evidence is None or args.output is None:
                 raise ValueError("promotion requires evidence and output")

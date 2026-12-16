@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ import yaml
 
 GITHUB = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(GITHUB / "scripts"))
-from dev_candidate import COMPONENTS, current_tag, promote, verify
+from dev_candidate import COMPONENTS, check_head, current_tag, promote, verify
 
 SHA = "5" * 40
 DIGEST = "sha256:" + "6" * 64
@@ -22,6 +23,20 @@ class DevCandidateTest(unittest.TestCase):
             (directory / f"evidence-{component}.json").write_text(json.dumps({
                 "component": component, "sha": SHA, "digest": DIGEST,
             }))
+
+    def test_check_head_rejects_stale_sha_and_foreign_repository(self):
+        env = {"GITHUB_REPOSITORY": "digitalygo/envai-teams", "GH_TOKEN": "fixture"}
+        with patch.dict(os.environ, env), patch("dev_candidate.urlopen") as api:
+            response = api.return_value.__enter__.return_value
+            response.read.return_value = json.dumps({"object": {"sha": SHA}}).encode()
+            check_head(SHA)
+            response.read.return_value = json.dumps({"object": {"sha": "2" * 40}}).encode()
+            with self.assertRaisesRegex(ValueError, "Dev revision changed"):
+                check_head(SHA)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "someone/else"}), patch("dev_candidate.urlopen") as api:
+            with self.assertRaisesRegex(ValueError, "only published"):
+                check_head(SHA)
+            api.assert_not_called()
 
     def test_candidate_config_binds_source_platform_and_digest(self):
         for bad in (False, True):
