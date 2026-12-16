@@ -430,8 +430,10 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                 "\n".join((
                     "#!/usr/bin/env bash",
                     "if [ \"$1\" = \"-m\" ]; then",
-                    "  printf '%s\\n' ${FAKE_PHP_MODULES:-gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis}",
-                    "  exit 0",
+                    '  echo -m >> "$RUNNER_TEMP/php-calls"',
+                    "  printf '%s\\n' $FAKE_PHP_MODULES",
+                    "  printf '%262144s\\n' trailing-output",
+                    '  exit "${FAKE_PHP_MODULE_STATUS:-0}"',
                     "fi",
                     "if [ \"${FAKE_PHP_VERSION:-8.5.13}\" = \"8.5.13\" ] && [ \"${FAKE_PHP_MEMORY_LIMIT:-1G}\" = \"1G\" ]; then exit 0; fi",
                     "exit 1",
@@ -439,6 +441,8 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_php.chmod(0o755)
+            modules = "gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis"
+            base_env["FAKE_PHP_MODULES"] = modules
             good_php = subprocess.run(
                 ["bash", str(helper), "verify"],
                 env=base_env,
@@ -446,6 +450,27 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(good_php.returncode, 0, msg=good_php.stdout + good_php.stderr)
+
+            calls = Path(base_env["RUNNER_TEMP"]) / "php-calls"
+            self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["-m"])
+
+            missing_dom = subprocess.run(
+                ["bash", str(helper), "verify"],
+                env=dict(base_env, FAKE_PHP_MODULES=modules.replace("dom", "random")),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_dom.returncode, 0)
+            self.assertIn("Missing required PHP extension: dom", missing_dom.stderr)
+
+            failed_listing = subprocess.run(
+                ["bash", str(helper), "verify"],
+                env=dict(base_env, FAKE_PHP_MODULE_STATUS="7"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(failed_listing.returncode, 0)
+            self.assertIn("Failed to list PHP extensions", failed_listing.stderr)
 
             missing_mod = subprocess.run(
                 ["bash", str(helper), "verify"],

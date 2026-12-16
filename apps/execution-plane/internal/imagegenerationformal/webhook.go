@@ -193,7 +193,7 @@ func checkWebhook(before webhook, input string, after webhook, out effects) stri
 	stale := before.event == "staleProcessing" || before.event == "staleQueued"
 	recoverable := active && (stale || before.event == "failed")
 	recovery := input == "recover" || input == "batchFull"
-	if out.dispatched && (before.event == "" || !recovery && !(input == "dispatch" && before.pending)) || after.job != (before.job || out.dispatched) {
+	if out.dispatched && (before.event == "" || !recovery && (input != "dispatch" || !before.pending)) || after.job != (before.job || out.dispatched) {
 		return "commitBeforeDispatch"
 	}
 	if recovery && out.dispatched != (input == "recover" && recoverable) {
