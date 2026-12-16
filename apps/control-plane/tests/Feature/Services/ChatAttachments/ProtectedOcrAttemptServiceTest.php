@@ -1537,6 +1537,7 @@ it('tracks parent cleanup until version removal is confirmed after accepted inpu
     expect(DB::table('chat_protected_ocr_attempts')->where('id', $attempt->id)->exists())->toBeFalse();
 
     if (in_array($parent, ['project', 'company'], true)) {
+        config(['envai.media.synthetic_writer_epoch' => true]);
         DB::table('media_writer_epochs')->insert(['project_id' => $this->project->getKey(), 'covered_from_birth' => true]);
     }
 
