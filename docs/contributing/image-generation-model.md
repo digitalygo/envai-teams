@@ -35,7 +35,7 @@ shortest path from the root.
 | `removalScope`, both covered | 17 | 608 | 10,336 | 11 |
 | `ordinaryRemoval{}` | 20 | 270 | 5,400 | 10 |
 | `scheduleRoot` | 2 | 13 | 26 | 4 |
-| `removal`, ordinary S3 | 23 | 1,316 | 30,268 | 13 |
+| `removal`, ordinary S3 | 23 | 1,310 | 30,130 | 13 |
 | `removal`, covered with explicit lease expiry | 23 | 1,460 | 33,580 | 13 |
 | `removalScope`, both covered with explicit lease expiry | 18 | 608 | 10,944 | 11 |
 
@@ -326,8 +326,11 @@ For unlinked S3 rows, `MediaObjectReclaimer::objectAbsent` requires a confirmed
 `DeleteObject` and never substitutes a read. Non-S3 unlinked rows still accept
 a successful delete or observed absence. `finalize` still requires a current,
 unexpired token and unchanged null or terminal send state. `deleted` models
-the delete result alone, not physical absence. `absent` samples an absence
-observation. Neither can close an unknown claim, even after a later reply.
+an integer 204 from the matching `DeleteObject`, not physical absence.
+`absent` alone leaves even a reserved or terminal row pending. The
+`absenceReserved` and `absenceTerminal` mutations independently check that
+`confirmedClosure` rejects both shortcuts. Neither observation can close an
+unknown claim, even after a later reply.
 The worker releases unsuccessful claims for retry. A fresh eligible claim
 with sufficient evidence must close without tenant proof, not just be allowed
 to close. No schedule or eventual storage response is assumed.
@@ -336,7 +339,11 @@ to close. No schedule or eventual storage response is assumed.
 and `keeps S3 outside nested upload and generated compensation and refuses duplicate uncertain sends`
 exercise the Laravel S3 adapter with a mock AWS handler, including a successful
 reply, missing metadata, unexpected statuses, a retryable timeout, repeated
-deletes and a separate missing-object read. [MediaS3OperationsTest](../../apps/control-plane/tests/Unit/Services/Media/MediaS3OperationsTest.php)
+deletes and a separate missing-object read. The `unexpected delete` and
+`missing delete metadata` cases retain the terminal row without a `HeadObject`
+fallback. Only a retry returning 204 drains it. The unknown case issues its
+own `HeadObject` outside reclamation and the row remains pending.
+[MediaS3OperationsTest](../../apps/control-plane/tests/Unit/Services/Media/MediaS3OperationsTest.php)
 checks the SDK result boundary: only integer status 200 for `PutObject` and
 204 for `DeleteObject` count. These tests check application command count,
 not network delivery, transport

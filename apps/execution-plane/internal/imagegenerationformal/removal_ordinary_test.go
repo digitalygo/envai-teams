@@ -7,7 +7,7 @@ func TestRemovalOrdinaryFixedPoints(t *testing.T) {
 		fixedPoint(t, explore(ordinaryRemoval{}, ordinaryInputs, ordinaryStep, ordinaryCheck), 270, 20, 10)
 	})
 	t.Run("ordinaryS3", func(t *testing.T) {
-		fixedPoint(t, explore(removal{ordinaryS3: true}, ordinaryS3Inputs, removalStep, removalCheck), 1316, 23, 13)
+		fixedPoint(t, explore(removal{ordinaryS3: true}, ordinaryS3Inputs, removalStep, removalCheck), 1310, 23, 13)
 	})
 	t.Run("coveredExpiry", func(t *testing.T) {
 		fixedPoint(t, explore(removal{}, append(removalInputs, "expireLease"), removalStep, removalCheck), 1460, 23, 13)
@@ -82,6 +82,7 @@ func TestRemovalOrdinaryS3Counterexamples(t *testing.T) {
 		{"implicitLink", "atomicPair"}, {"skipAuthority", "durableSendAuthority"}, {"duplicate", "authorizedSinglePut"},
 		{"nested", "authorizedSinglePut"}, {"timeoutAsTerminal", "replyNotObservation"}, {"expired", "reclaimToken"},
 		{"forgetUnknown", "confirmedClosure"}, {"deleteUnknown", "confirmedClosure"}, {"absenceUnknown", "confirmedClosure"}, {"changedSnapshot", "confirmedClosure"},
+		{"absenceReserved", "confirmedClosure"}, {"absenceTerminal", "confirmedClosure"},
 		{"requireLink", "confirmedClosure"}, {"stale", "reclaimToken"}, {"lostSuccess", "recordSuccess"}, {"stuckLease", "releaseForRetry"},
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
@@ -108,6 +109,10 @@ func TestRemovalOrdinaryS3Counterexamples(t *testing.T) {
 					n = s
 				case tc.fault == "requireLink" && s.writer == terminal && n.writer == closed:
 					n.writer = terminal
+				case input == "finishFirst" && s.lease == 1 && !s.released && s.snapshot == s.writer && s.observation == "absent":
+					if (tc.fault == "absenceReserved" && s.writer == reserved) || (tc.fault == "absenceTerminal" && s.writer == terminal) {
+						n.writer = closed
+					}
 				case input == "finishSecond" && s.lease == 2 && !s.released && s.snapshot == unknown:
 					if (tc.fault == "deleteUnknown" && s.interrupted && s.dispatched && s.observation == "deleted") ||
 						(tc.fault == "absenceUnknown" && s.interrupted && s.arrived && s.observation == "absent") ||

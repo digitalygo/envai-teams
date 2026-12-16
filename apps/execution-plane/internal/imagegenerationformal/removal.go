@@ -88,7 +88,7 @@ func removalStep(s removal, input string) (removal, bool) {
 			}
 			confirmed := s.observation == "neverSent" || (s.writer == terminal && s.observation == "deletedAbsent")
 			if s.ordinaryS3 {
-				confirmed = s.writer != unknown && (s.observation == "deleted" || s.observation == "absent")
+				confirmed = s.writer != unknown && s.observation == "deleted"
 			}
 			if s.snapshot == s.writer && confirmed {
 				s.writer, s.linked = closed, false
@@ -146,7 +146,7 @@ func removalCheck(s removal, input string, n removal, put bool) string {
 	confirmed := s.snapshot == terminal && s.writer == terminal && !s.present && s.observation == "deletedAbsent"
 	if s.ordinaryS3 {
 		never = false
-		confirmed = (s.writer == reserved || s.writer == terminal) && s.snapshot == s.writer && (s.observation == "deleted" || s.observation == "absent")
+		confirmed = (s.writer == reserved || s.writer == terminal) && s.snapshot == s.writer && s.observation == "deleted"
 	}
 	if s.ordinaryS3 && current && s.observation != "" && !n.released {
 		return "releaseForRetry"
