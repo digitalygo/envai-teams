@@ -7,7 +7,6 @@ use App\Models\BillingReservation;
 use App\Models\BillingSpendPeriod;
 use App\Models\BillingTransaction;
 use App\Models\ImageGenerationRequestRecord;
-use App\Models\MediaStorageObject;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\BillingLedger;
@@ -134,6 +133,43 @@ it('keeps an ordinary per-attempt settlement correctable without a generation at
         ->and(BillingMediaAggregate::query()->sole()->priced_total)->toBe('0.005000000000');
 });
 
+it('keeps the default project purge behind active legacy writes and storage confirmation', function (): void {
+    $company = $this->billingCompany();
+    $admin = $this->billingAdmin($company);
+    [$project, $apiKey] = $this->billingProject($company, $admin);
+    $ledger = app(BillingLedger::class);
+    $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
+    $ledger->setLimit($project->getKey(), null, '1.00', null, $admin);
+    $ledger->setLimit($project->getKey(), $apiKey->getKey(), '1.00', null, $admin);
+    $request = $this->mediaRequest($project, $apiKey);
+    $reservation = reservePurgeGeneration($company->getKey(), $request);
+    [$object] = app(MediaObjectJournal::class)->reserveOutput($request->getKey(), $request->getKey(), 'synthetic');
+    setMediaPurgeClock($request->expires_at);
+    $purge = fn () => app(MediaProjectCleanup::class)->purge($project->getKey());
+    $disk = Mockery::mock();
+    Storage::shouldReceive('disk')->with('synthetic')->twice()->andReturn($disk);
+    $disk->shouldReceive('delete')->with($object->object_key)->twice()->andReturnTrue();
+    $disk->shouldReceive('exists')->with($object->object_key)->twice()->andReturn(true, false);
+
+    expect($object->send_state)->toBeNull()
+        ->and($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
+    $disk->shouldNotHaveReceived('delete');
+    $object->forceFill(['delete_state' => MediaObjectJournal::STATE_WRITTEN, 'written_at' => now()])->save();
+    expect($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
+    expect($request->fresh())->not->toBeNull()
+        ->and($object->fresh())->not->toBeNull()
+        ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
+        ->and(BillingMediaAggregate::query()->count())->toBe(0)
+        ->and(BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->pluck('reserved_amount')->all())
+        ->toBe(['0.005000000000', '0.005000000000']);
+
+    $purge();
+    expect($request->fresh())->toBeNull()->and($object->fresh())->toBeNull()
+        ->and(DB::table('pending_media_removals')->count())->toBe(0);
+});
+
 it('atomically charges only the live attestation and rolls back a failed graph deletion', function (bool $cleanup): void {
     $company = $this->billingCompany();
     $admin = $this->billingAdmin($company);
@@ -142,6 +178,8 @@ it('atomically charges only the live attestation and rolls back a failed graph d
     $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
     $ledger->setLimit($project->getKey(), null, '1.00', null, $admin);
     $ledger->setLimit($project->getKey(), $apiKey->getKey(), '1.00', null, $admin);
+    config(['envai.media.synthetic_writer_epoch' => true]);
+    DB::table('media_writer_epochs')->insert(['project_id' => $project->getKey(), 'covered_from_birth' => true]);
     $now = app(MediaClock::class)->now();
     setMediaPurgeClock($now);
     $this->travelTo($now->copy()->subHours(2)->addSeconds(2));
@@ -159,6 +197,8 @@ it('atomically charges only the live attestation and rolls back a failed graph d
     $attempt->update(['price_amount_micros' => 99999, 'price_currency' => 'EUR']);
     app(FallbackBillingPolicy::class)->freezeIfEligible($request);
     expect($request->fresh()->price_breakdown[MediaChargeAttestation::KEY])->toBe($snapshot);
+    [$object] = app(MediaObjectJournal::class)->reserveOutput($attempt->getKey(), $request->getKey(), 'synthetic');
+    $object->forceFill(['send_state' => MediaObjectJournal::SEND_TERMINAL, 'delete_state' => MediaObjectJournal::STATE_WRITTEN, 'written_at' => $now])->save();
     setMediaPurgeClock($request->expires_at);
 
     config()->set('envai.media.encryption_enabled', true);
@@ -183,36 +223,17 @@ it('atomically charges only the live attestation and rolls back a failed graph d
         }
     };
     $periods = fn () => BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->get();
-    if ($cleanup) {
-        $object = MediaStorageObject::query()->create([
-            'object_kind' => 'generation_output',
-            'scope_id' => $request->getKey(),
-            'request_id' => $request->getKey(),
-            'disk' => 'synthetic',
-            'object_key' => 'media/retry',
-            'delete_state' => MediaObjectJournal::STATE_WRITTEN,
-            'written_at' => now(),
-        ]);
-        $disk = Mockery::mock();
-        Storage::shouldReceive('disk')->with('synthetic')->twice()->andReturn($disk);
-        $disk->shouldReceive('delete')->with('media/retry')->twice()->andReturn(true);
-        $disk->shouldReceive('exists')->with('media/retry')->twice()->andReturn(true, false);
-
-        expect($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
-        expect($fail)->toBeTrue()
-            ->and($object->fresh())->not->toBeNull()
-            ->and($request->fresh())->not->toBeNull()
-            ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
-            ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
-            ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
-            ->and(BillingMediaAggregate::query()->count())->toBe(0)
-            ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.005000000000', '0.005000000000']);
-    }
-
+    Storage::shouldReceive('disk')->never();
     expect($purge)->toThrow(RuntimeException::class, 'synthetic_delete_failure');
-    if ($cleanup) {
-        expect($object->fresh())->toBeNull();
-    }
+    expect($fail)->toBeFalse()
+        ->and($object->fresh()->delete_state)->toBe(MediaObjectJournal::STATE_WRITTEN)
+        ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($object->getKey())
+        ->and($request->fresh())->not->toBeNull()
+        ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
+        ->and(BillingMediaAggregate::query()->count())->toBe(0)
+        ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.005000000000', '0.005000000000']);
     expect(fn () => DB::transaction(function () use ($purge, $request, $keys): void {
         $purge();
         expect(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse();
@@ -228,6 +249,9 @@ it('atomically charges only the live attestation and rolls back a failed graph d
 
     $purge();
     $purge();
+    expect($object->fresh()->delete_state)->toBe(MediaObjectJournal::STATE_DELETE_PENDING)
+        ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($object->getKey())
+        ->and(fn () => app(MediaProjectCleanup::class)->assertClear([$project->getKey()]))->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
     Http::assertNothingSent();
     expect($periods()->pluck('spent_amount')->all())->toBe(['0.003000000000', '0.003000000000'])
         ->and($periods()->pluck('reserved_amount')->all())->toBe(['0.000000000000', '0.000000000000'])
@@ -251,10 +275,13 @@ it('preserves only an unknown aggregate hold when purging an unpriced generation
     [$project, $apiKey] = $this->billingProject($company);
     $ledger = app(BillingLedger::class);
     $ledger->creditTopup($this->verifiedTopup($company, '1.00'));
-    $this->travelTo(now()->subHours(2)->subSecond());
+    config(['envai.media.synthetic_writer_epoch' => true]);
+    DB::table('media_writer_epochs')->insert(['project_id' => $project->getKey(), 'covered_from_birth' => true]);
     $request = $this->mediaRequest($project, $apiKey);
     $reservation = reservePurgeGeneration($company->getKey(), $request);
-    $this->travelBack();
+    [$object] = app(MediaObjectJournal::class)->reserveOutput($request->getKey(), $request->getKey(), 'synthetic');
+    $object->forceFill(['send_state' => MediaObjectJournal::SEND_UNKNOWN])->save();
+    setMediaPurgeClock($request->expires_at);
 
     if ($cleanup) {
         app(MediaProjectCleanup::class)->purge($project->getKey());
@@ -262,6 +289,8 @@ it('preserves only an unknown aggregate hold when purging an unpriced generation
         expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(1);
     }
     expect(ImageGenerationRequestRecord::query()->whereKey($request->getKey())->exists())->toBeFalse()
+        ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($object->getKey())
+        ->and($object->fresh()->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
         ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
         ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
         ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')

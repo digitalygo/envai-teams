@@ -23,11 +23,12 @@ final class GenerationPurgeService
         private readonly BillingLedger $billing,
     ) {}
 
-    public function purgeExpiredRequests(?int $limit = null): int
+    public function purgeExpiredRequests(?int $limit = null, ?string $projectId = null): int
     {
         $limit ??= self::DEFAULT_BATCH;
 
         $ids = ImageGenerationRequestRecord::query()
+            ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
             ->whereRaw('expires_at <= clock_timestamp()')
             ->orderBy('expires_at')
             ->limit($limit)
@@ -36,7 +37,7 @@ final class GenerationPurgeService
         $purged = 0;
 
         foreach ($ids as $id) {
-            if ($this->purgeExpiredRequest((string) $id)) {
+            if ($this->purgeExpiredRequest((string) $id, $projectId)) {
                 $purged++;
             }
         }
@@ -68,6 +69,8 @@ final class GenerationPurgeService
                 $this->billing->absorbMediaGeneration($requestId);
             }
 
+            ImageUploadRecord::query()->where('request_id', $requestId)->orderBy('id')->lockForUpdate()->get(['id']);
+
             MediaStorageObject::query()
                 ->where('request_id', $requestId)
                 ->where('delete_state', MediaObjectJournal::STATE_WRITTEN)
@@ -75,7 +78,7 @@ final class GenerationPurgeService
                     'delete_state' => MediaObjectJournal::STATE_DELETE_PENDING,
                     'reclaim_token' => null,
                     'reclaim_expires_at' => null,
-                    'next_attempt_at' => now(),
+                    'next_attempt_at' => DB::raw("date_trunc('second', clock_timestamp())"),
                     'updated_at' => now(),
                 ]);
 
@@ -94,11 +97,12 @@ final class GenerationPurgeService
         });
     }
 
-    public function purgeExpiredUploads(?int $limit = null): int
+    public function purgeExpiredUploads(?int $limit = null, ?string $projectId = null): int
     {
         $limit ??= self::DEFAULT_BATCH;
 
         $ids = ImageUploadRecord::query()
+            ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
             ->whereNull('request_id')
             ->whereRaw('expires_at <= clock_timestamp()')
             ->orderBy('expires_at')
@@ -110,10 +114,11 @@ final class GenerationPurgeService
         foreach ($ids as $id) {
             $uploadId = (string) $id;
 
-            $deleted = DB::transaction(function () use ($uploadId): bool {
+            $deleted = DB::transaction(function () use ($uploadId, $projectId): bool {
                 $upload = ImageUploadRecord::query()
                     ->select(['id', 'expires_at'])
                     ->whereKey($uploadId)
+                    ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
                     ->whereNull('request_id')
                     ->whereRaw('expires_at <= clock_timestamp()')
                     ->lockForUpdate()
@@ -131,7 +136,7 @@ final class GenerationPurgeService
                         'delete_state' => MediaObjectJournal::STATE_DELETE_PENDING,
                         'reclaim_token' => null,
                         'reclaim_expires_at' => null,
-                        'next_attempt_at' => now(),
+                        'next_attempt_at' => DB::raw("date_trunc('second', clock_timestamp())"),
                         'updated_at' => now(),
                     ]);
 
@@ -139,18 +144,18 @@ final class GenerationPurgeService
                     ->whereKey($upload->getKey())
                     ->delete();
 
+                DB::afterCommit(function () use ($uploadId): void {
+                    try {
+                        $this->stagedUploads->deleteStagingKey($uploadId);
+                    } catch (Throwable) {
+                    }
+                });
+
                 return true;
             });
 
-            if (! $deleted) {
-                continue;
-            }
-
-            $purged++;
-
-            try {
-                $this->stagedUploads->deleteStagingKey($uploadId);
-            } catch (Throwable) {
+            if ($deleted) {
+                $purged++;
             }
         }
 

@@ -9,7 +9,9 @@ use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\MediaRemovalCoverage;
 use App\Services\Media\StagedUploadService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
@@ -19,9 +21,22 @@ final class MediaProjectCleanup
     public function __construct(
         private readonly StagedUploadService $stagedUploads,
         private readonly GenerationPurgeService $generations,
+        private readonly MediaRemovalCoverage $coverage,
     ) {}
 
     public function purge(string $projectId): void
+    {
+        if ($this->coverage->enabled() || DB::table('media_writer_epochs')->where('project_id', $projectId)->exists()) {
+            $this->generations->purgeExpiredRequests(projectId: $projectId);
+            $this->generations->purgeExpiredUploads(projectId: $projectId);
+
+            return;
+        }
+
+        $this->purgeLegacy($projectId);
+    }
+
+    private function purgeLegacy(string $projectId): void
     {
         $deleteRequests = ImageGenerationRequestRecord::query()
             ->where('project_id', $projectId)
@@ -80,10 +95,10 @@ final class MediaProjectCleanup
             });
         });
 
-        $this->assertNoContentRemains($projectId);
+        $this->assertClear([$projectId]);
     }
 
-    private function journalQuery(array $requestIds, array $uploadIds)
+    private function journalQuery(array $requestIds, array $uploadIds): Builder
     {
         if ($requestIds === [] && $uploadIds === []) {
             return MediaStorageObject::query()->whereRaw('1 = 0');
@@ -107,6 +122,10 @@ final class MediaProjectCleanup
     private function eraseObjects(array $journalIds): bool
     {
         foreach (MediaStorageObject::query()->whereIn('id', $journalIds)->orderBy('id')->get() as $journal) {
+            if ($journal->send_state !== null || DB::table('pending_media_removals')->where('media_storage_object_id', $journal->getKey())->exists()) {
+                return false;
+            }
+
             if ($journal->delete_state === MediaObjectJournal::STATE_PENDING
                 && $journal->write_expires_at !== null
                 && $journal->write_expires_at->isFuture()) {
@@ -117,7 +136,7 @@ final class MediaProjectCleanup
                 return false;
             }
 
-            MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+            MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
         }
 
         return MediaStorageObject::query()->whereIn('id', $journalIds)->doesntExist();
@@ -135,14 +154,15 @@ final class MediaProjectCleanup
         }
     }
 
-    private function assertNoContentRemains(string $projectId): void
+    public function assertClear(array $projectIds): void
     {
-        if (ImageGenerationRequestRecord::query()->where('project_id', $projectId)->exists()) {
+        if (ImageGenerationRequestRecord::query()->whereIn('project_id', $projectIds)->exists()
+            || ImageUploadRecord::query()->whereIn('project_id', $projectIds)->exists()) {
             throw new CleanupException('cleanup_media_pending');
         }
 
-        if (ImageUploadRecord::query()->where('project_id', $projectId)->exists()) {
-            throw new CleanupException('cleanup_media_pending');
+        if (! $this->coverage->clear($projectIds)) {
+            throw new CleanupException('cleanup_media_unconfirmed');
         }
     }
 }

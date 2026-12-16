@@ -13,7 +13,6 @@ use App\Services\AI\Data\Responses\StoredArtifactData;
 use App\Services\AI\Helpers\BinaryImageConverter;
 use App\Services\AI\ProviderRegistry;
 use App\Services\Media\Exceptions\RetentionWindowClosedException;
-use App\Services\Media\ManagedMediaObjectKey;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaEncryptionService;
 use App\Services\Media\MediaObjectJournal;
@@ -21,13 +20,15 @@ use App\Services\Media\StagedUploadService;
 use DateTimeInterface;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
+use WeakMap;
 
 final class ArtifactStorageService
 {
     public const OBJECT_KIND = 'generated_output';
+
+    private readonly WeakMap $reservations;
 
     public function __construct(
         private readonly ProviderRegistry $providerRegistry,
@@ -38,7 +39,9 @@ final class ArtifactStorageService
         private readonly StagedUploadService $stagedUploads,
         private readonly GenerationRetentionGuard $guard,
         private readonly MediaClock $clock,
-    ) {}
+    ) {
+        $this->reservations = new WeakMap;
+    }
 
     /**
      * @return StoredArtifactData[]
@@ -178,19 +181,9 @@ final class ArtifactStorageService
         $mimeType = $this->binaryImageConverter->detectMimeType($binary)
             ?? $this->binaryImageConverter->mimeTypeForFormat($effectiveTarget);
 
-        $artifactId = 'art_'.strtolower((string) Str::ulid());
         $disk = $this->diskResolver->disk();
-        $objectKey = ManagedMediaObjectKey::generatedOutput($requestId, $attemptId, $artifactId);
-
-        $this->assertActive($requestId);
-
-        $journal = $this->journal->reserve(
-            self::OBJECT_KIND,
-            $attemptId,
-            $requestId,
-            $disk,
-            $objectKey,
-        );
+        [$journal, $artifactId] = $this->journal->reserveOutput($attemptId, $requestId, $disk);
+        $objectKey = $journal->object_key;
 
         $writeToken = (string) $journal->write_token;
         $wrappedKey = null;
@@ -210,15 +203,11 @@ final class ArtifactStorageService
 
             $this->assertActive($requestId);
 
-            if (Storage::disk($disk)->put($objectKey, $payload) === false) {
-                throw new RuntimeException("Failed to store generated artifact [{$objectKey}] on disk [{$disk}].");
-            }
+            $this->journal->put($journal, $payload);
 
             $this->assertActive($requestId);
 
             if (! $this->journal->markWritten($journal, $writeToken, $this->clock->now())) {
-                $this->discardObject($disk, $objectKey, $journal->getKey(), self::OBJECT_KIND, $attemptId, $requestId);
-
                 throw new RetentionWindowClosedException('The generation window is closed.');
             }
 
@@ -231,7 +220,7 @@ final class ArtifactStorageService
 
             $this->assertActive($requestId);
 
-            return new StoredArtifactData(
+            $stored = new StoredArtifactData(
                 artifactId: $artifactId,
                 disk: $disk,
                 objectKey: $objectKey,
@@ -241,8 +230,11 @@ final class ArtifactStorageService
                 envelope: $envelope,
                 downloadUrl: $downloadUrl,
             );
+            $this->reservations[$stored] = $journal;
+
+            return $stored;
         } catch (Throwable $e) {
-            $this->discardObject($disk, $objectKey, $journal->getKey(), self::OBJECT_KIND, $attemptId, $requestId);
+            $this->discardObject($journal);
 
             throw $e;
         }
@@ -251,59 +243,30 @@ final class ArtifactStorageService
     public function deleteStored(array $stored): void
     {
         foreach ($stored as $file) {
-            $journal = MediaStorageObject::query()
-                ->where('disk', $file->disk)
-                ->where('object_key', $file->objectKey)
-                ->first();
-
-            $this->discardObject(
-                $file->disk,
-                $file->objectKey,
-                $journal?->getKey(),
-                $journal?->object_kind ?? self::OBJECT_KIND,
-                $journal?->scope_id,
-                $journal?->request_id,
-            );
+            $journal = $this->reservations[$file] ?? throw new RuntimeException('Media reservation identity unavailable.');
+            $this->discardObject($journal);
         }
     }
 
-    private function discardObject(
-        string $disk,
-        string $objectKey,
-        mixed $journalId = null,
-        string $objectKind = self::OBJECT_KIND,
-        ?string $scopeId = null,
-        ?string $requestId = null,
-    ): void {
-        try {
-            $deleted = Storage::disk($disk)->delete($objectKey);
-            $absent = $deleted || Storage::disk($disk)->exists($objectKey) === false;
-        } catch (Throwable) {
-            $absent = false;
+    private function discardObject(MediaStorageObject $journal): void
+    {
+        if ($journal->send_state === null) {
+            if (! $this->journal->ensureLegacyIntent($journal, 'artifact_compensation_failed')) {
+                return;
+            }
+
+            try {
+                $storage = Storage::disk($journal->disk);
+                if ($storage->delete($journal->object_key) || $storage->exists($journal->object_key) === false) {
+                    MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
+
+                    return;
+                }
+            } catch (Throwable) {
+            }
         }
 
-        if (! $absent) {
-            $this->journal->retainDeleteIntent(
-                $objectKind,
-                $scopeId ?? (string) $journalId,
-                $requestId,
-                $disk,
-                $objectKey,
-                'artifact_compensation_failed',
-            );
-
-            return;
-        }
-
-        $query = MediaStorageObject::query()
-            ->where('disk', $disk)
-            ->where('object_key', $objectKey);
-
-        if ($journalId !== null) {
-            $query->whereKey($journalId);
-        }
-
-        $query->delete();
+        $this->journal->retainDeleteIntent($journal, 'artifact_compensation_failed');
     }
 
     private function assertActive(string $requestId): void

@@ -15,9 +15,11 @@ use App\Models\Workspace;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Cleanup\CleanupException;
 use App\Services\Cleanup\ContentCleanupService;
+use App\Services\Cleanup\ContentCutService;
 use App\Services\Cleanup\WorkspaceContentCleanup;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\MediaObjectReclaimer;
 use App\Services\Reporting\UsageReport;
 use App\Services\Wiki\WikiState;
 use Carbon\CarbonImmutable;
@@ -228,6 +230,8 @@ describe('Content cleanup durability', function (): void {
 
         advanceToCleanupDeadline($generation);
         $this->travel(3)->hours();
+        Storage::fake('local');
+        expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
         $this->processCleanup();
 
         expect(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
@@ -236,7 +240,8 @@ describe('Content cleanup durability', function (): void {
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
     });
 
-    it('keeps the project intent pending when a media object cannot be confirmed absent', function (): void {
+    it('never promotes an unqualified historical project even after ordinary reclamation succeeds', function (): void {
+        config(['envai.media.synthetic_writer_epoch' => true]);
         $company = $this->createCompany();
         $admin = $this->companyAdmin($company);
         $project = $this->createProject($company);
@@ -273,15 +278,79 @@ describe('Content cleanup durability', function (): void {
         $this->processCleanup();
         expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and($projectIntent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed')
-            ->and($generation->fresh())->not->toBeNull();
+            ->and($generation->fresh())->toBeNull()
+            ->and(DB::table('pending_media_removals')->count())->toBe(0)
+            ->and(app(MediaObjectReclaimer::class)->reclaim())->toBe(0);
 
         $disk = Storage::fake('not-configured-disk');
         $disk->put('media/unknown-object', 'synthetic');
+        MediaStorageObject::query()->where('request_id', $generation->getKey())->update(['next_attempt_at' => null]);
+        expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
         $this->processCleanup();
         $disk->assertMissing('media/unknown-object');
-        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and($generation->fresh())->toBeNull()
             ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeFalse();
+    });
+
+    it('rechecks covered projects and missing children at company completion without consulting other tenants', function (): void {
+        config(['envai.media.synthetic_writer_epoch' => true]);
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $first = $this->createProject($company, 'First');
+        $second = $this->createProject($company, 'Second');
+        $other = $this->createProject($this->createCompany('Other'));
+        foreach ([$first, $second, $other] as $project) {
+            DB::table('media_writer_epochs')->insert(['project_id' => $project->getKey(), 'covered_from_birth' => true]);
+        }
+        $unrelated = ImageGenerationRequestRecord::factory()->create(['project_id' => $other->getKey()]);
+        app(MediaObjectJournal::class)->reserveOutput('attempt', $unrelated->getKey(), 'local');
+        $intents = collect(app(ContentCutService::class)->deleteCompany($admin, $company->getKey()));
+        $parent = $intents->firstWhere('kind', ContentCleanupIntent::KIND_COMPANY);
+        $child = $intents->firstWhere('project_id', $first->getKey());
+        $service = app(ContentCleanupService::class);
+        $lease = $service->claim($parent->getKey());
+        expect($service->complete($lease, true))->toBeFalse();
+        expect($service->process($child->getKey()))->toBeTrue()
+            ->and($service->process($intents->firstWhere('project_id', $second->getKey())->getKey()))->toBeTrue();
+        DB::beginTransaction();
+        $child->delete();
+        expect($service->process($parent->getKey()))->toBeFalse();
+        DB::rollBack();
+        config(['envai.media.synthetic_writer_epoch' => false]);
+        expect($service->process($parent->getKey()))->toBeFalse();
+        config(['envai.media.synthetic_writer_epoch' => true]);
+        expect($service->process($parent->getKey()))->toBeTrue()
+            ->and(DB::table('pending_media_removals')->sole()->project_id)->toBe($other->getKey());
+    });
+
+    it('checks graph and pending references again under the project lease and isolates a recreated project', function (): void {
+        config(['envai.media.synthetic_writer_epoch' => true]);
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        DB::table('media_writer_epochs')->insert(['project_id' => $project->getKey(), 'covered_from_birth' => true]);
+        $generation = ImageGenerationRequestRecord::factory()->create(['project_id' => $project->getKey()]);
+        [$journal] = app(MediaObjectJournal::class)->reserveOutput('attempt', $generation->getKey(), 'local');
+        $cut = app(ContentCutService::class);
+        [$intent] = $cut->deleteProject($admin, $project->getKey());
+        $service = app(ContentCleanupService::class);
+        expect($service->complete($service->claim($intent->getKey()), true))->toBeFalse()
+            ->and($service->process($intent->getKey()))->toBeFalse()
+            ->and($intent->fresh()->last_error_code)->toBe('cleanup_media_pending');
+        advanceToCleanupDeadline($generation);
+        expect($service->process($intent->getKey()))->toBeFalse()
+            ->and($generation->fresh())->toBeNull()
+            ->and($service->complete($service->claim($intent->getKey()), true))->toBeFalse()
+            ->and($intent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed');
+        $replacement = $this->createProject($company);
+        DB::table('media_writer_epochs')->insert(['project_id' => $replacement->getKey(), 'covered_from_birth' => true]);
+        [$next] = $cut->deleteProject($admin, $replacement->getKey());
+        expect($service->processDue(1))->toBe(1)
+            ->and($next->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($journal->getKey())
+            ->and(json_encode($service->describe([$intent]), JSON_THROW_ON_ERROR))->not->toContain($journal->getKey(), $journal->object_key, 'pending_media_removals');
     });
 
     it('keeps the project intent pending while a live generation remains', function (): void {
@@ -742,6 +811,9 @@ describe('Content cleanup durability', function (): void {
 
         $this->travel(3)->hours();
         $this->processCleanup();
+        expect($upload->fresh())->not->toBeNull();
+        advanceToCleanupDeadline($upload);
+        $this->processCleanup();
 
         expect(ImageUploadRecord::query()->whereKey($upload->getKey())->exists())->toBeFalse()
             ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
@@ -794,6 +866,8 @@ describe('Content cleanup durability', function (): void {
 
         advanceToCleanupDeadline($generation);
         $this->travel(3)->hours();
+        Storage::fake('local');
+        expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
         $this->processCleanup();
 
         expect($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
@@ -841,7 +915,7 @@ describe('Content cleanup durability', function (): void {
     });
 });
 
-function advanceToCleanupDeadline(ImageGenerationRequestRecord $request): void
+function advanceToCleanupDeadline(ImageGenerationRequestRecord|ImageUploadRecord $request): void
 {
     DB::statement(sprintf(
         <<<'SQL'

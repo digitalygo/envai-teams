@@ -10,12 +10,14 @@ The policy sources are:
   and [customer expectation](../../apps/control-plane/substrate/expectations/billing/EXP-company-credit-and-spend-limits.md)
 - [Async lifecycle](../../apps/control-plane/substrate/directives/images/DRC-async-image-generation-lifecycle.md)
   and [generation retention](../../apps/control-plane/substrate/directives/images/DRC-generation-scoped-media-retention.md)
+- [Company and project tenancy](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md)
+  and [access and accountability](../../apps/control-plane/substrate/expectations/auth/EXP-company-project-access-and-accountability.md)
 
-`explore.go` starts a breadth-first search at each zero value. It checks every
+`explore.go` starts a breadth-first search at each specified root. It checks every
 input at every reachable state, including retries, rejected inputs and edges
 back to known states. Replies and dispatch effects are checked even on state
 self-loops. The search ends when the queue drains, not at a trace length.
-`checker_test.go` and `charge_test.go` check counts and inject transitions
+`checker_test.go`, `charge_test.go` and `removal_test.go` check counts and inject transitions
 that must produce named counterexamples with a trace. Depth is the longest
 shortest path from the root.
 
@@ -24,6 +26,12 @@ shortest path from the root.
 | `fallback{}` | 21 | 2,346 | 49,266 | 10 |
 | `webhook{}` | 19 | 62 | 1,178 | 6 |
 | `charge{}` | 20 | 6,659 | 133,180 | 12 |
+| `removal{}` | 22 | 836 | 18,392 | 12 |
+| `removalProject{}` | 21 | 466 | 9,786 | 12 |
+| `removalScope`, neither covered | 17 | 128 | 2,176 | 9 |
+| `removalScope`, original only | 17 | 304 | 5,168 | 10 |
+| `removalScope`, replacement only | 17 | 248 | 4,216 | 10 |
+| `removalScope`, both covered | 17 | 608 | 10,336 | 11 |
 
 ## Fallback evidence
 
@@ -229,6 +237,153 @@ not every combination of callback, freeze, rollback and cross-path replay.
 The mapping is not a conformance result. Both checker and production tests
 must run on the same revision.
 
+## Pending media removal (e320)
+
+`TestRemovalFixedPoints` checks three separate projections, not their full
+Cartesian product. The first checks one writer and two reclaim tokens. The
+second uses successful closure from the first as an input for each of two
+objects. The third summarizes all remaining objects per project as a pending
+bit. These are safety checks, not a proof of refinement between projections.
+`closed`, the debit count, writer history and presence are checker state, not
+new stored records. PHP paths below are relative to `apps/control-plane/app`.
+
+### Scope of the synthetic protocol
+
+`Services/Media/MediaRemovalCoverage::enabled` requires unit-test mode and
+`envai.media.synthetic_writer_epoch`. In that mode `admitting` and `clear`
+require `media_writer_epochs.covered_from_birth` for each relevant project.
+`qualified` accepts only the configured test disk instance with the exact
+local Laravel and Flysystem adapter classes. This is **test-only**. With the
+switch off and no epoch row, PHP still admits legacy journal-only writes and
+`clear` can accept an empty project association set without historical proof.
+With an epoch row and the switch off, admission and clearance for that project
+fail closed. The model checks the enabled protocol, not legacy completion.
+It establishes neither production coverage nor storage qualification.
+
+### Writer, reply and removal
+
+[removal.go](../../apps/execution-plane/internal/imagegenerationformal/removal.go)
+starts with one unused locator and no claim. `reserve` creates the journal and
+its project reference together. `authorize` commits `unknown` before one
+`dispatch`. `cut` bars new reservations and authorizations, not an already
+authorized PUT. `crash` can intervene before or after dispatch. `timeout`
+after dispatch loses the reply, but `arrive` can still make the object present
+after an earlier deletion. Only a recorded successful `reply` makes the writer
+terminal, even after parent loss. This does not publish an artifact.
+
+`expire` or `compensate` makes the parent inactive. `claim` and `replace`
+sample two distinct tokens, folding elapsed grace, backoff and lease expiry
+into eligibility. Replacement can interrupt the first worker. `deleteFailed`,
+`stillPresent` (delete succeeded but presence check did not establish absence),
+`unqualifiedDelete` and `deletedAbsent` are storage inputs, not writer replies.
+Only a never-authorized reservation needs no I/O. Otherwise closure requires
+both successful deletion and observed absence under a qualified terminal
+claim, an unchanged send state and the current token. `rollback` preserves
+the pair even when the object has already disappeared. `overrun` never closes
+it. Unknown can persist forever, even through repeated successful deletes.
+There is no fairness assumption, TTL completion or `e259` exemption.
+
+- `Actions/v1/Image/Upload::handle` and `Services/AI/Lifecycle/ArtifactStorageService::persistGeneratedImages`
+  use `MediaObjectJournal::reserveUpload`, `reserveOutput` and `put` with
+  `Services/Tenancy/TenantLocks::lockLiveMediaProject`. `atomicPair`,
+  `admissionFence`, `authorizedSinglePut` and `noRecreation` map to
+  [MediaConcurrencyTest](../../apps/control-plane/tests/Feature/Services/Media/MediaConcurrencyTest.php):
+  `commits attribution and send authority`, `never mistakes a crash`,
+  `rejects generated reservations` and `reserves generated output`.
+  The tests use independent database connections, a synthetic commit loss
+  and local storage. The upload case reads the committed pair and `unknown`
+  just before the terminal update, not inside the PUT. The crash case stops
+  after authorization commit, before I/O. Duplicate compensation uses
+  `retainDeleteIntent`, not insertion. [MediaObjectJournalTest](../../apps/control-plane/tests/Unit/Services/Media/MediaObjectJournalTest.php)
+  covers `rolls back both references` and `rejects a missing parent`.
+  [GenerationScopedRetentionSchemaTest](../../apps/control-plane/tests/Unit/Migrations/GenerationScopedRetentionSchemaTest.php)
+  checks `keeps removal attribution private with only two restrictive references`.
+- `MediaObjectReclaimer::claim`, `objectAbsent` and `finalize` implement the
+  `reclaimToken`, `replyNotObservation`, `confirmedClosure` and
+  `noPartialCommit` boundaries. `MediaConcurrencyTest` cases `keeps lost staging
+  parents attributable` (lost and late terminal proof), `rejects generated
+  reservations` (old and fresh tokens) and `commits attribution and send
+  authority` (both purge orders, unavailable disk qualification, failed
+  deletion, rollback after reference deletion, retry and duplicate) exercise
+  these paths. [MediaObjectReclaimerTest](../../apps/control-plane/tests/Unit/Services/Media/MediaObjectReclaimerTest.php)
+  checks `does not let live parents` and `does not steal a row` separately.
+  The legacy `delete || absent` rule is not a covered confirmation.
+- Adjacent regressions use the ordinary paths: `UploadActionTest` checks
+  `writes the journal before the object`, `ArtifactStorageServiceTest` checks
+  `retains the journal when the compensating delete is uncertain`, and
+  `CutWriterConcurrencyTest` checks `rejects a writer that starts after the
+  cut holds the parent locks`. These do not qualify a storage profile.
+
+### Two objects and one deletion transaction
+
+[removal_project.go](../../apps/execution-plane/internal/imagegenerationformal/removal_project.go)
+starts before staging and generation admission. One staging locator and one
+output can coexist. Losing outputs and intermediate objects with the same
+journal protocol use the output abstraction, not additional slots. `start`
+leaves staging independent. `bind` samples successful publication of a live
+terminal upload to the same project and adopts the generation deadline.
+`stageDeadline` and `generationDeadline` include equality. Each locator
+can close independently when due, including before graph purge. A confirmation
+input summarizes a successful reclaim, not merely a DELETE response.
+
+- `sameProjectBind` maps to `Actions/v1/Image/Generate::assertJournalsBindable`
+  and `bindUploads`, [GenerationBindingTest](../../apps/control-plane/tests/Feature/Http/Actions/v1/Image/GenerationBindingTest.php)
+  `requires a covered staging journal`, and `MediaConcurrencyTest` cases
+  `does not purge an upload bound` and `cannot bind an upload purged`.
+- `independentPurge` and `preserveEachObligation` separate scheduled purge
+  before or after a cut from intent-driven `cleanup` after a cut.
+  `MediaProjectCleanup::purge` calls `GenerationPurgeService::purgeExpiredRequests`
+  and `purgeExpiredUploads` with a project filter. Upload purge is a separate
+  transaction. [PruneExpiredArtifactsTest](../../apps/control-plane/tests/Feature/Console/Commands/PruneExpiredArtifactsTest.php)
+  checks `cascades a bound upload`, `hard-deletes an expired unbound upload`
+  and `never overwrites a pending in-flight writer state`.
+- `oneCharge` and `purgeRollback` sample one held, already attested charge.
+  `BillingMediaPurgeTest` case `atomically charges only the live attestation`
+  invokes each caller at equality with storage access forbidden. It checks
+  failure during delete, outer rollback, retry, a single aggregate posting
+  and a surviving `delete_pending` journal and reference. The charge model
+  above covers unknown holds and price resolution. `allOwnObjects` requires
+  the graph, upload and both obligations to be gone before completion.
+
+### Project and company completion
+
+[removal_scope.go](../../apps/execution-plane/internal/imagegenerationformal/removal_scope.go)
+starts with a pending foreign project in company B, one unlinked legacy
+orphan of indistinguishable origin and the original project in company A.
+After `cutFirst`, `recreate` adds a same-name project with a different ID in
+A. All four roots fix the two independent coverage facts in advance. Each
+covered ID can have its own pending work at `cutCompany`. `reclaimLegacy`
+removes no project bit and proves no coverage. The original has two cleanup
+attempts, including replacement after release or expiry. The new project
+and company sample current leases. `missingChild` samples a missing required
+intent at the final read. Non-media dependencies are otherwise satisfied.
+`exactChildren` requires completion on an eligible call even with foreign work
+pending, and rejects it if either own child is missing or unfinished.
+
+`Services/Cleanup/ContentCutService::deleteProject` and `deleteCompany` set
+the cut. `ContentCleanupService::complete` checks `lockCutProjects`, `owns`,
+`dependenciesCompleted`, `requiredChildrenCompleted` and
+`MediaProjectCleanup::assertClear` under the final transaction. The latter
+checks graphs and uploads before `MediaRemovalCoverage::clear`.
+[ContentCleanupServiceTest](../../apps/control-plane/tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php)
+covers `never promotes an unqualified historical project`, `rechecks covered
+projects and missing children`, `checks graph and pending references again`,
+`fences stale claims` and `alerts once when an intent exceeds its deadline`.
+These are separate cases, not one concurrent run of the three projections.
+
+`restoreWithoutContinuity` imposes external isolation of new admissions and
+completion. **PHP does not establish restore continuity or implement that
+isolation step.** The disabled-epoch test is not a restore test. No result
+proves exclusion of old writers, backup reconciliation, namespace or version
+coverage, SQL isolation, real S3 erasure, scheduler progress or a time bound.
+
+`TestRemovalWriterCounterexamples`, `TestRemovalProjectCounterexamples` and
+`TestRemovalScopeCounterexamples` require a trace and the named invariant for
+each mutation. Faults include linking only at intent, dispatch twice, treating
+timeout or early absence as proof, accepting a stale token, losing one pair,
+waiting on storage before purge, double debit, inheriting a name, skipping a
+child or coverage check and waiting on a foreign journal.
+
 ## Provider callbacks
 
 `webhook.go` starts with one active, current, nonterminal attempt and no event,
@@ -336,7 +491,8 @@ sensitivity tests:
 
 ```bash
 make COMPOSE="podman compose" go ARGS="version"
-make COMPOSE="podman compose" go ARGS="test -count=1 -cover -v ./internal/imagegenerationformal"
+make COMPOSE="podman compose" go ARGS="test -race -count=1 -cover -v ./internal/imagegenerationformal"
+make COMPOSE="podman compose" go ARGS="vet ./internal/imagegenerationformal"
 ```
 
 Run the [testing database preflight](testing.md) first. Use only a disposable
@@ -357,6 +513,17 @@ conformance tests/Feature/Services/Billing/BillingMediaBillingTest.php
 conformance tests/Feature/Services/Billing/DurableCallbackBillingTest.php
 conformance tests/Unit/Services/AI/Lifecycle/DurableAttemptPriceEvidenceTest.php
 conformance tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php
+conformance tests/Feature/Services/Cleanup/CutWriterConcurrencyTest.php
+conformance tests/Feature/Services/Media/MediaConcurrencyTest.php
+conformance tests/Feature/Console/Commands/PruneExpiredArtifactsTest.php
+conformance tests/Feature/Http/Actions/v1/Image/UploadActionTest.php
+conformance tests/Feature/Http/Actions/v1/Image/GenerationBindingTest.php
+conformance tests/Unit/Services/AI/Lifecycle/ArtifactStorageServiceTest.php
+conformance tests/Unit/Services/Media/MediaObjectJournalTest.php
+conformance tests/Unit/Services/Media/MediaObjectReclaimerTest.php
+conformance tests/Unit/Migrations/GenerationScopedRetentionSchemaTest.php
+conformance tests/Unit/Contracts/OpenApiContractTest.php
+cmp packages/contracts/openapi.yaml docs/openapi.yaml
 conformance tests/Feature/Http/Actions/v1/Image/GetActionTest.php
 conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php
 conformance tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php

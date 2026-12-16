@@ -3,22 +3,37 @@
 declare(strict_types=1);
 
 use App\Actions\v1\Image\Generate;
+use App\Actions\v1\Image\Upload;
+use App\Exceptions\MediaPipelineException;
 use App\Jobs\AI\ProcessProviderWebhookEvent;
 use App\Jobs\AI\SubmitSynchronousImageGeneration;
 use App\Models\ApiKey;
 use App\Models\Company;
+use App\Models\ContentCleanupIntent;
+use App\Models\ImageGenerationRequestRecord;
 use App\Models\MediaStorageObject;
 use App\Models\Project;
+use App\Models\User;
 use App\Services\AI\Data\Requests\ImageGenerationRequestData;
+use App\Services\AI\Data\Responses\GeneratedImageData;
+use App\Services\AI\Data\Responses\ImageGenerationResponseData;
+use App\Services\AI\Lifecycle\ArtifactStorageService;
 use App\Services\AI\Lifecycle\ProviderWebhookProcessor;
+use App\Services\Cleanup\ContentCleanupService;
+use App\Services\Cleanup\ContentCutService;
+use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectReclaimer;
 use App\Services\Tenancy\ProjectContext;
+use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\QueryException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -58,6 +73,15 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     if (isset($this->secondary)) {
+        if (isset($this->syntheticProjectId)) {
+            $this->ownedJournalIds = DB::table('pending_media_removals')->where('project_id', $this->syntheticProjectId)->pluck('media_storage_object_id')->all();
+            DB::table('pending_media_removals')->where('project_id', $this->syntheticProjectId)->delete();
+            DB::table('media_writer_epochs')->where('project_id', $this->syntheticProjectId)->delete();
+            DB::table('content_cleanup_intents')->where('project_id', $this->syntheticProjectId)->delete();
+            DB::table('image_generation_summaries')->where('project_id', $this->syntheticProjectId)->delete();
+            DB::table('image_uploads')->where('project_id', $this->syntheticProjectId)->delete();
+            DB::table('image_generation_requests')->where('project_id', $this->syntheticProjectId)->delete();
+        }
         foreach ([
             'media_storage_objects' => $this->ownedJournalIds,
             'image_generation_provider_events' => $this->ownedProviderEventIds,
@@ -84,6 +108,234 @@ function concurrentId(string $prefix): string
 {
     return $prefix.'conc'.strtolower(substr((string) Str::ulid(), 4));
 }
+
+function assignsTerminalSendState(string $sql, array $bindings): bool
+{
+    return str_starts_with($sql, 'update "media_storage_objects" set ')
+        && str_contains(Str::before($sql, ' where '), '"send_state" = ?')
+        && in_array(MediaObjectJournal::SEND_TERMINAL, $bindings, true);
+}
+
+function syntheticWriterEpoch(): string
+{
+    $projectId = test()->syntheticProjectId = test()->mediaProject->getKey();
+    $disk = Storage::fake('local');
+    config([
+        'filesystems.default' => 'local',
+        'envai.media.encryption_enabled' => false,
+        'envai.media.synthetic_writer_epoch' => true,
+        'envai.media.synthetic_single_put_disks' => ['local' => $disk],
+    ]);
+    DB::table('media_writer_epochs')->insert(['project_id' => $projectId, 'covered_from_birth' => true]);
+
+    return $projectId;
+}
+
+function syntheticUpload(): UploadedFile
+{
+    return UploadedFile::fake()->createWithContent('upload.png', base64_decode(validPngBase64()));
+}
+
+function syntheticProjectCut(string $projectId): ContentCleanupIntent
+{
+    [$intent] = app(ContentCutService::class)->deleteProject(User::factory()->superAdmin()->make(), $projectId);
+    $intent->update(['deadline_at' => now()->subMinute()]);
+    expect(test()->mediaApiKey->fresh()->revoked_at)->not->toBeNull();
+
+    return $intent;
+}
+
+it('commits attribution and send authority before upload and gates both purge orders across retries', function (bool $schedulerFirst): void {
+    $projectId = syntheticWriterEpoch();
+    $observed = false;
+    $this->secondary->beforeExecuting(function (string $sql, array $bindings) use (&$observed, $projectId): void {
+        if (! assignsTerminalSendState($sql, $bindings)) {
+            return;
+        }
+        $row = $this->tertiary->table('media_storage_objects')->sole();
+        $link = $this->tertiary->table('pending_media_removals')->sole();
+        expect(DB::transactionLevel())->toBe(0)
+            ->and($row->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
+            ->and($link->media_storage_object_id)->toBe($row->id)
+            ->and($link->project_id)->toBe($projectId);
+        $observed = true;
+    });
+    $upload = app(Upload::class)->handle(syntheticUpload(), $this->mediaContext);
+    $row = MediaStorageObject::query()->sole();
+    expect($observed)->toBeTrue()->and($row->send_state)->toBe(MediaObjectJournal::SEND_TERMINAL)
+        ->and(app(MediaObjectReclaimer::class)->reclaim())->toBe(0);
+    DB::table('image_uploads')->where('id', $upload->getKey())->update(['expires_at' => now()->subSecond()]);
+    if ($schedulerFirst) {
+        expect(app(GenerationPurgeService::class)->purgeExpiredUploads())->toBe(1)
+            ->and(ContentCleanupIntent::query()->count())->toBe(0);
+    }
+    $intent = syntheticProjectCut($projectId);
+    $cleanup = app(ContentCleanupService::class);
+    expect($cleanup->process($intent->getKey()))->toBeFalse()
+        ->and($upload->fresh())->toBeNull()->and($intent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed');
+    $disk = Storage::disk('local');
+    $disk->assertExists($row->object_key);
+    config(['envai.media.synthetic_single_put_disks' => []]);
+    $reclaimer = app(MediaObjectReclaimer::class);
+    expect($reclaimer->reclaim())->toBe(0)->and($row->fresh()->delete_attempts)->toBe(1)
+        ->and($row->fresh()->next_attempt_at)->not->toBeNull()->and($cleanup->process($intent->getKey()))->toBeFalse();
+    config(['envai.media.synthetic_single_put_disks' => ['local' => $disk]]);
+    expect($reclaimer->reclaim())->toBe(0);
+    $disk->delete($row->object_key);
+    $disk->makeDirectory($row->object_key);
+    $row->refresh()->update(['next_attempt_at' => null]);
+    expect($reclaimer->reclaim())->toBe(0)->and($row->fresh()->delete_attempts)->toBe(2)
+        ->and($cleanup->process($intent->getKey()))->toBeFalse();
+    $disk->deleteDirectory($row->object_key);
+    $disk->put($row->object_key, 'synthetic');
+    $row->refresh()->update(['next_attempt_at' => null]);
+    $abort = true;
+    DB::listen(function ($query) use (&$abort): void {
+        if ($abort && str_starts_with($query->sql, 'delete from "pending_media_removals"')) {
+            $abort = false;
+            throw new RuntimeException('synthetic rollback');
+        }
+    });
+    expect($reclaimer->reclaim())->toBe(0)->and($abort)->toBeFalse()
+        ->and($this->tertiary->table('pending_media_removals')->sole()->media_storage_object_id)->toBe($row->getKey())
+        ->and($row->fresh()->reclaim_token)->not->toBeNull();
+    $disk->assertMissing($row->object_key);
+    $row->refresh()->update(['reclaim_expires_at' => now()->subMinute()]);
+    expect($reclaimer->reclaim())->toBe(1)->and($reclaimer->reclaim())->toBe(0)
+        ->and(DB::table('pending_media_removals')->count())->toBe(0)->and($row->fresh())->toBeNull()
+        ->and($cleanup->process($intent->getKey()))->toBeTrue();
+    app(MediaObjectJournal::class)->retainDeleteIntent($row, 'duplicate');
+    expect(MediaStorageObject::query()->count())->toBe(0);
+})->with(['scheduler first' => true, 'project first' => false]);
+
+it('keeps lost staging parents attributable through premature absence, late commits and terminal replies', function (bool $lostReply): void {
+    $projectId = syntheticWriterEpoch();
+    $reclaimer = app(MediaObjectReclaimer::class);
+    $observed = false;
+    $this->secondary->beforeExecuting(function (string $sql, array $bindings) use ($lostReply, $reclaimer, &$observed): void {
+        if (! assignsTerminalSendState($sql, $bindings)) {
+            return;
+        }
+        $row = $this->tertiary->table('media_storage_objects')->sole();
+        $this->tertiary->table('image_uploads')->where('id', $row->scope_id)->delete();
+        $this->tertiary->table('media_storage_objects')->where('id', $row->id)->update(['write_expires_at' => now()->subHour()]);
+        expect($reclaimer->reclaim())->toBe(0);
+        Storage::disk('local')->assertMissing($row->object_key);
+        $observed = true;
+        if ($lostReply) {
+            throw new RuntimeException('synthetic timeout');
+        }
+    });
+    expect(fn () => app(Upload::class)->handle(syntheticUpload(), $this->mediaContext))->toThrow(MediaPipelineException::class);
+    $row = MediaStorageObject::query()->sole();
+    expect($observed)->toBeTrue()
+        ->and($row->send_state)->toBe($lostReply ? MediaObjectJournal::SEND_UNKNOWN : MediaObjectJournal::SEND_TERMINAL)
+        ->and($row->written_at)->toBeNull()->and($row->delete_attempts)->toBe(1)
+        ->and(DB::table('image_uploads')->count())->toBe(0);
+    $intent = syntheticProjectCut($projectId);
+    $cleanup = app(ContentCleanupService::class);
+    expect($cleanup->process($intent->getKey()))->toBeFalse();
+    if ($lostReply) {
+        Storage::disk('local')->put($row->object_key, 'late');
+    }
+    $row->update(['next_attempt_at' => null]);
+    expect($reclaimer->reclaim())->toBe($lostReply ? 0 : 1)
+        ->and($cleanup->process($intent->getKey()))->toBe(! $lostReply)
+        ->and(DB::table('pending_media_removals')->count())->toBe($lostReply ? 1 : 0);
+    Storage::disk('local')->assertMissing($row->object_key);
+    if ($lostReply) {
+        expect($row->fresh()->delete_attempts)->toBe(2)->and($row->fresh()->next_attempt_at)->not->toBeNull();
+    }
+})->with(['lost terminal proof' => true, 'late terminal proof' => false]);
+
+it('never mistakes a crash at send authorization or a retry capable disk for a closed writer', function (): void {
+    $projectId = syntheticWriterEpoch();
+    $request = ImageGenerationRequestRecord::factory()->create(['project_id' => $projectId, 'api_key_id' => $this->mediaApiKey->getKey()]);
+    $writer = app(MediaObjectJournal::class);
+    [$row] = $writer->reserveOutput('attempt', $request->getKey(), 'local');
+    $disk = Storage::disk('local');
+    $unqualified = Mockery::mock(Filesystem::class);
+    $unqualified->shouldNotReceive('put');
+    Storage::set('local', $unqualified);
+    config(['envai.media.synthetic_single_put_disks' => ['local' => $unqualified]]);
+    expect(fn () => $writer->put($row, 'blocked'))->toThrow(RuntimeException::class, 'Media write not qualified');
+    Storage::set('local', $disk);
+    config(['envai.media.synthetic_single_put_disks' => ['local' => $disk]]);
+    $crash = true;
+    Event::listen(TransactionCommitted::class, function (TransactionCommitted $event) use (&$crash): void {
+        if ($crash && $event->connection === $this->secondary) {
+            $crash = false;
+            throw new RuntimeException('synthetic process loss');
+        }
+    });
+    expect(fn () => $writer->put($row, 'never delivered'))->toThrow(RuntimeException::class, 'synthetic process loss')
+        ->and($this->tertiary->table('media_storage_objects')->sole()->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
+        ->and(fn () => $writer->put($row, 'retry'))->toThrow(RetentionWindowClosedException::class);
+    $disk->assertMissing($row->object_key);
+    $request->delete();
+    $row->update(['write_expires_at' => now()->subHour()]);
+    expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(0)
+        ->and($row->fresh()->delete_attempts)->toBe(1)
+        ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($row->getKey());
+});
+
+it('rejects generated reservations and sends behind the company and project cut and closes only a never-authorized claim', function (): void {
+    $projectId = syntheticWriterEpoch();
+    $request = ImageGenerationRequestRecord::factory()->create(['project_id' => $projectId, 'api_key_id' => $this->mediaApiKey->getKey()]);
+    $journal = app(MediaObjectJournal::class);
+    $reserve = fn () => $journal->reserveOutput('attempt', $request->getKey(), 'local')[0];
+    $row = $reserve();
+    $this->secondary->statement('SET lock_timeout = 200');
+    $this->tertiary->beginTransaction();
+    try {
+        $this->tertiary->table('companies')->where('id', $this->mediaCompany->getKey())->lockForUpdate()->first();
+        expect(fn () => $journal->put($row, 'blocked'))->toThrow(QueryException::class)
+            ->and(fn () => app(Upload::class)->handle(syntheticUpload(), $this->mediaContext))->toThrow(QueryException::class);
+    } finally {
+        $this->tertiary->rollBack();
+        $this->secondary->statement('SET lock_timeout = 0');
+    }
+    config(['envai.media.synthetic_writer_epoch' => false]);
+    expect(fn () => $journal->put($row, 'blocked'))->toThrow(RetentionWindowClosedException::class);
+    config(['envai.media.synthetic_writer_epoch' => true]);
+    syntheticProjectCut($projectId);
+    expect($reserve)->toThrow(RetentionWindowClosedException::class)
+        ->and(fn () => $journal->put($row, 'blocked'))->toThrow(RetentionWindowClosedException::class)
+        ->and($row->fresh()->send_state)->toBe(MediaObjectJournal::SEND_RESERVED);
+    $request->delete();
+    $journal->retainDeleteIntent($row, 'aborted');
+    $reclaimer = app(MediaObjectReclaimer::class);
+    $claim = new ReflectionMethod($reclaimer, 'claim');
+    $finish = new ReflectionMethod($reclaimer, 'finalize');
+    [$old, $oldToken] = $claim->invoke($reclaimer, $row->getKey());
+    $this->tertiary->table('media_storage_objects')->where('id', $row->getKey())->update(['reclaim_expires_at' => now()->subMinute()]);
+    [$fresh, $newToken] = $claim->invoke($reclaimer, $row->getKey());
+    expect($finish->invoke($reclaimer, $old, $oldToken, true))->toBeFalse()
+        ->and(DB::table('pending_media_removals')->count())->toBe(1)
+        ->and($finish->invoke($reclaimer, $fresh, $newToken, true))->toBeTrue()
+        ->and($finish->invoke($reclaimer, $fresh, $newToken, true))->toBeFalse();
+    Storage::disk('local')->assertMissing($row->object_key);
+});
+
+it('reserves generated output with its live project and never reopens a locator during duplicate compensation', function (): void {
+    $projectId = syntheticWriterEpoch();
+    $request = ImageGenerationRequestRecord::factory()->create(['project_id' => $projectId, 'api_key_id' => $this->mediaApiKey->getKey()]);
+    $storage = app(ArtifactStorageService::class);
+    $files = $storage->persistGeneratedImages($request, new ImageGenerationResponseData(
+        model: 'test/model', provider: 'replicate', prompt: 'test',
+        images: [new GeneratedImageData(providerAssetId: 'asset', mimeType: 'image/png', binaryPayload: base64_decode(validPngBase64()), sourceUrl: null, format: 'png')],
+    ), null, $request->expires_at);
+    $row = MediaStorageObject::query()->sole();
+    expect(DB::table('pending_media_removals')->sole()->project_id)->toBe($projectId)
+        ->and($row->send_state)->toBe(MediaObjectJournal::SEND_TERMINAL)
+        ->and(fn () => app(MediaObjectJournal::class)->put($row, 'duplicate'))->toThrow(RetentionWindowClosedException::class);
+    $storage->deleteStored($files);
+    expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(0);
+    $request->delete();
+    expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
+    $storage->deleteStored($files);
+    expect(MediaStorageObject::query()->count())->toBe(0)->and(DB::table('pending_media_removals')->count())->toBe(0);
+});
 
 it('keeps the webhook event unique across two independent connections', function (): void {
     $requestId = concurrentId('igr_');

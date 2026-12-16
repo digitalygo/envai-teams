@@ -28,8 +28,6 @@ final class Upload
 {
     use AsAction;
 
-    private const OBJECT_KIND = 'staged_upload';
-
     public function __construct(
         private readonly ImageStorageDiskResolver $diskResolver,
         private readonly StagedUploadService $stagedUploads,
@@ -72,7 +70,7 @@ final class Upload
         $mimeType = $file->getMimeType() ?? 'application/octet-stream';
         $filename = $file->getClientOriginalName();
 
-        return DB::transaction(function () use ($projectId, $apiKeyId, $actorUserId, $size, $quotaBytes, $encrypted, $disk, $uploadId, $objectKey, $mimeType, $filename): array {
+        return $this->journal->reserveUpload($projectId, function () use ($projectId, $apiKeyId, $actorUserId, $size, $quotaBytes, $encrypted, $disk, $uploadId, $objectKey, $mimeType, $filename): ImageUploadRecord {
             DB::select('select pg_advisory_xact_lock(hashtext(?)::bigint)', ['media-upload-quota:'.$projectId]);
 
             if ($this->activeQuotaBytes($projectId) + $size > $quotaBytes) {
@@ -98,9 +96,7 @@ final class Upload
             $record->created_at = $t0;
             $record->save();
 
-            $journal = $this->journal->reserve(self::OBJECT_KIND, $uploadId, null, $disk, $objectKey);
-
-            return [$record, $journal];
+            return $record;
         });
     }
 
@@ -134,8 +130,7 @@ final class Upload
                 throw new RuntimeException("Failed to read uploaded image [{$record->file_path}].");
             }
 
-            $storage = Storage::disk($record->disk);
-            $update = [];
+            $update = ['status' => ImageUploadRecord::STATUS_READY];
 
             if ($this->stagedUploads->enabled()) {
                 $stagingKey = $this->stagedUploads->newDataKey();
@@ -149,25 +144,12 @@ final class Upload
                     $stagingKey,
                 );
 
-                $objectStored = true;
-
-                if ($storage->put($record->file_path, $encrypted['content']) === false) {
-                    throw new RuntimeException("Failed to store encrypted image upload [{$record->file_path}].");
-                }
-
-                $update = [
-                    'status' => ImageUploadRecord::STATUS_READY,
-                    'encryption_envelope' => $encrypted['envelope'],
-                ];
-            } else {
-                $objectStored = true;
-
-                if ($storage->put($record->file_path, $content) === false) {
-                    throw new RuntimeException("Failed to store image upload [{$record->file_path}].");
-                }
-
-                $update = ['status' => ImageUploadRecord::STATUS_READY];
+                $content = $encrypted['content'];
+                $update['encryption_envelope'] = $encrypted['envelope'];
             }
+
+            $objectStored = true;
+            $this->journal->put($journal, $content);
 
             if (! $this->publish($record, $journal, $update)) {
                 throw new RuntimeException("Upload reservation [{$record->getKey()}] is no longer active.");
@@ -214,8 +196,15 @@ final class Upload
     private function compensate(ImageUploadRecord $record, MediaStorageObject $journal, bool $objectStored): void
     {
         try {
-            ImageUploadRecord::query()->whereKey($record->getKey())->delete();
+            ImageUploadRecord::query()->whereKey($record->getKey())->whereNull('request_id')
+                ->where('status', ImageUploadRecord::STATUS_UPLOADING)->delete();
         } catch (Throwable) {
+        }
+
+        if ($journal->send_state !== null) {
+            $this->journal->retainDeleteIntent($journal, 'upload_compensation_failed');
+
+            return;
         }
 
         if (! $objectStored) {
@@ -224,6 +213,10 @@ final class Upload
             } catch (Throwable) {
             }
 
+            return;
+        }
+
+        if (! $this->journal->ensureLegacyIntent($journal, 'upload_compensation_failed')) {
             return;
         }
 
@@ -237,14 +230,7 @@ final class Upload
         }
 
         try {
-            $this->journal->retainDeleteIntent(
-                self::OBJECT_KIND,
-                (string) $record->getKey(),
-                null,
-                $record->disk,
-                $record->file_path,
-                'upload_compensation_failed',
-            );
+            $this->journal->retainDeleteIntent($journal, 'upload_compensation_failed');
         } catch (Throwable) {
         }
     }

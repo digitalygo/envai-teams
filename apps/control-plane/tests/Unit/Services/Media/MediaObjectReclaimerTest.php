@@ -122,6 +122,17 @@ it('does not reclaim a written object whose parent graph still exists', function
     expect(MediaStorageObject::query()->count())->toBe(1);
 });
 
+it('does not let live parents, fresh reservations or backoff occupy the only reclaim slot', function (): void {
+    $request = ImageGenerationRequestRecord::factory()->create();
+    managedJournal(['request_id' => $request->getKey(), 'object_key' => 'live', 'next_attempt_at' => now()->subHour()]);
+    managedJournal(['object_key' => 'waiting', 'next_attempt_at' => now()->addHour()]);
+    managedJournal(['object_key' => 'fresh', 'delete_state' => MediaObjectJournal::STATE_PENDING, 'write_expires_at' => now()->addMinute()]);
+    $due = managedJournal(['object_key' => 'due']);
+    expect(app(MediaObjectReclaimer::class)->reclaim(1))->toBe(1)
+        ->and($due->fresh())->toBeNull()
+        ->and(MediaStorageObject::query()->count())->toBe(3);
+});
+
 it('reclaims a written object whose parent request no longer exists', function (): void {
     Storage::disk('local')->put('media/v1/local/generated/orphan.enc', 'ciphertext');
 
@@ -194,7 +205,7 @@ it('does not reclaim a written staged upload bound to an active generation when 
         'size' => 10,
         'original_filename' => 'original.enc',
         'status' => ImageUploadRecord::STATUS_READY,
-        'expires_at' => now()->addHour(),
+        'expires_at' => now()->subHour(),
         'request_id' => (string) $request->getKey(),
         'bound_at' => now(),
     ]);
