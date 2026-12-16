@@ -804,3 +804,40 @@ func TestClassifyPrivacyToolCall(t *testing.T) {
 		})
 	}
 }
+
+func TestParentToolHistoryPrivacyDiagnosticsStayRedacted(t *testing.T) {
+	turn := newTrustTurn(t, trustProjectA)
+	ctx := pii.WithTurn(context.Background(), turn)
+	buffer := captureAssistantDiagnosticLog(t)
+	secret := "alice@example.test"
+	tool, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "tool", Content: secret})
+	if err != nil || tool.Content != "[EMAIL_1]" {
+		t.Fatalf("tool result did not preserve successful protection: %v", err)
+	}
+	if buffer.Len() != 0 {
+		t.Fatal("successful protection unexpectedly logged")
+	}
+
+	if _, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "tool", Content: secret + " [EMAIL_999]"}); !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("expected protected tool result rejection: %v", err)
+	}
+	proposal := ToolCall{Name: "secret_tool_name", Arguments: `{"invalid_fixture":}`}
+	if _, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{proposal}}); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("expected protected assistant tool call rejection: %v", err)
+	}
+
+	logs := buffer.String()
+	for _, want := range []string{
+		"stage=parent_tool_history record=tool_result rejected_field=content reason=placeholder_conflict",
+		"stage=parent_tool_history record=assistant_tool_call rejected_field=tool_call_arguments reason=unsupported_json",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("missing sanitized diagnostic %q", want)
+		}
+	}
+	for _, forbidden := range []string{secret, "[EMAIL_999]", "secret_tool_name", "invalid_fixture"} {
+		if strings.Contains(logs, forbidden) {
+			t.Error("unexpected private input in diagnostic")
+		}
+	}
+}

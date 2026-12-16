@@ -234,7 +234,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			for i, result := range results {
 				message := approvedToolResultMessage(res.Message.ToolCalls[i], result.content)
 				if st.req.PrivacyTurn != nil {
-					protected, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
+					protected, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
 					if protectErr != nil {
 						st.failPrivacy()
 						return PrivacyBoundaryError(protectErr)
@@ -244,7 +244,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				added = append(added, message)
 			}
 			if st.req.PrivacyTurn != nil {
-				protectedCall, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
+				protectedCall, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
 				if protectErr != nil {
 					st.failPrivacy()
 					return PrivacyBoundaryError(protectErr)

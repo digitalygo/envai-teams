@@ -209,6 +209,24 @@ func logAssistantProtectionSuccess(rejection privacyRejection) {
 	log.Printf("pii_protection_succeeded stage=assistant_response outcome=succeeded duration_ms=%d turn_correlation=%s has_tool_calls=%t proposed_tool_calls=%d", capPrivacyDiagnosticDurationMS(rejection.durationMS), correlation, rejection.hasToolCalls, capPrivacyDiagnosticCount(rejection.proposedToolCalls))
 }
 
+func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
+	startedAt := time.Now()
+	protected, rejection, err := protectMessageDetailed(ctx, turn, message, nil, false)
+	if err != nil {
+		record := "assistant_tool_call"
+		if message.Role == "tool" {
+			record = "tool_result"
+		}
+		field := "unspecified"
+		switch rejection.field {
+		case "content", "tool_call_id", "tool_call_name", "tool_call_arguments":
+			field = rejection.field
+		}
+		log.Printf("pii_protection_failed stage=parent_tool_history record=%s rejected_field=%s reason=%s outcome=failed duration_ms=%d turn_correlation=%s", record, field, privacyProtectionFailureReason(err), privacyDiagnosticDurationMS(time.Since(startedAt)), privacyTurnCorrelation(ctx, turn))
+	}
+	return protected, err
+}
+
 func logPrivacyProtectionRequestSuccess(ctx context.Context, turn *pii.Turn, duration time.Duration) {
 	log.Printf("pii_protection_succeeded stage=request outcome=succeeded duration_ms=%d turn_correlation=%s", privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn))
 }
