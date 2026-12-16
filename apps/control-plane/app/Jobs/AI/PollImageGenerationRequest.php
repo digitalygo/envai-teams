@@ -7,6 +7,7 @@ namespace App\Jobs\AI;
 use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
+use App\Services\AI\Data\Internal\ProviderWebhookEnvelopeData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\ProviderTransportException;
@@ -85,7 +86,7 @@ final class PollImageGenerationRequest implements ShouldQueue
             return;
         }
 
-        $attempt = ImageGenerationAttemptRecord::query()->find($currentAttemptId);
+        $attempt = ImageGenerationAttemptRecord::query()->where('request_id', $this->requestId)->find($currentAttemptId);
         if ($attempt === null) {
             return;
         }
@@ -101,6 +102,9 @@ final class PollImageGenerationRequest implements ShouldQueue
         }
 
         $pair = $providerRegistry->resolveConcrete($attempt->model);
+        if ($pair->providerDriver->key() !== $attempt->provider || $record->provider !== $attempt->provider) {
+            return;
+        }
 
         if (! $guard->isActive($record->expires_at) || ! $this->hasActiveProjectKey($record, $projectAccess)) {
             return;
@@ -148,7 +152,9 @@ final class PollImageGenerationRequest implements ShouldQueue
             throw $e;
         }
 
-        if (! $guard->isActive($record->expires_at)) {
+        $polledAttempt = $attempt;
+        $attempt = $this->correlatedAttempt($guard, $record, $polledAttempt, $envelope);
+        if ($attempt === null) {
             return;
         }
 
@@ -161,15 +167,10 @@ final class PollImageGenerationRequest implements ShouldQueue
             payload: $envelope->payload,
         );
 
-        if (! $guard->isActive($record->expires_at)) {
+        $attempt = $this->correlatedAttempt($guard, $record, $polledAttempt, $envelope);
+        if ($attempt === null) {
             return;
         }
-
-        $freshAttempt = ImageGenerationAttemptRecord::query()->find($currentAttemptId);
-        if ($freshAttempt === null || $freshAttempt->superseded_at !== null) {
-            return;
-        }
-        $attempt = $freshAttempt;
 
         $lifecycleUpdate = null;
 
@@ -182,6 +183,12 @@ final class PollImageGenerationRequest implements ShouldQueue
         $attempt = $stateTransitionService->applyAttemptLifecycleUpdate($attempt, $lifecycleUpdate, 'polling');
 
         if ($lifecycleUpdate->status->isTerminal()) {
+            if ($envelope->syntheticFailure) {
+                $lifecycleUpdate = $lifecycleUpdate->withProviderConfirmedFailure(false);
+            } elseif ($lifecycleUpdate->providerConfirmedFailure) {
+                $lifecycleUpdate = $lifecycleUpdate->withFailureCertaintyOrigin('provider_poll');
+            }
+
             $attempt = $resultFinalizer->finalizeAttempt($attempt, $lifecycleUpdate);
 
             $record = ImageGenerationRequestRecord::query()->find($attempt->request_id);
@@ -196,6 +203,39 @@ final class PollImageGenerationRequest implements ShouldQueue
                 }
             }
         }
+    }
+
+    private function correlatedAttempt(
+        GenerationRetentionGuard $guard,
+        ImageGenerationRequestRecord $target,
+        ImageGenerationAttemptRecord $polledAttempt,
+        ProviderWebhookEnvelopeData $envelope,
+    ): ?ImageGenerationAttemptRecord {
+        if (! $guard->isActive($target->expires_at)) {
+            return null;
+        }
+
+        $record = $guard->activeRequest($this->requestId, $target->project_id);
+        if ($record === null || $record->current_attempt_id !== $polledAttempt->getKey()
+            || $record->provider !== $polledAttempt->provider || $record->status->isTerminal()) {
+            return null;
+        }
+
+        $attempt = $guard->activeAttemptForRequest($this->requestId, $record->current_attempt_id);
+        if ($attempt === null || $attempt->provider !== $polledAttempt->provider
+            || $attempt->model !== $polledAttempt->model || $attempt->status->isTerminal()) {
+            return null;
+        }
+
+        $jobIds = array_filter([
+            $target->provider_job_id,
+            $polledAttempt->provider_job_id,
+            $record->provider_job_id,
+            $attempt->provider_job_id,
+            $envelope->providerJobId,
+        ]);
+
+        return count(array_unique($jobIds)) > 1 ? null : $attempt;
     }
 
     private function hasActiveProjectKey(ImageGenerationRequestRecord $record, ProjectAccess $projectAccess): bool

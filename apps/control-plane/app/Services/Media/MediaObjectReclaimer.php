@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Services\Media;
 
 use App\Models\MediaStorageObject;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use RuntimeException;
 use Throwable;
 
 final class MediaObjectReclaimer
@@ -19,6 +21,7 @@ final class MediaObjectReclaimer
     public function __construct(
         private readonly MediaClock $clock,
         private readonly MediaObjectLockOrder $lockOrder,
+        private readonly MediaRemovalCoverage $coverage,
     ) {}
 
     public function reclaim(?int $limit = null): int
@@ -35,7 +38,19 @@ final class MediaObjectReclaimer
             ->where(function ($query) use ($now): void {
                 $query->whereNull('next_attempt_at')->orWhere('next_attempt_at', '<=', $now);
             })
-            ->orderBy('next_attempt_at')
+            ->whereRaw('(reclaim_token is null or reclaim_expires_at is null or reclaim_expires_at <= clock_timestamp())')
+            ->whereRaw("(delete_state <> 'pending' or coalesce(write_expires_at, created_at) <= clock_timestamp() - make_interval(secs => ?))", [$this->pendingGraceSeconds()])
+            ->whereRaw('not exists (select 1 from image_generation_requests r where r.id = media_storage_objects.request_id and r.expires_at > clock_timestamp())')
+            ->whereRaw(<<<'SQL'
+                not exists (
+                    select 1 from image_uploads u left join image_generation_requests r on r.id = u.request_id
+                    where media_storage_objects.object_kind = 'staged_upload' and u.id = media_storage_objects.scope_id
+                    and ((u.request_id is null and u.status in ('uploading', 'ready') and u.expires_at > clock_timestamp())
+                        or r.expires_at > clock_timestamp())
+                )
+                SQL)
+            ->orderByRaw('coalesce(next_attempt_at, created_at)')
+            ->orderBy('id')
             ->limit($limit)
             ->pluck('id');
 
@@ -49,9 +64,9 @@ final class MediaObjectReclaimer
                     continue;
                 }
 
-                [$journal, $token] = $claim;
-                $absent = $this->objectAbsent($journal->disk, $journal->object_key);
-                $reclaimed += $this->finalize($journal->getKey(), $token, $absent) ? 1 : 0;
+                [$journal, $token, $projectId] = $claim;
+                $absent = $this->objectAbsent($journal, $projectId !== null);
+                $reclaimed += $this->finalize($journal, $token, $absent, $projectId) ? 1 : 0;
             } catch (Throwable) {
                 continue;
             }
@@ -103,7 +118,7 @@ final class MediaObjectReclaimer
 
             $journal = $this->lockOrder->lockJournalForClaim($id);
 
-            if ($journal === null) {
+            if ($journal === null || ($journal->send_state !== null && DB::transactionLevel() !== 1)) {
                 return null;
             }
 
@@ -125,12 +140,18 @@ final class MediaObjectReclaimer
                     'updated_at' => now(),
                 ]);
 
-            return [$journal->refresh(), $token];
+            $projectId = DB::table('pending_media_removals')->where('media_storage_object_id', $id)->value('project_id');
+
+            return [$journal->refresh(), $token, $projectId];
         });
     }
 
     private function claimable(MediaStorageObject $journal, \DateTimeInterface $now): bool
     {
+        if ($journal->next_attempt_at?->greaterThan($now)) {
+            return false;
+        }
+
         if ($journal->reclaim_token !== null && $journal->reclaim_expires_at !== null && $journal->reclaim_expires_at->greaterThan($now)) {
             return false;
         }
@@ -169,10 +190,9 @@ final class MediaObjectReclaimer
         if ($journal->object_kind === 'staged_upload' && $journal->scope_id !== null && $journal->scope_id !== '') {
             return DB::table('image_uploads')
                 ->where('id', $journal->scope_id)
-                ->whereRaw('expires_at > clock_timestamp()')
                 ->where(function ($query): void {
                     $query->where(function ($staging): void {
-                        $staging->whereIn('status', ['uploading', 'ready'])->whereNull('request_id');
+                        $staging->whereIn('status', ['uploading', 'ready'])->whereNull('request_id')->whereRaw('expires_at > clock_timestamp()');
                     })->orWhereExists(function ($sub): void {
                         $sub->selectRaw('1')
                             ->from('image_generation_requests')
@@ -186,24 +206,32 @@ final class MediaObjectReclaimer
         return false;
     }
 
-    private function finalize(mixed $id, string $token, bool $absent): bool
+    private function finalize(MediaStorageObject $claim, string $token, bool $absent, ?string $projectId): bool
     {
-        return DB::transaction(function () use ($id, $token, $absent): bool {
+        return DB::transaction(function () use ($claim, $token, $absent, $projectId): bool {
             $journal = MediaStorageObject::query()
-                ->whereKey($id)
+                ->whereKey($claim->getKey())
                 ->lockForUpdate()
                 ->first();
 
-            if ($journal === null) {
+            if ($journal === null || $journal->reclaim_token !== $token || $claim->reclaim_token !== $token
+                || $journal->object_kind !== $claim->object_kind || $journal->scope_id !== $claim->scope_id
+                || $journal->request_id !== $claim->request_id
+                || $journal->disk !== $claim->disk || $journal->object_key !== $claim->object_key
+                || $journal->delete_state !== MediaObjectJournal::STATE_DELETE_PENDING
+                || ! $journal->reclaim_expires_at?->greaterThan($this->clock->now())) {
                 return false;
             }
 
-            if ((string) $journal->reclaim_token !== $token) {
-                return false;
-            }
-
-            if ($absent) {
-                MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+            if ($absent && $claim->send_state === $journal->send_state
+                && in_array($journal->send_state, [null, MediaObjectJournal::SEND_RESERVED, MediaObjectJournal::SEND_TERMINAL], true)) {
+                if ($projectId !== null && DB::table('pending_media_removals')
+                    ->where('media_storage_object_id', $journal->getKey())->where('project_id', $projectId)->delete() !== 1) {
+                    throw new RuntimeException('Media removal reference missing.');
+                }
+                if (MediaStorageObject::query()->whereKey($journal->getKey())->delete() !== 1) {
+                    throw new RuntimeException('Media removal did not commit.');
+                }
 
                 return true;
             }
@@ -228,16 +256,26 @@ final class MediaObjectReclaimer
         });
     }
 
-    private function objectAbsent(string $disk, string $objectKey): bool
+    private function objectAbsent(MediaStorageObject $journal, bool $linked): bool
     {
-        try {
-            $storage = Storage::disk($disk);
+        if ($journal->send_state === MediaObjectJournal::SEND_RESERVED) {
+            return $linked;
+        }
 
-            if ($storage->delete($objectKey) === true) {
-                return true;
+        try {
+            $storage = Storage::disk($journal->disk);
+            if ($linked && ! $this->coverage->qualified($journal->disk, $storage)) {
+                return false;
+            }
+            if ($storage instanceof AwsS3V3Adapter) {
+                return ! $linked && DB::transactionLevel() === 0 && MediaS3Operations::delete($storage, $journal->object_key);
+            }
+            $deleted = $storage->delete($journal->object_key) === true;
+            if (! $linked) {
+                return $deleted || $storage->exists($journal->object_key) === false;
             }
 
-            return $storage->exists($objectKey) === false;
+            return $journal->send_state === MediaObjectJournal::SEND_TERMINAL && $deleted && $storage->exists($journal->object_key) === false;
         } catch (Throwable) {
             return false;
         }

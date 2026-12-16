@@ -31,6 +31,8 @@ final class ContentCleanupService
                             ->where('started_at', '<=', now()->subSeconds(self::PROCESSING_LEASE_SECONDS));
                     });
             })
+            ->orderByRaw('COALESCE(started_at, created_at)')
+            ->orderBy('attempts')
             ->orderByRaw("CASE kind WHEN 'workspace' THEN 0 WHEN 'chat' THEN 0 WHEN 'project' THEN 1 ELSE 2 END")
             ->orderBy('created_at')
             ->orderBy('id')
@@ -80,6 +82,7 @@ final class ContentCleanupService
                 'status' => ContentCleanupIntent::STATUS_PROCESSING,
                 'attempts' => $intent->attempts + 1,
                 'started_at' => now(),
+                'finished_at' => null,
                 'last_error_code' => null,
             ])->save();
 
@@ -96,16 +99,28 @@ final class ContentCleanupService
         }
 
         return DB::transaction(function () use ($lease): bool {
+            $projects = $this->lockCutProjects($lease->intent);
             $intent = ContentCleanupIntent::query()->whereKey($lease->intent->getKey())->lockForUpdate()->first();
 
             if (! $this->owns($intent, $lease)) {
                 return false;
             }
 
-            if (! $this->dependenciesCompleted($intent)) {
+            if ($projects === null || ! $this->dependenciesCompleted($intent)
+                || ! $this->requiredChildrenCompleted($intent, $projects)) {
                 $this->markPending($intent, 'cleanup_dependencies_pending');
 
                 return false;
+            }
+
+            if ($projects !== []) {
+                try {
+                    $this->mediaCleanup->assertClear($projects);
+                } catch (CleanupException $exception) {
+                    $this->markPending($intent, $exception->errorCode);
+
+                    return false;
+                }
             }
 
             $intent->forceFill([
@@ -234,15 +249,11 @@ final class ContentCleanupService
 
     private function executeProject(ContentCleanupIntent $intent): bool
     {
-        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject((string) $intent->project_id);
+        $projectId = (string) $intent->project_id;
+        $this->mediaCleanup->purge($projectId);
+        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject($projectId);
 
-        if (! $this->dependenciesCompleted($intent)) {
-            return false;
-        }
-
-        $this->mediaCleanup->purge((string) $intent->project_id);
-
-        return true;
+        return $this->dependenciesCompleted($intent);
     }
 
     private function executeCompany(ContentCleanupIntent $intent): bool
@@ -271,10 +282,62 @@ final class ContentCleanupService
         return true;
     }
 
+    private function lockCutProjects(ContentCleanupIntent $intent): ?array
+    {
+        if (! in_array($intent->kind, [ContentCleanupIntent::KIND_PROJECT, ContentCleanupIntent::KIND_COMPANY], true)) {
+            return [];
+        }
+
+        $company = DB::table('companies')->where('id', $intent->company_id)->sharedLock()->first(['deleted_at']);
+        $companyCut = $intent->kind === ContentCleanupIntent::KIND_COMPANY;
+        if ($company === null || ($companyCut && $company->deleted_at === null)) {
+            return null;
+        }
+
+        $projects = DB::table('projects')->where('company_id', $intent->company_id)
+            ->when(! $companyCut, fn ($query) => $query->where('id', $intent->project_id))
+            ->orderBy('id')->sharedLock()->get(['id', 'deleted_at']);
+        if ((! $companyCut && $projects->isEmpty()) || $projects->contains(fn ($project) => $project->deleted_at === null)) {
+            return null;
+        }
+
+        return $projects->pluck('id')->all();
+    }
+
+    private function requiredChildrenCompleted(ContentCleanupIntent $intent, array $projects): bool
+    {
+        if ($projects === []) {
+            return true;
+        }
+
+        if ($intent->kind === ContentCleanupIntent::KIND_COMPANY && ContentCleanupIntent::query()
+            ->where('kind', ContentCleanupIntent::KIND_PROJECT)->where('company_id', $intent->company_id)
+            ->whereIn('project_id', $projects)->where('status', ContentCleanupIntent::STATUS_COMPLETED)
+            ->distinct()->count('project_id') !== count($projects)) {
+            return false;
+        }
+
+        if (DB::table('image_generation_summaries')->whereIn('project_id', $projects)->exists()) {
+            return false;
+        }
+
+        return DB::table('workspaces')->whereIn('project_id', $projects)->whereNotExists(function ($query) use ($intent): void {
+            $query->selectRaw('1')->from('content_cleanup_intents')
+                ->where('content_cleanup_intents.company_id', $intent->company_id)
+                ->whereColumn('workspace_id', 'workspaces.id')->whereColumn('content_cleanup_intents.project_id', 'workspaces.project_id')
+                ->where('kind', ContentCleanupIntent::KIND_WORKSPACE)->where('status', ContentCleanupIntent::STATUS_COMPLETED);
+        })->doesntExist();
+    }
+
     private function owns(?ContentCleanupIntent $intent, CleanupLease $lease): bool
     {
         return $intent !== null
             && $intent->status === ContentCleanupIntent::STATUS_PROCESSING
+            && $intent->kind === $lease->intent->kind
+            && $intent->company_id === $lease->intent->company_id
+            && $intent->project_id === $lease->intent->project_id
+            && (! in_array($intent->kind, [ContentCleanupIntent::KIND_PROJECT, ContentCleanupIntent::KIND_COMPANY], true)
+                || $intent->started_at?->greaterThan(now()->subSeconds(self::PROCESSING_LEASE_SECONDS)))
             && $intent->attempts === $lease->attempt;
     }
 

@@ -18,6 +18,7 @@ use App\Services\Media\MediaObjectReclaimer;
 use App\Services\Media\StagedUploadService;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\InMemoryMediaKeyStore;
@@ -116,6 +117,49 @@ it('hard-deletes the expired request graph and marks journals delete_pending eve
     $journal->refresh();
     expect($journal->delete_state)->toBe(MediaObjectJournal::STATE_DELETE_PENDING);
     expect($journal->delete_attempts)->toBe(1);
+});
+
+it('hard-deletes an encrypted expired webhook graph and its generation key', function (): void {
+    config()->set('envai.media.encryption_enabled', true);
+
+    $project = Project::factory()->create();
+    $apiKey = ApiKey::factory()->for($project)->create();
+    $requestId = (new ImageGenerationRequestRecord)->newUniqueId();
+    $this->keys->put(StagedUploadService::generationKeyId($requestId), random_bytes(32), now()->addHour());
+
+    $record = new ImageGenerationRequestRecord;
+    $record->id = $requestId;
+    $record->project_id = (string) $project->getKey();
+    $record->api_key_id = (string) $apiKey->getKey();
+    $record->model = 'test/model';
+    $record->status = GenerationStatus::Succeeded;
+    $record->expires_at = now()->subMinute();
+    $record->save();
+
+    $attempt = new ImageGenerationAttemptRecord;
+    $attempt->request_id = $requestId;
+    $attempt->attempt_number = 1;
+    $attempt->status = GenerationStatus::Succeeded;
+    $attempt->save();
+
+    $providerEvent = new ImageGenerationProviderEvent;
+    $providerEvent->request_id = $requestId;
+    $providerEvent->attempt_id = (string) $attempt->getKey();
+    $providerEvent->provider = 'replicate';
+    $providerEvent->event_kind = 'webhook';
+    $providerEvent->payload_hash = 'hash';
+    $providerEvent->payload = ['status' => 'succeeded', 'secret_marker' => 'purge-encrypted-body-marker'];
+    $providerEvent->save();
+
+    $rawPayload = (string) DB::table('image_generation_provider_events')->where('id', $providerEvent->getKey())->value('payload');
+    expect($rawPayload)->not->toContain('purge-encrypted-body-marker')
+        ->and($providerEvent->fresh()->payload['secret_marker'])->toBe('purge-encrypted-body-marker');
+
+    Artisan::call('envai:prune-expired-artifacts');
+
+    expect(ImageGenerationRequestRecord::query()->find($requestId))->toBeNull()
+        ->and(ImageGenerationProviderEvent::query()->find($providerEvent->getKey()))->toBeNull()
+        ->and($this->keys->has(StagedUploadService::generationKeyId($requestId)))->toBeFalse();
 });
 
 it('reclaims a confirmed object and deletes its journal entry', function (): void {

@@ -21,6 +21,7 @@ function coreCutoverMigrationFiles(): array
         '2026_10_27_000001_create_project_skills_table.php',
         '2026_10_30_000001_create_billing_tables.php',
         '2026_10_30_000002_add_billing_payment_snapshots_and_wallet_financial_state.php',
+        '2026_12_16_000001_add_pending_media_removals.php',
     ];
 }
 

@@ -163,6 +163,9 @@ try {
         }
         app(\App\Services\Media\MediaBillingAggregateService::class)->reconcile($request);
         $result = 'success';
+    } elseif ($payload['operation'] === 'webhook-claim') {
+        (new \App\Jobs\AI\ProcessProviderWebhookEvent((string) $payload['event_id']))->handle(app(\App\Services\AI\Lifecycle\ProviderWebhookProcessor::class));
+        $result = 'success';
     } elseif ($payload['operation'] === 'team-delete') {
         $directory = dirname($argv[1]);
         $team = \App\Models\Team::query()->whereKey($payload['team_id'])->firstOrFail();

@@ -96,6 +96,32 @@ it('binds each referenced upload once and rewraps its data key under the generat
     expect($record->expires_at->timestamp - $record->created_at->timestamp)->toBe(7200);
 });
 
+it('requires a covered staging journal for the same project and preserves its identity through bind', function (): void {
+    config(['envai.media.synthetic_writer_epoch' => true, 'envai.media.encryption_enabled' => false]);
+    $projectId = $this->mediaProject->getKey();
+    DB::table('media_writer_epochs')->insert(['project_id' => $projectId, 'covered_from_birth' => true]);
+    $service = app(MediaObjectJournal::class);
+    [$upload, $journal] = $service->reserveUpload($projectId, fn () => ImageUploadRecord::factory()->create([
+        'project_id' => $projectId,
+        'status' => ImageUploadRecord::STATUS_UPLOADING,
+        'disk' => 'local',
+        'file_path' => 'media/v1/local/uploads/bind/original',
+        'expires_at' => now()->addHour(),
+    ]));
+    $journal->forceFill(['send_state' => MediaObjectJournal::SEND_TERMINAL])->save();
+    expect($service->markWritten($journal, $journal->write_token, now()))->toBeTrue();
+    $upload->update(['status' => ImageUploadRecord::STATUS_READY]);
+    Storage::disk('local')->put($upload->file_path, base64_decode(validPngBase64()));
+    DB::beginTransaction();
+    DB::table('pending_media_removals')->where('media_storage_object_id', $journal->getKey())->delete();
+    generateWithUploadIds($upload->getKey())->assertStatus(422);
+    Http::assertNothingSent();
+    DB::rollBack();
+    generateWithUploadIds($upload->getKey())->assertStatus(202);
+    expect($journal->fresh()->request_id)->toBe($upload->fresh()->request_id)->not->toBeNull()
+        ->and(DB::table('pending_media_removals')->sole()->media_storage_object_id)->toBe($journal->getKey());
+});
+
 it('deduplicates duplicate upload_id references to one binding', function (): void {
     $upload = ($this->upload)('duplicate.png');
 

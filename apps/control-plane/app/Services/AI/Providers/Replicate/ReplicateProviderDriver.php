@@ -128,6 +128,7 @@ final class ReplicateProviderDriver extends AbstractProviderDriver
                 'replicate_version' => $data['version'] ?? null,
                 'raw_response' => $data,
             ],
+            providerConfirmedFailure: $status === GenerationStatus::Failed,
         );
     }
 

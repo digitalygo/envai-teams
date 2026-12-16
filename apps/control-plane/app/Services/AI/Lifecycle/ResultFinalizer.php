@@ -16,9 +16,11 @@ use App\Services\AI\Enums\ClientWebhookDeliveryStatus;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Enums\PreSubmissionConfigurationResult;
 use App\Services\AI\Helpers\BinaryImageConverter;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
+use Brick\Math\BigDecimal;
 use Closure;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
@@ -77,13 +79,6 @@ final class ResultFinalizer
                     'warnings' => $update->response->warnings,
                 ];
                 $payload['result_files'] = $this->resultFileDescriptors($files);
-
-                if ($update->price !== null) {
-                    $payload['price_amount_micros'] = $update->price->amountMicros;
-                    $payload['price_currency'] = $update->price->currency;
-                    $payload['price_source'] = $update->price->source;
-                    $payload['price_breakdown'] = $update->price->breakdown;
-                }
             }
 
             if ($update->failure !== null) {
@@ -331,6 +326,54 @@ final class ResultFinalizer
                 return false;
             }
 
+            $existingBreakdown = is_array($locked->price_breakdown) ? $locked->price_breakdown : [];
+            $existingPolicyMarker = is_array($existingBreakdown[FallbackBillingPolicy::POLICY_KEY] ?? null)
+                ? $existingBreakdown[FallbackBillingPolicy::POLICY_KEY]
+                : [];
+            $priorPriceRejected = ($existingPolicyMarker['price_evidence_rejected'] ?? false) === true;
+            $isExplicitProviderPrice = $update->price !== null && $update->price->source === 'provider';
+            $effectivePriceRejected = $update->priceEvidenceRejected
+                || ($priorPriceRejected && ! $isExplicitProviderPrice);
+
+            if ($effectivePriceRejected) {
+                $payload['price_amount_micros'] = null;
+                $payload['price_currency'] = null;
+                $payload['price_source'] = null;
+            } elseif ($update->price !== null) {
+                $payload['price_amount_micros'] = $update->price->amountMicros;
+                $payload['price_currency'] = $update->price->currency;
+                $payload['price_source'] = $update->price->source;
+                $payload['price_breakdown'] = $update->price->breakdown;
+            }
+
+            $shouldMergePolicyMarker = $effectivePriceRejected
+                || ($update->status === GenerationStatus::Failed && $update->providerConfirmedFailure)
+                || $update->priceObservation !== null
+                || $existingPolicyMarker !== [];
+
+            if ($shouldMergePolicyMarker) {
+                if (array_key_exists('price_breakdown', $payload) && is_array($payload['price_breakdown'])) {
+                    $baseBreakdown = $payload['price_breakdown'];
+                    if ($existingPolicyMarker !== []) {
+                        $baseBreakdown[FallbackBillingPolicy::POLICY_KEY] = $existingPolicyMarker;
+                    }
+                } else {
+                    $baseBreakdown = $existingBreakdown;
+                }
+
+                $mergedBreakdown = FallbackBillingPolicy::mergeAttemptMarker(
+                    $baseBreakdown,
+                    priceObservation: $update->priceObservation,
+                    priceEvidenceRejected: $effectivePriceRejected,
+                    providerConfirmedFailure: $update->status === GenerationStatus::Failed && $update->providerConfirmedFailure,
+                    certaintyOrigin: $update->failureCertaintyOrigin ?? 'provider_confirmed_failure',
+                    clearRejectedOnSettledPrice: $isExplicitProviderPrice && ! $update->priceEvidenceRejected,
+                );
+                if ($mergedBreakdown !== []) {
+                    $payload['price_breakdown'] = $mergedBreakdown;
+                }
+            }
+
             $locked->update($payload);
             ($this->billingAggregates ?? app(MediaBillingAggregateService::class))->reconcile($lockedRequest);
 
@@ -404,11 +447,20 @@ final class ResultFinalizer
                 $payload['error_code'] = $attempt->error_code;
             }
 
+            $existingPolicy = is_array($locked->price_breakdown[FallbackBillingPolicy::POLICY_KEY] ?? null)
+                ? $locked->price_breakdown[FallbackBillingPolicy::POLICY_KEY]
+                : null;
+
             if ($attempt->price_amount_micros !== null) {
                 $payload['price_amount_micros'] = $attempt->price_amount_micros;
                 $payload['price_currency'] = $attempt->price_currency;
                 $payload['price_source'] = $attempt->price_source;
-                $payload['price_breakdown'] = $attempt->price_breakdown;
+                $breakdown = is_array($attempt->price_breakdown) ? $attempt->price_breakdown : [];
+                unset($breakdown[FallbackBillingPolicy::POLICY_KEY]);
+                if ($existingPolicy !== null) {
+                    $breakdown[FallbackBillingPolicy::POLICY_KEY] = $existingPolicy;
+                }
+                $payload['price_breakdown'] = $breakdown === [] ? null : $breakdown;
             }
 
             $pricedAttempts = ImageGenerationAttemptRecord::query()
@@ -436,8 +488,10 @@ final class ResultFinalizer
                 && $pricedAttempts->every(fn (ImageGenerationAttemptRecord $pricedAttempt): bool => $pricedAttempt->price_currency === 'USD');
             $costUsd = is_string($totalMicros) ? MediaBillingAggregateService::decimalFromMicros($totalMicros) : null;
 
-            if ($allPricedInUsd && $costUsd !== null) {
+            if ($allPricedInUsd && $costUsd !== null && $this->fitsCostUsdColumn($costUsd)) {
                 $payload['cost_usd'] = $costUsd;
+            } else {
+                $payload['cost_usd'] = null;
             }
 
             if ($locked->submitted_at !== null) {
@@ -615,6 +669,14 @@ final class ResultFinalizer
 
             return true;
         });
+    }
+
+    private function fitsCostUsdColumn(string $costUsd): bool
+    {
+        $amount = BigDecimal::of($costUsd);
+
+        return $amount->compareTo(BigDecimal::zero()) >= 0
+            && $amount->compareTo(BigDecimal::of('100000000')) < 0;
     }
 
     private function ensureDeliveryObligation(ImageGenerationRequestRecord $request): void

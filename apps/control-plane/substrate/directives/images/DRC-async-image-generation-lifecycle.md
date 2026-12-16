@@ -149,13 +149,15 @@ Physical object deletion runs from one durable, content-free journal. The journa
 - `delete_attempts`
 - `last_attempt_at`
 
-`media_storage_objects` records object keys and delete state only. It must never record content, keys, ciphertext, prompts, or provider payloads, and it may outlive the content rows precisely because it is content-free. It carries no cascade foreign key to the generation graph, so request-graph deletion never removes a pending physical deletion. A row is deleted immediately once the corresponding object absence is confirmed, so the journal never becomes a per-generation audit record. Every object written for a generation joins `media_storage_objects` at write time, including losing-attempt outputs that the winning result never references.
+`media_storage_objects` records object keys and delete state only. It must never record content, keys, ciphertext, prompts, `project_id`, `api_key_id`, `idempotency_key_hash`, or provider payloads, and it may outlive the content rows precisely because it is content-free. It carries no cascade foreign key to the generation graph, so request-graph deletion never removes a pending physical deletion. A row is deleted immediately once the corresponding object absence is confirmed, so the journal never becomes a per-generation audit record. Every object written for a generation joins `media_storage_objects` at write time, including losing-attempt outputs that the winning result never references.
+
+Under the accepted, narrowly scoped `e320` authorization (approved implementation contract for local implementation and verification; not yet deployed or activated), a separate private identifying two-reference association links `project_id` to the exact unresolved `media_storage_objects` row. It is created atomically at reservation before any storage I/O (including uploads, generation outputs, losing-attempt outputs, and intermediate or staging objects), survives request-graph or parent deletion until confirmed physical removal or absence closure even past the cleanup overrun alert threshold, and is removed atomically together with the `media_storage_objects` row only after confirmation. It carries no `api_key_id`, generation, request, attempt, provider, or webhook ID, content, cost, or storage coordinates, has no secondary uses (no API, Console, reporting, telemetry, billing, log, or metric exposure), enforces no TTL completion and no early deletion, performs no retroclassification or backfill of unlinked historical rows, keeps `e259` inactive, and does not weaken the two-hour retention boundary or cryptographic boundary.
 
 ### Cascade and purge ownership
 
 - The purge scheduler owns the retention deadline. It reads the single authoritative `expires_at` on `image_generation_requests` and hard-deletes the request graph in one transaction: request row, attempt rows, provider event rows, delivery rows, and content-bearing child rows.
 - Attempt, provider event, and delivery rows use cascading foreign keys to the request. They carry no `expires_at` column and inherit the deadline through the relation. A bound upload carries the request foreign key and adopts the parent deadline on binding. The schema must not leave a content-bearing child row that survives the request delete.
-- `media_storage_objects` rows are content-free, carry no cascade foreign key to the generation graph, and are removed immediately after the corresponding object absence is confirmed. A failed physical delete keeps the row, raises an alert, and retries. After completion, only aggregate content-free operational counters remain; no per-generation audit is retained.
+- `media_storage_objects` rows are content-free, carry no cascade foreign key to the generation graph, and are removed only after the corresponding object absence is confirmed: for `e320`-covered linked rows, the journal row and its `e320` private project-to-journal association are removed atomically together (a failed physical delete keeps both, raises an alert, and retries, without TTL completion or early deletion), whereas reclaiming unlinked legacy rows remains ordinary journal-only removal upon confirmed object absence and proves no tenant coverage, with no retroclassification. After completion, only aggregate content-free operational counters remain; no per-generation audit is retained.
 - The boundary guard and the purge share one transactional guard so an expiry-time webhook and the purge cannot both mutate the generation into an inconsistent state.
 
 ### Planned summary projection sync (not yet implemented)
@@ -267,6 +269,18 @@ Webhook ingestion is provider-level for acceptance and envelope handling.
 - A callback that matches no live active attempt, or that arrives at or after the generation `expires_at`, is acknowledged with a generic 200 and dropped before any row or payload is written.
 - Every provider callback, including unknown, unmatched, expired, and late ones, is subject to one uniform provider webhook rate limit applied without reference to correlation or match state. The rate-limit response must not reveal match status or generation existence.
 - The generic acknowledgement is identical for unknown and expired callbacks so it does not confirm generation existence.
+
+### Queued provider event execution
+
+The developer approved this non-blocking correction on 20 November 2026 after a provider callback occupied the sole local HTTP process for 93 seconds and concurrent image admissions exceeded their 15-second deadline.
+
+- Authenticate, correlate and durably persist the encrypted, generation-scoped provider event before acknowledging it. Preserve the same generic 200 response for accepted, duplicate, unknown and expired callbacks and the existing uniform rate limit.
+- The HTTP handler must not download, transform or store generated images. Process a matched event through a durable queued job carrying identifiers only, then reuse the existing model interpretation, shared finalizer and outbound delivery pipeline.
+- Recheck active request, attempt ownership, key availability, supersession, terminal state and the original expiry inside the worker. No job, duplicate, retry or queue delay may extend retention or restore expired content.
+- Serialize duplicate work and provide bounded recovery for a persisted event whose queue dispatch or worker execution was interrupted. Do not silently use synchronous queue execution or return success without either a durable recovery obligation or successful dispatch.
+- Keep all content and decrypted payloads out of queue bodies, logs and exceptions. Existing encryption and payload sanitation boundaries remain authoritative.
+- Preserve storage-before-terminal-event ordering, native error semantics, project/key isolation and idempotent accounting. Do not introduce new endpoints, schema, credentials, dependencies or paid verification.
+- The local HTTP runtime must allow bounded concurrent admission, status and download requests without changing public exposure, callback scope, privileges or resource isolation. Verify this with synthetic non-billable fixtures before activation.
 
 ### Model-level webhook result processing
 
@@ -396,7 +410,7 @@ Implementation must include layered Pest coverage for:
 - webhook and polling race conditions converging on one final stored result per attempt
 - generic 200 acknowledgement and zero persistence for unmatched, unknown, expired, and late callbacks
 - boundary behavior before, at, and after `expires_at` for read, webhook, poll, finalize, delivery, and delete paths
-- purge hard-deleting the request graph and cascade rows while keeping only `media_storage_objects` rows
+- purge hard-deleting the request graph and cascade rows while keeping unresolved `media_storage_objects` rows and, for `e320`-covered linked rows, their narrow `e320` private `project_id`-to-journal association until object absence is confirmed, removing covered linked pairs atomically upon confirmation while reclaiming unlinked historical rows remains journal-only and proves no tenant coverage
 - physical deletion from `media_storage_objects`, including losing-attempt and intermediate objects, with retry on failure
 - result finalization persisting payloads and generated files on attempt rows and projecting to the parent request row inside the active window
 - superseded attempt protection: delayed callbacks do not overwrite winning attempt state on the parent request row
@@ -480,7 +494,8 @@ Drivers must not be considered testable enough until both webhook and polling pa
 - [ ] During the current test phase, Envai outbound client webhooks use the stored `webhook_url` without signatures, ownership validation, or advanced delivery controls.
 - [ ] Automated tests prove that a lost webhook can still be recovered by polling, duplicate callbacks do not corrupt terminal state, and fallback attempts create properly isolated attempt rows.
 - [ ] `image_generation_requests.expires_at` is the single authoritative generation deadline; attempts, provider events, deliveries, and bound uploads inherit it through request relations and guards, and no child table carries a duplicated mutable `expires_at` column.
-- [ ] Attempt, provider event, and delivery rows cascade from the request with foreign keys, and the purge hard-deletes the request graph at expiry while a failed physical delete keeps only a `media_storage_objects` row that is removed immediately after the object absence is confirmed.
+- [ ] Attempt, provider event, and delivery rows cascade from the request with foreign keys, and the purge hard-deletes the request graph at expiry while a failed physical delete keeps only the `media_storage_objects` row (and, for `e320`-covered linked rows only, its narrow `e320` private two-reference association) until object absence is confirmed, removing covered linked pairs atomically upon confirmation while reclaiming unlinked legacy rows remains ordinary journal-only removal and proves no tenant coverage with no retroclassification.
+- [ ] Under the accepted `e320` authorization (approved implementation contract, not yet deployed or activated), the private `project_id`-to-journal association is created atomically at reservation before any storage I/O, survives graph or parent deletion even past the cleanup overrun alert threshold until confirmed closure, stores no `api_key_id`, generation/request/attempt/provider/webhook ID, content, cost, or coordinates, has no secondary uses, enforces no TTL completion or early deletion, performs no retroclassification or data backfill, and keeps `e259` inactive.
 - [ ] Unknown, unmatched, expired, and late webhooks return a generic 200 and persist no row, no hash, and no payload, under the same uniform provider webhook rate limit as matched callbacks.
 - [ ] Read, status, and download paths return 404 at and after expiry.
 - [ ] Polling, fallback, finalization, and outbound delivery no-op for expired generations.
@@ -491,7 +506,7 @@ Drivers must not be considered testable enough until both webhook and polling pa
 ## Constraints / Non-goals
 
 - This directive defines image-generation async lifecycle behavior only.
-- Retention deadline, encryption, key custody, and physical object deletion are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`; this directive states how lifecycle records observe the generation `expires_at`. The planned typed no-TTL summary projection is not yet implemented and never retains prompts, payloads, URLs, keys, idempotency hashes, or costs.
+- Retention deadline, encryption, key custody, and physical object deletion are owned by `substrate/directives/images/DRC-generation-scoped-media-retention.md`; this directive states how lifecycle records observe the generation `expires_at`. The planned typed no-TTL summary projection is not yet implemented and never retains prompts, payloads, URLs, keys, idempotency hashes, or costs. The accepted `e320` private two-reference association is an approved implementation contract only (not yet deployed or activated), keeps `e259` inactive, performs no data backfill or retroclassification, and introduces no API, OpenAPI, SDK, or expectation edits.
 - This directive does not retain orphan provider events or unmatched webhook payloads for any period.
 - This directive does not move model definitions into the database.
 - This directive does not define tenant billing or pricing behavior.

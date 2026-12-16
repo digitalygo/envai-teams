@@ -7,6 +7,7 @@ namespace App\Services\Media;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\MediaBillingAggregate;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -65,7 +66,14 @@ final class MediaBillingAggregateService
     {
         $this->applyContribution(
             $request,
-            fn (ImageGenerationRequestRecord $locked): ?array => $this->pricedContribution($locked),
+            function (ImageGenerationRequestRecord $locked): ?array {
+                $status = $locked->status instanceof \BackedEnum ? $locked->status->value : $locked->status;
+                if (in_array($status, self::TERMINAL_STATUSES, true)) {
+                    app(FallbackBillingPolicy::class)->freezeIfEligible($locked);
+                }
+
+                return $this->pricedContribution($locked);
+            },
         );
 
         $status = $request->status instanceof \BackedEnum ? $request->status->value : $request->status;

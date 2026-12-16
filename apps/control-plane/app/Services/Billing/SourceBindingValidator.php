@@ -31,11 +31,16 @@ final class SourceBindingValidator
 {
     public const string MEDIA_CATEGORY = 'image_generation';
 
+    private readonly FallbackBillingPolicy $fallbackPolicy;
+
     public function __construct(
         private readonly BillingConfig $config,
         private readonly SpriteSettlementTariff $spriteTariffs,
         private readonly ConversionQuoteService $conversionQuotes,
-    ) {}
+        ?FallbackBillingPolicy $fallbackPolicy = null,
+    ) {
+        $this->fallbackPolicy = $fallbackPolicy ?? new FallbackBillingPolicy;
+    }
 
     public function assertReservable(ReservationContext $context, ReservationSource $source): SourceBinding
     {
@@ -386,13 +391,60 @@ final class SourceBindingValidator
             throw new BillingException('billing_settlement_mismatch', 409);
         }
 
+        if ($observationId !== null && $this->fallbackPolicy->hasPolicyPin($request)) {
+            throw new BillingException('billing_settlement_mismatch', 409);
+        }
+        if ($reservation->status === BillingReservation::STATUS_SETTLED) {
+            $request->setRelation('attempts', $this->fallbackPolicy->postedAttempts($request));
+
+            return $this->generationEvidence($request, $observationId);
+        }
+
+        $view = $this->fallbackPolicy->firstChargeView($request, $observationId);
+        if ($view === null) {
+            return SettlementEvidence::unknown(
+                null,
+                null,
+                'media:'.$request->getKey().':all',
+                'unknown_media_cost',
+                $request->created_at->copy()->utc()->toDateString(),
+                self::MEDIA_CATEGORY,
+            );
+        }
+
+        if (array_key_exists(MediaChargeAttestation::KEY, $view->price_breakdown ?? [])
+            || str_starts_with((string) $reservation->settlement_key, 'media-charge-v1:')) {
+            $reservation->refresh();
+            $amount = MediaChargeAttestation::verifiedAmount($view, $reservation);
+            $day = $view->created_at->copy()->utc()->toDateString();
+            $key = 'media:'.$view->getKey().':all';
+            if ($amount === null) {
+                return SettlementEvidence::unknown(null, null, $key, 'unknown_media_cost', $day, self::MEDIA_CATEGORY);
+            }
+            if ($observationId !== null && ($view->attempts()->count() !== 1 || ! $view->attempts()->whereKey($observationId)->exists())) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
+            return SettlementEvidence::known(
+                $amount, $amount->toDecimalString(), $view->price_breakdown[MediaChargeAttestation::KEY]['currency'],
+                $observationId, $key, $day, self::MEDIA_CATEGORY,
+            );
+        }
+
+        return $this->generationEvidence($view, $observationId);
+    }
+
+    public function generationEvidence(ImageGenerationRequestRecord $request, ?string $observationId = null): SettlementEvidence
+    {
         $day = $request->created_at->copy()->utc()->toDateString();
+        $hasPolicyPin = $this->fallbackPolicy->hasPolicyPin($request);
 
         if ($observationId !== null) {
-            $attempt = ImageGenerationAttemptRecord::query()
-                ->whereKey($observationId)
-                ->where('request_id', $request->getKey())
-                ->first();
+            if ($hasPolicyPin) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
+            $attempt = $request->attempts->find($observationId);
 
             if ($attempt === null) {
                 throw new BillingException('billing_settlement_mismatch', 409);
@@ -401,9 +453,38 @@ final class SourceBindingValidator
             return $this->attemptEvidence($attempt, 'media:'.$request->getKey().':'.$attempt->getKey(), $day);
         }
 
-        $attempts = ImageGenerationAttemptRecord::query()
-            ->where('request_id', $request->getKey())
-            ->get();
+        if ($hasPolicyPin) {
+            if (! $this->fallbackPolicy->hasValidPolicyPin($request)) {
+                return SettlementEvidence::unknown(
+                    null,
+                    null,
+                    'media:'.$request->getKey().':all',
+                    'invalid_billing_policy',
+                    $day,
+                    self::MEDIA_CATEGORY,
+                );
+            }
+
+            if ($request->status instanceof GenerationStatus && $request->status->isTerminal()) {
+                $customerCharge = $this->fallbackPolicy->resolveCustomerCharge($request);
+
+                if ($customerCharge !== null) {
+                    $chargeAmount = Money::fromDecimal($customerCharge['amount']);
+
+                    return SettlementEvidence::known(
+                        $chargeAmount,
+                        $chargeAmount->toDecimalString(),
+                        $customerCharge['currency'],
+                        null,
+                        'media:'.$request->getKey().':policy:'.FallbackBillingPolicy::VERSION,
+                        $day,
+                        self::MEDIA_CATEGORY,
+                    );
+                }
+            }
+        }
+
+        $attempts = $request->attempts;
 
         $submitted = $attempts->filter(fn (ImageGenerationAttemptRecord $attempt): bool => $this->wasSubmitted($attempt));
         $key = 'media:'.$request->getKey().':all';
@@ -488,7 +569,7 @@ final class SourceBindingValidator
 
     private function wasSubmitted(ImageGenerationAttemptRecord $attempt): bool
     {
-        if ($attempt->submitted_at !== null || $attempt->provider_request_id !== null || $attempt->provider_job_id !== null) {
+        if ($attempt->submitted_at !== null || $attempt->getRawOriginal('provider_request_id') !== null || $attempt->getRawOriginal('provider_job_id') !== null) {
             return true;
         }
 
