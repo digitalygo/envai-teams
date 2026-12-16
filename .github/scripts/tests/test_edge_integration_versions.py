@@ -12,9 +12,11 @@ EDGE_GOMOD_PATH = REPO_ROOT / "infra" / "edge" / "go.mod"
 EXECUTION_PLANE_GOMOD_PATH = REPO_ROOT / "apps" / "execution-plane" / "go.mod"
 EDGE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.edge"
 EXECUTION_PLANE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.execution-plane"
+CONSOLE_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.console"
+CONSOLE_CADDY_GOMOD_PATH = REPO_ROOT / "apps" / "console" / "caddy" / "go.mod"
 SCENARIO_GATEWAY_DOCKERFILE_PATH = REPO_ROOT / "Dockerfile.scenario-gateway"
-GO_TOOLCHAIN_VERSION = "1.26.10"
-GO_TOOLCHAIN_DIGEST = "9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca"
+GO_TOOLCHAIN_VERSION = "1.26.12"
+GO_TOOLCHAIN_DIGEST = "331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef"
 
 FUNCTION_START_PATTERN = re.compile(r"^(?P<name>[a-z_]+)\(\) \{", re.MULTILINE)
 GO_DIRECTIVE_PATTERN = re.compile(r"^go\s+(?P<version>\S+)\s*$", re.MULTILINE)
@@ -24,7 +26,7 @@ GOLANG_IMAGE_PATTERN = re.compile(
     re.MULTILINE,
 )
 
-VALID_GO_MOD = "module example.com/edge\n\ngo 1.26.10\n\nrequire github.com/caddyserver/caddy/v2 v2.11.7\n"
+VALID_GO_MOD = "module example.com/edge\n\ngo 1.26.12\n\nrequire github.com/caddyserver/caddy/v2 v2.11.7\n"
 PROVENANCE_START = 'log "first-party caddy build provenance"'
 PROVENANCE_END = 'log "runtime metadata and context hygiene"'
 
@@ -73,12 +75,12 @@ class GomodEntryParsingTests(unittest.TestCase):
     def test_go_directive_with_prefix(self):
         result = self.run_entry(VALID_GO_MOD, "go", "go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "go1.26.10")
+        self.assertEqual(result.stdout, "go1.26.12")
 
     def test_go_directive_without_prefix(self):
         result = self.run_entry(VALID_GO_MOD, "go")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "1.26.10")
+        self.assertEqual(result.stdout, "1.26.12")
 
     def test_single_line_require(self):
         result = self.run_entry(VALID_GO_MOD, "github.com/caddyserver/caddy/v2")
@@ -86,18 +88,18 @@ class GomodEntryParsingTests(unittest.TestCase):
         self.assertEqual(result.stdout, "v2.11.7")
 
     def test_block_require(self):
-        gomod = "module example.com/edge\n\ngo 1.26.10\n\nrequire (\n\tgithub.com/caddyserver/caddy/v2 v2.11.7\n)\n"
+        gomod = "module example.com/edge\n\ngo 1.26.12\n\nrequire (\n\tgithub.com/caddyserver/caddy/v2 v2.11.7\n)\n"
         result = self.run_entry(gomod, "github.com/caddyserver/caddy/v2")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "v2.11.7")
 
     def test_missing_entry_fails(self):
-        result = self.run_entry("module example.com/edge\n\ngo 1.26.10\n", "github.com/caddyserver/caddy/v2")
+        result = self.run_entry("module example.com/edge\n\ngo 1.26.12\n", "github.com/caddyserver/caddy/v2")
         self.assertEqual(result.returncode, 1)
         self.assertIn("exactly one", result.stderr)
 
     def test_duplicate_entry_fails(self):
-        gomod = "module example.com/edge\n\ngo 1.26.9\ngo 1.26.10\n"
+        gomod = "module example.com/edge\n\ngo 1.26.9\ngo 1.26.12\n"
         result = self.run_entry(gomod, "go", "go")
         self.assertEqual(result.returncode, 1)
         self.assertIn("exactly one", result.stderr)
@@ -142,12 +144,12 @@ class EdgeProvenanceAssertionsTests(unittest.TestCase):
 
     def test_security_floors_remain_enforced(self):
         for fragment in (
-            'require_ge "${expected_go#go}" "1.26.10"',
+            'require_ge "${expected_go#go}" "1.26.12"',
             'require_ge "${expected_caddy}" "v2.11.4"',
             'require_ge "${expected_go_jose}" "v4.1.6"',
             'require_ge "$(module_version github.com/go-jose/go-jose/v4)" "v4.1.6"',
             'require_ge "$(module_version golang.org/x/crypto)" "v0.55.0"',
-            'require_ge "$(module_version golang.org/x/net)" "v0.62.0"',
+            'require_ge "$(module_version golang.org/x/net)" "v0.64.0"',
             'require_ge "$(module_version golang.org/x/text)" "v0.39.0"',
             'require_ge "$(module_version google.golang.org/grpc)" "v1.83.2"',
         ):
@@ -222,14 +224,14 @@ class ProvenanceGateTests(unittest.TestCase):
         major, minor, patch = cls.declared_go[2:].split(".")
         cls.stale_go = f"go{major}.{minor}.{int(patch) + 1}"
 
-    def run_gate(self, stub_go: str, stub_caddy: str, context_dir: Path | None = None, net_version: str = "v0.62.0", jose_version: str = "v4.1.6"):
+    def run_gate(self, stub_go: str, stub_caddy: str, context_dir: Path | None = None, net_version: str = "v0.64.0", jose_version: str = "v4.1.6"):
         environment = dict(os.environ, STUB_GO=stub_go, STUB_CADDY=stub_caddy, STUB_NET=net_version, STUB_JOSE=jose_version)
         if context_dir is not None:
             environment["STUB_CONTEXT_DIR"] = str(context_dir)
         return subprocess.run(["bash", "-c", self.harness], text=True, capture_output=True, env=environment)
 
     def test_gate_accepts_build_matching_patched_manifest(self):
-        self.assertEqual(self.declared_go, "go1.26.10")
+        self.assertEqual(self.declared_go, "go1.26.12")
         result = self.run_gate(self.declared_go, self.declared_caddy)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("matches infra/edge/go.mod", result.stdout)
@@ -239,11 +241,11 @@ class ProvenanceGateTests(unittest.TestCase):
             context_dir = Path(tmp)
             manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
             (context_dir / "go.mod").write_text(
-                GO_DIRECTIVE_PATTERN.sub("go 1.26.11", manifest), encoding="utf-8"
+                GO_DIRECTIVE_PATTERN.sub("go 1.26.13", manifest), encoding="utf-8"
             )
-            result = self.run_gate("go1.26.11", self.declared_caddy, context_dir)
+            result = self.run_gate("go1.26.13", self.declared_caddy, context_dir)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("matches infra/edge/go.mod (go1.26.11)", result.stdout)
+        self.assertIn("matches infra/edge/go.mod (go1.26.13)", result.stdout)
 
     def test_gate_accepts_patched_jose_module(self):
         result = self.run_gate(self.declared_go, self.declared_caddy)
@@ -274,7 +276,7 @@ class ProvenanceGateTests(unittest.TestCase):
         self.assertIn(self.declared_go, result.stderr)
 
     def test_gate_rejects_matching_but_vulnerable_go_toolchains(self):
-        for version in ("1.26.8", "1.26.9"):
+        for version in ("1.26.8", "1.26.9", "1.26.10", "1.26.11"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
                 context_dir = Path(tmp)
                 manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
@@ -283,26 +285,26 @@ class ProvenanceGateTests(unittest.TestCase):
                 )
                 result = self.run_gate(f"go{version}", self.declared_caddy, context_dir)
             self.assertEqual(result.returncode, 1)
-            self.assertIn("declared go toolchain is not older than 1.26.10", result.stderr)
+            self.assertIn("declared go toolchain is not older than 1.26.12", result.stderr)
             self.assertIn(f"got '{version}'", result.stderr)
 
     def test_gate_accepts_future_patched_network_module(self):
-        result = self.run_gate(self.declared_go, self.declared_caddy, net_version="v0.63.0")
+        result = self.run_gate(self.declared_go, self.declared_caddy, net_version="v0.65.0")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("x/net is not older than v0.62.0", result.stdout)
+        self.assertIn("x/net is not older than v0.64.0", result.stdout)
 
     def test_gate_rejects_vulnerable_network_module(self):
-        for version in ("v0.59.0", "v0.60.0", "v0.61.0"):
+        for version in ("v0.59.0", "v0.60.0", "v0.61.0", "v0.62.0", "v0.63.0"):
             with self.subTest(version=version):
                 result = self.run_gate(self.declared_go, self.declared_caddy, net_version=version)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("x/net is not older than v0.62.0", result.stderr)
+                self.assertIn("x/net is not older than v0.64.0", result.stderr)
                 self.assertIn(f"got '{version}'", result.stderr)
 
     def test_gate_rejects_missing_network_module(self):
         result = self.run_gate(self.declared_go, self.declared_caddy, net_version="")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("x/net is not older than v0.62.0", result.stderr)
+        self.assertIn("x/net is not older than v0.64.0", result.stderr)
         self.assertIn("got ''", result.stderr)
 
     def test_gate_rejects_stale_caddy_module(self):
@@ -314,19 +316,19 @@ class ProvenanceGateTests(unittest.TestCase):
 
 class GoToolchainPinAlignmentTests(unittest.TestCase):
     def test_module_toolchains_meet_security_floor(self):
-        for path in (EXECUTION_PLANE_GOMOD_PATH, EDGE_GOMOD_PATH):
+        for path in (EXECUTION_PLANE_GOMOD_PATH, EDGE_GOMOD_PATH, CONSOLE_CADDY_GOMOD_PATH):
             with self.subTest(module=path):
                 directive = GO_DIRECTIVE_PATTERN.search(path.read_text(encoding="utf-8"))
                 self.assertIsNotNone(directive)
                 version = tuple(map(int, directive.group("version").split(".")))
-                self.assertGreaterEqual(version, (1, 26, 10))
+                self.assertGreaterEqual(version, (1, 26, 12))
 
     def test_edge_network_module_meets_security_floor(self):
         manifest = EDGE_GOMOD_PATH.read_text(encoding="utf-8")
         requirement = re.search(r"^\s*golang\.org/x/net\s+v([0-9]+\.[0-9]+\.[0-9]+)\s", manifest, re.MULTILINE)
         self.assertIsNotNone(requirement)
         version = tuple(map(int, requirement.group(1).split(".")))
-        self.assertGreaterEqual(version, (0, 62, 0))
+        self.assertGreaterEqual(version, (0, 64, 0))
 
     def test_execution_plane_dockerfile_matches_go_mod(self):
         directive = GO_DIRECTIVE_PATTERN.search(EXECUTION_PLANE_GOMOD_PATH.read_text(encoding="utf-8"))
@@ -346,6 +348,12 @@ class GoToolchainPinAlignmentTests(unittest.TestCase):
         images = golang_images_in_dockerfile(EDGE_DOCKERFILE_PATH)
         self.assertEqual(images, [(directive.group("version"), "3.24", GO_TOOLCHAIN_DIGEST)])
 
+    def test_console_dockerfile_matches_go_mod(self):
+        directive = GO_DIRECTIVE_PATTERN.search(CONSOLE_CADDY_GOMOD_PATH.read_text(encoding="utf-8"))
+        self.assertIsNotNone(directive)
+        images = golang_images_in_dockerfile(CONSOLE_DOCKERFILE_PATH)
+        self.assertEqual(images, [(directive.group("version"), "3.24", GO_TOOLCHAIN_DIGEST)])
+
     def test_scenario_gateway_dockerfile_uses_patched_go_toolchain(self):
         self.assertEqual(
             golang_images_in_dockerfile(SCENARIO_GATEWAY_DOCKERFILE_PATH),
@@ -357,10 +365,11 @@ class GoToolchainPinAlignmentTests(unittest.TestCase):
             *golang_images_in_dockerfile(EXECUTION_PLANE_DOCKERFILE_PATH),
             *golang_images_in_dockerfile(EDGE_DOCKERFILE_PATH),
             *golang_images_in_dockerfile(SCENARIO_GATEWAY_DOCKERFILE_PATH),
+            *golang_images_in_dockerfile(CONSOLE_DOCKERFILE_PATH),
         ]
         self.assertEqual(
             image_references,
-            [(GO_TOOLCHAIN_VERSION, "3.24", GO_TOOLCHAIN_DIGEST)] * 4,
+            [(GO_TOOLCHAIN_VERSION, "3.24", GO_TOOLCHAIN_DIGEST)] * 5,
         )
 
 
