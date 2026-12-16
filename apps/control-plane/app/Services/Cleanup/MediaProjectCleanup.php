@@ -24,9 +24,14 @@ final class MediaProjectCleanup
         private readonly MediaRemovalCoverage $coverage,
     ) {}
 
+    public function usesSharedPurge(string $projectId): bool
+    {
+        return $this->coverage->enabled() || DB::table('media_writer_epochs')->where('project_id', $projectId)->exists();
+    }
+
     public function purge(string $projectId): void
     {
-        if ($this->coverage->enabled() || DB::table('media_writer_epochs')->where('project_id', $projectId)->exists()) {
+        if ($this->usesSharedPurge($projectId)) {
             $this->generations->purgeExpiredRequests(projectId: $projectId);
             $this->generations->purgeExpiredUploads(projectId: $projectId);
 
@@ -48,7 +53,7 @@ final class MediaProjectCleanup
             ->where('project_id', $projectId)
             ->where(function ($query) use ($deleteRequests): void {
                 $query->where(function ($unbound): void {
-                    $unbound->whereNull('request_id')->where('expires_at', '<=', now());
+                    $unbound->whereNull('request_id')->whereRaw('expires_at <= clock_timestamp()');
                 });
 
                 if ($deleteRequests !== []) {
@@ -77,7 +82,7 @@ final class MediaProjectCleanup
                     ->where('project_id', $projectId)
                     ->whereIn('id', $uploadIds)
                     ->whereNull('request_id')
-                    ->where('expires_at', '<=', now())
+                    ->whereRaw('expires_at <= clock_timestamp()')
                     ->delete();
             }
 

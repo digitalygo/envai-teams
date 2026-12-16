@@ -247,11 +247,17 @@ final class ContentCleanupService
 
     private function executeProject(ContentCleanupIntent $intent): bool
     {
-        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject((string) $intent->project_id);
+        $projectId = (string) $intent->project_id;
+        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject($projectId);
 
-        $this->mediaCleanup->purge((string) $intent->project_id);
+        $sharedPurge = $this->mediaCleanup->usesSharedPurge($projectId);
+        if (! $sharedPurge && ! $this->dependenciesCompleted($intent)) {
+            return false;
+        }
 
-        return $this->dependenciesCompleted($intent);
+        $this->mediaCleanup->purge($projectId);
+
+        return ! $sharedPurge || $this->dependenciesCompleted($intent);
     }
 
     private function executeCompany(ContentCleanupIntent $intent): bool
