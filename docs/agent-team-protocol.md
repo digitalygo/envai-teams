@@ -92,6 +92,8 @@ Every event uses one envelope.
 - `ts`: RFC 3339 timestamp.
 - `chat_id`: the chat this event belongs to.
 - `turn_id`: the orchestrator completion id of the turn; null for `ping`.
+  ATP v3 flushes a wire-only readiness `ping` immediately after any replay,
+  then continues emitting periodic pings while the connection stays open.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   `approval.response` (which echoes the user, not an agent), and the chat-level
   `chat.title.updated` and `chat.cron.wakeup` events.
