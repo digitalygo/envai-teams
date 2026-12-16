@@ -176,9 +176,10 @@ function ordinaryMediaS3(?string $withoutMetadata = null): MockHandler
         'throw' => true,
         'retries' => 3,
         'options' => config('filesystems.disks.s3.options'),
-        'handler' => static function (CommandInterface $command, RequestInterface $request) use ($mock, $withoutMetadata) {
-            return $mock($command, $request)->then(static function (Result $result) use ($command, $withoutMetadata): Result {
+        'handler' => static function (CommandInterface $command, RequestInterface $request) use ($mock, &$withoutMetadata) {
+            return $mock($command, $request)->then(static function (Result $result) use ($command, &$withoutMetadata): Result {
                 if ($command->getName() === $withoutMetadata) {
+                    $withoutMetadata = null;
                     unset($result['@metadata']);
                 }
 
