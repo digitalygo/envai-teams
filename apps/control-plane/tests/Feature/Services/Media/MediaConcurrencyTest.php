@@ -43,6 +43,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use League\Flysystem\UnableToWriteFile;
 use Psr\Http\Message\RequestInterface;
 use Tests\Support\ConcurrentDatabaseWorker;
 
@@ -199,7 +200,7 @@ it('keeps S3 outside nested upload and generated compensation and refuses duplic
     } finally {
         DB::rollBack();
     }
-    expect($generate)->toThrow(League\Flysystem\UnableToWriteFile::class);
+    expect($generate)->toThrow(UnableToWriteFile::class);
     $journal = MediaStorageObject::query()->where('request_id', $request->getKey())->sole();
     expect($journal->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
         ->and($journal->delete_state)->toBe(MediaObjectJournal::STATE_DELETE_PENDING)
