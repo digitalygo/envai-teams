@@ -841,3 +841,24 @@ func TestParentToolHistoryPrivacyDiagnosticsStayRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDispatchPrivacyDiagnosticsDoNotLogRejectedArguments(t *testing.T) {
+	turn := newTrustTurn(t, trustProjectA)
+	ctx := pii.WithTurn(context.Background(), turn)
+	buffer := captureAssistantDiagnosticLog(t)
+	arguments := `{"private_document":"alice@example.test","account":123456789}`
+	unsafe := []ToolCall{{ID: "private_id", Name: "private_tool", Arguments: arguments}}
+	protected, err := prepareToolDispatch(ctx, turn, unsafe)
+	if protected != nil || !errors.Is(err, ErrPrivacyBoundary) {
+		t.Fatalf("unsafe dispatch did not fail closed: %v", err)
+	}
+	logs := buffer.String()
+	if !strings.Contains(logs, "stage=tool_dispatch rejected_field=tool_call_arguments reason=unsupported_json rejected_kind=numeric_long_digit_sequence") {
+		t.Error("missing typed tool dispatch rejection")
+	}
+	for _, forbidden := range []string{"private_document", "alice@example.test", "123456789", "private_id", "private_tool"} {
+		if strings.Contains(logs, forbidden) {
+			t.Error("unexpected private input in tool dispatch diagnostic")
+		}
+	}
+}

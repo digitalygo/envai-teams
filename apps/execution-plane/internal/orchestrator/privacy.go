@@ -415,8 +415,11 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	if turn == nil || approvedCallProvenanceValid(ctx, turn, call) {
 		return call, nil
 	}
-	outbound, err := protectToolCallArguments(ctx, turn, call)
+	startedAt := time.Now()
+	diagnostic := newPrivacyArgumentsDiagnostic()
+	outbound, detail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
 	if err != nil {
+		logToolDispatchProtectionFailure(ctx, turn, err, detail, diagnostic, time.Since(startedAt))
 		return ToolCall{}, PrivacyBoundaryError(err)
 	}
 	return outbound, nil

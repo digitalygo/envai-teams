@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 )
@@ -108,5 +111,49 @@ func TestProtectedNativeListingKeepsFilenameAndReadMasksFileBody(t *testing.T) {
 	}
 	if !strings.Contains(listed, name) || !fileArgument || fileContents != "Contact [EMAIL_1]" {
 		t.Fatalf("listing=%q exact filename=%v read result=%q", listed, fileArgument, fileContents)
+	}
+}
+
+func TestFreshProtectedChartProposalStopsBeforeClientToolDispatchOnUnsafeOperand(t *testing.T) {
+	_, turn := newPrivacyRuntimeTurn(t, &detachedToggleAnalyzer{}, "cht_1", "cmpl_1")
+	ctx := context.Background()
+	const safe = `{"type":"bar","title":"Projected series","labels":["A","B"],"version":1,"datasets":[{"label":"Amount","data":[-2.5,3]}]}`
+	const unsafe = `{"type":"bar","title":"Projected series","labels":["A","B"],"version":1,"datasets":[{"label":"Amount","data":[-2.5,123456789]}]}`
+	if proposal, err := prepareToolDispatch(ctx, turn, []ToolCall{clientToolCall("call_fixture", "render_chart", safe)}); err != nil || len(proposal) != 1 {
+		t.Fatalf("ordinary chart operands rejected: %v", err)
+	}
+
+	logs := captureAssistantDiagnosticLog(t)
+	team := testTeam(nil, member("researcher", nil))
+	team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "render_chart"}}
+	provider := newFakeProvider([]providerHandler{
+		respondUsage("", 10, 20, clientToolCall("call_fixture", "render_chart", unsafe)),
+	}, nil)
+	signer := &privacySigningCapture{}
+	rt := newTestRuntime(&fakeResolver{team: team}, provider)
+	rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("render_chart", 50*time.Millisecond)}})
+	req := testRequest("cht_1", testUser("Create synthetic data chart"))
+	req.ProjectID = trustProjectA
+	req.CompletionID, req.Anonymize, req.PrivacyTurn = "cmpl_1", true, turn
+	req.ClientTools = clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
+	var buffer EventBuffer
+	completion, err := rt.ExecuteTurn(ctx, req, &buffer)
+	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
+		t.Fatalf("unsafe chart did not fail closed: status=%s error=%v", completion.Status, err)
+	}
+	for i, event := range buffer.Events() {
+		if event.Type == EventAgentToolRequest || event.Type == EventAgentToolResult {
+			t.Fatalf("tool event escaped the dispatch boundary at index %d", i)
+		}
+	}
+	failed, ok := lastEventOfType(buffer.Events(), EventTurnFailed)
+	if !ok || failed.Payload["code"] != "pii_protection_failed" || signer.payload != "" {
+		t.Fatal("expected privacy terminal event and no broker signing")
+	}
+	captured := logs.String()
+	parsed := strings.Index(captured, "stage=assistant_response outcome=succeeded")
+	refused := strings.Index(captured, "stage=tool_dispatch rejected_field=tool_call_arguments reason=unsupported_json rejected_kind=numeric_long_digit_sequence")
+	if parsed < 0 || refused < parsed || strings.Contains(captured, "123456789") {
+		t.Fatal("expected ordered, redacted response validation then dispatch rejection")
 	}
 }
