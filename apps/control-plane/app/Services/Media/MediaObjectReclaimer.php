@@ -267,8 +267,8 @@ final class MediaObjectReclaimer
             if ($linked && ! $this->coverage->qualified($journal->disk, $storage)) {
                 return false;
             }
-            if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
-                return false;
+            if ($storage instanceof AwsS3V3Adapter) {
+                return ! $linked && DB::transactionLevel() === 0 && MediaS3Operations::delete($storage, $journal->object_key);
             }
             $deleted = $storage->delete($journal->object_key) === true;
             if (! $linked) {

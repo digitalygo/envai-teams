@@ -16,6 +16,7 @@ use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaEncryptionService;
 use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\MediaS3Operations;
 use App\Services\Media\StagedUploadService;
 use DateTimeInterface;
 use Illuminate\Filesystem\AwsS3V3Adapter;
@@ -262,7 +263,10 @@ final class ArtifactStorageService
                 if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
                     return;
                 }
-                if ($storage->delete($journal->object_key) || $storage->exists($journal->object_key) === false) {
+                $deleted = $storage instanceof AwsS3V3Adapter
+                    ? MediaS3Operations::delete($storage, $journal->object_key)
+                    : $storage->delete($journal->object_key) || $storage->exists($journal->object_key) === false;
+                if ($deleted) {
                     MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
 
                     return;

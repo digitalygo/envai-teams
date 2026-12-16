@@ -8,8 +8,6 @@ use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use App\Services\Tenancy\TenantLocks;
-use Aws\CommandInterface;
-use Aws\Middleware;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Filesystem\AwsS3V3Adapter;
@@ -161,7 +159,7 @@ final class MediaObjectJournal
             $journal->syncOriginalAttribute('send_state');
         });
 
-        $stored = $s3 ? $this->putOnce($storage, $journal->object_key, $payload) : $storage->put($journal->object_key, $payload);
+        $stored = $s3 ? MediaS3Operations::putOnce($storage, $journal->object_key, $payload) : $storage->put($journal->object_key, $payload);
         if ($stored !== true) {
             throw new RuntimeException($journal->request_id === null ? 'Failed to store image upload.' : 'Failed to store generated artifact.');
         }
@@ -174,27 +172,6 @@ final class MediaObjectJournal
             $journal->send_state = self::SEND_TERMINAL;
             $journal->syncOriginalAttribute('send_state');
         }
-    }
-
-    private function putOnce(AwsS3V3Adapter $storage, string $key, string $payload): bool
-    {
-        $attempts = 0;
-        $stored = $storage->put($key, $payload, [
-            'before_upload' => static function (CommandInterface $command) use (&$attempts): void {
-                if ($command->getName() !== 'PutObject') {
-                    throw new RuntimeException('Unexpected media upload command.');
-                }
-                $command['@retries'] = 0;
-                $command['@http']['allow_redirects'] = false;
-                $command->getHandlerList()->appendAttempt(Middleware::tap(static function () use (&$attempts): void {
-                    if (++$attempts !== 1) {
-                        throw new RuntimeException('Repeated media upload attempt.');
-                    }
-                }));
-            },
-        ]);
-
-        return $stored === true && $attempts === 1;
     }
 
     private function identity(MediaStorageObject $journal): Builder

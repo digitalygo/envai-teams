@@ -13,6 +13,7 @@ use App\Services\AI\Lifecycle\ImageStorageDiskResolver;
 use App\Services\Media\ManagedMediaObjectKey;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
+use App\Services\Media\MediaS3Operations;
 use App\Services\Media\StagedUploadService;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
@@ -240,8 +241,8 @@ final class Upload
     {
         try {
             $storage = Storage::disk($disk);
-            if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
-                return false;
+            if ($storage instanceof AwsS3V3Adapter) {
+                return DB::transactionLevel() === 0 && MediaS3Operations::delete($storage, $path);
             }
 
             if ($storage->delete($path) === true) {

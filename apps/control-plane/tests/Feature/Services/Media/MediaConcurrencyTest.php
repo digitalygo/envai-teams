@@ -159,7 +159,7 @@ function syntheticProjectCut(string $projectId): ContentCleanupIntent
     return $intent;
 }
 
-function ordinaryMediaS3(): MockHandler
+function ordinaryMediaS3(?string $withoutMetadata = null): MockHandler
 {
     test()->ordinaryS3 = true;
     $mock = new MockHandler;
@@ -176,7 +176,15 @@ function ordinaryMediaS3(): MockHandler
         'throw' => true,
         'retries' => 3,
         'options' => config('filesystems.disks.s3.options'),
-        'handler' => $mock,
+        'handler' => static function (CommandInterface $command, RequestInterface $request) use ($mock, $withoutMetadata) {
+            return $mock($command, $request)->then(static function (Result $result) use ($command, $withoutMetadata): Result {
+                if ($command->getName() === $withoutMetadata) {
+                    unset($result['@metadata']);
+                }
+
+                return $result;
+            });
+        },
     ];
     config(['filesystems.default' => 'ordinary-s3', 'filesystems.disks.ordinary-s3' => $config, 'envai.media.encryption_enabled' => false]);
 
@@ -208,10 +216,12 @@ it('keeps S3 outside nested upload and generated compensation and refuses duplic
         ->and($mock->count())->toBe(1);
 });
 
-it('commits ordinary send authority and drains only a successful single S3 PUT', function (bool $timeout): void {
-    $mock = ordinaryMediaS3();
+it('commits ordinary send authority and drains only a successful single S3 PUT', function (bool $timeout, ?int $putStatus, ?int $deleteStatus): void {
+    $mock = ordinaryMediaS3($putStatus === null ? 'PutObject' : ($deleteStatus === null ? 'DeleteObject' : null));
+    $unknown = $timeout || $putStatus !== 200;
+    $drains = ! $unknown && $deleteStatus === 204;
     $observed = [];
-    $mock->append(function (CommandInterface $command, RequestInterface $request) use (&$observed, $timeout) {
+    $mock->append(function (CommandInterface $command, RequestInterface $request) use (&$observed, $timeout, $putStatus) {
         $row = $this->tertiary->table('media_storage_objects')->where('disk', 'ordinary-s3')->sole();
         $observed = [
             DB::transactionLevel(), $command->getName(), $command['@retries'], $command['@http']['allow_redirects'],
@@ -219,10 +229,10 @@ it('commits ordinary send authority and drains only a successful single S3 PUT',
             $this->tertiary->table('pending_media_removals')->where('media_storage_object_id', $row->id)->exists(),
         ];
 
-        return $timeout ? new AwsException('timeout', $command, ['connection_error' => true]) : new Result([]);
-    }, new Result([]), new Result([]));
+        return $timeout ? new AwsException('timeout', $command, ['connection_error' => true]) : new Result(['@metadata' => ['statusCode' => $putStatus]]);
+    }, new Result(['@metadata' => ['statusCode' => $deleteStatus]]), new Result(['@metadata' => ['statusCode' => 204]]));
     $upload = fn () => app(Upload::class)->handle(syntheticUpload(), $this->mediaContext);
-    if ($timeout) {
+    if ($unknown) {
         expect($upload)->toThrow(MediaPipelineException::class);
     } else {
         $record = $upload();
@@ -232,21 +242,24 @@ it('commits ordinary send authority and drains only a successful single S3 PUT',
     $row = MediaStorageObject::query()->where('disk', 'ordinary-s3')->sole();
     expect($observed)->toBe([0, 'PutObject', 0, false, false, MediaObjectJournal::SEND_UNKNOWN, true, false])
         ->and($mock->count())->toBe(2)
-        ->and($row->send_state)->toBe($timeout ? MediaObjectJournal::SEND_UNKNOWN : MediaObjectJournal::SEND_TERMINAL)
-        ->and($row->delete_state)->toBe($timeout ? MediaObjectJournal::STATE_DELETE_PENDING : MediaObjectJournal::STATE_WRITTEN)
+        ->and($row->send_state)->toBe($unknown ? MediaObjectJournal::SEND_UNKNOWN : MediaObjectJournal::SEND_TERMINAL)
+        ->and($row->delete_state)->toBe($unknown ? MediaObjectJournal::STATE_DELETE_PENDING : MediaObjectJournal::STATE_WRITTEN)
         ->and(DB::table('media_writer_epochs')->count())->toBe(0);
     $intent = syntheticProjectCut($this->mediaProject->getKey());
     $cleanup = app(ContentCleanupService::class);
     $reclaimer = app(MediaObjectReclaimer::class);
     expect($cleanup->process($intent->getKey()))->toBeFalse()
         ->and($mock->count())->toBe(2)
-        ->and($reclaimer->reclaim())->toBe($timeout ? 0 : 1)
+        ->and($reclaimer->reclaim())->toBe($drains ? 1 : 0)
         ->and($mock->getLastCommand()->getName())->toBe('DeleteObject')
         ->and($mock->getLastCommand()['Key'])->toBe($row->object_key)
         ->and($mock->getLastCommand()['@retries'])->toBeNull()
+        ->and($mock->getLastCommand()['@http']['allow_redirects'])->toBeFalse()
         ->and($mock->count())->toBe(1);
-    if ($timeout) {
+    if (! $drains) {
         expect($row->fresh()->delete_attempts)->toBe(1)->and($row->fresh()->next_attempt_at)->not->toBeNull();
+    }
+    if ($unknown) {
         $mock->append(fn (CommandInterface $command) => new S3Exception('missing', $command, ['response' => new Response(404)]));
         $row->refresh()->update(['next_attempt_at' => null]);
         expect($reclaimer->reclaim())->toBe(0)
@@ -259,13 +272,24 @@ it('commits ordinary send authority and drains only a successful single S3 PUT',
             ->and($row->fresh()->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
             ->and($mock->count())->toBe(0);
     } else {
+        if (! $drains) {
+            $row->refresh()->update(['next_attempt_at' => null]);
+            expect($reclaimer->reclaim())->toBe(1)->and($mock->count())->toBe(0);
+        }
         expect($row->fresh())->toBeNull();
     }
     expect($cleanup->process($intent->getKey()))->toBeFalse()
         ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
         ->and($intent->fresh()->finished_at)->toBeNull()
         ->and($intent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed');
-})->with(['retryable timeout' => true, 'single success' => false]);
+})->with([
+    'retryable timeout' => [true, 200, 204],
+    'single success' => [false, 200, 204],
+    'unexpected put' => [false, 202, 204],
+    'missing put metadata' => [false, null, 204],
+    'unexpected delete' => [false, 200, 200],
+    'missing delete metadata' => [false, 200, null],
+]);
 
 it('commits attribution and send authority before upload and gates both purge orders across retries', function (bool $schedulerFirst): void {
     $projectId = syntheticWriterEpoch();
