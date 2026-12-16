@@ -1,7 +1,7 @@
 'use client';
 
 import type { FormEvent } from 'react';
-import type { FileContentError, FilePathError } from '@/lib/filesystem/paths';
+import type { FileContentError, validateWorkspaceCreatePath } from '@/lib/filesystem/paths';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
@@ -16,7 +16,7 @@ export type CreateFileFormProps = {
   content: string;
   skillName: string;
   skillPath: string | null;
-  pathError: FilePathError | null;
+  pathError: ReturnType<typeof validateWorkspaceCreatePath>;
   contentError: FileContentError | null;
   pending: boolean;
   onPathChange: (value: string) => void;

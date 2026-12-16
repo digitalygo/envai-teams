@@ -405,6 +405,23 @@ describe('filesystem explorer', () => {
     expect(createWorkspaceFile).not.toHaveBeenCalled();
   });
 
+  it('blocks manual creation inside the managed Wiki and keeps ordinary folders writable', async () => {
+    const user = userEvent.setup();
+    renderExplorer('/wiki', directory('/wiki'));
+    await user.click(await screen.findByRole('button', { name: 'Crea file' }));
+    const path = screen.getByLabelText('Percorso del file');
+    await user.type(path, '/wiki/nota.md');
+    await user.type(screen.getByLabelText('Contenuto iniziale'), 'Nota di test');
+
+    expect(path).toHaveAccessibleDescription(filesystemMessages.errors.managedWikiCreatePath);
+    expect(submitButton('Crea file')).toBeDisabled();
+    expect(createWorkspaceFile).not.toHaveBeenCalled();
+
+    await user.clear(path);
+    await user.type(path, '/wiki-notes/nota.md');
+    expect(submitButton('Crea file')).toBeEnabled();
+  });
+
   it('creates a nested text file through the existing file endpoint', async () => {
     const user = userEvent.setup();
     renderExplorer('/');
