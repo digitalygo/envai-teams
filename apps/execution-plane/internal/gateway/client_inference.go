@@ -35,6 +35,7 @@ const (
 	clientInferenceMaxFrameBytes      = 1 << 20
 	clientInferenceMaxAggregateBytes  = 1 << 20
 	clientInferenceMaxFrames          = 1024
+	clientInferenceMaxDeltaFrames     = clientInferenceMaxFrames - 1
 	clientInferenceBeginTimeout       = 30 * time.Second
 	clientInferenceReadTimeout        = 2 * time.Minute
 	clientInferenceWriteTimeout       = 10 * time.Second
@@ -450,7 +451,7 @@ func (b *clientInferenceBroker) route(frame clientInferenceClientFrame) bool {
 		switch frame.Type {
 		case "delta":
 			if frame.Delta != "" {
-				if call.frameCount >= clientInferenceMaxFrames || call.aggregateBytes+len(frame.Delta) > clientInferenceMaxAggregateBytes {
+				if call.frameCount >= clientInferenceMaxDeltaFrames || call.aggregateBytes+len(frame.Delta) > clientInferenceMaxAggregateBytes {
 					b.complete(call, &clientInferenceTerminal{code: "malformed_response"})
 					return false
 				}

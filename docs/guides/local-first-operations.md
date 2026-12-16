@@ -9,8 +9,8 @@ This guide covers the local-first execution extensions under Agent Team Protocol
 
 - **Original simulator remains disabled**: `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` is a separate local-only WebSocket simulator gated by `SMIDJA_PLAN_SIMULATION_*` and disabled by default (`404 not_found`). Enabling or calling `local_first_operations` or `local_first_delegations` does not enable or require the `client-inference` WebSocket simulator. See [Smidja client inference simulator](smidja-simulator.md).
 - **Local PC produces provider requests, not tokens**: a local-first client runs inference on the user's machine and produces its own provider requests. Envai Teams never receives, stores, or brokers OpenAI or ChatGPT Plan OAuth tokens or subscription credentials.
-- **No streams, automatic local results, or private context sent to Teams**: Teams never receives streamed local inference tokens, automatic local execution results, or private local context (local files, local conversation history, or local shell output).
-- **Receipts and events, not a command queue**: ATP v3 SSE events (`GET /api/v1/atp/v3/chats/{chat_id}/events`) and the `GET /api/v1/atp/v3/chats/{chat_id}/local-delegations` WebSocket expose projected observability and content-free receipts only, never a server-to-client command queue or remote execution bus.
+- **Private local-first by default**: local-first operations and receipt-only delegations do not send streamed tokens, local execution results, or private local context to Teams. A delegation that explicitly shares its final reply sends only that reply; do not include private material in shared replies.
+- **Receipts and events, not a command queue**: ATP v3 SSE events (`GET /api/v1/atp/v3/chats/{chat_id}/events`) and the `GET /api/v1/atp/v3/chats/{chat_id}/local-delegations` WebSocket expose projected observability, content-free receipts and explicitly shared final replies, never a server-to-client command queue or remote execution bus.
 
 ## Capability negotiation
 
@@ -75,6 +75,7 @@ When a project-hosted parent agent delegates in the foreground to a client-execu
      "message": "...",
      "model": "<optional exact root model>",
      "turn_proof": "<optional 32..128 char secret from [A-Za-z0-9_-]>",
+     "share_final_result": false,
      "members": [
        {"agent": "<exact subagent member name>", "model": "<exact config.smidja_plan_model>"}
      ]
@@ -83,7 +84,7 @@ When a project-hosted parent agent delegates in the foreground to a client-execu
 
    `message` is bounded to 128 KiB, and `members` accepts 1 to 16 unique subagents of the bound team whose configured `config.smidja_plan_model` matches `members[].model` exactly. Unknown members, project-hosted members, duplicates, or malformed configurations fail with an `error` frame (`invalid_request`).
 2. **Server `accepted` and `assign` frames**: after billing and turn admission succeed, the server sends `{"type": "accepted", "turn_id": "cmpl_..."}`. When the project parent delegates in the foreground to a declared client member, the server reauthorizes the key and chat target and sends `{"type": "assign", "id": "ld_<opaque>", "agent": "...", "model": "...", "task": "<delegate prompt>"}` (max 16 concurrent pending assignments, task bounded to 60000 bytes, 5-minute assignment timeout).
-3. **Client `done` receipt only**: the connector sends only `{"type": "done", "id": "...", "status": "completed"}` or `"failed"`. Streamed tokens, result text, tool calls, and usage are rejected; duplicate, mismatched, or revoked acknowledgements fail with an `error` frame (`invalid_assignment`).
+3. **Client `done` receipt or final result**: the connector always sends `{"type": "done", "id": "...", "status": "completed"}` or `"failed"`. By default this is a content-free receipt. If the initiating connector set `share_final_result: true` together with a valid `turn_proof`, a successful receipt must include non-blank `result` text (up to 60,000 UTF-8 bytes). The requesting project orchestrator receives this as an ordinary tool result, which may be part of subsequent provider context and chat history. Failed results and receipt-only turns must omit `result`. Streamed tokens, reasoning, tool calls, and usage are not shared by this protocol; duplicate, mismatched, or revoked acknowledgements fail with an `error` frame (`invalid_assignment`).
 4. **WebSocket error codes**: server-to-client `error` frames report `invalid_request`, `invalid_assignment`, `model_unavailable`, `turn_in_progress`, `billing_denied`, `billing_unavailable`, `unauthorized`, `session_unavailable`, or `cancelled`.
 5. **Foreground-only bound turns**: both `local-delegations` and `local-operations` turns forbid all background and detached delegation (`foregroundOnlyBoundTurn` rejects `run_in_background`, `startDetachedDelegate`, and `task_id` wake). Active `local-delegations` turns also reject `SteerTurn`, remote `Deliver`, and `DeliverSynthetic` with `ErrLocalDelegationUnavailable`. Ordinary turns are unaffected.
 

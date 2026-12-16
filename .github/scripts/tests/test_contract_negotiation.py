@@ -134,6 +134,8 @@ class TestContractNegotiation(unittest.TestCase):
             self.assertIn(status, op["responses"])
         self.assertIn("background", op["description"])
         self.assertIn("detached", op["description"])
+        self.assertIn("share_final_result: true", op["description"])
+        self.assertIn("60,000 UTF-8 bytes", op["description"])
 
         schemas = spec["components"]["schemas"]
         self.assertNotIn("LocalDelegationListResponse", schemas)

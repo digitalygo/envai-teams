@@ -388,8 +388,8 @@ func TestLocalFirstInteropFixtureDecoders(t *testing.T) {
 
 	proof := strings.Repeat("p", 40)
 	begin := fmt.Sprintf(`{"type":"begin","message":"please delegate locally","model":%q,"turn_proof":%q,"members":[{"agent":%q,"model":%q}]}`, fixture.ProjectRootModel, proof, fixture.Coder.WireName, fixture.Coder.PlanModel)
-	message, model, modelSet, members, gotProof, ok := decodeLocalDelegationBegin([]byte(begin))
-	if !ok || message != "please delegate locally" || model != fixture.ProjectRootModel || !modelSet || gotProof != proof || len(members) != 1 {
+	message, model, modelSet, members, gotProof, shareFinalResult, ok := decodeLocalDelegationBegin([]byte(begin))
+	if !ok || message != "please delegate locally" || model != fixture.ProjectRootModel || !modelSet || gotProof != proof || shareFinalResult || len(members) != 1 {
 		t.Fatalf("begin decode = %q %q %v %v %q %v", message, model, modelSet, members, gotProof, ok)
 	}
 	validated, _, membersOK := validateLocalDelegationMembers(team, members)
@@ -418,7 +418,7 @@ func TestLocalFirstInteropFixtureDecoders(t *testing.T) {
 			}
 			continue
 		}
-		if _, _, _, _, _, accepted := decodeLocalDelegationBegin([]byte(raw)); accepted {
+		if _, _, _, _, _, _, accepted := decodeLocalDelegationBegin([]byte(raw)); accepted {
 			t.Fatalf("begin frame accepted: %s", raw)
 		}
 	}

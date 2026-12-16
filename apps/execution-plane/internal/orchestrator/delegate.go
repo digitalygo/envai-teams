@@ -364,6 +364,9 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	summary := out
 	switch {
 	case taskErr == nil:
+		if localDelegation && st.req.LocalDelegation.ShareFinalResult {
+			summary = "local task completed; result returned to the requesting orchestrator"
+		}
 	case errors.Is(taskErr, errChildCancelled):
 		summary = "task cancelled"
 	default:

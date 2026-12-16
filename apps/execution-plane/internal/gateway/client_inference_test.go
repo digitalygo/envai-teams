@@ -882,3 +882,57 @@ func TestMessagesWithoutModelUnchanged(t *testing.T) {
 		t.Fatalf("provider models = %v", models)
 	}
 }
+
+func TestClientInferenceReservesTerminalFrame(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		name := "terminal_at_limit"
+		if overflow {
+			name = "too_many_deltas"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(clientInferenceSimulationEnv, "true")
+			type outcome struct {
+				text string
+				err  error
+			}
+			results := make(chan outcome, 1)
+			starter := &clientInferenceFakeStarter{run: func(ctx context.Context, provider orchestrator.StreamingProvider) {
+				response, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
+				results <- outcome{text: response.Message.Content, err: err}
+			}}
+			a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+			server := serveClientInference(t, a)
+			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
+			writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "root_model": "vendor/exact"})
+			if accepted := readClientInferenceFrame(t, conn); accepted["type"] != "accepted" {
+				t.Fatalf("expected accepted, got %v", accepted)
+			}
+			infer := readClientInferenceFrame(t, conn)
+			id, ok := infer["id"].(string)
+			if infer["type"] != "infer" || !ok || id == "" {
+				t.Fatalf("expected infer frame, got %v", infer)
+			}
+			for i := 0; i < clientInferenceMaxFrames-1; i++ {
+				writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "x"})
+			}
+			answer := strings.Repeat("x", clientInferenceMaxFrames-1)
+			if overflow {
+				writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "x"})
+			} else {
+				writeClientInferenceFrame(t, conn, map[string]any{"type": "result", "id": id, "text": answer, "input_tokens": 1, "output_tokens": 1})
+			}
+			select {
+			case result := <-results:
+				if overflow {
+					if result.err == nil || result.err.Error() != "client inference: malformed_response" {
+						t.Fatalf("expected bounded-frame rejection, got %v", result.err)
+					}
+				} else if result.err != nil || result.text != answer {
+					t.Fatalf("terminal at limit: got %d bytes, err %v", len(result.text), result.err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("provider stream did not complete")
+			}
+		})
+	}
+}

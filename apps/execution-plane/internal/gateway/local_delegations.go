@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
@@ -65,17 +67,19 @@ type localDelegationMemberFrame struct {
 }
 
 type localDelegationBeginFrame struct {
-	Type      string                       `json:"type"`
-	Message   string                       `json:"message"`
-	Model     json.RawMessage              `json:"model"`
-	TurnProof string                       `json:"turn_proof,omitempty"`
-	Members   []localDelegationMemberFrame `json:"members"`
+	Type             string                       `json:"type"`
+	Message          string                       `json:"message"`
+	Model            json.RawMessage              `json:"model"`
+	TurnProof        string                       `json:"turn_proof,omitempty"`
+	ShareFinalResult bool                         `json:"share_final_result,omitempty"`
+	Members          []localDelegationMemberFrame `json:"members"`
 }
 
 type localDelegationDoneFrame struct {
-	Type   string `json:"type"`
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	Type   string          `json:"type"`
+	ID     string          `json:"id"`
+	Status string          `json:"status"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type localDelegationAssignFrame struct {
@@ -97,49 +101,49 @@ type localDelegationErrorFrame struct {
 	Code string `json:"code"`
 }
 
-func decodeLocalDelegationBegin(raw []byte) (message, model string, modelSet bool, members []localDelegationMemberFrame, turnProof string, ok bool) {
+func decodeLocalDelegationBegin(raw []byte) (message, model string, modelSet bool, members []localDelegationMemberFrame, turnProof string, shareFinalResult, ok bool) {
 	if hasAmbiguousJSONKeys(raw) {
-		return "", "", false, nil, "", false
+		return "", "", false, nil, "", false, false
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	var begin localDelegationBeginFrame
 	if err := decoder.Decode(&begin); err != nil {
-		return "", "", false, nil, "", false
+		return "", "", false, nil, "", false, false
 	}
 	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err == nil {
-		return "", "", false, nil, "", false
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return "", "", false, nil, "", false, false
 	}
 	if begin.Type != "begin" || strings.TrimSpace(begin.Message) == "" || len(begin.Message) > localDelegationMaxMessageBytes {
-		return "", "", false, nil, "", false
+		return "", "", false, nil, "", false, false
 	}
-	if begin.TurnProof != "" && !validLocalDelegationTurnProof(begin.TurnProof) {
-		return "", "", false, nil, "", false
+	if (begin.ShareFinalResult || begin.TurnProof != "") && !validLocalDelegationTurnProof(begin.TurnProof) {
+		return "", "", false, nil, "", false, false
 	}
 	if len(begin.Model) > 0 {
 		if string(begin.Model) == "null" {
-			return "", "", false, nil, "", false
+			return "", "", false, nil, "", false, false
 		}
 		if err := json.Unmarshal(begin.Model, &model); err != nil || !validLocalDelegationWireName(model, localDelegationMaxModelBytes) {
-			return "", "", false, nil, "", false
+			return "", "", false, nil, "", false, false
 		}
 		modelSet = true
 	}
 	if len(begin.Members) == 0 || len(begin.Members) > orchestrator.MaxLocalDelegationMembers {
-		return "", "", false, nil, "", false
+		return "", "", false, nil, "", false, false
 	}
 	seen := make(map[string]struct{}, len(begin.Members))
 	for _, member := range begin.Members {
 		if !validLocalDelegationWireName(member.Agent, localDelegationMaxAgentBytes) || !validLocalDelegationWireName(member.Model, localDelegationMaxModelBytes) {
-			return "", "", false, nil, "", false
+			return "", "", false, nil, "", false, false
 		}
 		if _, duplicate := seen[member.Agent]; duplicate {
-			return "", "", false, nil, "", false
+			return "", "", false, nil, "", false, false
 		}
 		seen[member.Agent] = struct{}{}
 	}
-	return begin.Message, model, modelSet, begin.Members, begin.TurnProof, true
+	return begin.Message, model, modelSet, begin.Members, begin.TurnProof, begin.ShareFinalResult, true
 }
 
 func validLocalDelegationTurnProof(value string) bool {
@@ -215,7 +219,7 @@ func validLocalDelegationWireName(value string, maxBytes int) bool {
 }
 
 func decodeLocalDelegationDone(raw []byte) (localDelegationDoneFrame, bool) {
-	if hasAmbiguousJSONKeys(raw) {
+	if !utf8.Valid(raw) || hasAmbiguousJSONKeys(raw) {
 		return localDelegationDoneFrame{}, false
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
@@ -225,7 +229,7 @@ func decodeLocalDelegationDone(raw []byte) (localDelegationDoneFrame, bool) {
 		return localDelegationDoneFrame{}, false
 	}
 	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err == nil {
+	if err := decoder.Decode(&trailing); err != io.EOF {
 		return localDelegationDoneFrame{}, false
 	}
 	return frame, true
@@ -278,11 +282,12 @@ type localDelegationBroker struct {
 	callTimeout  time.Duration
 	onClose      func()
 
-	writer   chan struct{}
-	gate     chan struct{}
-	gateOnce sync.Once
-	done     chan struct{}
-	doneOnce sync.Once
+	writer           chan struct{}
+	gate             chan struct{}
+	gateOnce         sync.Once
+	done             chan struct{}
+	doneOnce         sync.Once
+	shareFinalResult bool
 
 	mu      sync.Mutex
 	pending map[string]*localDelegationCall
@@ -493,6 +498,9 @@ func (b *localDelegationBroker) Assign(ctx context.Context, assignment orchestra
 	}
 	select {
 	case result := <-call.result:
+		if err := callCtx.Err(); err != nil {
+			return orchestrator.LocalDelegationResult{}, err
+		}
 		return result, nil
 	case <-callCtx.Done():
 		return orchestrator.LocalDelegationResult{}, callCtx.Err()
@@ -502,6 +510,14 @@ func (b *localDelegationBroker) Assign(ctx context.Context, assignment orchestra
 }
 
 func (b *localDelegationBroker) routeDone(frame localDelegationDoneFrame) bool {
+	result := orchestrator.LocalDelegationResult{Status: frame.Status}
+	if b.shareFinalResult && frame.Status == orchestrator.LocalDelegationCompletedStatus {
+		if json.Unmarshal(frame.Result, &result.FinalText) != nil || strings.TrimSpace(result.FinalText) == "" || len(result.FinalText) > orchestrator.MaxLocalDelegationResultBytes {
+			return false
+		}
+	} else if frame.Result != nil {
+		return false
+	}
 	select {
 	case <-b.done:
 		return false
@@ -529,7 +545,7 @@ func (b *localDelegationBroker) routeDone(frame localDelegationDoneFrame) bool {
 	delete(b.pending, frame.ID)
 	b.mu.Unlock()
 	select {
-	case call.result <- orchestrator.LocalDelegationResult{Status: frame.Status}:
+	case call.result <- result:
 	default:
 	}
 	return true
@@ -730,7 +746,7 @@ func (a *api) localDelegationChat(w http.ResponseWriter, r *http.Request) {
 	if err != nil || messageType != websocket.TextMessage {
 		return
 	}
-	message, model, modelSet, declaredMembers, turnProof, valid := decodeLocalDelegationBegin(raw)
+	message, model, modelSet, declaredMembers, turnProof, shareFinalResult, valid := decodeLocalDelegationBegin(raw)
 	startedTurnID := ""
 	broker := newLocalDelegationBroker(conn, nil, a.localDelegationReauthorize(identity, target), r.Context())
 	broker.onClose = func() { c.RevokeLocalDelegationTurnProof(startedTurnID) }
@@ -750,6 +766,7 @@ func (a *api) localDelegationChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	broker.members = members
+	broker.shareFinalResult = shareFinalResult
 	if modelSet {
 		if err := a.validateModelSelection(r.Context(), model); err != nil {
 			broker.writeErrorFrame("", localDelegationModelCode(err))
@@ -763,7 +780,7 @@ func (a *api) localDelegationChat(w http.ResponseWriter, r *http.Request) {
 	if turnProofBound {
 		turnProofHash = sha256.Sum256([]byte(turnProof))
 	}
-	delegation := &orchestrator.LocalDelegation{Callback: broker, TeamID: team.ID, Members: members, Pins: pins, TurnProofHash: turnProofHash, TurnProofBound: turnProofBound}
+	delegation := &orchestrator.LocalDelegation{Callback: broker, TeamID: team.ID, Members: members, Pins: pins, TurnProofHash: turnProofHash, TurnProofBound: turnProofBound, ShareFinalResult: shareFinalResult}
 	turnID, err := a.startLocalDelegation(r.Context(), c, message, model, modelSet, delegation)
 	if err != nil {
 		broker.writeErrorFrame("", localDelegationAdmissionCode(err))

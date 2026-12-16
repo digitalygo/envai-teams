@@ -1001,7 +1001,7 @@ paths:
   /atp/v3/chats/{chat_id}/local-delegations:
     get:
       operationId: connectLocalDelegations
-      summary: Bound WebSocket for content-free local delegation receipts
+      summary: Bound WebSocket for local delegation receipts and opt-in final results
       description: 'Bound WebSocket upgrade endpoint (`101 Switching Protocols`) requiring `X-Envai-Contract-Version: 3`
         and `X-Envai-Extensions: native-tasks-v1` (advertised as `local_first_delegations` on
         `GET /atp/v3/capabilities` when `native-tasks-v1` is requested). Supports a project-hosted parent agent
@@ -1009,18 +1009,21 @@ paths:
         headers (`403`) and URL query credentials (`401`).
 
         The client sends a `begin` frame (`message`, optional `model`, optional `turn_proof` secret of 32 to 128
-        characters from `[A-Za-z0-9_-]`, and `members`), receives `accepted` (`turn_id`) and `assign` (`id`, `agent`,
-        `model`, `task`) frames, and answers only with a content-free `done` receipt (`id`, `status`: `completed` or
-        `failed`) or `error` frame. When `turn_proof` is provided on `begin`, the server hashes it with SHA-256 without
+        characters from `[A-Za-z0-9_-]`, optional `share_final_result` boolean, and `members`), receives `accepted`
+        (`turn_id`) and `assign` (`id`, `agent`, `model`, `task`) frames, and answers with a `done` frame
+        (`id`, `status`: `completed` or `failed`). With `share_final_result: true`, the begin frame requires
+        `turn_proof` and a successful done frame must include non-blank `result` text of at most 60,000 UTF-8 bytes.
+        The result becomes a tool result for the requesting orchestrator. Without opt-in, or on failure,
+        the done frame must omit `result`. The server may send an `error` frame. When `turn_proof` is provided on `begin`, the server hashes it with SHA-256 without
         logging, binds the digest to the turn, revokes it when the initiating WebSocket closes or the turn ends, and
         requires a matching single `X-Envai-Turn-Proof` header on `POST /atp/v3/chats/{chat_id}/tool-output` during
         that turn; if `turn_proof` is omitted on `begin`, bound `tool-output` calls fail closed with `409
         local_delegation_unavailable`. Bound turns (`local-delegations` and `local-operations`) forbid all background
         and detached delegation (`run_in_background`, detached delegation, `task_id` wake); ordinary turns are unaffected.
 
-        Exposes projected delegation state and content-free receipts only, never a server-to-client command queue or
-        remote execution bus. Receipts contain no local execution result, no private local context, no transcript,
-        and no OAuth or subscription credentials. Client-owned shell access is never granted to the server; if a
+        Exposes projected delegation state, content-free receipts and explicitly shared final replies, never a server-to-client
+        command queue or remote execution bus. Intermediate output, transcripts, and OAuth or subscription credentials
+        are not part of this protocol. Client-owned shell access is never granted to the server; if a
         server-side reviewer requires an approved local file read or git diff, it requests a signed client tool
         (`kind: "client"`) verified against `/.well-known/jwks.json` and receives only the user-approved output via
         `POST /atp/v3/chats/{chat_id}/tool-output`.

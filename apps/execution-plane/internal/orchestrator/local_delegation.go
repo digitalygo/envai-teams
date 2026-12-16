@@ -16,10 +16,11 @@ const (
 	LocalDelegationCompletedReceipt = "local task completed on the originating device; no result content was returned to the server"
 	LocalDelegationFailedReceipt    = "local task failed or the originating device is unavailable; no result content was returned to the server"
 
-	MaxLocalDelegationMembers    = 16
-	MaxLocalDelegationTaskBytes  = 60000
-	maxLocalDelegationAgentBytes = 128
-	maxLocalDelegationModelBytes = 512
+	MaxLocalDelegationMembers     = 16
+	MaxLocalDelegationTaskBytes   = 60000
+	MaxLocalDelegationResultBytes = 60000
+	maxLocalDelegationAgentBytes  = 128
+	maxLocalDelegationModelBytes  = 512
 )
 
 var (
@@ -34,7 +35,8 @@ type LocalDelegationAssignment struct {
 }
 
 type LocalDelegationResult struct {
-	Status string
+	Status    string
+	FinalText string
 }
 
 type LocalDelegationCallback interface {
@@ -66,12 +68,13 @@ func NewLocalDelegationMemberPin(member Member) (LocalDelegationMemberPin, bool)
 }
 
 type LocalDelegation struct {
-	Callback       LocalDelegationCallback
-	TeamID         string
-	Members        map[string]string
-	Pins           map[string]LocalDelegationMemberPin
-	TurnProofHash  [sha256.Size]byte
-	TurnProofBound bool
+	Callback         LocalDelegationCallback
+	TeamID           string
+	Members          map[string]string
+	Pins             map[string]LocalDelegationMemberPin
+	TurnProofHash    [sha256.Size]byte
+	TurnProofBound   bool
+	ShareFinalResult bool
 }
 
 func (d *LocalDelegation) Validate() error {
@@ -86,6 +89,9 @@ func (d *LocalDelegation) Validate() error {
 	}
 	if len(d.TeamID) > 256 {
 		return fmt.Errorf("%w: team identity is too large", ErrLocalDelegationUnavailable)
+	}
+	if d.ShareFinalResult && !d.TurnProofBound {
+		return fmt.Errorf("%w: final results require a bound turn proof", ErrLocalDelegationUnavailable)
 	}
 	if d.TurnProofBound && d.TurnProofHash == ([sha256.Size]byte{}) {
 		return fmt.Errorf("%w: turn proof hash is required", ErrLocalDelegationUnavailable)
@@ -142,8 +148,17 @@ func (rt *Runtime) executeLocalDelegationChild(ctx context.Context, st *turnStat
 		}
 		return LocalDelegationFailedReceipt, errLocalDelegationFailed
 	}
+	if ctx.Err() != nil {
+		return "", errChildCancelled
+	}
 	switch result.Status {
 	case LocalDelegationCompletedStatus:
+		if delegation.ShareFinalResult {
+			if strings.TrimSpace(result.FinalText) == "" || len(result.FinalText) > MaxLocalDelegationResultBytes {
+				return LocalDelegationFailedReceipt, errLocalDelegationFailed
+			}
+			return result.FinalText, nil
+		}
 		if err := st.emit(EventAgentTextDone, child.agent, map[string]any{"text": LocalDelegationCompletedReceipt}); err != nil {
 			return "", err
 		}

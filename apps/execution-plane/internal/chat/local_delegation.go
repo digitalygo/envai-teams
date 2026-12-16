@@ -31,7 +31,7 @@ func (c *Chat) StartTurnWithLocalDelegation(ctx context.Context, message, model 
 		}
 	}
 	options := turnOptions{
-		localDelegation: &orchestrator.LocalDelegation{Callback: delegation.Callback, TeamID: delegation.TeamID, Members: members, Pins: pins, TurnProofHash: delegation.TurnProofHash, TurnProofBound: delegation.TurnProofBound},
+		localDelegation: &orchestrator.LocalDelegation{Callback: delegation.Callback, TeamID: delegation.TeamID, Members: members, Pins: pins, TurnProofHash: delegation.TurnProofHash, TurnProofBound: delegation.TurnProofBound, ShareFinalResult: delegation.ShareFinalResult},
 	}
 	if modelSet {
 		if strings.TrimSpace(model) == "" || strings.TrimSpace(model) != model {

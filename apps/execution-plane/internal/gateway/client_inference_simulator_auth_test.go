@@ -326,7 +326,7 @@ func TestClientInferenceFrameBudgetBeforeForwarding(t *testing.T) {
 			received++
 		}
 	}()
-	for i := 0; i < clientInferenceMaxFrames; i++ {
+	for i := 0; i < clientInferenceMaxDeltaFrames; i++ {
 		if broker.route(clientInferenceClientFrame{Type: "delta", ID: call.id, Delta: "x"}) {
 			t.Fatal("delta closed route before budget")
 		}
@@ -344,8 +344,8 @@ func TestClientInferenceFrameBudgetBeforeForwarding(t *testing.T) {
 	}
 	select {
 	case received := <-receivedCh:
-		if received != clientInferenceMaxFrames {
-			t.Fatalf("forwarded delta events = %d, want %d before termination", received, clientInferenceMaxFrames)
+		if received != clientInferenceMaxDeltaFrames {
+			t.Fatalf("forwarded delta events = %d, want %d before termination", received, clientInferenceMaxDeltaFrames)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("drain goroutine did not report")

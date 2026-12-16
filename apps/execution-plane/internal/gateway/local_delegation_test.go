@@ -1019,7 +1019,7 @@ func TestLocalDelegationGatewayPlanRootOmittedModelFailsClearly(t *testing.T) {
 func TestLocalDelegationDecodeRejectsAmbiguity(t *testing.T) {
 	t.Parallel()
 	validBegin := []byte(`{"type":"begin","message":"hi","model":"exact/root","turn_proof":"initiating-client-turn-proof-0123456789","members":[{"agent":"localist","model":"gpt-local"}]}`)
-	if _, _, _, _, proof, ok := decodeLocalDelegationBegin(validBegin); !ok || proof == "" {
+	if _, _, _, _, proof, _, ok := decodeLocalDelegationBegin(validBegin); !ok || proof == "" {
 		t.Fatalf("valid begin rejected proof=%q ok=%v", proof, ok)
 	}
 	invalid := []struct {
@@ -1035,7 +1035,7 @@ func TestLocalDelegationDecodeRejectsAmbiguity(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, _, _, _, ok := decodeLocalDelegationBegin(tc.raw); ok {
+			if _, _, _, _, _, _, ok := decodeLocalDelegationBegin(tc.raw); ok {
 				t.Fatalf("ambiguous begin %s accepted", tc.raw)
 			}
 		})
@@ -1386,5 +1386,79 @@ func TestLocalDelegationBrokerAssignContextCancelledWhileWaitingForWriter(t *tes
 	var frame map[string]any
 	if err := client.ReadJSON(&frame); err == nil {
 		t.Fatalf("cancelled socket received an assignment frame: %v", frame)
+	}
+}
+
+func TestLocalDelegationGatewayFinalResultOptIn(t *testing.T) {
+	const answer = "RISPOSTA_FINALE: abbiamo terminato."
+	cases := []struct {
+		name      string
+		optIn     bool
+		wantError string
+		editFrame func(frame map[string]any)
+	}{
+		{name: "returns result to requesting model", optIn: true},
+		{name: "receipt-only rejects content", wantError: "invalid_assignment"},
+		{name: "opted-in success cannot omit result", optIn: true, wantError: "invalid_assignment", editFrame: func(f map[string]any) { delete(f, "result") }},
+		{name: "failed result cannot carry content", optIn: true, wantError: "invalid_assignment", editFrame: func(f map[string]any) { f["status"] = "failed" }},
+		{name: "result bounded by UTF-8 bytes", optIn: true, wantError: "invalid_assignment", editFrame: func(f map[string]any) { f["result"] = strings.Repeat("è", 30001) }},
+		{name: "result scoped to assignment", optIn: true, wantError: "invalid_assignment", editFrame: func(f map[string]any) { f["id"] = "ld_unrelated" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &ldGatewayProvider{delegateTo: "localist", delegatePrompt: "translate"}
+			a, mgr, control := newLocalDelegationAPI(t, provider)
+			server := serveLocalDelegation(t, a, control)
+			conn := mustDialLocalDelegation(t, server)
+			begin := ldBeginFrame()
+			if tc.optIn {
+				begin["share_final_result"] = true
+				begin["turn_proof"] = strings.Repeat("f", 43)
+			}
+			ldWriteFrame(t, conn, begin)
+			if f := ldReadFrame(t, conn); f["type"] != "accepted" {
+				t.Fatalf("want accepted, got %v", f)
+			}
+			assign := ldReadFrame(t, conn)
+			frame := map[string]any{"type": "done", "id": assign["id"], "status": "completed", "result": answer}
+			if tc.editFrame != nil {
+				tc.editFrame(frame)
+			}
+			ldWriteFrame(t, conn, frame)
+			if tc.wantError != "" {
+				if f := ldReadFrame(t, conn); f["type"] != "error" || f["code"] != tc.wantError {
+					t.Fatalf("want %s, got %v", tc.wantError, f)
+				}
+			}
+			ldWaitForTurnCompleted(t, mgr)
+			if got := strings.Contains(ldProviderTexts(provider), answer); got != (tc.wantError == "") {
+				t.Fatalf("requesting provider saw final result = %v, error code = %q", got, tc.wantError)
+			}
+			c, ok := mgr.Get("cht_1")
+			if !ok {
+				t.Fatal("chat not found")
+			}
+			for _, e := range c.Replay(0) {
+				raw, _ := json.Marshal(e.Payload)
+				if strings.Contains(string(raw), "RISPOSTA_FINALE") {
+					t.Fatalf("event %s exposed final result outside tool context", e.Type)
+				}
+			}
+		})
+	}
+}
+
+func TestLocalDelegationGatewayFinalResultRequiresProof(t *testing.T) {
+	provider := &ldGatewayProvider{delegateTo: "localist", delegatePrompt: "translate"}
+	a, _, control := newLocalDelegationAPI(t, provider)
+	conn := mustDialLocalDelegation(t, serveLocalDelegation(t, a, control))
+	begin := ldBeginFrame()
+	begin["share_final_result"] = true
+	ldWriteFrame(t, conn, begin)
+	if f := ldReadFrame(t, conn); f["type"] != "error" || f["code"] != "invalid_request" {
+		t.Fatalf("want invalid_request before admission without a turn proof, got %v", f)
+	}
+	if got := provider.CallCount(); got != 0 {
+		t.Fatalf("started inference without a turn proof (%d calls)", got)
 	}
 }
