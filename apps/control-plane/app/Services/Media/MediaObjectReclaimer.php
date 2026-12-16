@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Media;
 
 use App\Models\MediaStorageObject;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -63,9 +64,9 @@ final class MediaObjectReclaimer
                     continue;
                 }
 
-                [$journal, $token] = $claim;
-                $absent = $this->objectAbsent($journal);
-                $reclaimed += $this->finalize($journal, $token, $absent) ? 1 : 0;
+                [$journal, $token, $projectId] = $claim;
+                $absent = $this->objectAbsent($journal, $projectId !== null);
+                $reclaimed += $this->finalize($journal, $token, $absent, $projectId) ? 1 : 0;
             } catch (Throwable) {
                 continue;
             }
@@ -139,7 +140,9 @@ final class MediaObjectReclaimer
                     'updated_at' => now(),
                 ]);
 
-            return [$journal->refresh(), $token];
+            $projectId = DB::table('pending_media_removals')->where('media_storage_object_id', $id)->value('project_id');
+
+            return [$journal->refresh(), $token, $projectId];
         });
     }
 
@@ -203,9 +206,9 @@ final class MediaObjectReclaimer
         return false;
     }
 
-    private function finalize(MediaStorageObject $claim, string $token, bool $absent): bool
+    private function finalize(MediaStorageObject $claim, string $token, bool $absent, ?string $projectId): bool
     {
-        return DB::transaction(function () use ($claim, $token, $absent): bool {
+        return DB::transaction(function () use ($claim, $token, $absent, $projectId): bool {
             $journal = MediaStorageObject::query()
                 ->whereKey($claim->getKey())
                 ->lockForUpdate()
@@ -222,8 +225,8 @@ final class MediaObjectReclaimer
 
             if ($absent && $claim->send_state === $journal->send_state
                 && in_array($journal->send_state, [null, MediaObjectJournal::SEND_RESERVED, MediaObjectJournal::SEND_TERMINAL], true)) {
-                if ($journal->send_state !== null && DB::table('pending_media_removals')
-                    ->where('media_storage_object_id', $journal->getKey())->delete() !== 1) {
+                if ($projectId !== null && DB::table('pending_media_removals')
+                    ->where('media_storage_object_id', $journal->getKey())->where('project_id', $projectId)->delete() !== 1) {
                     throw new RuntimeException('Media removal reference missing.');
                 }
                 if (MediaStorageObject::query()->whereKey($journal->getKey())->delete() !== 1) {
@@ -253,25 +256,26 @@ final class MediaObjectReclaimer
         });
     }
 
-    private function objectAbsent(MediaStorageObject $journal): bool
+    private function objectAbsent(MediaStorageObject $journal, bool $linked): bool
     {
         if ($journal->send_state === MediaObjectJournal::SEND_RESERVED) {
-            return true;
+            return $linked;
         }
 
         try {
             $storage = Storage::disk($journal->disk);
-            if ($journal->send_state !== null && ! $this->coverage->qualified($journal->disk, $storage)) {
+            if ($linked && ! $this->coverage->qualified($journal->disk, $storage)) {
+                return false;
+            }
+            if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
                 return false;
             }
             $deleted = $storage->delete($journal->object_key) === true;
-            if ($journal->send_state === null) {
+            if (! $linked) {
                 return $deleted || $storage->exists($journal->object_key) === false;
             }
 
-            $absent = $deleted && $storage->exists($journal->object_key) === false;
-
-            return $absent && $journal->send_state === MediaObjectJournal::SEND_TERMINAL;
+            return $journal->send_state === MediaObjectJournal::SEND_TERMINAL && $deleted && $storage->exists($journal->object_key) === false;
         } catch (Throwable) {
             return false;
         }

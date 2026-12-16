@@ -17,7 +17,8 @@ The policy sources are:
 input at every reachable state, including retries, rejected inputs and edges
 back to known states. Replies and dispatch effects are checked even on state
 self-loops. The search ends when the queue drains, not at a trace length.
-`checker_test.go`, `charge_test.go` and `removal_test.go` check counts and inject transitions
+`checker_test.go`, `charge_test.go`, `removal_test.go` and
+`removal_ordinary_test.go` check counts and inject transitions
 that must produce named counterexamples with a trace. Depth is the longest
 shortest path from the root.
 
@@ -32,6 +33,10 @@ shortest path from the root.
 | `removalScope`, original only | 17 | 304 | 5,168 | 10 |
 | `removalScope`, replacement only | 17 | 248 | 4,216 | 10 |
 | `removalScope`, both covered | 17 | 608 | 10,336 | 11 |
+| `ordinaryRemoval{}` | 20 | 270 | 5,400 | 10 |
+| `removal`, ordinary S3 | 23 | 1,316 | 30,268 | 13 |
+| `removal`, covered with explicit lease expiry | 23 | 1,460 | 33,580 | 13 |
+| `removalScope`, both covered with explicit lease expiry | 18 | 608 | 10,944 | 11 |
 
 ## Fallback evidence
 
@@ -237,7 +242,7 @@ not every combination of callback, freeze, rollback and cross-path replay.
 The mapping is not a conformance result. Both checker and production tests
 must run on the same revision.
 
-## Pending media removal (e320)
+## Pending media removal (e320 and e353)
 
 `TestRemovalFixedPoints` checks three separate projections, not their full
 Cartesian product. The first checks one writer and two reclaim tokens. The
@@ -254,13 +259,93 @@ new stored records. PHP paths below are relative to `apps/control-plane/app`.
 require `media_writer_epochs.covered_from_birth` for each relevant project.
 `qualified` accepts only the configured test disk instance with the exact
 local Laravel and Flysystem adapter classes. This is **test-only**. With the
-switch off and no epoch row, PHP still admits legacy journal-only writes and
-`clear` can accept an empty project association set without historical proof.
-With an epoch row and the switch off, admission and clearance for that project
-fail closed. The model checks the enabled protocol, not legacy completion.
-It establishes neither production coverage nor storage qualification.
+switch off, `clear` rejects every nonempty project scope, even with no
+journal rows. An existing epoch also blocks ordinary admission for that
+project. No model root grants real coverage or qualifies a live storage
+profile. `e259` remains inactive.
 
-### Writer, reply and removal
+### Ordinary tenant and technical journal
+
+`TestRemovalOrdinaryFixedPoints` adds two ordinary projections in
+[removal_ordinary.go](../../apps/execution-plane/internal/imagegenerationformal/removal_ordinary.go)
+and two explicit lease-expiry runs without replacing the original roots.
+`ordinaryRemoval` starts before admission with one project, one workspace,
+one company, no coverage and one independent foreign obligation. `start`
+admits one graph with one attested charge. `output` samples one unlinked
+locator. It can remain at a null send state, advance to unknown, or receive
+a terminal reply. Technical eligibility and the use of distinct tokens are
+expanded separately in the writer projection. `confirmOutput` summarizes a
+current successful technical observation including any required grace. It
+must drain a due null or terminal row, never an unknown one. `failedDelete`
+leaves the obligation retryable. `confirmForeign` can drain the foreign row
+independently. Neither action associates a row with a project or proves
+historical coverage (`independentForeignReclaim`, `noOrdinaryEnrollment`).
+
+- `cut` and `cutCompany` revoke access and stop admission. `generationDeadline`
+  remains independent. `scheduler` can purge before or after either cut.
+  `cleanup` can purge after a cut even before `workspaceDone` or confirmation.
+  `ContentCleanupService::executeProject` calls `MediaProjectCleanup::purge`
+  before checking dependencies. Both callers use the same graph transaction.
+  `projectCheck` checks `oneCharge`, `purgeRollback`, `independentPurge` and
+  `preserveEachObligation` here too. A failed transaction leaves both the
+  charge and graph untouched. The ordinary `BillingMediaPurgeTest` case
+  `purges at the database deadline without waiting for legacy writes or storage confirmation`
+  checks an active write and an unconfirmed object with an unknown hold.
+  `ContentCleanupServiceTest` checks `reconciles an already paid generation exactly before purging it`.
+  The failed deletion and outer rollback case below uses the shared transaction
+  with synthetic attribution, not an ordinary S3 call.
+- `attemptProject`, `completeCompany`, `missingChild` and `oldCompletedChild`
+  sample final reads in `ContentCleanupService::complete`, not separate jobs.
+  The last two substitute a missing or previously completed own project intent
+  for the pending one at that read. A missing or pending child blocks the parent.
+  A completed child cannot supply coverage. `ownPendingReason` distinguishes
+  `cleanup_dependencies_pending`, `cleanup_media_pending` and
+  `cleanup_media_unconfirmed`. `noOrdinaryCompletion` requires new intents to
+  remain pending with null `finished_at`, including after `overrun` and an
+  empty journal. The model folds transient processing into the attempt. It
+  does not model alert delivery, rewriting a prior completed intent or the
+  zero-project company case. `ContentCleanupServiceTest` exercises these limits:
+  `never promotes an unqualified historical project even after ordinary reclamation succeeds`
+  runs the four ordinary project/company and purge orders plus a synthetic
+  negative control. It checks access loss, workspace delay, reclamation and
+  overrun warnings. `requires own project intents and independent proof even when old completed children are not reopened`
+  checks missing and old children. `can finish a cut company with no projects or dependent intents`
+  checks the empty scope, which bypasses `assertClear`.
+- `DeleteProjectActionTest` case `cuts the project graph, revokes keys and preserves accounting`
+  and `DeleteCompanyActionTest` case `cuts every project, revokes every key and preserves company accounting`
+  check the ordinary HTTP responses. The workspace can finish independently.
+
+The `ordinaryS3` writer starts with no locator. `reserve` creates only the
+journal (`reserved` represents SQL null here, not `SEND_RESERVED`).
+`MediaObjectJournal::put` commits `SEND_UNKNOWN` before `putOnce` can issue
+one application `PutObject`. `nestedPut`, duplicate dispatch and nested S3
+deletion issue no storage command. `reply` records terminal success. A crash
+or timeout can leave the unlinked row unknown even after late arrival.
+`MediaObjectReclaimer::objectAbsent` accepts a successful delete **or**
+observed absence for an unlinked row. `finalize` still requires a current,
+unexpired token and unchanged null or terminal send state. `deleted` models
+the delete result alone, not physical absence. `absent` samples an absence
+observation. Neither can close an unknown claim, even after a later reply.
+The worker releases unsuccessful claims for retry. A fresh eligible claim
+with sufficient evidence must close without tenant proof, not just be allowed
+to close. No schedule or eventual storage response is assumed.
+
+`MediaConcurrencyTest` cases `commits ordinary send authority and drains only a successful single S3 PUT`
+and `keeps S3 outside nested upload and generated compensation and refuses duplicate uncertain sends`
+exercise the Laravel S3 adapter with a mock AWS handler, including a successful
+reply, a retryable timeout, repeated deletes and a separate missing-object
+read. They check application command count, not network delivery, transport
+replay, bucket semantics or real removal. The model does not infer a reply
+from a read. Non-S3 legacy send behavior is not a single-command claim.
+
+`expireLease` and `expireCleanup` make a token unusable before replacement.
+Expiry shares the released state for finalization. `TestRemovalExpiredCleanupCounterexample`,
+`TestRemovalOrdinaryCounterexamples` and `TestRemovalOrdinaryS3Counterexamples`
+inject stale completion, storage and child gates, rollback leaks, empty-journal
+completion, cross-tenant inference, duplicate sends and premature unknown
+closure. Each requires a named failing edge and trace.
+
+### Covered writer, reply and removal
 
 [removal.go](../../apps/execution-plane/internal/imagegenerationformal/removal.go)
 starts with one unused locator and no claim. `reserve` creates the journal and
@@ -517,6 +602,8 @@ conformance tests/Feature/Services/Billing/BillingMediaBillingTest.php
 conformance tests/Feature/Services/Billing/DurableCallbackBillingTest.php
 conformance tests/Unit/Services/AI/Lifecycle/DurableAttemptPriceEvidenceTest.php
 conformance tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php
+conformance tests/Feature/Http/Actions/v1/Project/DeleteProjectActionTest.php
+conformance tests/Feature/Http/Actions/v1/Company/DeleteCompanyActionTest.php
 conformance tests/Feature/Services/Cleanup/CutWriterConcurrencyTest.php
 conformance tests/Feature/Services/Media/MediaConcurrencyTest.php
 conformance tests/Feature/Console/Commands/PruneExpiredArtifactsTest.php
@@ -535,9 +622,18 @@ conformance tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php
 conformance tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php
 ```
 
-To rerun the after-commit recheck and recovery cases individually in the same shell:
+To rerun the default route (including the synthetic negative control),
+ordinary S3 and callback cases individually in the same shell:
 
 ```bash
+conformance tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php \
+  'never promotes an unqualified historical project even after ordinary reclamation succeeds'
+conformance tests/Feature/Services/Billing/BillingMediaPurgeTest.php \
+  'purges at the database deadline without waiting for legacy writes or storage confirmation'
+conformance tests/Feature/Services/Media/MediaConcurrencyTest.php \
+  'commits ordinary send authority and drains only a successful single S3 PUT'
+conformance tests/Feature/Services/Media/MediaConcurrencyTest.php \
+  'keeps S3 outside nested upload and generated compensation and refuses duplicate uncertain sends'
 conformance tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php \
   'acknowledges without dispatch when the database clock reaches'
 recovery=tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php

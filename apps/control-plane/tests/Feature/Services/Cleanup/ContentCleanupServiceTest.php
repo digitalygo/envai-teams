@@ -17,6 +17,7 @@ use App\Services\Cleanup\CleanupException;
 use App\Services\Cleanup\ContentCleanupService;
 use App\Services\Cleanup\ContentCutService;
 use App\Services\Cleanup\WorkspaceContentCleanup;
+use App\Services\Media\GenerationPurgeService;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectReclaimer;
@@ -120,7 +121,9 @@ describe('Content cleanup durability', function (): void {
         $this->processCleanup();
 
         expect($workspaceIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
-            ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($projectIntent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed')
+            ->and($projectIntent->fresh()->finished_at)->toBeNull()
             ->and($workspaceIntent->fresh()->attempts)->toBe(2)
             ->and(DB::table('chat_contexts')->where('chat_id', $chat->getKey())->exists())->toBeFalse();
     });
@@ -236,12 +239,14 @@ describe('Content cleanup durability', function (): void {
 
         expect(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
             ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeFalse()
-            ->and(DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->exists())->toBeTrue()
-            ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+            ->and(DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->exists())->toBeTrue();
+        assertUnconfirmedProjectCleanup();
     });
 
-    it('never promotes an unqualified historical project even after ordinary reclamation succeeds', function (): void {
-        config(['envai.media.synthetic_writer_epoch' => true]);
+    it('never promotes an unqualified historical project even after ordinary reclamation succeeds', function (bool $companyCut, bool $schedulerFirst, bool $synthetic): void {
+        if ($synthetic) {
+            config(['envai.media.synthetic_writer_epoch' => true]);
+        }
         $company = $this->createCompany();
         $admin = $this->companyAdmin($company);
         $project = $this->createProject($company);
@@ -261,22 +266,28 @@ describe('Content cleanup durability', function (): void {
             'delete_state' => MediaObjectJournal::STATE_WRITTEN,
             'written_at' => now(),
         ]);
-        new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
-        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
-
+        if ($schedulerFirst) {
+            expect(app(GenerationPurgeService::class)->purgeExpiredRequests())->toBe(1);
+        }
         $response = $this->actingAs($admin)
-            ->deleteJson('/api/v1/projects/'.$project->getKey())
+            ->deleteJson($companyCut ? '/api/v1/companies/'.$company->getKey() : '/api/v1/projects/'.$project->getKey())
             ->assertOk();
 
         $projectIntent = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole();
-
-        expect($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
-            ->and($projectIntent->last_error_code)->toBe('cleanup_media_unconfirmed')
+        $workspaceIntent = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_WORKSPACE)->sole();
+        expect($key->fresh()->revoked_at)->not->toBeNull()
+            ->and($generation->fresh())->toBeNull()
+            ->and($workspaceIntent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($projectIntent->last_error_code)->toBe('cleanup_dependencies_pending')
             ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeTrue()
             ->and(collect($response->json('data.cleanup'))->pluck('status'))->toContain(ContentCleanupIntent::STATUS_PENDING);
 
+        new FakeFilesystemHttpFake(directories: ['/workspaces/'.$workspace->getKey()]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
         $this->processCleanup();
-        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+        expect($workspaceIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and($projectIntent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed')
             ->and($generation->fresh())->toBeNull()
             ->and(DB::table('pending_media_removals')->count())->toBe(0)
@@ -286,11 +297,57 @@ describe('Content cleanup durability', function (): void {
         $disk->put('media/unknown-object', 'synthetic');
         MediaStorageObject::query()->where('request_id', $generation->getKey())->update(['next_attempt_at' => null]);
         expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
+        ContentCleanupIntent::query()->open()->update(['deadline_at' => now()->subMinute()]);
+        Log::spy();
         $this->processCleanup();
         $disk->assertMissing('media/unknown-object');
-        expect($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
-            ->and($generation->fresh())->toBeNull()
-            ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeFalse();
+        assertUnconfirmedProjectCleanup();
+        expect($generation->fresh())->toBeNull()
+            ->and(MediaStorageObject::query()->where('request_id', $generation->getKey())->exists())->toBeFalse()
+            ->and(DB::table('media_writer_epochs')->count())->toBe(0)
+            ->and(ContentCleanupIntent::query()->open()->count())->toBe($companyCut ? 2 : 1);
+        foreach (ContentCleanupIntent::query()->open()->get() as $intent) {
+            expect($intent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)->and($intent->finished_at)->toBeNull();
+            Log::shouldHaveReceived('warning')->withArgs(fn (string $message, array $context): bool => $message === 'content_cleanup_overrun'
+                && $context['intent_id'] === $intent->getKey());
+        }
+    })->with([
+        'synthetic guard without coverage' => [false, false, true],
+        'project first' => [false, false, false],
+        'scheduler before project' => [false, true, false],
+        'company first' => [true, false, false],
+        'scheduler before company' => [true, true, false],
+    ]);
+
+    it('requires own project intents and independent proof even when old completed children are not reopened', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $this->createProject($company);
+        $this->actingAs($admin)->deleteJson('/api/v1/companies/'.$company->getKey())->assertOk();
+        $parent = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_COMPANY)->sole();
+        $child = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole();
+        $service = app(ContentCleanupService::class);
+        DB::beginTransaction();
+        $child->delete();
+        expect($service->process($parent->getKey()))->toBeFalse()
+            ->and($parent->fresh()->last_error_code)->toBe('cleanup_dependencies_pending');
+        DB::rollBack();
+        ContentCleanupIntent::query()->whereKey($child->getKey())->update(['status' => ContentCleanupIntent::STATUS_COMPLETED, 'finished_at' => now()]);
+        $completed = ContentCleanupIntent::query()->findOrFail($child->getKey());
+        expect($service->process($parent->getKey()))->toBeFalse()
+            ->and($parent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed')
+            ->and($parent->fresh()->finished_at)->toBeNull()
+            ->and($service->claim($completed->getKey()))->toBeNull()
+            ->and($completed->fresh()->getAttributes())->toBe($completed->getAttributes());
+    });
+
+    it('can finish a cut company with no projects or dependent intents', function (): void {
+        $company = $this->createCompany();
+        $this->actingAs($this->companyAdmin($company))->deleteJson('/api/v1/companies/'.$company->getKey())->assertOk();
+        $intent = ContentCleanupIntent::query()->sole();
+        expect($intent->kind)->toBe(ContentCleanupIntent::KIND_COMPANY)
+            ->and($intent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($intent->finished_at)->not->toBeNull();
     });
 
     it('rechecks covered projects and missing children at company completion without consulting other tenants', function (): void {
@@ -534,8 +591,8 @@ describe('Content cleanup durability', function (): void {
             ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and($projectIntent->fresh()->last_error_code)->toBe('cleanup_dependencies_pending');
 
-        expect($service->process((string) $projectIntent->getKey()))->toBeTrue()
-            ->and($projectIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+        expect($service->process((string) $projectIntent->getKey()))->toBeFalse();
+        assertUnconfirmedProjectCleanup();
     });
 
     it('rejects covered project completion at lease expiry and after replacement', function (): void {
@@ -806,8 +863,8 @@ describe('Content cleanup durability', function (): void {
         $this->processCleanup();
 
         expect(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
-            ->and(DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->exists())->toBeFalse()
-            ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+            ->and(DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->exists())->toBeFalse();
+        assertUnconfirmedProjectCleanup();
     });
 
     it('holds unbound uploads until their own deadline before purging them', function (): void {
@@ -840,8 +897,8 @@ describe('Content cleanup durability', function (): void {
         advanceToCleanupDeadline($upload);
         $this->processCleanup();
 
-        expect(ImageUploadRecord::query()->whereKey($upload->getKey())->exists())->toBeFalse()
-            ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+        expect(ImageUploadRecord::query()->whereKey($upload->getKey())->exists())->toBeFalse();
+        assertUnconfirmedProjectCleanup();
     });
 
     it('holds an ambiguous in-flight generation until the hard media TTL and records unknown cost', function (): void {
@@ -895,8 +952,8 @@ describe('Content cleanup durability', function (): void {
         expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(1);
         $this->processCleanup();
 
-        expect($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
-            ->and(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
+        assertUnconfirmedProjectCleanup();
+        expect(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
             ->and(MediaStorageObject::query()->whereKey($journal->getKey())->exists())->toBeFalse();
 
         $aggregate = DB::table('media_billing_aggregates')->where('project_id', $project->getKey())->where('currency', 'XXX')->sole();
@@ -935,10 +992,18 @@ describe('Content cleanup durability', function (): void {
         expect(ImageGenerationRequestRecord::query()->whereKey($generation->getKey())->exists())->toBeFalse()
             ->and((string) $priced->priced_total)->toBe('1.500000000000')
             ->and((int) $priced->priced_observations)->toBe(1)
-            ->and((int) $priced->unknown_observations)->toBe(0)
-            ->and(ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED);
+            ->and((int) $priced->unknown_observations)->toBe(0);
+        assertUnconfirmedProjectCleanup();
     });
 });
+
+function assertUnconfirmedProjectCleanup(): void
+{
+    $intent = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole();
+    expect($intent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+        ->and($intent->last_error_code)->toBe('cleanup_media_unconfirmed')
+        ->and($intent->finished_at)->toBeNull();
+}
 
 function advanceToCleanupDeadline(ImageGenerationRequestRecord|ImageUploadRecord $request): void
 {
@@ -1101,7 +1166,9 @@ describe('PII dictionary cleanup', function (): void {
             ->where('project_id', $project->getKey())
             ->sole();
 
-        expect($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+        expect($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($projectIntent->finished_at)->toBeNull()
+            ->and($projectIntent->last_error_code)->toBe('cleanup_media_unconfirmed')
             ->and(DB::table('pii_dictionary_turns')->where('project_id', $project->getKey())->exists())->toBeFalse()
             ->and(DB::table('pii_dictionary_scopes')->where('project_id', $project->getKey())->exists())->toBeFalse()
             ->and(DB::table('pii_dictionary_turns')->where('turn_id', $otherProjectTurn)->exists())->toBeTrue()

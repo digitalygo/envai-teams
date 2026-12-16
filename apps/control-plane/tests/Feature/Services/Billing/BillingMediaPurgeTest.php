@@ -133,7 +133,7 @@ it('keeps an ordinary per-attempt settlement correctable without a generation at
         ->and(BillingMediaAggregate::query()->sole()->priced_total)->toBe('0.005000000000');
 });
 
-it('keeps the default project purge behind active legacy writes and storage confirmation', function (): void {
+it('purges at the database deadline without waiting for legacy writes or storage confirmation', function (bool $written): void {
     $company = $this->billingCompany();
     $admin = $this->billingAdmin($company);
     [$project, $apiKey] = $this->billingProject($company, $admin);
@@ -146,29 +146,27 @@ it('keeps the default project purge behind active legacy writes and storage conf
     [$object] = app(MediaObjectJournal::class)->reserveOutput($request->getKey(), $request->getKey(), 'synthetic');
     setMediaPurgeClock($request->expires_at);
     $purge = fn () => app(MediaProjectCleanup::class)->purge($project->getKey());
-    $disk = Mockery::mock();
-    Storage::shouldReceive('disk')->with('synthetic')->twice()->andReturn($disk);
-    $disk->shouldReceive('delete')->with($object->object_key)->twice()->andReturnTrue();
-    $disk->shouldReceive('exists')->with($object->object_key)->twice()->andReturn(true, false);
-
-    expect($object->send_state)->toBeNull()
-        ->and($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
-    $disk->shouldNotHaveReceived('delete');
-    $object->forceFill(['delete_state' => MediaObjectJournal::STATE_WRITTEN, 'written_at' => now()])->save();
-    expect($purge)->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
-    expect($request->fresh())->not->toBeNull()
-        ->and($object->fresh())->not->toBeNull()
-        ->and(BillingReservation::query()->findOrFail($reservation->id)->status)->toBe(BillingReservation::STATUS_HELD)
-        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
-        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
-        ->and(BillingMediaAggregate::query()->count())->toBe(0)
-        ->and(BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->pluck('reserved_amount')->all())
-        ->toBe(['0.005000000000', '0.005000000000']);
+    Storage::shouldReceive('disk')->never();
+    if ($written) {
+        $object->forceFill(['delete_state' => MediaObjectJournal::STATE_WRITTEN, 'written_at' => now()])->save();
+    } else {
+        $object->update(['write_expires_at' => $request->expires_at->copy()->addMinute()]);
+    }
 
     $purge();
-    expect($request->fresh())->toBeNull()->and($object->fresh())->toBeNull()
-        ->and(DB::table('pending_media_removals')->count())->toBe(0);
-});
+    $purge();
+    expect($request->fresh())->toBeNull()
+        ->and($object->fresh()->send_state)->toBeNull()
+        ->and($object->fresh()->delete_state)->toBe($written ? MediaObjectJournal::STATE_DELETE_PENDING : MediaObjectJournal::STATE_PENDING)
+        ->and(BillingReservation::query()->whereKey($reservation->id)->exists())->toBeFalse()
+        ->and($ledger->walletSnapshot($company->getKey())->balance)->toBe('1.000000000000')
+        ->and($ledger->walletSnapshot($company->getKey())->reserved)->toBe('0.005000000000')
+        ->and(BillingMediaAggregate::query()->sole()->held_total)->toBe('0.005000000000')
+        ->and(BillingSpendPeriod::query()->whereIn('id', [$reservation->projectPeriodId, $reservation->apiKeyPeriodId])->pluck('reserved_amount')->all())
+        ->toBe(['0.005000000000', '0.005000000000'])
+        ->and(DB::table('pending_media_removals')->count())->toBe(0)
+        ->and(fn () => app(MediaProjectCleanup::class)->assertClear([$project->getKey()]))->toThrow(CleanupException::class, 'cleanup_media_unconfirmed');
+})->with(['active write' => false, 'unconfirmed object' => true]);
 
 it('atomically charges only the live attestation and rolls back a failed graph deletion', function (bool $cleanup): void {
     $company = $this->billingCompany();

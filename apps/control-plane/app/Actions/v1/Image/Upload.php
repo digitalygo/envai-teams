@@ -16,6 +16,7 @@ use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\StagedUploadService;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -209,7 +210,7 @@ final class Upload
 
         if (! $objectStored) {
             try {
-                MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+                MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
             } catch (Throwable) {
             }
 
@@ -222,7 +223,7 @@ final class Upload
 
         if ($this->deleteObjectIfConfirmed($record->disk, $record->file_path)) {
             try {
-                MediaStorageObject::query()->whereKey($journal->getKey())->delete();
+                MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
             } catch (Throwable) {
             }
 
@@ -239,6 +240,9 @@ final class Upload
     {
         try {
             $storage = Storage::disk($disk);
+            if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
+                return false;
+            }
 
             if ($storage->delete($path) === true) {
                 return true;

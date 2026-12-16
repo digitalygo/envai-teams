@@ -8,8 +8,11 @@ use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Services\Media\Exceptions\RetentionWindowClosedException;
 use App\Services\Tenancy\TenantLocks;
+use Aws\CommandInterface;
+use Aws\Middleware;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -128,35 +131,70 @@ final class MediaObjectJournal
     public function put(MediaStorageObject $journal, string $payload): void
     {
         $storage = Storage::disk($journal->disk);
-        $covered = $journal->send_state !== null;
-        if ($covered && (DB::transactionLevel() !== 0 || ! $this->coverage->qualified($journal->disk, $storage))) {
+        $s3 = $storage instanceof AwsS3V3Adapter;
+        $tracked = $s3 || $journal->send_state !== null;
+        if ($tracked && (DB::transactionLevel() !== 0 || (! $s3 && ! $this->coverage->qualified($journal->disk, $storage)))) {
             throw new RuntimeException('Media write not qualified.');
         }
 
-        DB::transaction(function () use ($journal, $covered): void {
+        DB::transaction(function () use ($journal, $s3, $tracked): void {
             $projectId = (string) $this->parent($journal->scope_id, $journal->request_id)->value('project_id');
             $this->lockTenant($projectId);
             $this->lockParent($journal->scope_id, $journal->request_id, $projectId, $journal->disk, $journal->object_key);
             $locked = $this->identity($journal)->lockForUpdate()->first();
-            if ($locked === null || ! $this->coverage->matches($locked, $projectId)
-                || $locked->send_state !== ($covered ? self::SEND_RESERVED : null)
-                || ! $this->writable($journal, (string) $journal->write_token)->exists()) {
+            $expected = $tracked && ! $s3 ? self::SEND_RESERVED : null;
+            if ($locked === null || $locked->send_state !== $expected || ! $this->coverage->matches($locked, $projectId)) {
                 throw new RetentionWindowClosedException('The generation window is closed.');
             }
-            if ($covered && $this->writable($journal, (string) $journal->write_token)
-                ->where('send_state', self::SEND_RESERVED)->update(['send_state' => self::SEND_UNKNOWN]) !== 1) {
+            $writable = $this->writable($journal, (string) $journal->write_token)->where('send_state', $expected);
+            if (! $tracked) {
+                if (! $writable->exists()) {
+                    throw new RetentionWindowClosedException('The generation window is closed.');
+                }
+
+                return;
+            }
+            if ($writable->update(['send_state' => self::SEND_UNKNOWN]) !== 1) {
                 throw new RetentionWindowClosedException('The generation window is closed.');
             }
+            $journal->send_state = self::SEND_UNKNOWN;
+            $journal->syncOriginalAttribute('send_state');
         });
 
-        if ($storage->put($journal->object_key, $payload) !== true) {
+        $stored = $s3 ? $this->putOnce($storage, $journal->object_key, $payload) : $storage->put($journal->object_key, $payload);
+        if ($stored !== true) {
             throw new RuntimeException($journal->request_id === null ? 'Failed to store image upload.' : 'Failed to store generated artifact.');
         }
 
-        if ($covered && $this->identity($journal)->where('write_token', $journal->write_token)
-            ->where('send_state', self::SEND_UNKNOWN)->update(['send_state' => self::SEND_TERMINAL]) !== 1) {
-            throw new RuntimeException('Media write confirmation failed.');
+        if ($tracked) {
+            if ($this->identity($journal)->where('write_token', $journal->write_token)
+                ->where('send_state', self::SEND_UNKNOWN)->update(['send_state' => self::SEND_TERMINAL]) !== 1) {
+                throw new RuntimeException('Media write confirmation failed.');
+            }
+            $journal->send_state = self::SEND_TERMINAL;
+            $journal->syncOriginalAttribute('send_state');
         }
+    }
+
+    private function putOnce(AwsS3V3Adapter $storage, string $key, string $payload): bool
+    {
+        $attempts = 0;
+        $stored = $storage->put($key, $payload, [
+            'before_upload' => static function (CommandInterface $command) use (&$attempts): void {
+                if ($command->getName() !== 'PutObject') {
+                    throw new RuntimeException('Unexpected media upload command.');
+                }
+                $command['@retries'] = 0;
+                $command['@http']['allow_redirects'] = false;
+                $command->getHandlerList()->appendAttempt(Middleware::tap(static function () use (&$attempts): void {
+                    if (++$attempts !== 1) {
+                        throw new RuntimeException('Repeated media upload attempt.');
+                    }
+                }));
+            },
+        ]);
+
+        return $stored === true && $attempts === 1;
     }
 
     private function identity(MediaStorageObject $journal): Builder

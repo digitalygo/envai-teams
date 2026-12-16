@@ -27,6 +27,12 @@ use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectReclaimer;
 use App\Services\Tenancy\ProjectContext;
+use Aws\CommandInterface;
+use Aws\Exception\AwsException;
+use Aws\MockHandler;
+use Aws\Result;
+use Aws\S3\Exception\S3Exception;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Database\QueryException;
@@ -37,6 +43,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Psr\Http\Message\RequestInterface;
 use Tests\Support\ConcurrentDatabaseWorker;
 
 beforeEach(function (): void {
@@ -81,6 +88,12 @@ afterEach(function (): void {
             DB::table('image_generation_summaries')->where('project_id', $this->syntheticProjectId)->delete();
             DB::table('image_uploads')->where('project_id', $this->syntheticProjectId)->delete();
             DB::table('image_generation_requests')->where('project_id', $this->syntheticProjectId)->delete();
+        }
+        if (isset($this->ordinaryS3)) {
+            DB::table('content_cleanup_intents')->where('project_id', $this->mediaProject->getKey())->delete();
+            DB::table('image_generation_summaries')->where('project_id', $this->mediaProject->getKey())->delete();
+            DB::table('image_uploads')->where('project_id', $this->mediaProject->getKey())->delete();
+            $this->ownedJournalIds = DB::table('media_storage_objects')->where('disk', 'ordinary-s3')->pluck('id')->all();
         }
         foreach ([
             'media_storage_objects' => $this->ownedJournalIds,
@@ -144,6 +157,114 @@ function syntheticProjectCut(string $projectId): ContentCleanupIntent
 
     return $intent;
 }
+
+function ordinaryMediaS3(): MockHandler
+{
+    test()->ordinaryS3 = true;
+    $mock = new MockHandler;
+    $config = [
+        'driver' => 's3',
+        'key' => 'test-key',
+        'secret' => 'test-secret',
+        'region' => 'eu-central-1',
+        'bucket' => 'test-artifacts',
+        'endpoint' => 'http://127.0.0.1:9',
+        'use_path_style_endpoint' => true,
+        'visibility' => 'private',
+        'retain_visibility' => false,
+        'throw' => true,
+        'retries' => 3,
+        'options' => config('filesystems.disks.s3.options'),
+        'handler' => $mock,
+    ];
+    config(['filesystems.default' => 'ordinary-s3', 'filesystems.disks.ordinary-s3' => $config, 'envai.media.encryption_enabled' => false]);
+
+    return $mock;
+}
+
+it('keeps S3 outside nested upload and generated compensation and refuses duplicate uncertain sends', function (): void {
+    $mock = ordinaryMediaS3();
+    $mock->append(fn (CommandInterface $command) => new AwsException('timeout', $command, ['connection_error' => true]), new Result([]));
+    $request = ImageGenerationRequestRecord::factory()->create(['project_id' => $this->mediaProject->getKey(), 'api_key_id' => $this->mediaApiKey->getKey()]);
+    $this->ownedRequestIds[] = $request->getKey();
+    $generate = fn () => app(ArtifactStorageService::class)->persistGeneratedImages($request, new ImageGenerationResponseData(
+        model: 'test/model', provider: 'replicate', prompt: 'test',
+        images: [new GeneratedImageData(providerAssetId: 'asset', mimeType: 'image/png', binaryPayload: base64_decode(validPngBase64()), sourceUrl: null, format: 'png')],
+    ), null, $request->expires_at);
+    DB::beginTransaction();
+    try {
+        expect(fn () => app(Upload::class)->handle(syntheticUpload(), $this->mediaContext))->toThrow(MediaPipelineException::class)
+            ->and($generate)->toThrow(RuntimeException::class, 'Media write not qualified')
+            ->and($mock->count())->toBe(2);
+    } finally {
+        DB::rollBack();
+    }
+    expect($generate)->toThrow(League\Flysystem\UnableToWriteFile::class);
+    $journal = MediaStorageObject::query()->where('request_id', $request->getKey())->sole();
+    expect($journal->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
+        ->and($journal->delete_state)->toBe(MediaObjectJournal::STATE_DELETE_PENDING)
+        ->and(fn () => app(MediaObjectJournal::class)->put($journal, 'duplicate'))->toThrow(RetentionWindowClosedException::class)
+        ->and($mock->count())->toBe(1);
+});
+
+it('commits ordinary send authority and drains only a successful single S3 PUT', function (bool $timeout): void {
+    $mock = ordinaryMediaS3();
+    $observed = [];
+    $mock->append(function (CommandInterface $command, RequestInterface $request) use (&$observed, $timeout) {
+        $row = $this->tertiary->table('media_storage_objects')->where('disk', 'ordinary-s3')->sole();
+        $observed = [
+            DB::transactionLevel(), $command->getName(), $command['@retries'], $command['@http']['allow_redirects'],
+            $request->hasHeader('x-amz-acl'), $row->send_state, $row->object_key === $command['Key'],
+            $this->tertiary->table('pending_media_removals')->where('media_storage_object_id', $row->id)->exists(),
+        ];
+
+        return $timeout ? new AwsException('timeout', $command, ['connection_error' => true]) : new Result([]);
+    }, new Result([]), new Result([]));
+    $upload = fn () => app(Upload::class)->handle(syntheticUpload(), $this->mediaContext);
+    if ($timeout) {
+        expect($upload)->toThrow(MediaPipelineException::class);
+    } else {
+        $record = $upload();
+        expect(app(MediaObjectReclaimer::class)->reclaim())->toBe(0);
+        $record->update(['expires_at' => now()->subMinute()]);
+    }
+    $row = MediaStorageObject::query()->where('disk', 'ordinary-s3')->sole();
+    expect($observed)->toBe([0, 'PutObject', 0, false, false, MediaObjectJournal::SEND_UNKNOWN, true, false])
+        ->and($mock->count())->toBe(2)
+        ->and($row->send_state)->toBe($timeout ? MediaObjectJournal::SEND_UNKNOWN : MediaObjectJournal::SEND_TERMINAL)
+        ->and($row->delete_state)->toBe($timeout ? MediaObjectJournal::STATE_DELETE_PENDING : MediaObjectJournal::STATE_WRITTEN)
+        ->and(DB::table('media_writer_epochs')->count())->toBe(0);
+    $intent = syntheticProjectCut($this->mediaProject->getKey());
+    $cleanup = app(ContentCleanupService::class);
+    $reclaimer = app(MediaObjectReclaimer::class);
+    expect($cleanup->process($intent->getKey()))->toBeFalse()
+        ->and($mock->count())->toBe(2)
+        ->and($reclaimer->reclaim())->toBe($timeout ? 0 : 1)
+        ->and($mock->getLastCommand()->getName())->toBe('DeleteObject')
+        ->and($mock->getLastCommand()['Key'])->toBe($row->object_key)
+        ->and($mock->getLastCommand()['@retries'])->toBeNull()
+        ->and($mock->count())->toBe(1);
+    if ($timeout) {
+        expect($row->fresh()->delete_attempts)->toBe(1)->and($row->fresh()->next_attempt_at)->not->toBeNull();
+        $mock->append(fn (CommandInterface $command) => new S3Exception('missing', $command, ['response' => new Response(404)]));
+        $row->refresh()->update(['next_attempt_at' => null]);
+        expect($reclaimer->reclaim())->toBe(0)
+            ->and($row->fresh()->delete_attempts)->toBe(2)
+            ->and($row->fresh()->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
+            ->and($mock->getLastCommand()->getName())->toBe('DeleteObject')
+            ->and($mock->getLastCommand()['Key'])->toBe($row->object_key)
+            ->and(Storage::disk('ordinary-s3')->fileExists($row->object_key))->toBeFalse()
+            ->and($mock->getLastCommand()->getName())->toBe('HeadObject')
+            ->and($row->fresh()->send_state)->toBe(MediaObjectJournal::SEND_UNKNOWN)
+            ->and($mock->count())->toBe(0);
+    } else {
+        expect($row->fresh())->toBeNull();
+    }
+    expect($cleanup->process($intent->getKey()))->toBeFalse()
+        ->and($intent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
+        ->and($intent->fresh()->finished_at)->toBeNull()
+        ->and($intent->fresh()->last_error_code)->toBe('cleanup_media_unconfirmed');
+})->with(['retryable timeout' => true, 'single success' => false]);
 
 it('commits attribution and send authority before upload and gates both purge orders across retries', function (bool $schedulerFirst): void {
     $projectId = syntheticWriterEpoch();
@@ -307,13 +428,14 @@ it('rejects generated reservations and sends behind the company and project cut 
     $reclaimer = app(MediaObjectReclaimer::class);
     $claim = new ReflectionMethod($reclaimer, 'claim');
     $finish = new ReflectionMethod($reclaimer, 'finalize');
-    [$old, $oldToken] = $claim->invoke($reclaimer, $row->getKey());
+    [$old, $oldToken, $oldProject] = $claim->invoke($reclaimer, $row->getKey());
     $this->tertiary->table('media_storage_objects')->where('id', $row->getKey())->update(['reclaim_expires_at' => now()->subMinute()]);
-    [$fresh, $newToken] = $claim->invoke($reclaimer, $row->getKey());
-    expect($finish->invoke($reclaimer, $old, $oldToken, true))->toBeFalse()
+    [$fresh, $newToken, $newProject] = $claim->invoke($reclaimer, $row->getKey());
+    expect($oldProject)->toBe($projectId)->and($newProject)->toBe($projectId)
+        ->and($finish->invoke($reclaimer, $old, $oldToken, true, $oldProject))->toBeFalse()
         ->and(DB::table('pending_media_removals')->count())->toBe(1)
-        ->and($finish->invoke($reclaimer, $fresh, $newToken, true))->toBeTrue()
-        ->and($finish->invoke($reclaimer, $fresh, $newToken, true))->toBeFalse();
+        ->and($finish->invoke($reclaimer, $fresh, $newToken, true, $newProject))->toBeTrue()
+        ->and($finish->invoke($reclaimer, $fresh, $newToken, true, $newProject))->toBeFalse();
     Storage::disk('local')->assertMissing($row->object_key);
 });
 

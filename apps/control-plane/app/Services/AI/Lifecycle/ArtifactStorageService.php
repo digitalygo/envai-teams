@@ -18,6 +18,8 @@ use App\Services\Media\MediaEncryptionService;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\StagedUploadService;
 use DateTimeInterface;
+use Illuminate\Filesystem\AwsS3V3Adapter;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use RuntimeException;
@@ -257,6 +259,9 @@ final class ArtifactStorageService
 
             try {
                 $storage = Storage::disk($journal->disk);
+                if ($storage instanceof AwsS3V3Adapter && DB::transactionLevel() !== 0) {
+                    return;
+                }
                 if ($storage->delete($journal->object_key) || $storage->exists($journal->object_key) === false) {
                     MediaStorageObject::query()->whereKey($journal->getKey())->whereNull('send_state')->delete();
 

@@ -81,6 +81,7 @@ final class ContentCleanupService
                 'status' => ContentCleanupIntent::STATUS_PROCESSING,
                 'attempts' => $intent->attempts + 1,
                 'started_at' => now(),
+                'finished_at' => null,
                 'last_error_code' => null,
             ])->save();
 
@@ -250,14 +251,9 @@ final class ContentCleanupService
         $projectId = (string) $intent->project_id;
         ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject($projectId);
 
-        $sharedPurge = $this->mediaCleanup->usesSharedPurge($projectId);
-        if (! $sharedPurge && ! $this->dependenciesCompleted($intent)) {
-            return false;
-        }
-
         $this->mediaCleanup->purge($projectId);
 
-        return ! $sharedPurge || $this->dependenciesCompleted($intent);
+        return $this->dependenciesCompleted($intent);
     }
 
     private function executeCompany(ContentCleanupIntent $intent): bool
@@ -325,8 +321,9 @@ final class ContentCleanupService
             return false;
         }
 
-        return DB::table('workspaces')->whereIn('project_id', $projects)->whereNotExists(function ($query): void {
+        return DB::table('workspaces')->whereIn('project_id', $projects)->whereNotExists(function ($query) use ($intent): void {
             $query->selectRaw('1')->from('content_cleanup_intents')
+                ->where('content_cleanup_intents.company_id', $intent->company_id)
                 ->whereColumn('workspace_id', 'workspaces.id')->whereColumn('content_cleanup_intents.project_id', 'workspaces.project_id')
                 ->where('kind', ContentCleanupIntent::KIND_WORKSPACE)->where('status', ContentCleanupIntent::STATUS_COMPLETED);
         })->doesntExist();

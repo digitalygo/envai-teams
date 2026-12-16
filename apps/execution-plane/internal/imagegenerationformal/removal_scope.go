@@ -54,6 +54,10 @@ func scopeStep(s removalScope, input string) (removalScope, bool) {
 			s.attempt++
 			s.released = false
 		}
+	case "expireCleanup":
+		if s.attempt != 0 {
+			s.released = true
+		}
 	case "completeFirst", "completeRetry":
 		if (input == "completeFirst" && s.attempt == 1) || (input == "completeRetry" && s.attempt == 2) {
 			if s.released {
@@ -81,6 +85,9 @@ func (s removalScope) clear(ids uint8) bool {
 }
 
 func scopeCheck(s removalScope, input string, n removalScope, reported bool) string {
+	if input == "expireCleanup" && s.attempt != 0 && !n.released {
+		return "scopedLease"
+	}
 	if n.covered != s.covered || (input == "reclaimLegacy" && n.pending != s.pending) {
 		return "noRetroclassification"
 	}

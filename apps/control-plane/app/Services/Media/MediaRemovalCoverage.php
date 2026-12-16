@@ -41,24 +41,19 @@ final class MediaRemovalCoverage
 
     public function matches(MediaStorageObject $journal, string $projectId): bool
     {
+        $link = DB::table('pending_media_removals')->where('media_storage_object_id', $journal->getKey());
         if (! $this->admitting($projectId)) {
-            return $journal->send_state === null;
+            return $link->doesntExist();
         }
 
-        return $journal->send_state !== null && DB::table('pending_media_removals')
-            ->where('media_storage_object_id', $journal->getKey())
-            ->where('project_id', $projectId)->exists();
+        return $journal->send_state !== null && $link->where('project_id', $projectId)->exists();
     }
 
     public function clear(array $projectIds): bool
     {
-        $epochs = DB::table('media_writer_epochs')->whereIn('project_id', $projectIds);
-        if ($this->enabled() || $epochs->exists()) {
-            if (! $this->enabled() || $epochs->where('covered_from_birth', true)->count() !== count($projectIds)) {
-                return false;
-            }
-        }
-
-        return DB::table('pending_media_removals')->whereIn('project_id', $projectIds)->doesntExist();
+        return $this->enabled()
+            && DB::table('media_writer_epochs')->whereIn('project_id', $projectIds)
+                ->where('covered_from_birth', true)->count() === count($projectIds)
+            && DB::table('pending_media_removals')->whereIn('project_id', $projectIds)->doesntExist();
     }
 }
