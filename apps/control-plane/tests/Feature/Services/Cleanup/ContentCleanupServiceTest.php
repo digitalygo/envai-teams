@@ -341,6 +341,44 @@ describe('Content cleanup durability', function (): void {
             ->and($completed->fresh()->getAttributes())->toBe($completed->getAttributes());
     });
 
+    it('rotates pending projects behind an unrelated company retry without waiting for workspace cleanup to purge media', function (): void {
+        $this->freezeSecond();
+        $cut = app(ContentCutService::class);
+        $service = app(ContentCleanupService::class);
+        $company = $this->createCompany();
+        $project = $this->createProject($company);
+        [$workspace] = $this->conversation($project);
+        $generation = ImageGenerationRequestRecord::factory()->expired()->create([
+            'project_id' => $project->getKey(),
+            'status' => GenerationStatus::Succeeded,
+        ]);
+        foreach (range(1, 25) as $number) {
+            $this->createProject($company, 'Pending '.$number);
+        }
+        $intents = collect($cut->deleteCompany($this->companyAdmin($company), $company->getKey()));
+        $workspaceIntent = $intents->firstWhere('workspace_id', $workspace->getKey());
+        $service->claim($workspaceIntent->getKey());
+        $projects = ContentCleanupIntent::query()->where('kind', ContentCleanupIntent::KIND_PROJECT);
+
+        $this->travel(1)->second();
+        $other = $this->createCompany('Other');
+        [$retry] = $cut->deleteCompany($this->companyAdmin($other), $other->getKey());
+        $service->release($service->claim($retry->getKey()), 'cleanup_dependencies_pending');
+        $this->travel(1)->second();
+        expect($service->processDue())->toBe(0)
+            ->and((clone $projects)->where('attempts', 1)->count())->toBe(25)
+            ->and($retry->fresh()->attempts)->toBe(1);
+
+        $this->travel(1)->second();
+        expect($service->processDue())->toBe(1)
+            ->and($retry->fresh()->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($retry->fresh()->attempts)->toBe(2)
+            ->and($projects->where('status', ContentCleanupIntent::STATUS_PENDING)
+                ->whereNull('finished_at')->where('attempts', '>', 0)->count())->toBe(26)
+            ->and($workspaceIntent->fresh()->status)->toBe(ContentCleanupIntent::STATUS_PROCESSING)
+            ->and($generation->fresh())->toBeNull();
+    });
+
     it('can finish a cut company with no projects or dependent intents', function (): void {
         $company = $this->createCompany();
         $this->actingAs($this->companyAdmin($company))->deleteJson('/api/v1/companies/'.$company->getKey())->assertOk();
@@ -396,6 +434,7 @@ describe('Content cleanup durability', function (): void {
             ->and($service->process($intent->getKey()))->toBeFalse()
             ->and($intent->fresh()->last_error_code)->toBe('cleanup_media_pending');
         advanceToCleanupDeadline($generation);
+        $this->freezeSecond();
         expect($service->process($intent->getKey()))->toBeFalse()
             ->and($generation->fresh())->toBeNull()
             ->and($service->complete($service->claim($intent->getKey()), true))->toBeFalse()

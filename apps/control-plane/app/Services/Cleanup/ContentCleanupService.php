@@ -31,6 +31,7 @@ final class ContentCleanupService
                             ->where('started_at', '<=', now()->subSeconds(self::PROCESSING_LEASE_SECONDS));
                     });
             })
+            ->orderByRaw('COALESCE(started_at, created_at)')
             ->orderBy('attempts')
             ->orderByRaw("CASE kind WHEN 'workspace' THEN 0 WHEN 'chat' THEN 0 WHEN 'project' THEN 1 ELSE 2 END")
             ->orderBy('created_at')
@@ -249,9 +250,8 @@ final class ContentCleanupService
     private function executeProject(ContentCleanupIntent $intent): bool
     {
         $projectId = (string) $intent->project_id;
-        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject($projectId);
-
         $this->mediaCleanup->purge($projectId);
+        ($this->summaryCleanup ?? app(ImageSummaryCleanup::class))->purgeProject($projectId);
 
         return $this->dependenciesCompleted($intent);
     }

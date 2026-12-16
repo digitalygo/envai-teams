@@ -17,8 +17,8 @@ The policy sources are:
 input at every reachable state, including retries, rejected inputs and edges
 back to known states. Replies and dispatch effects are checked even on state
 self-loops. The search ends when the queue drains, not at a trace length.
-`checker_test.go`, `charge_test.go`, `removal_test.go` and
-`removal_ordinary_test.go` check counts and inject transitions
+`checker_test.go`, `charge_test.go`, `removal_test.go`,
+`removal_ordinary_test.go` and `removal_schedule_test.go` check counts and inject transitions
 that must produce named counterexamples with a trace. Depth is the longest
 shortest path from the root.
 
@@ -34,6 +34,7 @@ shortest path from the root.
 | `removalScope`, replacement only | 17 | 248 | 4,216 | 10 |
 | `removalScope`, both covered | 17 | 608 | 10,336 | 11 |
 | `ordinaryRemoval{}` | 20 | 270 | 5,400 | 10 |
+| `scheduleRoot` | 2 | 13 | 26 | 4 |
 | `removal`, ordinary S3 | 23 | 1,316 | 30,268 | 13 |
 | `removal`, covered with explicit lease expiry | 23 | 1,460 | 33,580 | 13 |
 | `removalScope`, both covered with explicit lease expiry | 18 | 608 | 10,944 | 11 |
@@ -344,6 +345,37 @@ Expiry shares the released state for finalization. `TestRemovalExpiredCleanupCou
 inject stale completion, storage and child gates, rollback leaks, empty-journal
 completion, cross-tenant inference, duplicate sends and premature unknown
 closure. Each requires a named failing edge and trace.
+
+### Bounded retry rotation
+
+`TestRemovalScheduleFixedPoint` checks [removal_schedule.go](../../apps/execution-plane/internal/imagegenerationformal/removal_schedule.go)
+separately from completion. `ContentCleanupService::processDue` selects one
+slot per modeled poll. Two never-confirmable projects start at creation rank
+0 and return to pending after each claim. An unrelated company retry stays
+eligible at last-start rank 1. `pollFresh` excludes an older processing
+workspace (rank -1). `pollStale` admits it once, after which it leaves the
+queue. `workspaceLeaseEligibility` checks both cases. `oneClaimPerPoll`
+requires a successful claim each round until the company takes a slot.
+`claim` increments attempts and persists a strictly newer `started_at` rank
+that survives release. The search stutters after the company claim.
+
+`boundedRetryRotation` requires the company slot by poll three, or four if
+the stale workspace takes a slot. This assumes serial polls, a strictly
+advancing clock at stored precision, no arrivals or competing claims, and
+no interruption between claims and releases. It establishes neither a
+wall-clock bound nor operational liveness under contention, clock ties,
+new work or scheduler failure. It does not imply project completion.
+
+The ranks abstract `COALESCE(started_at, created_at)`. Array order breaks
+project ties. `TestRemovalScheduleCounterexample` restores attempts first,
+then fixed kind, creation and ID order. Three fresh polls then select only
+projects. It also checks a fresh lease violation and a missed claim.
+Runtime SQL filtering, sorting and batch size are not proved by the model.
+[ContentCleanupServiceTest](../../apps/control-plane/tests/Feature/Services/Cleanup/ContentCleanupServiceTest.php)
+case `rotates pending projects behind an unrelated company retry without waiting for workspace cleanup to purge media`
+exercises the query with 26 projects, a fresh workspace lease and a batch of
+25. The retry completes on the second poll and expired media is purged while
+the workspace remains processing.
 
 ### Covered writer, reply and removal
 
