@@ -18,6 +18,8 @@ final class MediaStorageObject extends Model
 
     protected $table = 'media_storage_objects';
 
+    protected $hidden = ['send_state'];
+
     protected $fillable = [
         'object_kind',
         'scope_id',

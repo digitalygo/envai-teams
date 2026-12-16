@@ -1117,3 +1117,121 @@ describe('Vertex input image binary validation', function (): void {
             ->toThrow(ProviderResponseException::class);
     });
 });
+
+describe('Vertex safety rating confirmation', function (): void {
+    it('keeps local safety failure without provider confirmation when ratings are HIGH or MEDIUM with blocked false or missing and finishReason STOP', function (array $rating, ?string $finishReason): void {
+        $driver = app(NanoBanana2::class);
+
+        $record = ImageGenerationRequestRecord::factory()->make();
+        $record->model = 'vertex/google/nano-banana-2';
+        $record->request_payload = ['prompt' => 'test'];
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        $payload = [
+            'candidates' => [
+                [
+                    'finishReason' => $finishReason,
+                    'safetyRatings' => [$rating],
+                    'content' => [
+                        'parts' => [
+                            ['text' => 'Withheld locally.'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $update = $driver->interpretLifecyclePayload($payload, $record);
+
+        expect($update->status)->toBe(GenerationStatus::Failed)
+            ->and($update->failure)->not->toBeNull()
+            ->and($update->failure->code)->toBe('vertex_safety_block')
+            ->and($update->failure->message)->toBe('Image generation blocked by safety filters')
+            ->and($update->providerConfirmedFailure)->toBeFalse();
+    })->with([
+        'high_blocked_false_stop' => [
+            ['category' => 'HARM_CATEGORY_HATE_SPEECH', 'probability' => 'HIGH', 'blocked' => false],
+            'STOP',
+        ],
+        'medium_missing_blocked_stop' => [
+            ['category' => 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'probability' => 'MEDIUM'],
+            'STOP',
+        ],
+        'high_string_true_not_bool_stop' => [
+            ['category' => 'HARM_CATEGORY_DANGEROUS_CONTENT', 'probability' => 'HIGH', 'blocked' => 'true'],
+            'STOP',
+        ],
+    ]);
+
+    it('confirms provider failure only on explicit finishReason SAFETY or strict blocked true', function (array $safetyRatings, ?string $finishReason): void {
+        $driver = app(NanoBanana2::class);
+
+        $record = ImageGenerationRequestRecord::factory()->make();
+        $record->model = 'vertex/google/nano-banana-2';
+        $record->request_payload = ['prompt' => 'test'];
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        $payload = [
+            'candidates' => [
+                [
+                    'finishReason' => $finishReason,
+                    'safetyRatings' => $safetyRatings,
+                ],
+            ],
+        ];
+
+        $update = $driver->interpretLifecyclePayload($payload, $record);
+
+        expect($update->status)->toBe(GenerationStatus::Failed)
+            ->and($update->failure)->not->toBeNull()
+            ->and($update->failure->code)->toBe('vertex_safety_block')
+            ->and($update->failure->message)->toBe('Image generation blocked by safety filters')
+            ->and($update->providerConfirmedFailure)->toBeTrue();
+    })->with([
+        'finish_reason_safety' => [
+            [['category' => 'HARM_CATEGORY_HATE_SPEECH', 'probability' => 'LOW', 'blocked' => false]],
+            'SAFETY',
+        ],
+        'strict_blocked_true_with_stop' => [
+            [
+                ['category' => 'HARM_CATEGORY_HATE_SPEECH', 'probability' => 'HIGH', 'blocked' => false],
+                ['category' => 'HARM_CATEGORY_DANGEROUS_CONTENT', 'probability' => 'LOW', 'blocked' => true],
+            ],
+            'STOP',
+        ],
+    ]);
+
+    it('does not treat non-boolean blocked with LOW probability as safety block', function (): void {
+        $driver = app(NanoBanana2::class);
+
+        $record = ImageGenerationRequestRecord::factory()->make();
+        $record->model = 'vertex/google/nano-banana-2';
+        $record->request_payload = ['prompt' => 'test'];
+        $record->status = GenerationStatus::Accepted;
+        $record->save();
+
+        $payload = [
+            'candidates' => [
+                [
+                    'finishReason' => 'STOP',
+                    'safetyRatings' => [
+                        ['category' => 'HARM_CATEGORY_HATE_SPEECH', 'probability' => 'LOW', 'blocked' => 'true'],
+                    ],
+                    'content' => [
+                        'parts' => [
+                            ['text' => 'No image.'],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $update = $driver->interpretLifecyclePayload($payload, $record);
+
+        expect($update->status)->toBe(GenerationStatus::Failed)
+            ->and($update->failure?->code)->toBe('vertex_no_image_parts')
+            ->and($update->providerConfirmedFailure)->toBeFalse();
+    });
+});

@@ -370,6 +370,7 @@ final class FalProviderDriver extends AbstractProviderDriver
                         'status' => 'ERROR',
                         'error' => 'Result fetch failed with HTTP '.$resultResponse->status(),
                     ],
+                    syntheticFailure: true,
                 );
             }
 
@@ -390,6 +391,7 @@ final class FalProviderDriver extends AbstractProviderDriver
                         'status' => 'ERROR',
                         'error' => 'Completed result contains no valid image URLs.',
                     ],
+                    syntheticFailure: true,
                 );
             }
 

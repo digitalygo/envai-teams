@@ -494,15 +494,50 @@ describe('OpenAPI contract', function (): void {
         }
     });
 
-    it('documents the bounded optional image idempotency header without returning its hash', function (): void {
-        $document = openApiDocument('contracts');
-        $header = $document['components']['parameters']['IdempotencyKeyHeader'];
+    it('documents the bounded optional image idempotency header and status correlation hash without exposing raw keys', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $header = $document['components']['parameters']['IdempotencyKeyHeader'];
+            $post = $document['paths']['/images/generations']['post'];
+            $get = $document['paths']['/images/generations/{record}']['get'];
+            $statusRecord = $schemas['ImageGenerationStatusRecord'];
 
-        expect($header['required'])->toBeFalse()
-            ->and($header['schema']['maxLength'])->toBe(255);
+            expect($header['name'])->toBe('Idempotency-Key')
+                ->and($header['in'])->toBe('header')
+                ->and($header['required'])->toBeFalse()
+                ->and($header['schema'])->toBe([
+                    'type' => 'string',
+                    'minLength' => 1,
+                    'maxLength' => 255,
+                    'pattern' => '^[!-~]+$',
+                ])
+                ->and(array_column($post['parameters'], '$ref'))->toContain('#/components/parameters/IdempotencyKeyHeader')
+                ->and($post['responses']['202']['content']['application/json']['schema']['$ref'])
+                ->toBe('#/components/schemas/ImageGenerationAcceptedResource')
+                ->and($schemas['ImageGenerationAcceptedResource']['properties']['data']['$ref'])
+                ->toBe('#/components/schemas/ImageGenerationAcceptedRecord')
+                ->and($get['security'])->toBe([['session' => []], ['bearerAuth' => []]])
+                ->and($get['security'])->not->toContain([])
+                ->and($get['responses']['200']['content']['application/json']['schema']['$ref'])
+                ->toBe('#/components/schemas/ImageGenerationStatusResource')
+                ->and($schemas['ImageGenerationStatusResource']['properties']['data']['$ref'])
+                ->toBe('#/components/schemas/ImageGenerationStatusRecord')
+                ->and($statusRecord['required'])->not->toContain('idempotency_key_hash')
+                ->and($statusRecord['properties']['idempotency_key_hash'])->toMatchArray([
+                    'type' => 'string',
+                    'readOnly' => true,
+                    'minLength' => 64,
+                    'maxLength' => 64,
+                    'pattern' => '^[a-f0-9]{64}$',
+                ])
+                ->and(array_keys($statusRecord['properties']))->not->toContain('idempotency_key');
 
-        foreach (['ImageGenerationAcceptedRecord', 'ImageGenerationStatusRecord', 'ImageGenerationAcceptedResource', 'ImageGenerationStatusResource'] as $schema) {
-            expect(array_keys($document['components']['schemas'][$schema]['properties']))->not->toContain('idempotency_key_hash');
+            foreach (['ImageGenerationRequest', 'ImageGenerationAcceptedRecord', 'ImageGenerationAcceptedResource', 'ImageGenerationStatusResource'] as $schema) {
+                expect(array_keys($schemas[$schema]['properties']))
+                    ->not->toContain('idempotency_key_hash')
+                    ->not->toContain('idempotency_key');
+            }
         }
     });
 });

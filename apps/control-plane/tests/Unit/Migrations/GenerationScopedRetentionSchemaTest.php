@@ -199,6 +199,19 @@ describe('generation-scoped retention schema', function (): void {
         expect(Schema::hasIndex('media_storage_objects', ['disk', 'object_key'], 'unique'))->toBeTrue();
     });
 
+    it('keeps removal attribution private with only two restrictive references and no graph dependency', function (): void {
+        expect(Schema::getColumnListing('pending_media_removals'))->toBe(['media_storage_object_id', 'project_id'])
+            ->and(Schema::hasIndex('pending_media_removals', ['media_storage_object_id'], 'primary'))->toBeTrue()
+            ->and(Schema::hasIndex('pending_media_removals', ['project_id', 'media_storage_object_id']))->toBeTrue()
+            ->and(retentionColumns('media_storage_objects')['send_state']['nullable'])->toBeTrue();
+        foreach (['media_storage_object_id' => 'media_storage_objects', 'project_id' => 'projects'] as $column => $parent) {
+            $foreign = retentionForeignKey('pending_media_removals', $column);
+            expect($foreign['foreign_table'])->toBe($parent)
+                ->and($foreign['on_delete'])->toBe('restrict')
+                ->and($foreign['on_update'])->toBe('restrict');
+        }
+    });
+
     it('keeps the object journal free of foreign keys', function (): void {
         expect(Schema::getForeignKeys('media_storage_objects'))->toBe([]);
         expect(retentionForeignKey('media_storage_objects', 'request_id'))->toBeNull();
@@ -624,6 +637,10 @@ function retentionRollback(): void
     if ($compositeForeignKey !== null) {
         DB::statement('ALTER TABLE "image_uploads" DROP CONSTRAINT "'.$compositeForeignKey['name'].'"');
         DB::statement('ALTER TABLE "image_uploads" ADD CONSTRAINT image_uploads_request_id_foreign FOREIGN KEY (request_id) REFERENCES image_generation_requests (id) ON DELETE CASCADE');
+    }
+
+    if (Schema::hasTable('pending_media_removals')) {
+        (require database_path('migrations/2026_12_16_000001_add_pending_media_removals.php'))->down();
     }
 
     retentionMigration()->down();

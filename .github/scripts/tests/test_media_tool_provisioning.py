@@ -556,17 +556,29 @@ class TestMediaToolProvisioning(unittest.TestCase):
 
     def test_workflow_provisioning_step_uses_no_network_when_tools_are_adequate(self):
         self.install_tools()
+        docker_log = self.root / "docker.log"
+        self.write_tool("docker", shell_script((f"printf '%s\\n' \"$@\" >> '{docker_log}'",)))
+        environment = self.environment()
+        environment["CI_CONTAINER_NAME"] = "envai-ci-phpunit-test"
         completed = subprocess.run(
             ["/bin/sh", "-c", provisioning_step_command()],
             cwd=APP,
-            env=self.environment(),
+            env=environment,
             capture_output=True,
             text=True,
         )
-        output = completed.stdout + completed.stderr
-        self.assertIn(completed.returncode, (0, 1), msg=output)
+        self.assertEqual(completed.returncode, 0, msg=completed.stdout + completed.stderr)
+        command = docker_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(command, [
+            "exec", "envai-ci-phpunit-test", "python3", "../../.github/scripts/provision-media-tools.py", "--check",
+        ])
+        code, stdout, stderr = self.run_helper(arguments=command[4:])
+        output = stdout + stderr
+        self.assertEqual(code, 0, msg=output)
         self.assert_no_runtime()
-        self.assertIn("skipping bundle provisioning", output)
+        self.assert_no_host_packages()
+        self.assertEqual(self.fetched, [])
+        self.assertIn("all required media tool capabilities are available", output)
         self.assertNotIn("provisioning a job-local media tool bundle", output)
         self.assertNotIn("installed pinned reportlab wheels", output)
 
@@ -581,7 +593,7 @@ class TestMediaToolProvisioning(unittest.TestCase):
     def test_workflow_step_calls_checked_helper_and_preserves_phpunit_gate(self):
         self.assertEqual(
             provisioning_step_command(),
-            "python3 ../../.github/scripts/provision-media-tools.py",
+            'docker exec "$CI_CONTAINER_NAME" python3 ../../.github/scripts/provision-media-tools.py --check',
         )
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("name: Provision audio and PDF conversion tools", workflow)

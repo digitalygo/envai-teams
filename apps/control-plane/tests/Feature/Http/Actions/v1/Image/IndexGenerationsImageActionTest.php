@@ -908,12 +908,12 @@ describe('Image Generations History List endpoint', function (): void {
         config()->set('services.vertex.api_key', 'test-vertex-key');
         config()->set('app.url', 'https://envai.test');
 
-        [, $project, $user] = summaryTestMember(verified: true);
+        [$company, $project, $user] = summaryTestMember(verified: true);
         [$apiKey] = $this->projectKey($project, $user);
 
         $queries = [];
         DB::listen(function ($query) use (&$queries): void {
-            $queries[] = $query->sql;
+            $queries[] = [strtolower(str_replace('"', '', $query->sql)), $query->bindings];
         });
 
         $record = app(Generate::class)->handle(
@@ -932,20 +932,29 @@ describe('Image Generations History List endpoint', function (): void {
 
         expect(ImageGenerationSummary::query()->whereKey($record->getKey())->exists())->toBeTrue();
 
-        $lockIndex = null;
+        $companyLockIndex = null;
+        $projectLockIndex = null;
         $insertIndex = null;
-        foreach ($queries as $index => $sql) {
-            if ($lockIndex === null && str_contains($sql, 'FOR SHARE OF p, c')) {
-                $lockIndex = $index;
-            }
-            if ($insertIndex === null && str_contains($sql, 'image_generation_requests')) {
+        foreach ($queries as $index => [$sql, $bindings]) {
+            if (str_starts_with($sql, 'insert into image_generation_requests ')) {
                 $insertIndex = $index;
+                break;
+            }
+            if (str_contains($sql, 'from companies where id = ? and deleted_at is null')
+                && str_ends_with($sql, 'for share') && $bindings === [$company->getKey()]) {
+                $companyLockIndex ??= $index;
+            }
+            if (str_contains($sql, 'from projects where id = ? and company_id = ? and deleted_at is null')
+                && str_ends_with($sql, 'for share') && $bindings === [$project->getKey(), $company->getKey()]) {
+                $projectLockIndex ??= $index;
             }
         }
 
-        expect($lockIndex)->not->toBeNull()
+        expect($companyLockIndex)->not->toBeNull()
+            ->and($projectLockIndex)->not->toBeNull()
             ->and($insertIndex)->not->toBeNull()
-            ->and($lockIndex)->toBeLessThan($insertIndex);
+            ->and($companyLockIndex)->toBeLessThan($projectLockIndex)
+            ->and($projectLockIndex)->toBeLessThan($insertIndex);
     });
 
     it('fails closed in the cost resolver for invalid priced markers and expired final-clock reads', function (): void {

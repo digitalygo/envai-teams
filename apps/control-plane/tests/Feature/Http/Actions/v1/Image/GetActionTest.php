@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Resources\v1\Image\ImageGenerationStatusResource;
 use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\Project;
@@ -10,10 +11,12 @@ use App\Services\AI\Data\Internal\LifecycleUpdateData;
 use App\Services\AI\Data\Responses\GeneratedImageData;
 use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Enums\GenerationStatus;
+use App\Services\AI\Lifecycle\OutboundWebhookPayloadFactory;
 use App\Services\AI\Lifecycle\ResultFinalizer;
 use App\Services\AI\Lifecycle\StateTransitionService;
 use App\Services\Media\Contracts\MediaKeyStore;
 use App\Services\Media\Exceptions\MediaKeyNotFoundException;
+use App\Services\Media\ImageGenerationIdempotency;
 use App\Services\Media\StagedUploadService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -464,8 +467,149 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.usage.schema_version', 1)
             ->assertJsonPath('data.usage.attempts_total', 1)
             ->assertJsonPath('data.usage.attempts_priced', 1)
-            ->assertJsonPath('data.cost_usd', '0.06700000')
+            ->assertJsonPath('data.cost_usd', 0.067)
             ->assertJsonPath('data.duration_ms', 4200);
+
+        expect($response->json('data.cost_usd'))->toBeFloat()->toBe(0.067);
+    });
+
+    it('serializes zero cost_usd as numeric zero instead of omitting it', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->cost_usd = '0.00000000';
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.cost_usd', 0);
+
+        $costUsd = $response->json('data.cost_usd');
+        expect(is_int($costUsd) || is_float($costUsd))->toBeTrue();
+        expect((float) $costUsd)->toBe(0.0);
+    });
+
+    it('preserves high-precision positive cost_usd as a JSON number', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->cost_usd = '0.12345678';
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.cost_usd', 0.12345678);
+
+        expect($response->json('data.cost_usd'))->toBeFloat()->toBe(0.12345678);
+    });
+
+    it('omits cost_usd when explicitly set to null', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->cost_usd = null;
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonMissingPath('data.cost_usd');
+    });
+
+    it('returns complete success payload with numeric cost_usd', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->result_payload = [
+            'model' => 'google/nano-banana-2',
+            'provider' => 'replicate',
+            'prompt' => 'Complete success shape',
+            'images' => [
+                [
+                    'provider_asset_id' => null,
+                    'mime_type' => 'image/png',
+                    'source_url' => '/storage/generated/01ARZ3NDEK/01ARZ3NDEK_0.png',
+                    'format' => 'png',
+                ],
+            ],
+        ];
+        $record->result_files = [
+            [
+                'artifact_id' => 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+                'mime_type' => 'image/png',
+                'size' => 2048,
+                'download_url' => '/api/v1/artifacts/download?generation=01ARZ3NDEK&artifact=art_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+            ],
+        ];
+        $record->price_amount_micros = 67_000;
+        $record->price_currency = 'USD';
+        $record->price_source = 'calculated';
+        $record->usage = [
+            'schema_version' => 1,
+            'attempts_total' => 1,
+            'attempts_priced' => 1,
+        ];
+        $record->cost_usd = '0.06700000';
+        $record->duration_ms = 1850;
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonStructure([
+                'data' => [
+                    'id',
+                    'status',
+                    'provider',
+                    'initial_provider',
+                    'routed',
+                    'model',
+                    'created_at',
+                    'submitted_at',
+                    'completed_at',
+                    'expires_at',
+                    'result',
+                    'files',
+                    'price',
+                    'usage',
+                    'cost_usd',
+                    'duration_ms',
+                ],
+            ])
+            ->assertJsonPath('data.status', 'succeeded')
+            ->assertJsonPath('data.cost_usd', 0.067);
+
+        expect($response->json('data.cost_usd'))->toBeFloat()->toBe(0.067);
     });
 
     it('omits usage, cost_usd and duration_ms when not set', function (): void {
@@ -588,6 +732,126 @@ describe('Image Status endpoint', function (): void {
             ->assertJsonPath('data.provider', 'replicate')
             ->assertJsonPath('data.initial_provider', 'openai')
             ->assertJsonPath('data.routed', true);
+    });
+
+    it('returns canonical idempotency_key_hash when set without exposing raw key or leaking into outbound webhook payload', function (): void {
+        $rawKey = 'consumer-intent-uuid-8f4d9c12-3b7e-4a1d-9f0c-22e6a1b5c901';
+        $expectedHash = app(ImageGenerationIdempotency::class)->hash($rawKey);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Succeeded;
+        $record->submitted_at = now();
+        $record->completed_at = now();
+        $record->idempotency_key_hash = $expectedHash;
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(200)
+            ->assertJsonPath('data.idempotency_key_hash', $expectedHash);
+
+        expect($response->json('data.idempotency_key_hash'))
+            ->toBeString()
+            ->toMatch('/^[a-f0-9]{64}$/')
+            ->and($response->getContent())->not->toContain($rawKey);
+
+        $webhookPayload = app(OutboundWebhookPayloadFactory::class)->make($record);
+        expect($webhookPayload)->not->toHaveKey('idempotency_key_hash');
+    });
+
+    it('omits idempotency_key_hash when null or non-canonical', function (): void {
+        $legacy = new ImageGenerationRequestRecord;
+        $legacy->model = 'google/nano-banana-2';
+        $legacy->webhook_url = 'https://example.com/webhook';
+        $legacy->callback_token = 'test-token';
+        $legacy->provider = 'replicate';
+        $legacy->status = GenerationStatus::Accepted;
+        $legacy->idempotency_key_hash = null;
+        $this->assignMediaGenerationScope($legacy, $this->user);
+        $legacy->save();
+
+        $this->getJson("/api/v1/images/generations/{$legacy->getKey()}")
+            ->assertStatus(200)
+            ->assertJsonMissingPath('data.idempotency_key_hash');
+
+        foreach ([
+            '',
+            str_repeat('A', 64),
+            str_repeat('a', 63),
+            str_repeat('g', 64),
+        ] as $invalidHash) {
+            $invalid = new ImageGenerationRequestRecord;
+            $invalid->model = 'google/nano-banana-2';
+            $invalid->webhook_url = 'https://example.com/webhook';
+            $invalid->callback_token = 'test-token';
+            $invalid->provider = 'replicate';
+            $invalid->status = GenerationStatus::Accepted;
+            $invalid->idempotency_key_hash = $invalidHash;
+            $this->assignMediaGenerationScope($invalid, $this->user);
+            $invalid->save();
+
+            $this->getJson("/api/v1/images/generations/{$invalid->getKey()}")
+                ->assertStatus(200)
+                ->assertJsonMissingPath('data.idempotency_key_hash');
+        }
+
+        $overlong = new ImageGenerationRequestRecord;
+        $overlong->model = 'google/nano-banana-2';
+        $overlong->provider = 'replicate';
+        $overlong->status = GenerationStatus::Accepted;
+        $overlong->idempotency_key_hash = str_repeat('a', 65);
+        $this->assignMediaGenerationScope($overlong, $this->user);
+
+        expect(ImageGenerationStatusResource::make($overlong)->toArray(request()))
+            ->not->toHaveKey('idempotency_key_hash');
+    });
+
+    it('omits idempotency_key_hash when trailing newline is present', function (): void {
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->webhook_url = 'https://example.com/webhook';
+        $record->callback_token = 'test-token';
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Accepted;
+        $record->idempotency_key_hash = hash('sha256', 'trailing-newline-fixture');
+        $this->assignMediaGenerationScope($record, $this->user);
+        $record->save();
+
+        $record->idempotency_key_hash = str_repeat('a', 64)."\n";
+
+        expect(ImageGenerationStatusResource::make($record)->toArray(request()))
+            ->not->toHaveKey('idempotency_key_hash');
+    });
+
+    it('forbids foreign project from reading idempotency_key_hash', function (): void {
+        $foreignProject = Project::factory()->create([
+            'company_id' => $this->mediaProject->company_id,
+        ]);
+        [$foreignKey] = $this->projectKey($foreignProject, $this->user);
+
+        $record = new ImageGenerationRequestRecord;
+        $record->model = 'google/nano-banana-2';
+        $record->project_id = (string) $foreignProject->getKey();
+        $record->api_key_id = (string) $foreignKey->getKey();
+        $record->created_by_user_id = (string) $this->user->getKey();
+        $record->created_at = now()->startOfSecond();
+        $record->expires_at = now()->startOfSecond()->addHours(2);
+        $record->provider = 'replicate';
+        $record->status = GenerationStatus::Accepted;
+        $record->idempotency_key_hash = hash('sha256', 'foreign-secret-nonce');
+        $record->save();
+
+        $response = $this->getJson("/api/v1/images/generations/{$record->getKey()}");
+
+        $response
+            ->assertStatus(404)
+            ->assertJsonMissingPath('data.idempotency_key_hash');
     });
 
     it('returns legacy plain status when encryption is disabled and require_encryption is omitted', function (): void {

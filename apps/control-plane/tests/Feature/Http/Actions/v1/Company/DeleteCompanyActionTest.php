@@ -47,9 +47,13 @@ describe('Delete Company endpoint', function (): void {
 
         $response->assertOk()->assertJsonPath('data.resource_type', 'company');
 
-        $statuses = collect($response->json('data.cleanup'))->pluck('status')->unique()->all();
+        $intents = collect($response->json('data.cleanup'));
+        $rollups = $intents->whereIn('kind', [ContentCleanupIntent::KIND_PROJECT, ContentCleanupIntent::KIND_COMPANY]);
 
-        expect($statuses)->toBe([ContentCleanupIntent::STATUS_COMPLETED])
+        expect($intents->where('kind', ContentCleanupIntent::KIND_WORKSPACE)->pluck('status')->all())->toBe([ContentCleanupIntent::STATUS_COMPLETED, ContentCleanupIntent::STATUS_COMPLETED])
+            ->and($rollups->where('kind', ContentCleanupIntent::KIND_COMPANY))->toHaveCount(1)
+            ->and($rollups->where('kind', ContentCleanupIntent::KIND_PROJECT))->toHaveCount(2)
+            ->and($rollups->where('status', ContentCleanupIntent::STATUS_PENDING)->whereNull('finished_at'))->toHaveCount(3)
             ->and(Company::query()->whereKey($company->getKey())->exists())->toBeFalse()
             ->and(Company::withTrashed()->findOrFail($company->getKey())->name)->toStartWith('deleted-')
             ->and(Project::query()->whereKey($project->getKey())->exists())->toBeFalse()

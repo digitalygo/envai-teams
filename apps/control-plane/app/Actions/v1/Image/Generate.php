@@ -21,18 +21,19 @@ use App\Services\AI\ProviderReadinessService;
 use App\Services\AI\ProviderRegistry;
 use App\Services\AI\Routing\ImageRouter;
 use App\Services\Billing\BillingException;
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Media\ImageGenerationIdempotency;
 use App\Services\Media\MediaBillingAggregateService;
 use App\Services\Media\MediaClock;
 use App\Services\Media\MediaObjectJournal;
 use App\Services\Media\MediaObjectLockOrder;
+use App\Services\Media\MediaRemovalCoverage;
 use App\Services\Media\StagedUploadService;
 use App\Services\Media\UploadContentReader;
 use App\Services\Tenancy\ProjectAccess;
 use App\Services\Tenancy\ProjectContext;
-use App\Services\Tenancy\TenantMutationGuard;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
+use App\Services\Tenancy\TenantLocks;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -62,7 +63,8 @@ final class Generate
         private readonly MediaBillingAggregateService $billingAggregates,
         private readonly ImageGenerationIdempotency $idempotency,
         private readonly BillingIntegrationService $billing,
-        private readonly TenantMutationGuard $tenantGuard,
+        private readonly TenantLocks $locks,
+        private readonly MediaRemovalCoverage $coverage,
     ) {}
 
     public function handle(
@@ -100,11 +102,10 @@ final class Generate
 
         try {
             DB::transaction(function () use ($data, $requestPayload, $normalized, $routingDecision, $projectId, $apiKeyId, $actorUserId, $encryptionEnabled, $uploadIds, $requestId, $idempotencyKeyHash, &$record, &$attempt, &$generationKey, &$replayed): void {
-                try {
-                    $this->tenantGuard->lockProject($projectId);
-                } catch (ModelNotFoundException) {
+                if (! $this->locks->lockLiveMediaProject($projectId)) {
                     throw new NotFoundHttpException;
                 }
+                $this->coverage->admitting($projectId);
 
                 if ($idempotencyKeyHash !== null) {
                     $this->idempotency->lock($projectId, $idempotencyKeyHash);
@@ -152,6 +153,9 @@ final class Generate
                 $record->routing_score = $routingDecision->score;
                 $record->routing_snapshot = $routingDecision->snapshot;
                 $record->effective_payload = $normalized;
+                $record->price_breakdown = [
+                    FallbackBillingPolicy::POLICY_KEY => FallbackBillingPolicy::initialPin(),
+                ];
                 $record->created_at = $t0;
                 $record->expires_at = $expiresAt;
 
@@ -462,7 +466,12 @@ final class Generate
                 $update['encryption_envelope'] = $this->stagedUploads->withWrappedKey($upload->encryption_envelope, $wrapped);
             }
 
-            ImageUploadRecord::query()->whereKey($uploadId)->update($update);
+            if (ImageUploadRecord::query()->whereKey($uploadId)->whereNull('request_id')
+                ->whereRaw('expires_at > clock_timestamp()')->update($update) !== 1) {
+                throw ValidationException::withMessages([
+                    'input_images' => ['Upload record is not available for this generation.'],
+                ]);
+            }
 
             MediaStorageObject::query()
                 ->whereKey($journal->getKey())
@@ -492,6 +501,9 @@ final class Generate
             if (
                 $journal->delete_state !== MediaObjectJournal::STATE_WRITTEN
                 || $reclaimActive
+                || $journal->request_id !== null
+                || ! in_array($journal->send_state, [null, MediaObjectJournal::SEND_TERMINAL], true)
+                || ! $this->coverage->matches($journal, (string) $upload->project_id)
                 || (string) $journal->disk !== (string) $upload->disk
                 || (string) $journal->object_key !== (string) $upload->file_path
             ) {

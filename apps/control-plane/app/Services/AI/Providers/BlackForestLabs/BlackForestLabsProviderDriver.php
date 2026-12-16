@@ -93,6 +93,12 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
         if (! $response->successful()) {
             $errorPayload = $response->json() ?? [];
             $rawError = $errorPayload['error'] ?? ($errorPayload['message'] ?? null);
+            $isExplicit4xx = $response->status() >= 400 && $response->status() < 500 && $response->status() !== 408;
+            $priceObservation = $isExplicit4xx && is_array($errorPayload)
+                ? $modelDriver->extractPriceObservation($errorPayload, 'submit_4xx', false)
+                : null;
+            $priceEvidenceRejected = $isExplicit4xx && is_array($errorPayload)
+                && $modelDriver->hasRejectedProviderPriceEvidence($errorPayload);
 
             logger()->warning('BFL submission returned error status', [
                 'status' => $response->status(),
@@ -107,6 +113,8 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
                     'error_hash' => is_string($rawError) ? hash('sha256', $rawError) : null,
                     'raw_response' => $errorPayload,
                 ],
+                priceObservation: $priceObservation,
+                priceEvidenceRejected: $priceEvidenceRejected,
             );
         }
 
@@ -122,6 +130,20 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
             default => GenerationStatus::Submitted,
         };
 
+        $isTerminalFailure = $status === GenerationStatus::Failed;
+        $price = $isTerminalFailure && is_array($data)
+            ? $modelDriver->extractExplicitProviderPrice($data)
+            : null;
+        $priceEvidenceRejected = is_array($data)
+            && $price === null
+            && $modelDriver->hasRejectedProviderPriceEvidence($data);
+        $observationStage = $isTerminalFailure
+            ? 'submit_status'
+            : ($status->isNonTerminal() ? 'submit_ack' : 'submit_status');
+        $priceObservation = is_array($data)
+            ? $modelDriver->extractPriceObservation($data, $observationStage, $isTerminalFailure && $price !== null)
+            : null;
+
         return new ProviderSubmissionResultData(
             providerRequestId: $data['id'] ?? null,
             providerJobId: $data['id'] ?? null,
@@ -130,10 +152,12 @@ final class BlackForestLabsProviderDriver extends AbstractProviderDriver
                 'bfl_status' => $bflStatus,
                 'bfl_polling_url' => $data['polling_url'] ?? null,
                 'bfl_cost' => $data['cost'] ?? null,
-                'bfl_input_mp' => $data['input_mp'] ?? null,
-                'bfl_output_mp' => $data['output_mp'] ?? null,
                 'raw_response' => $data,
             ],
+            providerConfirmedFailure: $isTerminalFailure,
+            price: $price,
+            priceEvidenceRejected: $priceEvidenceRejected,
+            priceObservation: $priceObservation,
         );
     }
 
