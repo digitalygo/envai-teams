@@ -78,6 +78,14 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 	}
 	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
 	if err != nil {
+		var rejected *rewrittenNumericToolArgument
+		if errors.As(err, &rejected) && !st.usedNumericToolReplan && st.turns < maxParentIterations && st.ctx.Err() == nil {
+			if _, allowed := st.parentClientToolByName[rejected.toolName]; allowed && st.permitsRelayClientTool(rejected.toolName) {
+				st.usedNumericToolReplan = true
+				st.pendingNumericToolReplan = true
+				return nil, nil
+			}
+		}
 		st.failPrivacy()
 		return nil, err
 	}

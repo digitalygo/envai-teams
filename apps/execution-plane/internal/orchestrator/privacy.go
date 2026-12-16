@@ -22,6 +22,14 @@ import (
 
 var ErrPrivacyBoundary = pii.ErrPrivacyBoundary
 
+type rewrittenNumericToolArgument struct {
+	toolName string
+	cause    error
+}
+
+func (e *rewrittenNumericToolArgument) Error() string { return e.cause.Error() }
+func (e *rewrittenNumericToolArgument) Unwrap() error { return e.cause }
+
 func (st *turnState) failPrivacy() {
 	st.lifecycle.latchIntent(turnOutcome{status: StatusFailed, reason: FinishError, code: "pii_protection_failed", message: "privacy protection failed"})
 	st.cancel()
@@ -420,7 +428,11 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	outbound, detail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
 	if err != nil {
 		logToolDispatchProtectionFailure(ctx, turn, err, detail, diagnostic, time.Since(startedAt))
-		return ToolCall{}, PrivacyBoundaryError(err)
+		boundaryErr := PrivacyBoundaryError(err)
+		if diagnostic.numericKind == "rewritten_numeric" {
+			return ToolCall{}, &rewrittenNumericToolArgument{toolName: call.Name, cause: boundaryErr}
+		}
+		return ToolCall{}, boundaryErr
 	}
 	return outbound, nil
 }

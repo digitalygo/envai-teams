@@ -157,3 +157,88 @@ func TestFreshProtectedChartProposalStopsBeforeClientToolDispatchOnUnsafeOperand
 		t.Fatal("expected ordered, redacted response validation then dispatch rejection")
 	}
 }
+
+func TestParentReplansOneRewrittenNumericClientArgumentWithoutLeakingProposal(t *testing.T) {
+	for _, repeat := range []bool{false, true} {
+		name := "safe_omission"
+		if repeat {
+			name = "retry_is_bounded"
+		}
+		t.Run(name, func(t *testing.T) {
+			turn := newTrustTurn(t, trustProjectA)
+			team := testTeam(nil, member("researcher", nil))
+			team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "list_contracts"}}
+			rejected := clientToolCall("abandoned_fixture", "list_contracts", `{"limit":17}`)
+			corrected := clientToolCall("corrected_fixture", "list_contracts", `{}`)
+			if repeat {
+				corrected = clientToolCall("second_abandoned_fixture", "list_contracts", `{"limit":18}`)
+			}
+			provider := newFakeProvider([]providerHandler{
+				respondUsage("", 10, 20, clientToolCall("first_batch_fixture", "list_contracts", `{}`), rejected),
+				respondUsage("", 10, 20, corrected),
+				respond("Safe result"),
+			}, nil)
+			rt := newTestRuntime(&fakeResolver{team: team}, provider)
+			if err := rt.SetApprovedBudgetMindProjectID(""); err != nil {
+				t.Fatal(err)
+			}
+			rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("list_contracts", time.Second)}})
+			signer := &privacySigningCapture{}
+			broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
+			req := testRequest("cht_1", testUser("Find contracts without changing their scope"))
+			req.ProjectID = trustProjectA
+			req.CompletionID, req.Anonymize, req.PrivacyTurn, req.ClientTools = "cmpl_1", true, turn, broker
+			var persisted []Message
+			req.HistoryAppend = func(msgs []Message) { persisted = append(persisted, cloneMessages(msgs)...) }
+			var result Completion
+			var err error
+			var buffer EventBuffer
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				result, err = rt.ExecuteTurn(context.Background(), req, &buffer)
+			}()
+			if !repeat {
+				request := waitForEvent(t, &buffer, EventAgentToolRequest)
+				args, ok := request.Payload["args"].(map[string]any)
+				if !ok || len(args) != 0 {
+					t.Fatal("only the independently checked replacement is allowed to dispatch")
+				}
+				if err := broker.Resolve(request.Payload["call_id"].(string), `{"result":"none"}`, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("turn did not terminate")
+			}
+			calls := provider.ParentCalls()
+			requests := eventsOfType(buffer.Events(), EventAgentToolRequest)
+			if repeat {
+				if !errors.Is(err, ErrPrivacyBoundary) || len(requests) != 0 || len(calls) != 2 || signer.payload != "" {
+					t.Fatalf("repeated rejection not fail-closed: requests=%d calls=%d status=%s err=%v", len(requests), len(calls), result.Status, err)
+				}
+			} else if err != nil || len(requests) != 1 || len(calls) != 3 || result.Status != StatusSucceeded {
+				t.Fatalf("safe replan did not complete: requests=%d calls=%d status=%s err=%v", len(requests), len(calls), result.Status, err)
+			}
+			containsHint := func(msgs []Message) bool {
+				hasHint := false
+				for _, message := range msgs {
+					if strings.Contains(message.Content, "Your previous tool proposal could not be sent") {
+						hasHint = true
+					}
+					for _, call := range message.ToolCalls {
+						if strings.Contains(call.ID, "abandoned_fixture") || strings.Contains(call.ID, "first_batch_fixture") || strings.Contains(call.Arguments, `"limit":17`) || strings.Contains(call.Arguments, `"limit":18`) {
+							t.Fatal("the unexecuted proposal escaped into retained history")
+						}
+					}
+				}
+				return hasHint
+			}
+			if !containsHint(calls[1].messages) || containsHint(persisted) || (!repeat && containsHint(calls[2].messages)) {
+				t.Fatal("the fixed replan hint must be sent to the replacement request only")
+			}
+		})
+	}
+}

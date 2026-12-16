@@ -12,13 +12,17 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
+const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
+
 type turnState struct {
-	rt       *Runtime
-	ctx      context.Context
-	provider Provider
-	req      CompletionRequest
-	team     TeamDefinition
-	sink     EventSink
+	usedNumericToolReplan    bool
+	pendingNumericToolReplan bool
+	rt                       *Runtime
+	ctx                      context.Context
+	provider                 Provider
+	req                      CompletionRequest
+	team                     TeamDefinition
+	sink                     EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -134,6 +138,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 
 		msgs := rt.buildParentMessages(st)
+		if st.pendingNumericToolReplan {
+			msgs = append(msgs, Message{Role: "system", Content: numericToolReplanHint, piiPrepared: true})
+			st.pendingNumericToolReplan = false
+		}
 		tools := make([]Tool, 0, 2)
 		if names := invocableNames(st.team); len(names) > 0 {
 			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
@@ -226,6 +234,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
 			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
+			if st.pendingNumericToolReplan {
+				continue
+			}
 			if len(results) == 0 && execErr != nil {
 				return execErr
 			}
