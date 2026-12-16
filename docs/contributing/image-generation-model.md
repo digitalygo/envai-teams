@@ -22,7 +22,7 @@ shortest path from the root.
 | Root | Inputs | States | Edges | Depth |
 | --- | ---: | ---: | ---: | ---: |
 | `fallback{}` | 21 | 2,346 | 49,266 | 10 |
-| `webhook{}` | 18 | 62 | 1,116 | 6 |
+| `webhook{}` | 19 | 62 | 1,178 | 6 |
 | `charge{}` | 20 | 6,659 | 133,180 | 12 |
 
 ## Fallback evidence
@@ -309,6 +309,17 @@ publication counts. There is no scheduling fairness or eventual delivery claim.
   when polling finalizes` in the worker suite, `does not double count` in
   HandleTest and `no-ops for a terminal request` and `no-ops without polling`
   in [PollImageGenerationRequestTest](../../apps/control-plane/tests/Unit/Jobs/AI/PollImageGenerationRequestTest.php).
+- `mismatchedPoll` represents a response that fails the first
+  `PollImageGenerationRequest::correlatedAttempt` check. The synthetic case
+  `correlates typed poll responses before recording or interpreting them`
+  in the same suite checks that conflicting job IDs or a changed attempt or
+  provider produce no poll event, interpretation, status update, price or
+  billing contribution. A separate request ID or missing echoed identifiers
+  alone do not imply a mismatch. `mismatchedPollIsInert` requires unchanged
+  state and no effects in all 62 states. The counterexample treats the response
+  as a valid terminal `poll`. The webhook model checks that it cannot win,
+  not how PHP compares identifiers or computes amounts. The charge model and
+  `DurableCallbackBillingTest` cover amount resolution separately.
 
 Recovery dispatches without claiming. Until workers advance the first batch,
 repeated invocations can select the same rows. The test does not run workers

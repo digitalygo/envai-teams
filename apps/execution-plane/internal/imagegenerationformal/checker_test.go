@@ -18,7 +18,7 @@ func TestFallbackFixedPoint(t *testing.T) {
 }
 
 func TestWebhookFixedPoint(t *testing.T) {
-	fixedPoint(t, explore(webhook{}, webhookInputs, webhookStep, checkWebhook), 62, 18, 6)
+	fixedPoint(t, explore(webhook{}, webhookInputs, webhookStep, checkWebhook), 62, 19, 6)
 }
 
 func TestFallbackCounterexamples(t *testing.T) {
@@ -78,7 +78,7 @@ func TestFallbackCounterexamples(t *testing.T) {
 }
 
 func TestWebhookCounterexamples(t *testing.T) {
-	for _, rule := range []string{"authenticateFirst", "safeIgnore", "noUndurableSuccess", "commitBeforeDispatch", "liveDuplicateIsInert", "exclusiveLeaseAndReclaim", "oneTerminalWinner", "immutableDeadline", "expiredAfterCommit", "noExpiredEffects", "boundedActiveRecovery"} {
+	for _, rule := range []string{"authenticateFirst", "safeIgnore", "noUndurableSuccess", "commitBeforeDispatch", "liveDuplicateIsInert", "exclusiveLeaseAndReclaim", "oneTerminalWinner", "mismatchedPollIsInert", "immutableDeadline", "expiredAfterCommit", "noExpiredEffects", "boundedActiveRecovery"} {
 		t.Run(rule, func(t *testing.T) {
 			mutant := func(s webhook, input string) (webhook, effects) {
 				next, out := webhookStep(s, input)
@@ -91,6 +91,8 @@ func TestWebhookCounterexamples(t *testing.T) {
 					out.dispatched = true
 				case rule == "exclusiveLeaseAndReclaim" && input == "claim" && s.event == "processing":
 					out.claimed = true
+				case rule == "mismatchedPollIsInert" && input == "mismatchedPoll":
+					return webhookStep(s, "poll")
 				case rule == "oneTerminalWinner" && input == "poll" && s.winner == "worker":
 					next.finalizations++
 				case rule == "immutableDeadline" && s.pending && input == "expire":

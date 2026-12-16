@@ -2,7 +2,7 @@ package imagegenerationformal
 
 var webhookInputs = []string{
 	"unauthenticated", "unmatched", "callback", "noQueue", "rollback", "conflict", "dispatch", "dispatchError", "interrupt",
-	"claim", "fail", "finish", "poll", "age", "recover", "batchFull", "expire", "supersede",
+	"claim", "fail", "finish", "poll", "mismatchedPoll", "age", "recover", "batchFull", "expire", "supersede",
 }
 
 type webhook struct {
@@ -96,6 +96,8 @@ func webhookStep(s webhook, input string) (webhook, effects) {
 			s.winner, s.event = "worker", "accepted"
 			s.finalizations++
 		}
+	case "mismatchedPoll":
+		return s, out
 	case "poll":
 		if active {
 			s.winner = "poll"
@@ -106,6 +108,9 @@ func webhookStep(s webhook, input string) (webhook, effects) {
 }
 
 func checkWebhook(before webhook, input string, after webhook, out effects) string {
+	if input == "mismatchedPoll" && (before != after || out != (effects{})) {
+		return "mismatchedPollIsInert"
+	}
 	active := !before.expired && !before.superseded && before.winner == ""
 	if input == "expire" {
 		expected := before
