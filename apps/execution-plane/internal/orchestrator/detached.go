@@ -44,6 +44,9 @@ type DetachedResult struct {
 }
 
 func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResult {
+	if st.foregroundOnlyBoundTurn() {
+		return foregroundOnlyDelegationResult()
+	}
 	if a.Scheduling == "" {
 		a.Scheduling = "parallel"
 	}
@@ -54,13 +57,23 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", UnknownAgentError(a.SubagentType)), isError: true}
 	}
+	if _, present, malformed := planModelSignal(member.Agent); present {
+		if malformed {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", "client inference unavailable: malformed smidja_plan_model"), isError: true}
+		}
+		return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+	}
 	if st.req.DetachedTasks.Start == nil {
 		return toolResult{content: StructuredToolError("task_rejected", "detached tasks are not configured"), isError: true}
 	}
 	if st.req.Anonymize && st.req.PrivacyTurn == nil {
 		return toolResult{content: StructuredToolError("task_rejected", "privacy protection failed"), isError: true}
 	}
-	model, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, st.model)
+	parentEffective := st.model
+	if st.isPlanTurn() {
+		parentEffective = ""
+	}
+	model, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, parentEffective)
 	if err != nil {
 		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
@@ -73,6 +86,8 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	state.req.HistoryAppend = nil
 	state.req.ContextChanged = nil
 	state.req.DeliveryInbox = nil
+	state.req.ClientInference = nil
+	state.req.LocalDelegation = nil
 	child.st = state
 	rt.mu.Lock()
 	count := 0

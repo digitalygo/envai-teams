@@ -43,7 +43,7 @@ RUN bun run build \
     && test -f out/index.html \
     && test -d out/_next/static
 
-FROM golang:1.26.10-alpine3.24@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS console-caddy-builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS console-caddy-builder
 
 ENV GOTOOLCHAIN=local
 

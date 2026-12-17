@@ -48,6 +48,9 @@ const contextCompactionSystemPrompt = `You are the compaction engine of an agent
 // and retried at the next boundary once new messages arrive. The returned
 // error only reports an event emission failure (stream closed).
 func (rt *Runtime) maybeCompact(st *turnState) error {
+	if st.isPlanTurn() {
+		return nil
+	}
 	cfg := st.compaction
 	if !cfg.Enabled() {
 		return nil

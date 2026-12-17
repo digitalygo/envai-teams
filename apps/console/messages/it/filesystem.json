@@ -76,6 +76,7 @@
   "errors": {
     "invalidPathTitle": "Percorso non valido",
     "invalidCreatePath": "Inserisci un percorso assoluto valido senza segmenti riservati o caratteri di controllo.",
+    "managedWikiCreatePath": "La Wiki è gestita dal servizio di indicizzazione. Per creare un file manualmente, usa un percorso come /notes/README.md.",
     "invalidSkillName": "Usa lettere e numeri separati da trattini.",
     "api": {
       "unauthenticated": "La sessione non è valida. Accedi di nuovo.",

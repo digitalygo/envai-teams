@@ -114,6 +114,13 @@ require_not_contains() {
     esac
 }
 
+require_received() {
+    case "$1" in
+        *"$2"*) pass "$3 reaches upstream unchanged" ;;
+        *) fail "$3 did not reach upstream unchanged" ;;
+    esac
+}
+
 version_ge() {
     [ "$1" = "$2" ] && return 0
     [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
@@ -295,7 +302,7 @@ log "first-party caddy build provenance"
 expected_go="$(gomod_entry "${CONTEXT_DIR}/go.mod" go go)" || fail "cannot derive expected go toolchain from infra/edge/go.mod"
 expected_caddy="$(gomod_entry "${CONTEXT_DIR}/go.mod" github.com/caddyserver/caddy/v2)" || fail "cannot derive expected caddy version from infra/edge/go.mod"
 expected_go_jose="$(gomod_entry "${CONTEXT_DIR}/go.mod" github.com/go-jose/go-jose/v4)" || fail "cannot derive expected go-jose version from infra/edge/go.mod"
-require_ge "${expected_go#go}" "1.26.10" "declared go toolchain is not older than 1.26.10"
+require_ge "${expected_go#go}" "1.26.12" "declared go toolchain is not older than 1.26.12"
 require_ge "${expected_caddy}" "v2.11.4" "declared caddy module is not older than v2.11.4"
 require_ge "${expected_go_jose}" "v4.1.6" "declared go-jose/v4 is not older than v4.1.6"
 build_info="$(docker run --rm --entrypoint caddy "${IMAGE}" build-info)"
@@ -304,7 +311,7 @@ module_version() { printf '%s\n' "${build_info}" | awk -v m="$1" '$1=="dep" && $
 require_eq "$(module_version github.com/caddyserver/caddy/v2)" "${expected_caddy}" "caddy module version matches infra/edge/go.mod (${expected_caddy})"
 require_ge "$(module_version github.com/go-jose/go-jose/v4)" "v4.1.6" "go-jose/v4 is not older than v4.1.6"
 require_ge "$(module_version golang.org/x/crypto)" "v0.55.0" "x/crypto is not older than v0.55.0"
-require_ge "$(module_version golang.org/x/net)" "v0.62.0" "x/net is not older than v0.62.0"
+require_ge "$(module_version golang.org/x/net)" "v0.64.0" "x/net is not older than v0.64.0"
 require_ge "$(module_version golang.org/x/text)" "v0.39.0" "x/text is not older than v0.39.0"
 require_ge "$(module_version google.golang.org/grpc)" "v1.83.2" "grpc is not older than v1.83.2"
 
@@ -339,6 +346,8 @@ cat > "${WORKDIR}/mock/control-handler.sh" <<'MOCK'
 read -r request_line || true
 csrf_header=""
 xsrf_header=""
+turn_proof_header=""
+simulator_device_header=""
 host_header="<absent>"
 xfproto_header="<absent>"
 xfport_header="<absent>"
@@ -357,6 +366,14 @@ while IFS= read -r line; do
 		x-xsrf-token:*)
 			xsrf_header="${line#*:}"
 			xsrf_header="${xsrf_header# }"
+			;;
+		x-envai-turn-proof:*)
+			turn_proof_header="${line#*:}"
+			turn_proof_header="${turn_proof_header# }"
+			;;
+		x-envai-simulator-device:*)
+			simulator_device_header="${line#*:}"
+			simulator_device_header="${simulator_device_header# }"
 			;;
 		host:*)
 			host_header="${line#*:}"
@@ -385,7 +402,7 @@ while IFS= read -r line; do
 	esac
 done
 request_line="$(printf '%s' "${request_line}" | tr -d '\r')"
-body="control ${request_line} x-csrf-token=${csrf_header} x-xsrf-token=${xsrf_header} host=${host_header} xfp=${xfproto_header} xfport=${xfport_header} xff=${xff_header} xfh=${xfhost_header} forwarded=${forwarded_header}"
+body="control ${request_line} x-csrf-token=${csrf_header} x-xsrf-token=${xsrf_header} x-envai-turn-proof=${turn_proof_header} x-envai-simulator-device=${simulator_device_header} host=${host_header} xfp=${xfproto_header} xfport=${xfport_header} xff=${xff_header} xfh=${xfhost_header} forwarded=${forwarded_header}"
 case "${request_line}" in
 	*" /api/v1/auth/csrf "*)
 		printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "${#body}" "$body"
@@ -401,12 +418,26 @@ MOCK
 cat > "${WORKDIR}/mock/execution-handler.sh" <<'MOCK'
 #!/bin/sh
 read -r request_line || true
+turn_proof_header=""
+simulator_device_header=""
 while IFS= read -r line; do
-	[ -z "$(printf '%s' "$line" | tr -d '\r')" ] && break
+	line="$(printf '%s' "${line}" | tr -d '\r')"
+	[ -z "${line}" ] && break
+	line_lower="$(printf '%s' "${line}" | tr '[:upper:]' '[:lower:]')"
+	case "${line_lower}" in
+		x-envai-turn-proof:*)
+			turn_proof_header="${line#*:}"
+			turn_proof_header="${turn_proof_header# }"
+			;;
+		x-envai-simulator-device:*)
+			simulator_device_header="${line#*:}"
+			simulator_device_header="${simulator_device_header# }"
+			;;
+	esac
 done
 printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n'
 request_line="$(printf '%s' "${request_line}" | tr -d '\r')"
-first="execution ${request_line}"
+first="execution ${request_line} x-envai-turn-proof=${turn_proof_header} x-envai-simulator-device=${simulator_device_header}"
 printf '%x\r\n%s\r\n' "${#first}" "${first}"
 case "${request_line}" in
 	*capabilities*) sleep 2 ;;
@@ -672,7 +703,7 @@ require_contains "${spoof_body}" "xfh=example.com " "forwarded for spoofing the 
 require_not_contains "${spoof_body}" "public.example" "forwarded for spoofing the whitelisted peer cannot supply forwarded host"
 require_contains "${spoof_body}" "forwarded=<absent>" "forwarded for spoofing the whitelisted peer cannot supply forwarded header"
 
-log "query and CSRF header redaction with upstream forwarding"
+log "query and credential header redaction with upstream forwarding"
 QUERY_SUFFIX="$(date +%s)-$$"
 SIG_VALUE="signature_sentinel_${QUERY_SUFFIX}"
 TOKEN_VALUE="callback_token_sentinel_${QUERY_SUFFIX}"
@@ -687,17 +718,32 @@ CSRF_HEADER_SENTINEL="csrf_header_sentinel_${QUERY_SUFFIX}"
 XSRF_HEADER_SENTINEL="xsrf_header_sentinel_${QUERY_SUFFIX}"
 AUTHORIZATION_SENTINEL="authorization_sentinel_${QUERY_SUFFIX}"
 COOKIE_SENTINEL="cookie_sentinel_${QUERY_SUFFIX}"
+TURN_PROOF_SENTINEL="turn_proof_sentinel_${QUERY_SUFFIX}"
+SIMULATOR_DEVICE_SENTINEL="simulator_device_sentinel_${QUERY_SUFFIX}"
 csrf_body_file="${WORKDIR}/csrf-response"
 csrf_status="$(curl -s -o "${csrf_body_file}" -w '%{http_code}' --max-time 15 \
     -H "X-CSRF-TOKEN: ${CSRF_HEADER_SENTINEL}" \
     -H "X-XSRF-TOKEN: ${XSRF_HEADER_SENTINEL}" \
     -H "Authorization: Bearer ${AUTHORIZATION_SENTINEL}" \
     -H "Cookie: session=${COOKIE_SENTINEL}" \
+    -H "X-Envai-Turn-Proof: ${TURN_PROOF_SENTINEL}" \
+    -H "X-Envai-Simulator-Device: ${SIMULATOR_DEVICE_SENTINEL}" \
     "http://127.0.0.1:${DEFAULT_PORT}/api/v1/auth/csrf")"
 csrf_body="$(<"${csrf_body_file}")"
 require_eq "${csrf_status}" "200" "CSRF header request succeeds through auth route"
 require_contains "${csrf_body}" "x-csrf-token=${CSRF_HEADER_SENTINEL}" "control upstream receives unchanged X-CSRF-TOKEN"
 require_contains "${csrf_body}" "x-xsrf-token=${XSRF_HEADER_SENTINEL}" "control upstream receives unchanged X-XSRF-TOKEN"
+require_received "${csrf_body}" "${TURN_PROOF_SENTINEL}" "control upstream receives unchanged X-Envai-Turn-Proof"
+require_received "${csrf_body}" "${SIMULATOR_DEVICE_SENTINEL}" "control upstream receives unchanged X-Envai-Simulator-Device"
+execution_credential_body_file="${WORKDIR}/execution-credential-response"
+execution_credential_status="$(curl -s -o "${execution_credential_body_file}" -w '%{http_code}' --max-time 15 \
+    -H "X-Envai-Turn-Proof: ${TURN_PROOF_SENTINEL}" \
+    -H "X-Envai-Simulator-Device: ${SIMULATOR_DEVICE_SENTINEL}" \
+    "http://127.0.0.1:${DEFAULT_PORT}/api/v1/atp/v3/chats/abc/local-operations")"
+require_eq "${execution_credential_status}" "200" "credential header request succeeds through execution route"
+execution_credential_body="$(<"${execution_credential_body_file}")"
+require_received "${execution_credential_body}" "${TURN_PROOF_SENTINEL}" "execution upstream receives unchanged X-Envai-Turn-Proof"
+require_received "${execution_credential_body}" "${SIMULATOR_DEVICE_SENTINEL}" "execution upstream receives unchanged X-Envai-Simulator-Device"
 
 FAIL_SIG_VALUE="signature_failure_${QUERY_SUFFIX}"
 FAIL_TOKEN_VALUE="callback_token_failure_${QUERY_SUFFIX}"
@@ -707,6 +753,8 @@ FAIL_CSRF_HEADER_SENTINEL="csrf_failure_sentinel_${QUERY_SUFFIX}"
 FAIL_XSRF_HEADER_SENTINEL="xsrf_failure_sentinel_${QUERY_SUFFIX}"
 FAIL_AUTHORIZATION_SENTINEL="authorization_failure_sentinel_${QUERY_SUFFIX}"
 FAIL_COOKIE_SENTINEL="cookie_failure_sentinel_${QUERY_SUFFIX}"
+FAIL_TURN_PROOF_SENTINEL="turn_proof_failure_sentinel_${QUERY_SUFFIX}"
+FAIL_SIMULATOR_DEVICE_SENTINEL="simulator_device_failure_sentinel_${QUERY_SUFFIX}"
 docker stop "${CONTROL_MOCK}" >/dev/null
 require_eq "$(edge_status "${DEFAULT_PORT}" "GET" "/api/v1/models?${FAIL_QUERY}")" "502" "upstream failure returns 502"
 FAIL_CSRF_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
@@ -714,8 +762,16 @@ FAIL_CSRF_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
     -H "X-XSRF-TOKEN: ${FAIL_XSRF_HEADER_SENTINEL}" \
     -H "Authorization: Bearer ${FAIL_AUTHORIZATION_SENTINEL}" \
     -H "Cookie: session=${FAIL_COOKIE_SENTINEL}" \
+    -H "X-Envai-Turn-Proof: ${FAIL_TURN_PROOF_SENTINEL}" \
+    -H "X-Envai-Simulator-Device: ${FAIL_SIMULATOR_DEVICE_SENTINEL}" \
     "http://127.0.0.1:${DEFAULT_PORT}/api/v1/auth/csrf")"
 require_eq "${FAIL_CSRF_STATUS}" "502" "CSRF header request reports upstream failure"
+docker stop "${EXECUTION_MOCK}" >/dev/null
+FAIL_EXECUTION_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    -H "X-Envai-Turn-Proof: ${FAIL_TURN_PROOF_SENTINEL}" \
+    -H "X-Envai-Simulator-Device: ${FAIL_SIMULATOR_DEVICE_SENTINEL}" \
+    "http://127.0.0.1:${DEFAULT_PORT}/api/v1/atp/v3/chats/abc/local-operations")"
+require_eq "${FAIL_EXECUTION_STATUS}" "502" "credential header request reports execution upstream failure"
 
 sleep 1
 access_logs="$(docker logs "${EDGE_DEFAULT}" 2>&1)"
@@ -727,6 +783,18 @@ for credential in "${SIG_VALUE}" "${TOKEN_VALUE}" "${FAIL_SIG_VALUE}" "${FAIL_TO
     case "${access_logs}" in
         *"${credential}"*) fail "access log leaked credential value ${credential}" ;;
         *) pass "access log redacted ${credential}" ;;
+    esac
+done
+for credential_entry in \
+    "success X-Envai-Turn-Proof|${TURN_PROOF_SENTINEL}" \
+    "success X-Envai-Simulator-Device|${SIMULATOR_DEVICE_SENTINEL}" \
+    "failure X-Envai-Turn-Proof|${FAIL_TURN_PROOF_SENTINEL}" \
+    "failure X-Envai-Simulator-Device|${FAIL_SIMULATOR_DEVICE_SENTINEL}"; do
+    credential_label="${credential_entry%%|*}"
+    credential_value="${credential_entry#*|}"
+    case "${access_logs}" in
+        *"${credential_value}"*) fail "access log leaked ${credential_label} value" ;;
+        *) pass "access log redacted ${credential_label} value" ;;
     esac
 done
 

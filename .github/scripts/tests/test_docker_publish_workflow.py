@@ -426,9 +426,9 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
     def test_console_caddy_module_pins_patched_versions_and_standard_modules(self):
         go_mod = CONSOLE_CADDY_GO_MOD_PATH.read_text(encoding="utf-8")
         self.assertIn("module github.com/digitalygo/envai-teams/apps/console/caddy", go_mod)
-        self.assertIn("go 1.26.10", go_mod)
+        self.assertIn("go 1.26.12", go_mod)
         self.assertIn("require github.com/caddyserver/caddy/v2 v2.11.9", go_mod)
-        self.assertIn("golang.org/x/net v0.62.0", go_mod)
+        self.assertIn("golang.org/x/net v0.64.0", go_mod)
         self.assertNotIn("golang.org/x/net v0.60.0", go_mod)
         main_go = CONSOLE_CADDY_MAIN_GO_PATH.read_text(encoding="utf-8")
         self.assertIn('caddycmd "github.com/caddyserver/caddy/v2/cmd"', main_go)

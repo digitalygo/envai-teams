@@ -156,8 +156,17 @@ func nextScenarioEvent(t *testing.T, scanner *bufio.Scanner) orchestrator.Event 
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &event); err != nil {
 			t.Fatal(err)
 		}
-		if event.V != 3 || event.ChatID != "cht_1" || event.ID == "" || event.Seq <= 0 {
+		if event.V != 3 || event.ChatID != "cht_1" || event.ID == "" {
 			t.Fatalf("invalid ATP envelope: %+v", event)
+		}
+		if event.Type == orchestrator.EventPing {
+			if event.Seq != 0 || event.TurnID != nil || event.Agent != nil {
+				t.Fatalf("invalid ATP wire ping: %+v", event)
+			}
+			continue
+		}
+		if event.Seq <= 0 {
+			t.Fatalf("invalid ATP event sequence: %+v", event)
 		}
 		return event
 	}

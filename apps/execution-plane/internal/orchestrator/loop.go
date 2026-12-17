@@ -12,13 +12,17 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
+const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
+
 type turnState struct {
-	rt       *Runtime
-	ctx      context.Context
-	provider Provider
-	req      CompletionRequest
-	team     TeamDefinition
-	sink     EventSink
+	usedNumericToolReplan    bool
+	pendingNumericToolReplan bool
+	rt                       *Runtime
+	ctx                      context.Context
+	provider                 Provider
+	req                      CompletionRequest
+	team                     TeamDefinition
+	sink                     EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -134,6 +138,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 
 		msgs := rt.buildParentMessages(st)
+		if st.pendingNumericToolReplan {
+			msgs = append(msgs, Message{Role: "system", Content: numericToolReplanHint, piiPrepared: true})
+			st.pendingNumericToolReplan = false
+		}
 		tools := make([]Tool, 0, 2)
 		if names := invocableNames(st.team); len(names) > 0 {
 			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
@@ -149,14 +157,15 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			tools = append(tools, CronTool())
 		}
 		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
-		// Client tools authorized for the orchestrator follow the delegate
-		// tool, in external_tools_enabled order (DRC client tools §runtime
-		// resolution step 3).
-		for _, def := range st.parentClientTools {
-			tools = append(tools, clientToolToTool(def))
+		if st.exposeClientTools() {
+			for _, def := range st.parentClientTools {
+				if st.permitsRelayClientTool(def.Name) {
+					tools = append(tools, clientToolToTool(def))
+				}
+			}
 		}
 
-		if hasAttachmentContext(st.history) {
+		if hasAttachmentContext(st.history) && !st.isPlanTurn() {
 			if err := rt.checkAttachmentProviderInput(st.ctx, st.model, msgs, tools); err != nil {
 				return err
 			}
@@ -164,18 +173,19 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var res ProviderResponse
 		var err error
 		var streamed string
+		provider := st.rootProvider()
 		finishCost := usage.BeginCost(st.ctx)
 		providerCtx := st.ctx
 		if st.req.PrivacyTurn != nil {
 			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
 		}
-		if sp, ok := st.provider.(StreamingProvider); ok {
+		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
 				return st.emitDisplayTextWithProducer(providerCtx, EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = st.provider.Chat(providerCtx, st.model, msgs, tools)
+			res, err = provider.Chat(providerCtx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		if res.Model != "" {
@@ -224,6 +234,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
 			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
+			if st.pendingNumericToolReplan {
+				continue
+			}
 			if len(results) == 0 && execErr != nil {
 				return execErr
 			}
@@ -232,7 +245,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			for i, result := range results {
 				message := approvedToolResultMessage(res.Message.ToolCalls[i], result.content)
 				if st.req.PrivacyTurn != nil {
-					protected, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
+					protected, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
 					if protectErr != nil {
 						st.failPrivacy()
 						return PrivacyBoundaryError(protectErr)
@@ -242,7 +255,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				added = append(added, message)
 			}
 			if st.req.PrivacyTurn != nil {
-				protectedCall, protectErr := ProtectMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
+				protectedCall, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
 				if protectErr != nil {
 					st.failPrivacy()
 					return PrivacyBoundaryError(protectErr)

@@ -66,6 +66,7 @@ var (
 	ErrDirectTextRequiresAnonymize    = errors.New("chat: direct text requires anonymize")
 	ErrDirectTextInvalid              = errors.New("chat: direct text invalid")
 	ErrCronAlreadyAdmitted            = errors.New("chat: cron occurrence already admitted")
+	ErrClientInferenceUnavailable     = orchestrator.ErrClientInferenceUnavailable
 )
 
 type ProtectedTextResolver interface {

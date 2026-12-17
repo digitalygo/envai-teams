@@ -18,6 +18,7 @@ WORKFLOW_FILES = (
     "trigger-build.yml",
 )
 SMOKE_WORKFLOW_FILES = ("self-hosted-runner-smoke.yml",)
+PROTECTED_SECURITY_WORKFLOW_FILES = ("dev-candidate-publish.yml", "weekly-vulnerability-monitoring.yml")
 SMOKE_WORKFLOW = SMOKE_WORKFLOW_FILES[0]
 SMOKE_RUNNER_GROUP = "ci-contabo"
 SMOKE_RUNNER_NAME = "ci-contabo-01"
@@ -260,7 +261,7 @@ class TestRunnerLabels(unittest.TestCase):
 
     def test_workflow_directory_contains_only_the_owned_files(self):
         discovered = sorted(path.name for path in WORKFLOWS_DIR.glob("*.yml"))
-        self.assertEqual(sorted(WORKFLOW_FILES + SMOKE_WORKFLOW_FILES), discovered)
+        self.assertEqual(sorted(WORKFLOW_FILES + SMOKE_WORKFLOW_FILES + PROTECTED_SECURITY_WORKFLOW_FILES), discovered)
 
 
 class TestSelfHostedRunnerSmokeWorkflowContract(unittest.TestCase):

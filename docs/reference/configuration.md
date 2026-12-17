@@ -222,6 +222,16 @@ Defined in `apps/control-plane/config/chat_attachments.php`, the Go attachment c
 | `CHAT_ATTACHMENTS_DOCX_PDF_MAX_INPUT_BYTES` | No | `5242880` | Maximum staged DOCX bytes sent to the renderer; keep the renderer `API_BODY_LIMIT` at least this large plus multipart overhead |
 | `CHAT_ATTACHMENTS_DOCX_PDF_MAX_OUTPUT_BYTES` | No | `67108864` | Maximum streamed renderer PDF bytes accepted before the transfer aborts |
 
+### Smidja client inference simulation (`SMIDJA_PLAN_SIMULATION_*`)
+
+Defined in `apps/execution-plane/internal/gateway/client_inference.go`. Disabled by default; intended only for TLS or loopback local simulator testing against an exact disposable project without real OpenAI or ChatGPT Plan tokens. Note that `compose.yaml` does not declare these variables on `gateway` or `gateway-dev`, so host shell `export` alone does not pass them into containers unless declared or injected. See [Smidja client inference simulator](../guides/smidja-simulator.md) for local setup and exclusions.
+
+| Variable | Secret | Default | Purpose |
+| --- | --- | --- | --- |
+| `SMIDJA_PLAN_SIMULATION_ENABLED` | No | `false` | Enables `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` and project-scoped `smidja_client_inference_simulation` when set literally to `true` alongside valid project ID and device SHA-256 values |
+| `SMIDJA_PLAN_SIMULATION_PROJECT_ID` | No | `""` | Exact disposable canonical project ID (`prj_<26-char ULID>`) permitted to see `smidja_client_inference_simulation` and connect to `client-inference` |
+| `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` | No (digest) | `""` | Comma-separated lowercase 64-character hex SHA-256 digest(s) of the ASCII unpadded base64url-encoded 32-byte `X-Envai-Simulator-Device` secret |
+
 ### Chat cron scheduling and wakeups (`ENVAI_CRON_SERVICE_SECRET`, `CHAT_CRON_*`, `CRON_*`)
 
 Defined in `apps/control-plane/config/envai.php` (`crons` section) and `apps/execution-plane/internal/cron/client.go`. See [docs/envai-aaas-cron.md](../envai-aaas-cron.md) for the scheduling contract, project and API-key provenance rules, and deployment steps:

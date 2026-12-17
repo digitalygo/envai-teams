@@ -43,6 +43,9 @@ func (rt *Runtime) ValidateStrictOrchestratorModel(ctx context.Context, projectI
 }
 
 func (rt *Runtime) resolveRootModel(st *turnState, definition AgentDefinition) (string, error) {
+	if st.isPlanTurn() {
+		return st.req.ClientInference.Model, nil
+	}
 	if st.req.ExactModel {
 		if st.req.RequestedModel == "" {
 			return "", errors.New("orchestrator: exact root model is required")

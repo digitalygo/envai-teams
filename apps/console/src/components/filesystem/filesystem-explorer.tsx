@@ -28,6 +28,7 @@ import {
   skillFilePath,
   skillFileTemplate,
   validateFilePath,
+  validateWorkspaceCreatePath,
   type FileContentError,
   type FilePathError,
 } from '@/lib/filesystem/paths';
@@ -306,7 +307,8 @@ export function FilesystemExplorer({
     currentEditor === null || pathError !== null
       ? null
       : fileContentError(path, currentEditor.draft);
-  const createFilePathError = createMode === 'file' ? validateFilePath(createPath, false) : null;
+  const createFilePathError =
+    createMode === 'file' ? validateWorkspaceCreatePath(createPath) : null;
   const skillPath = skillFilePath(skillName);
   const createTemplate =
     createMode === 'skill'
@@ -380,7 +382,7 @@ export function FilesystemExplorer({
       pending ||
       createTargetPath === null ||
       createTargetPath === '' ||
-      validateFilePath(createTargetPath, false) !== null ||
+      validateWorkspaceCreatePath(createTargetPath) !== null ||
       createContentError !== null
     ) {
       return;
@@ -626,7 +628,11 @@ export function FilesystemExplorer({
                 `actions.create${createMode === 'skill' ? 'Skill' : createMode === 'memory' ? 'Memory' : 'File'}`,
               ),
               cancel: t('actions.cancel'),
-              invalidPath: t('errors.invalidCreatePath'),
+              invalidPath: t(
+                createFilePathError === 'managedWiki'
+                  ? 'errors.managedWikiCreatePath'
+                  : 'errors.invalidCreatePath',
+              ),
               invalidSkillName: t('errors.invalidSkillName'),
               invalidContent:
                 createContentError === null ? '' : contentErrorMessage(createContentError, t),

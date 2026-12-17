@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
@@ -22,17 +23,20 @@ import (
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	classifier                 *phaseClassifier
-	mgr                        *chat.Manager
-	authDB                     chatTargetResolver
-	modelCatalog               modelCatalogValidator
-	cronClient                 *cron.Client
-	cronAuth                   *cron.Authenticator
-	attachments                attachments.Resolver
-	messageInputs              attachments.Resolver
-	piiService                 *pii.Service
-	clientToolSignerConfigured bool
-	messageBodyLimit           int64
+	classifier                  *phaseClassifier
+	mgr                         *chat.Manager
+	authDB                      chatTargetResolver
+	modelCatalog                modelCatalogValidator
+	cronClient                  *cron.Client
+	cronAuth                    *cron.Authenticator
+	attachments                 attachments.Resolver
+	messageInputs               attachments.Resolver
+	piiService                  *pii.Service
+	clientToolSignerConfigured  bool
+	messageBodyLimit            int64
+	startClientInference        clientInferenceStarter
+	startLocalDelegation        localDelegationStarter
+	clientInferencePingInterval time.Duration
 }
 
 type chatTargetResolver interface {
@@ -200,6 +204,14 @@ func parseAfter(r *http.Request) (int64, bool) {
 }
 
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, false)
+}
+
+func (a *api) messagesWithModelChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, true)
+}
+
+func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, requireModel bool) {
 	version, ok := negotiate(w, r, true)
 	if !ok {
 		return
@@ -267,6 +279,10 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			return
 		}
+	}
+	if requireModel && !req.ModelSet {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is required")
+		return
 	}
 	if req.Attachments == nil {
 		req.Attachments = []string{}
@@ -606,11 +622,16 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 
 	identity, _ := auth.IdentityFromContext(r.Context())
 	if err := c.SteerTurn(req.Text, targetAgentID, identity.KeyID); err != nil {
-		if errors.Is(err, chat.ErrNoTurnInProgress) {
+		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "steering is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "steering is not allowed on a local delegation turn")
+		case errors.Is(err, chat.ErrNoTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
-			return
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -662,8 +683,19 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity, _ := auth.IdentityFromContext(r.Context())
-	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
+	turnProof := ""
+	if proofValues := r.Header.Values(localDelegationTurnProofHeader); len(proofValues) == 1 {
+		turnProof = proofValues[0]
+	}
+	if len(turnProof) > localDelegationMaxProofBytes {
+		turnProof = ""
+	}
+	if err := c.ResolveClientToolWithTurnProof(req.CallID, req.Output, req.IsError, identity.KeyID, turnProof); err != nil {
 		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "client tool output is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "client tool output is not bound to the initiating client")
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
 		case errors.Is(err, chat.ErrClientToolAlreadyResolved):
@@ -825,6 +857,20 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 3 && directTextUsable(a) {
 		capabilities.Features = append(capabilities.Features, "chat_attachment_direct_text_pii")
+	}
+	if version == 3 && nativeTasks {
+		capabilities.Features = append(capabilities.Features, "local_first_operations")
+		capabilities.Features = append(capabilities.Features, "local_first_delegations")
+	}
+	if version == 3 {
+		if identity, ok := auth.IdentityFromContext(r.Context()); ok {
+			if liveClientInferenceEnabled() {
+				capabilities.Features = append(capabilities.Features, "client_inference_relay")
+			}
+			if config, configured := clientInferenceSimulatorConfig(); configured && identity.ProjectID == config.projectID {
+				capabilities.Features = append(capabilities.Features, "smidja_client_inference_simulation")
+			}
+		}
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
 }

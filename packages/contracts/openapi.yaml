@@ -746,6 +746,324 @@ paths:
                       message: model catalog unavailable
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/messages-with-model:
+    post:
+      operationId: sendChatMessageWithModel
+      summary: Send a message with a required exact model override
+      description: 'Dedicated turn-admission route matching `POST /atp/v3/chats/{chat_id}/messages` while requiring an
+        explicit non-empty `model` field (`422 validation_error` / `invalid_model` when omitted). Leaves the plain
+        legacy `POST /atp/v3/chats/{chat_id}/messages` route intact for callers where `model` is optional.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: ^[!-~]+$
+        description: Required with attachment_ids; reuse on deliberate retry to recover the same accepted turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageWithModelRequest'
+      responses:
+        '202':
+          description: Message accepted, turn started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageAccepted'
+        '400':
+          description: Malformed JSON body or unsupported contract selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Missing or invalid model, validation failure, or policy error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or Teams model catalog unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/client-inference:
+    get:
+      operationId: connectClientInferenceSimulator
+      summary: Bound WebSocket for Smidja local-only client inference simulation
+      description: 'Optional WebSocket upgrade endpoint gated by the full simulator fence
+        (`SMIDJA_PLAN_SIMULATION_ENABLED=true`, exact disposable canonical `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and
+        comma-separated lowercase 64-hex `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` digests of the ASCII base64url-encoded
+        device secret; returns `404` when disabled or incomplete). When configured, v3 capabilities advertise
+        `smidja_client_inference_simulation` only to the matching `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped
+        capability, not real auth). Requires `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`, and
+        a single separate `X-Envai-Simulator-Device` header carrying an unpadded base64url-encoded 32-byte random secret
+        (43 ASCII characters). Rejects missing, duplicate, comma-joined, malformed, or mismatched
+        `X-Envai-Simulator-Device` (`401`), URL query credentials (`401`), project mismatch against
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (`403`), and browser `Origin` headers (`403`). Intended only for TLS or
+        loopback non-browser client testing; never log, expose to browsers, or pass the secret in inline command
+        arguments. Neither a shared nor a personal project key authorizes any OpenAI account. Distinct from
+        `GET /atp/v3/chats/{chat_id}/events` SSE streams.
+
+        The client starts a turn explicitly by sending a `begin` JSON frame (`mode: "simulation"`, `message`,
+        `root_source: "project" | "chatgpt_plan"`, optional `root_model`). Device inference over the bound socket
+        incurs no provider credit holds and is not charged as provider inference in the ledger (`root_source:
+        "chatgpt_plan"` skips `Billing.AdmissionCheck` and provider charges). Other normal platform and project costs
+        still apply as usual (`root_source: "project"` uses normal project billing, and non-plan server-side subagents
+        or normal tool/sandbox execution remain metered). External client tools, `steer`, queued/synthetic deliveries,
+        background/detached plan calls, and native file attachments are not supported on a bound turn.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: X-Envai-Simulator-Device
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]{43}$
+        description: Single separate header carrying an unpadded base64url-encoded 32-byte random device secret for
+          local TLS or loopback simulation testing (project-scoped fence, not real auth).
+      responses:
+        '101':
+          description: Switching Protocols to the bound client-inference WebSocket
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header not allowed or simulator project mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat not found or simulation feature disabled/incompletely configured (`SMIDJA_PLAN_SIMULATION_*`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/client-inference-live:
+    get:
+      operationId: connectClientInferenceRelay
+      summary: Relay foreground client inference with server-owned orchestration
+      description: >-
+        Optional WebSocket upgrade advertised by the ATP v3 client_inference_relay capability.
+        The client supplies one model response per inference request and Teams owns the turn,
+        including server tools and allowed client tools. For the frame protocol and data boundary,
+        see the client inference relay guide. This endpoint does not enable the simulator.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      responses:
+        '101':
+          description: Switching Protocols to the foreground client inference relay
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header is not allowed or caller is not authorized
+        '404':
+          description: Chat not found or client inference relay disabled
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/local-operations:
+    post:
+      operationId: executeLocalOperation
+      summary: Execute a local-first server operation or resolve a client subagent assignment
+      description: 'Requires `X-Envai-Contract-Version: 3` and `X-Envai-Extensions: native-tasks-v1` (advertised as
+        `local_first_operations` on `GET /atp/v3/capabilities` when `native-tasks-v1` is requested; requests without
+        `native-tasks-v1` fail with `422 native_tasks_required`). Allows a local-first client that already holds the
+        conversation to invoke one explicit, whitelisted server operation per request: read-only knowledge and utility
+        tools (`wiki_ls`, `wiki_read`, `wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`,
+        `wiki_read_artifact`, `list` restricted to `/wiki` or a directory under `/wiki`, `calculator`, `exa_search`
+        with a single `query` argument) or foreground `delegate_task` (`background` false/omitted, `task_id` and
+        `scheduling` empty/omitted). Raw command execution (`execute`), raw file reads and writes, URL fetching
+        (`exa_contents`), background or scheduled delegation, and writes of any kind are rejected (`422
+        invalid_local_operation`) before any turn is created.
+
+        Requests for `delegate_task` require `expected_source` (`client` or `project`) and `expected_model` and fail
+        closed with `409 local_operation_conflict` when the bound team member''s per-agent configuration disagrees.
+        Direct native tools reject `expected_source` and `expected_model` (`422 invalid_local_operation`), and accept
+        optional `member` to gate against per-agent derived permissions (`(*turnState).derivePermissions` delegating to `subagent.DeriveSubagentPermission`) instead of only
+        the root orchestrator. When `member` is supplied on `delegate_task`, it must match `arguments.subagent_type`.
+
+        No root model runs on the initiating side; no local model history, streamed tokens, automatic local execution
+        results, or private local context are accepted or returned. Every `POST /local-operations` request requires a
+        single `X-Envai-Turn-Proof` header (`32` to `128` characters from `[A-Za-z0-9_-]`); missing, duplicate, or
+        malformed headers fail closed with `401 invalid_turn_proof` before body decoding or team precheck. The gateway
+        hashes the proof with SHA-256 without logging and binds the digest to any resulting turn; any resulting
+        `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` call during that turn must carry a matching single
+        `X-Envai-Turn-Proof` header (`409 local_delegation_unavailable` on missing, mismatched, oversized, or
+        ended-turn proof). Bound turns forbid all background and detached delegation (`foregroundOnlyBoundTurn`), while
+        ordinary turns remain unaffected.
+
+        Direct server tools and project-hosted subagent delegations return `202 Accepted` (`turn_id`) and emit standard
+        ATP v3 events on the SSE stream. Delegating to a client subagent configured with `config.smidja_plan_model`
+        returns `200 OK` with a content-free `client_assignment` descriptor (`status`, `agent`, `model`) and creates no
+        turn or transcript; the local PC produces its own provider requests and never sends OAuth tokens or
+        subscription credentials to Teams. Separate from and does not enable the disabled-by-default
+        `client-inference` WebSocket simulator.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      - name: X-Envai-Turn-Proof
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 32
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]+$
+        description: Required per-turn proof secret (`32` to `128` characters from `[A-Za-z0-9_-]`). Hashed server-side with SHA-256 without logging and bound to any resulting turn so subsequent `tool-output` calls on that turn must present the matching header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocalOperationRequest'
+      responses:
+        '200':
+          description: Content-free client subagent assignment descriptor (no server turn created)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalClientAssignment'
+        '202':
+          description: Accepted server-side native tool or project subagent turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalOperationAccepted'
+        '400':
+          description: Malformed JSON, unknown top-level field, duplicate field, oversized body, or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing or invalid bearer token, or missing, duplicate, or malformed `X-Envai-Turn-Proof` header (`invalid_turn_proof`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: A turn is already in progress for this chat (`turn_in_progress`) or `expected_source`/`expected_model` does not match the bound agent configuration (`local_operation_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Missing `native-tasks-v1` extension (`native_tasks_required`), non-whitelisted tool or arguments or invalid expectation fields (`invalid_local_operation`), unknown member (`unknown_agent`), or malformed `smidja_plan_model` (`client_inference_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Gateway draining, billing control-plane unavailable, or local operation unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /atp/v3/chats/{chat_id}/local-delegations:
+    get:
+      operationId: connectLocalDelegations
+      summary: Bound WebSocket for local delegation receipts and opt-in final results
+      description: 'Bound WebSocket upgrade endpoint (`101 Switching Protocols`) requiring `X-Envai-Contract-Version: 3`
+        and `X-Envai-Extensions: native-tasks-v1` (advertised as `local_first_delegations` on
+        `GET /atp/v3/capabilities` when `native-tasks-v1` is requested). Supports a project-hosted parent agent
+        delegating in the foreground to a client-executed child (`config.smidja_plan_model`). Rejects browser `Origin`
+        headers (`403`) and URL query credentials (`401`).
+
+        The client sends a `begin` frame (`message`, optional `model`, optional `turn_proof` secret of 32 to 128
+        characters from `[A-Za-z0-9_-]`, optional `share_final_result` boolean, and `members`), receives `accepted`
+        (`turn_id`) and `assign` (`id`, `agent`, `model`, `task`) frames, and answers with a `done` frame
+        (`id`, `status`: `completed` or `failed`). With `share_final_result: true`, the begin frame requires
+        `turn_proof` and a successful done frame must include non-blank `result` text of at most 60,000 UTF-8 bytes.
+        The result becomes a tool result for the requesting orchestrator. Without opt-in, or on failure,
+        the done frame must omit `result`. The server may send an `error` frame. When `turn_proof` is provided on `begin`, the server hashes it with SHA-256 without
+        logging, binds the digest to the turn, revokes it when the initiating WebSocket closes or the turn ends, and
+        requires a matching single `X-Envai-Turn-Proof` header on `POST /atp/v3/chats/{chat_id}/tool-output` during
+        that turn; if `turn_proof` is omitted on `begin`, bound `tool-output` calls fail closed with `409
+        local_delegation_unavailable`. Bound turns (`local-delegations` and `local-operations`) forbid all background
+        and detached delegation (`run_in_background`, detached delegation, `task_id` wake); ordinary turns are unaffected.
+
+        Exposes projected delegation state, content-free receipts and explicitly shared final replies, never a server-to-client
+        command queue or remote execution bus. Intermediate output, transcripts, and OAuth or subscription credentials
+        are not part of this protocol. Client-owned shell access is never granted to the server; if a
+        server-side reviewer requires an approved local file read or git diff, it requests a signed client tool
+        (`kind: "client"`) verified against `/.well-known/jwks.json` and receives only the user-approved output via
+        `POST /atp/v3/chats/{chat_id}/tool-output`.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      responses:
+        '101':
+          description: Switching Protocols to the bound local-delegations WebSocket
+        '400':
+          $ref: '#/components/responses/UnsupportedContractVersion'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header is not allowed on the local-delegations WebSocket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          description: Missing `native-tasks-v1` extension (`native_tasks_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Gateway draining or local delegation service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /atp/v3/chats/{chat_id}/dictionary:
     get:
       operationId: recoverChatDictionary
@@ -967,7 +1285,12 @@ paths:
         because duplicates do not return the original success response. A duplicate while the turn is active answers
         409 `tool_already_resolved`, a late output after the timeout answers 409 `tool_timed_out`; after the terminal
         event the same `call_id` answers 404, as does an unknown `call_id` or one belonging to a different chat,
-        without leaking existence. Success answers 204 No Content and echoes `agent.tool.result` on the stream.
+        without leaking existence. On a bound `local-delegations` or `local-operations` turn, the request must carry a
+        single `X-Envai-Turn-Proof` header matching the `turn_proof` secret from `begin` or the initial
+        `POST /local-operations` header (verified against its server-side SHA-256 digest without logging); missing,
+        mismatched, oversized, or revoked proofs fail closed with 409 `local_delegation_unavailable`. Ordinary turns do
+        not require `X-Envai-Turn-Proof`. On a bound `client-inference` simulator turn, `tool-output` is rejected with
+        409 `client_inference_unavailable`. Success answers 204 No Content and echoes `agent.tool.result` on the stream.
 
         '
       tags:
@@ -975,6 +1298,15 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ChatId'
       - $ref: '#/components/parameters/ContractVersion'
+      - name: X-Envai-Turn-Proof
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 32
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]+$
+        description: Optional per-turn proof secret matching the `turn_proof` value sent on the initiating `local-delegations` WebSocket `begin` frame or the `X-Envai-Turn-Proof` header sent on the initial `POST /local-operations` request. Required for `tool-output` during an active `local-delegations` or `local-operations` turn; hashed server-side and never logged.
       requestBody:
         required: true
         content:
@@ -1000,7 +1332,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: The tool call is already resolved or timed out
+          description: The tool call is already resolved (`tool_already_resolved`), timed out (`tool_timed_out`), missing/mismatched/revoked `X-Envai-Turn-Proof` on a bound turn (`local_delegation_unavailable`), or called on a bound `client-inference` simulator turn (`client_inference_unavailable`)
           content:
             application/json:
               schema:
@@ -1207,6 +1539,20 @@ paths:
         cohort synthesis and final task output semantics. Workflows relying on these semantics must require that feature
         in addition to cross_team_delegation. The delegation_notify_origin feature allows optional notification
         suppression without changing final-job results. These additive features do not change contract version 3.
+        The turn_model_override feature is an additive discovery marker advertised on every v3 response, independent of
+        native-tasks-v1 (legacy v2 never advertises it), for clients meeting both old and new server deployments. It is
+        not a mandatory negotiation switch for existing callers of the exact model field and is not a precondition
+        enforced by the server. Because old gateway builds ignore unknown model fields and a different replica
+        receiving POST can disagree, deploy homogeneous gateway fleets before new clients rely on GET capabilities.
+        When `X-Envai-Contract-Version: 3` and `X-Envai-Extensions: native-tasks-v1` are present, v3 capabilities
+        also advertise both `local_first_operations` (for `POST /atp/v3/chats/{chat_id}/local-operations`) and
+        `local_first_delegations` (for `GET /atp/v3/chats/{chat_id}/local-delegations`). Both capabilities are
+        separate from and do not enable the disabled-by-default `smidja_client_inference_simulation` WebSocket
+        simulator.
+        When `SMIDJA_PLAN_SIMULATION_ENABLED=true`, valid `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and valid
+        `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` are configured, v3 capabilities also advertise
+        `smidja_client_inference_simulation` only when the authenticated project matches
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped capability, not real auth).
 
         '
       tags:
@@ -7318,6 +7664,85 @@ components:
           description: Initial target coordinator turn only; its terminal need not be the job outcome.
           type: string
           minLength: 1
+    LocalOperationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - tool
+      - arguments
+      properties:
+        tool:
+          type: string
+          minLength: 1
+          enum:
+          - wiki_ls
+          - wiki_read
+          - wiki_list_categories
+          - wiki_get_category_index
+          - wiki_search_artifacts
+          - wiki_read_artifact
+          - list
+          - calculator
+          - exa_search
+          - delegate_task
+        arguments:
+          type: object
+          additionalProperties: true
+          description: Strict JSON object (no duplicate keys) matching the whitelisted tool arguments.
+        expected_source:
+          type: string
+          enum:
+          - client
+          - project
+          description: Required for `delegate_task`; fails closed with `409 local_operation_conflict` on mismatch
+            with the resolved member's authoritative execution source (`client` when `config.smidja_plan_model` is set,
+            otherwise `project`). Rejected on direct native tools.
+        expected_model:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Required for `delegate_task`; fails closed with `409 local_operation_conflict` on mismatch with
+            the resolved member's exact configured model (`config.smidja_plan_model` or `model`). Rejected on direct
+            native tools.
+        member:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Optional team member name for native tools (gated against `(*turnState).derivePermissions`, delegating to `subagent.DeriveSubagentPermission`); when
+            supplied on `delegate_task`, must match `arguments.subagent_type`.
+    LocalOperationAccepted:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - turn_id
+      properties:
+        status:
+          type: string
+          const: accepted
+        turn_id:
+          type: string
+          minLength: 1
+          example: cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV
+    LocalClientAssignment:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - agent
+      - model
+      properties:
+        status:
+          type: string
+          const: client_assignment
+        agent:
+          type: string
+          minLength: 1
+          description: Exact configured subagent member name from the bound team.
+        model:
+          type: string
+          minLength: 1
+          description: Exact configured `config.smidja_plan_model` value for the client subagent.
     DetachedTaskSnapshot:
       type: object
       required:
@@ -11520,7 +11945,7 @@ components:
           minLength: 1
           not:
             pattern: "^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$"
-          description: Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
+          description: Optional per-turn model override (advertised by the additive turn_model_override capability for clients meeting both old and new deployments, not a server-enforced precondition or mandatory negotiation switch for existing callers). Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
           example: vendor/not-in-client-list
         strict_model:
           type: boolean
@@ -11544,6 +11969,12 @@ components:
             type: string
             minLength: 1
             maxLength: 4096
+    ChatMessageWithModelRequest:
+      allOf:
+      - $ref: '#/components/schemas/ChatMessageRequest'
+      - type: object
+        required:
+        - model
     ChatMessageAccepted:
       type: object
       description: 'Acknowledgment for an accepted message. The message opened a turn identified by `turn_id` (the
@@ -11914,6 +12345,7 @@ components:
             `chat_attachment_direct_text_pii` advertises protected direct text for canonical TXT and Markdown attachments on `anonymize: true` turns.
             It requires chat attachments and the direct-text flag to be enabled on both planes, with a direct-text resolver and PII service configured, and is off by default.
             It is independent of OCR, creates no OCR attempt or charge for TXT or Markdown, and does not add a public upload mode.
+            ATP v3 with native tasks may advertise local-first operations and delegations; simulator availability is project-scoped. The client_inference_relay feature is advertised when the foreground relay is enabled.
           items:
             type: string
             examples: [chat_attachment_ocr_pii]

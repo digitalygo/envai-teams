@@ -189,6 +189,12 @@ func (c *Chat) streamVersion(w http.ResponseWriter, r *http.Request, after int64
 	if subscriber == nil {
 		return nil
 	}
+	if err := writeEvent(c.heartbeatPing(), false); err != nil {
+		if streamContext.Err() != nil {
+			return nil
+		}
+		return err
+	}
 	heartbeatTicker := time.NewTicker(c.cfg.HeartbeatInterval)
 	defer heartbeatTicker.Stop()
 	for {

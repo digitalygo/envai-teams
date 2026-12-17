@@ -11,6 +11,8 @@
 			fields {
 				request>headers>X-Csrf-Token delete
 				request>headers>X-Xsrf-Token delete
+				request>headers>X-Envai-Turn-Proof delete
+				request>headers>X-Envai-Simulator-Device delete
 				request>uri query {
 					replace signature REDACTED
 					replace callback_token REDACTED

@@ -216,6 +216,30 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return errTurnCancelled
 	}
+	if st.isPlanTurn() {
+		input := lastUserMessage(st)
+		title := fallbackChatTitle(input)
+		if title == "" && strings.TrimSpace(input) != "" {
+			title = lastResortChatTitle
+		}
+		if title == "" {
+			return nil
+		}
+		changed, err := store.SetChatTitle(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID, title, true)
+		if err != nil {
+			if st.ctx.Err() != nil {
+				return errTurnCancelled
+			}
+			return &codedError{code: "title_update_failed", err: err}
+		}
+		if !changed {
+			return nil
+		}
+		if st.ctx.Err() != nil || st.lifecycle.isClosed() {
+			return errTurnCancelled
+		}
+		return st.emit(EventChatTitleUpdated, nil, map[string]any{"title": title})
+	}
 	title, usage, callErr := rt.generateChatTitle(st)
 	providerTitle := callErr == nil && title != ""
 	st.lifecycle.addUsage(usage.PromptTokens, usage.CompletionTokens, usage.CostUSD)

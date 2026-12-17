@@ -92,6 +92,8 @@ Every event uses one envelope.
 - `ts`: RFC 3339 timestamp.
 - `chat_id`: the chat this event belongs to.
 - `turn_id`: the orchestrator completion id of the turn; null for `ping`.
+  ATP v3 flushes a wire-only readiness `ping` immediately after any replay,
+  then continues emitting periodic pings while the connection stays open.
 - `agent`: the agent that produced the event. Null for `turn.*` events, `ping`,
   `approval.response` (which echoes the user, not an agent), and the chat-level
   `chat.title.updated` and `chat.cron.wakeup` events.
@@ -171,6 +173,11 @@ POST /api/v1/atp/v3/chats/{chat_id}/tool-output     resolve a client tool call
 POST /api/v1/atp/v3/chats/{chat_id}/approval        resolve an approval
 POST /api/v1/atp/v3/chats/{chat_id}/steer           record guidance for the active turn
 POST /api/v1/atp/v3/chats/{chat_id}/fork            branch conversation into a destination chat
+POST /api/v1/atp/v3/chats/{chat_id}/messages-with-model  send a message with required exact model
+GET  /api/v1/atp/v3/chats/{chat_id}/client-inference     bound WebSocket for Smidja simulation (optional)
+GET  /api/v1/atp/v3/chats/{chat_id}/client-inference-live  opt-in foreground model relay; Teams owns the tool loop
+POST /api/v1/atp/v3/chats/{chat_id}/local-operations     execute whitelisted local-first server operation or resolve client subagent
+GET  /api/v1/atp/v3/chats/{chat_id}/local-delegations    bound WebSocket for content-free local delegation receipts
 GET  /api/v1/atp/v3/capabilities                    advertised protocol metadata
 ```
 
@@ -452,7 +459,7 @@ contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools`, `chat_title`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
-`pii_anonymization`, and `client_tool_scope_signature_v1` features; `steer` and `approval`
+`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features. The disposable simulator project can also advertise `smidja_client_inference_simulation`; `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -882,7 +889,7 @@ types they do not recognize; ATP v2 is unchanged). Native task opt-in adds the
 task and delivery events and
 features listed below. When the corresponding pipelines are enabled it also lists
 `chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and
-`client_tool_scope_signature_v1`; declaration-only types in `events.json` are
+`client_tool_scope_signature_v1`; ATP v3 can also advertise `local_first_operations`, `local_first_delegations`, and (only on the configured simulator project) `smidja_client_inference_simulation`; declaration-only types in `events.json` are
 valid but not advertised.
 
 ## 17. Sequence examples
@@ -1157,9 +1164,21 @@ deduplication likewise treats a changed strict-model flag as conflicting input.
 
 ### Per-message model selection
 
-`POST /chats/{chat_id}/messages` accepts an optional `model`: an exact,
-case-sensitive, nonempty string copied from the `id` of an llm entry of
-`GET /api/v1/models`. It is independent of `strict_model`. With `strict_model: true`
+`POST /chats/{chat_id}/messages-with-model` enforces the same exact-model
+contract while requiring `model` (`422 invalid_model` when omitted), leaving
+`POST /chats/{chat_id}/messages` intact for callers where `model` is optional.
+
+`POST /chats/{chat_id}/messages` accepts an optional `model`:
+an exact, case-sensitive, nonempty string copied from the `id` of an llm
+entry of `GET /api/v1/models`. `turn_model_override` is advertised on every v3
+response of `GET /api/v1/atp/v3/capabilities` independent of `native-tasks-v1`
+and is never advertised on legacy v2. It is an additive discovery marker for
+clients meeting both old and new server deployments, not a mandatory negotiation
+switch for existing callers of the exact `model` field and not a precondition
+enforced by the server. Deploy homogeneous gateway fleets before new clients
+rely on `GET /api/v1/atp/v3/capabilities`, because old gateway builds ignore
+unknown `model` fields and a different replica receiving `POST` can disagree.
+It is independent of `strict_model`. With `strict_model: true`
 and no `model`, the configured root is pinned. With `model`, that model is pinned
 whether `strict_model` is omitted, false or true, and the configured root is not also
 required. The field exists only on messages, not on cross-team delegation or delivery
@@ -1238,3 +1257,240 @@ uncooperative task is recovered as failed with an uncertain outcome. Recovery ne
 repeats provider calls. Task journal snapshots contain metadata only and remain
 separate from chat turn terminal snapshots. Rollback requires all overlapping task
 and turn executions to finish before restoring the original unique index.
+
+### Smidja device-originated client inference simulator
+
+When all three simulator environment variables are configured on the Go gateway
+(`SMIDJA_PLAN_SIMULATION_ENABLED=true`, an exact disposable canonical project ID in
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and comma-separated lowercase 64-hex SHA-256
+digests of the ASCII base64url-encoded device secret in
+`SMIDJA_PLAN_SIMULATION_DEVICE_SHA256`), v3 `GET /api/v1/atp/v3/capabilities`
+advertises `smidja_client_inference_simulation` only to the matching
+`SMIDJA_PLAN_SIMULATION_PROJECT_ID` (a project-scoped capability, not real auth)
+and `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` accepts a WebSocket
+upgrade with `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`,
+and a single separate `X-Envai-Simulator-Device` header carrying an unpadded
+base64url-encoded 32-byte random secret (43 ASCII characters). When disabled or
+incompletely configured, the route returns `404 not_found`. Missing, duplicate,
+comma-joined, malformed, or mismatched `X-Envai-Simulator-Device` values return
+`401 unauthenticated`. Any project other than `SMIDJA_PLAN_SIMULATION_PROJECT_ID`
+is rejected with `403 forbidden`. Browser `Origin` headers are rejected with `403`,
+and URL query credentials (`token`, `access_token`, `api_key`, `bearer`) are
+rejected with `401`. Neither a shared nor a personal project key authorizes any
+OpenAI account. Test only over TLS or loopback via a non-browser client; never
+expose the device secret in logs, browsers, or inline command arguments. The
+gateway hashes the header value before comparing it and never logs it, and the
+bundled edge proxy deletes `X-Envai-Simulator-Device` from its access logs
+without stripping it from the proxied request; any externally configured proxy
+in front of the edge MUST redact the same header from its own access logs.
+
+- **Separate bound socket**: the `client-inference` WebSocket is distinct from
+  `GET /api/v1/atp/v3/chats/{chat_id}/events` SSE streams. Turn lifecycle events
+  still flow to observers over SSE, while inference relay frames flow over the
+  bound WebSocket.
+- **Explicit start and wire frames**: the client starts the turn explicitly by
+  sending a JSON `begin` frame (`type: "begin"`, `mode: "simulation"`,
+  `message`, `root_source: "project" | "chatgpt_plan"`, optional `root_model`).
+  After admission, the gateway replies with `{"type":"accepted","turn_id":"cmpl_..."}`
+  and opens the inference relay (`infer` -> `delta` / `result` / `error`, plus
+  `cancel` on turn cancellation and client `stop`).
+- **Single orchestrator, local-only simulator, and ledger behavior**: there is no
+  second orchestrator. The simulator runs locally with synthetic/no real tokens.
+  Device inference over the bound WebSocket incurs no provider credit holds and is
+  not charged as provider inference in the ledger (`root_source: "chatgpt_plan"`
+  requires `root_model` and skips `Billing.AdmissionCheck` and provider charges).
+  Other normal platform and project costs still apply as usual (`root_source:
+  "project"` uses normal project billing; foreground subagents without
+  `config.smidja_plan_model` use the ordinary server-side provider and project
+  billing; normal tool/sandbox execution such as Sprites remains metered).
+  Foreground subagents with `config.smidja_plan_model` route over the same bound
+  WebSocket with no charged device inference in the ledger.
+- **Exclusions**: external client tools, `steer`, queued or synthetic deliveries,
+  background or detached plan calls, and native file attachments are not
+  included and fail closed with `client_inference_unavailable`. Disconnecting the
+  bound WebSocket cancels the turn. Cross-repo tests (pending user review),
+  microservices, staging, and production rollout or enabling are not verified,
+  and no OpenAI credentials, real device auth, or product completion are claimed.
+
+## Local-first server operations
+
+Contract 3 with the `native-tasks-v1` extension advertises the
+`local_first_operations` feature. A local client that already holds the
+conversation may invoke one explicit server operation per request:
+
+```text
+POST /api/v1/atp/v3/chats/{chat_id}/local-operations
+X-Envai-Contract-Version: 3
+X-Envai-Extensions: native-tasks-v1
+X-Envai-Turn-Proof: <32..128 char secret from [A-Za-z0-9_-]>
+```
+
+Every `POST /local-operations` request requires a single `X-Envai-Turn-Proof` header (`32` to `128` characters from `[A-Za-z0-9_-]`), checked before body decoding or team precheck; missing, duplicate, or malformed headers fail closed with `401 invalid_turn_proof`. On accepted turns (`202 Accepted`), the gateway hashes the proof with SHA-256 without logging and binds the digest to the turn (the bundled edge proxy deletes the header from its access logs without stripping it from the proxied request, and any externally configured proxy in front of the edge MUST redact the same header from its own logs), requiring a matching single `X-Envai-Turn-Proof` header on any resulting `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` during that turn (`409 local_delegation_unavailable` on missing, mismatched, oversized, or ended-turn proof). The JSON body is a strict object (`tool` and `arguments`, plus `expected_source` and `expected_model` required for `delegate_task` and rejected on direct native tools, and optional `member` for native-tool permission gating or matching `arguments.subagent_type` on `delegate_task`) with no other fields;
+`arguments` is a strict JSON object (duplicate fields are rejected) bounded by
+the gateway body limit (80 KiB) and an explicit arguments bound (64 KiB). Requests without the
+`native-tasks-v1` extension answer `422 native_tasks_required`; malformed or
+non-whitelisted requests answer `422 invalid_local_operation` (or `422 unknown_agent` for unknown members) before any chat turn is created, so they
+have no provider calls and no side effects. Source or model expectation mismatches fail closed with `409 local_operation_conflict`.
+
+The whitelist contains only read-only operations plus foreground delegation:
+`wiki_ls`, `wiki_read`, `wiki_list_categories`, `wiki_get_category_index`,
+`wiki_search_artifacts`, `wiki_read_artifact`, `list` restricted to `/wiki` or
+a directory under `/wiki`, `calculator`, `exa_search` restricted to a single
+`query` argument, and `delegate_task` in foreground with an exact
+`subagent_type` naming a member of the team bound to the chat and an exact
+`prompt`. Raw command execution, raw file reads and writes, URL fetching,
+background or scheduled delegation, task updates, and writes of any kind are
+rejected. Direct tools are gated by the bound orchestrator permissions
+(`list`, `read`, `calculator`, `websearch`); delegated children keep the
+existing native parent and child permission intersection.
+
+No model runs for the initiating side of a local operation. The server
+admission, target and key reauthorization, and the normal journalled chat turn
+lifecycle still apply, but the root is deterministic and one-shot: there is no
+root model resolution, provider call, credit hold, chat title call, or
+compaction call, and no local model history or streamed tokens are accepted or
+sent by this endpoint. The response for an accepted server operation is the
+standard `202 {"status": "accepted", "turn_id": ...}`; observe the result on
+the ordinary SSE stream (`agent.tool.start`, `agent.tool.complete`,
+`agent.text.done`, and the turn terminal events). A project subagent delegated
+this way starts fresh with the exact prompt and its exact saved model through
+the normal billable child path, including admission, reservation, and
+settlement, and its ordinary signed client tools remain available through the
+existing broker.
+
+A delegated member configured with `config.smidja_plan_model` is a client
+subagent: it never runs on the server. The gateway answers directly with
+`200`, after verified chat and team resolution and with no server model call,
+no turn, and no transcript, with this content-free descriptor:
+
+```json
+{"status": "client_assignment", "agent": "<exact configured member name>", "model": "<exact configured model>"}
+```
+
+The client independently verifies its local roster and consent before running
+the assignment locally; the descriptor carries no prompt, result, or
+subscription authority. A malformed `config.smidja_plan_model` fails closed
+with `client_inference_unavailable`.
+
+Retries are not replay-safe: the endpoint carries no idempotency key, and a
+repeated request starts a new turn, so clients must not retry a billable
+delegation blindly. The older client-inference simulator remains separately
+gated and is unchanged by this surface.
+
+### Architectural and trust boundaries
+
+- **Exact delegate expectations (`POST .../local-operations`)**: `delegate_task`
+  requests require `expected_source` (`"client"` or `"project"`) and
+  `expected_model` (exact configured `config.smidja_plan_model` or `model`) and
+  fail closed with `409 local_operation_conflict` when the resolved team member's
+  per-agent catalog entry disagrees (`ErrLocalExpectationMismatch`). Direct
+  native tools reject `expected_source` and `expected_model` (`422 invalid_local_operation`).
+- **Optional `member` for native tools**: native tools accept an optional
+  `member` name so direct tool execution is gated against that member's derived
+  permissions (`(*turnState).derivePermissions` delegating to
+  `subagent.DeriveSubagentPermission`) rather than only the root
+  orchestrator's permissions. When `member` is supplied on `delegate_task`, it
+  must match `arguments.subagent_type`.
+- **Separation from the disabled simulator**: the original
+  `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` WebSocket simulator
+  remains disabled by default (`404`) and separately gated by
+  `SMIDJA_PLAN_SIMULATION_*`; `local_first_operations` and
+  `local_first_delegations` do not require or enable it.
+- **Data and credential isolation**: the local PC produces its own provider
+  requests, not OAuth or subscription tokens; Teams never receives, stores, or
+  brokers OpenAI or ChatGPT Plan tokens, and no real OAuth, staging rollout, or
+  deployment activation is claimed. No streamed local inference tokens,
+  automatic local execution results, or private local context are sent to Teams.
+- **No server shell on client; signed reviewer reads**: client-owned shell
+  access is never granted to the server. When a server-side reviewer or project
+  subagent needs an approved local file read or git diff, it requests a signed
+  `kind: "client"` tool verified against `/.well-known/jwks.json` and receives
+  only the user-approved output via `POST /api/v1/atp/v3/chats/{chat_id}/tool-output`.
+- **Observability only**: SSE streams and `GET .../local-delegations` expose
+  projected events and content-free receipts only, never a server-to-client
+  command queue.
+
+## Local-first delegations from a project root
+
+Contract 3 with the `native-tasks-v1` extension advertises the separate
+`local_first_delegations` feature (not the `smidja_client_inference_simulation`
+simulator, which stays disabled by default and separately gated). The server
+never dials out: the local client opens one authenticated inbound WebSocket
+with the existing project bearer token on the exact socket that initiated the
+turn:
+
+```text
+GET /api/v1/atp/v3/chats/{chat_id}/local-delegations
+X-Envai-Contract-Version: 3
+X-Envai-Extensions: native-tasks-v1
+Authorization: Bearer <project-api-key>
+```
+
+The handshake answers `422 native_tasks_required` without the extension,
+`426` on the wrong contract version, and rejects browser `Origin` headers and
+URL query credentials. The first text frame must be exactly
+
+```json
+{"type": "begin", "message": "...", "model": "<optional exact root model>", "turn_proof": "<optional 32..128 char secret from [A-Za-z0-9_-]>", "members": [{"agent": "<exact member name>", "model": "<exact client model>"}]}
+```
+
+No other fields are accepted, so no provider credential, OAuth token,
+or shell request can ride this socket. `turn_proof` is an optional per-turn
+secret (`32` to `128` characters from `[A-Za-z0-9_-]`): when present, the
+server hashes it with SHA-256 without logging or returning it, binds the digest
+to the active turn, revokes it when the initiating WebSocket closes or the turn
+ends, and requires a matching single `X-Envai-Turn-Proof` header on
+`POST /api/v1/atp/v3/chats/{chat_id}/tool-output` during that turn (the same
+`X-Envai-Turn-Proof` matching rule applies to turns started via
+`POST /local-operations`). If `turn_proof` is omitted on `begin`, or if
+`X-Envai-Turn-Proof` is missing, oversized (>128 bytes), mismatched, or revoked,
+bound `tool-output` calls fail closed with `409 local_delegation_unavailable`.
+Both `local-delegations` and `local-operations` bound turns forbid all
+background and detached delegation (`run_in_background`, detached delegation, and
+`task_id` wake), while ordinary turns remain unaffected. The message is bounded to 128 KiB, at
+most 16 members may be declared, and every member must name a subagent of the
+team bound to the chat whose configured `config.smidja_plan_model` equals the
+declared model exactly; a project (server-run) member, an unknown name, a
+duplicate, or a malformed client configuration rejects the `begin` with an
+`invalid_request` error frame before any turn starts. An optional root
+`model` must validate against the model catalog; when omitted, the configured
+strict orchestrator model is used. This is a user-initiated project-model turn
+with the normal admission, billing, and retention rules: the root always runs
+on the project provider, and a peer, cron, or synthetic delivery can never
+start it or attach a delegation socket to it.
+
+After billing and turn admission succeed, the server sends
+`{"type": "accepted", "turn_id": "..."}` before any assignment is disclosed.
+When the project root delegates in the foreground to a declared client
+member, the server reauthorizes the key and chat target, then sends exactly
+`{"type": "assign", "id": "ld_<opaque>", "agent": "...", "model": "...", "task": "<delegate prompt>"}`
+on the originating socket: no parent history, no provider prompt, and no
+tools are included. Assignment ids are opaque and single-use; at most 16
+assignments may be pending, the task is bounded to 60000 bytes, and one
+assignment waits at most 5 minutes. The client answers only
+`{"type": "done", "id": "...", "status": "completed"}` or `"failed"`:
+streamed tokens, result text, tool calls, and usage are all rejected, and a
+duplicate, mismatched, or revoked acknowledgement fails the assignment
+without being accepted as completed. The root receives a fixed server-side
+receipt (`completed` or `failed`, never local content) as the foreground tool
+result and in the child `agent.text.done`/`agent.done` summary; the local
+child records zero token usage and zero cost, so a project is never billed for
+local execution or for a missing device. Remote-run project children keep
+their existing foreground authorization; signed `kind: "client"` tools keep
+their existing authorization and are unaffected; there is no device-side
+shell protocol.
+
+Foreign steering (a different API key) and synthetic deliveries are rejected
+while such a turn is active, and all background or detached delegation
+(including to a project member) and task updates stay unavailable for the
+whole turn, so no delegation can outlive the originating socket or dispatch
+paid work from a stale team configuration.
+Closing the exact initiating socket invalidates future assignments and wakes
+pending ones as failed receipts, but it does not cancel the project-owned
+turn: history and events are retained and recoverable over the ordinary SSE
+stream, and a reconnected or later socket cannot retroactively authorize
+assignments for a turn it did not initiate. Server-to-client frames on this
+socket are limited to `accepted`, `assign`, and `error` (`invalid_request`,
+`invalid_assignment`, `model_unavailable`, `turn_in_progress`,
+`billing_denied`, `billing_unavailable`, `unauthorized`, `session_unavailable`,
+`cancelled`); client-to-server frames after `begin` are limited to `done`.

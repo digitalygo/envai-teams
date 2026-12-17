@@ -194,7 +194,7 @@ From the repository root with the local toolchain container:
 make go ARGS='test -race -count=1 -cover -v ./internal/protectedocrformal'
 ```
 
-With the repository-pinned Go 1.26.10 already installed, the equivalents are:
+With the repository-pinned Go 1.26.12 already installed, the equivalents are:
 
 ```bash
 cd apps/execution-plane

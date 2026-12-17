@@ -16,6 +16,14 @@ import (
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	if _, present, malformed := planModelSignal(member.Agent); present {
+		if malformed {
+			return "", fmt.Errorf("%w: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)
+		}
+		if child.clientProvider == nil || isNilStreamingProvider(child.clientProvider) {
+			return "", fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+		}
+	}
 	if err := child.st.reauthorizeAdmission(); err != nil {
 		return "", err
 	}
@@ -89,6 +97,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		child.st.failPrivacy()
 		return "", PrivacyBoundaryError(pii.ErrUnsupportedJSON)
 	}
+	if hasAttachments && child.clientProvider != nil {
+		return "", fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
+	}
 	if hasAttachments {
 		window, err := rt.attachmentWindow(ctx, c.Model)
 		if err != nil {
@@ -103,8 +114,16 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
-	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
-	logClientToolWarnings(member.Agent.Name, warnings)
+	var childClientTools []clienttools.Definition
+	if child.st.exposeClientTools() {
+		resolved, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
+		for _, def := range resolved {
+			if child.st.permitsRelayClientTool(def.Name) {
+				childClientTools = append(childClientTools, def)
+			}
+		}
+		logClientToolWarnings(member.Agent.Name, warnings)
+	}
 	childClientToolByName := make(map[string]clienttools.Definition, len(childClientTools))
 	for _, def := range childClientTools {
 		childClientToolByName[def.Name] = def
@@ -141,7 +160,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		iter++
 
-		if hasAttachments {
+		if hasAttachments && child.clientProvider == nil {
 			if err := rt.checkAttachmentProviderInput(ctx, c.Model, history, tools); err != nil {
 				return "", err
 			}
@@ -149,14 +168,18 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		var res ProviderResponse
 		var err error
 		var streamed string
+		provider := child.st.provider
+		if child.clientProvider != nil {
+			provider = child.clientProvider
+		}
 		finishCost := usage.BeginCost(ctx)
-		if sp, ok := child.st.provider.(StreamingProvider); ok {
+		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
 				return child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = child.st.provider.Chat(ctx, c.Model, history, tools)
+			res, err = provider.Chat(ctx, c.Model, history, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)

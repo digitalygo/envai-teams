@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACTS = ROOT / "packages" / "contracts"
@@ -53,6 +55,104 @@ class TestContractNegotiation(unittest.TestCase):
         for key in ("v", "accepted_protocol_version"):
             self.assertEqual(snapshot["properties"][key]["enum"], [2, 3])
             self.assertNotIn(key, snapshot["required"])
+
+    def test_local_operations_route_and_schema(self):
+        spec = yaml.safe_load((CONTRACTS / "openapi.yaml").read_text())
+        paths = spec["paths"]
+        self.assertIn("/atp/v3/chats/{chat_id}/local-operations", paths)
+        op = paths["/atp/v3/chats/{chat_id}/local-operations"]["post"]
+        self.assertEqual(op["operationId"], "executeLocalOperation")
+        param_refs = [p.get("$ref") for p in op["parameters"]]
+        for ref in (
+            "#/components/parameters/ChatId",
+            "#/components/parameters/ContractVersion",
+            "#/components/parameters/NativeTasksExtension",
+        ):
+            self.assertIn(ref, param_refs)
+        turn_proof_params = [p for p in op["parameters"] if p.get("name") == "X-Envai-Turn-Proof"]
+        self.assertEqual(len(turn_proof_params), 1)
+        tp = turn_proof_params[0]
+        self.assertEqual(tp["in"], "header")
+        self.assertTrue(tp["required"])
+        self.assertEqual(tp["schema"]["minLength"], 32)
+        self.assertEqual(tp["schema"]["maxLength"], 128)
+        self.assertEqual(tp["schema"]["pattern"], "^[A-Za-z0-9_-]+$")
+        for status in ("200", "202", "400", "401", "402", "404", "409", "422", "426", "503"):
+            self.assertIn(status, op["responses"])
+        self.assertIn("invalid_turn_proof", op["responses"]["401"]["description"])
+        self.assertIn("X-Envai-Turn-Proof", op["description"])
+        self.assertIn("local_delegation_unavailable", op["description"])
+        req_ref = op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+        self.assertEqual(req_ref, "#/components/schemas/LocalOperationRequest")
+
+        schemas = spec["components"]["schemas"]
+        req_schema = schemas["LocalOperationRequest"]
+        self.assertFalse(req_schema["additionalProperties"])
+        self.assertEqual(req_schema["required"], ["tool", "arguments"])
+        props = req_schema["properties"]
+        self.assertEqual(
+            props["tool"]["enum"],
+            [
+                "wiki_ls",
+                "wiki_read",
+                "wiki_list_categories",
+                "wiki_get_category_index",
+                "wiki_search_artifacts",
+                "wiki_read_artifact",
+                "list",
+                "calculator",
+                "exa_search",
+                "delegate_task",
+            ],
+        )
+        self.assertEqual(props["expected_source"]["enum"], ["client", "project"])
+        self.assertEqual(props["expected_model"]["maxLength"], 512)
+        self.assertEqual(props["member"]["maxLength"], 128)
+        self.assertEqual(schemas["LocalOperationAccepted"]["properties"]["status"]["const"], "accepted")
+        self.assertEqual(schemas["LocalClientAssignment"]["properties"]["status"]["const"], "client_assignment")
+
+        cap_desc = paths["/atp/v3/capabilities"]["get"]["description"]
+        self.assertIn("local_first_operations", cap_desc)
+        self.assertIn("local_first_delegations", cap_desc)
+
+    def test_local_delegations_websocket_and_turn_proof_schema(self):
+        spec = yaml.safe_load((CONTRACTS / "openapi.yaml").read_text())
+        paths = spec["paths"]
+        self.assertIn("/atp/v3/chats/{chat_id}/local-delegations", paths)
+        route = paths["/atp/v3/chats/{chat_id}/local-delegations"]
+        self.assertEqual(list(route.keys()), ["get"])
+        op = route["get"]
+        self.assertEqual(op["operationId"], "connectLocalDelegations")
+        param_refs = [p.get("$ref") for p in op["parameters"]]
+        for ref in (
+            "#/components/parameters/ChatId",
+            "#/components/parameters/ContractVersion",
+            "#/components/parameters/NativeTasksExtension",
+        ):
+            self.assertIn(ref, param_refs)
+        for status in ("101", "400", "401", "403", "404", "422", "426", "503"):
+            self.assertIn(status, op["responses"])
+        self.assertIn("background", op["description"])
+        self.assertIn("detached", op["description"])
+        self.assertIn("share_final_result: true", op["description"])
+        self.assertIn("60,000 UTF-8 bytes", op["description"])
+
+        schemas = spec["components"]["schemas"]
+        self.assertNotIn("LocalDelegationListResponse", schemas)
+        self.assertNotIn("LocalDelegationReceipt", schemas)
+
+        tool_out = paths["/atp/v3/chats/{chat_id}/tool-output"]["post"]
+        self.assertIn("local_delegation_unavailable", tool_out["responses"]["409"]["description"])
+        turn_proof_params = [p for p in tool_out["parameters"] if p.get("name") == "X-Envai-Turn-Proof"]
+        self.assertEqual(len(turn_proof_params), 1)
+        tp = turn_proof_params[0]
+        self.assertEqual(tp["in"], "header")
+        self.assertFalse(tp["required"])
+        self.assertIn("local-delegations", tp["description"])
+        self.assertIn("local-operations", tp["description"])
+        self.assertEqual(tp["schema"]["minLength"], 32)
+        self.assertEqual(tp["schema"]["maxLength"], 128)
+        self.assertEqual(tp["schema"]["pattern"], "^[A-Za-z0-9_-]+$")
 
 
 if __name__ == "__main__":

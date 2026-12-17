@@ -49,6 +49,14 @@ export function validateFilePath(path: string, allowRoot = true): FilePathError 
   return null;
 }
 
+export function validateWorkspaceCreatePath(path: string): FilePathError | 'managedWiki' | null {
+  const error = validateFilePath(path, false);
+  if (error !== null) {
+    return error;
+  }
+  return path === '/wiki' || path.startsWith('/wiki/') ? 'managedWiki' : null;
+}
+
 export function responsePathToRequestPath(path: string): string | null {
   if (path === '') {
     return '/';

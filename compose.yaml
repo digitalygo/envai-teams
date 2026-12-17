@@ -287,6 +287,7 @@ services:
             - "${GATEWAY_PORT:-8081}:8081"
         environment:
             GATEWAY_ADDR: ":8081"
+            ENVAI_CLIENT_INFERENCE_RELAY_ENABLED: "${ENVAI_CLIENT_INFERENCE_RELAY_ENABLED:-false}"
             DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgbouncer:6432/${DB_DATABASE:-laravel}?sslmode=disable"
             DIRECT_DATABASE_URL: "postgres://${DB_USERNAME:-sail}:${DB_PASSWORD:-secret}@pgsql:5432/${DB_DATABASE:-laravel}?sslmode=disable"
             REDIS_URL: "redis://redis:6379/0"

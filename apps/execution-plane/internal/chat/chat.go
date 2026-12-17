@@ -2,9 +2,12 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +108,13 @@ type Chat struct {
 	controlActorAPIKeyID        string
 	pendingControlActorAPIKeyID string
 	controlMu                   sync.Mutex
+	turnHasLiveRelay            bool
+	turnClientInferenceTools    bool
+	turnLocalDelegation         bool
+	turnLocalOperation          bool
+	turnProofHash               [sha256.Size]byte
+	turnProofBound              bool
+	turnClientInferenceSource   string
 	billingNotices              map[string]struct{}
 
 	// compactAtSeq is the seq of the last compaction event (0 = none): the
@@ -213,6 +223,59 @@ func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared
 	return c.startUserTurn(ctx, input.Input, &input)
 }
 
+func (c *Chat) StartTurnWithClientInference(ctx context.Context, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error) {
+	if strings.TrimSpace(message) == "" {
+		return "", ErrInvalidMessage
+	}
+	var options turnOptions
+	switch rootSource {
+	case orchestrator.ClientInferenceSourcePlan:
+		if strings.TrimSpace(rootModel) == "" {
+			return "", fmt.Errorf("%w: plan root model is required", ErrClientInferenceUnavailable)
+		}
+		if provider == nil || isNilProvider(provider) {
+			return "", fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+		}
+		options.clientInference = &orchestrator.ClientInference{Source: rootSource, Model: rootModel, Provider: provider}
+		options.requestedModel = rootModel
+	case orchestrator.ClientInferenceSourceProject:
+		if rootModel != "" {
+			options.requestedModel = rootModel
+		} else {
+			options.strictModel = true
+		}
+		options.clientInference = &orchestrator.ClientInference{Source: rootSource, Model: rootModel, Provider: provider}
+	default:
+		return "", fmt.Errorf("%w: unsupported root source %q", ErrClientInferenceUnavailable, rootSource)
+	}
+	options.connectionCtx = ctx
+	if err := c.startUserTurnOptions(ctx, message, nil, options); err != nil {
+		return "", err
+	}
+	return c.TurnID(), nil
+}
+
+func isPlanBinding(binding *orchestrator.ClientInference) bool {
+	return binding != nil && binding.Source == orchestrator.ClientInferenceSourcePlan
+}
+
+func hasLiveRelayBinding(binding *orchestrator.ClientInference) bool {
+	return binding != nil && binding.Provider != nil && !isNilProvider(binding.Provider)
+}
+
+func isNilProvider(provider orchestrator.StreamingProvider) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
 func (c *Chat) StartAnonymizedTurn(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared) error {
 	return c.StartAnonymizedTurnWithModelSelection(ctx, message, dictionary, prepared, false, true, "")
 }
@@ -270,7 +333,27 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if options.anonymize && c.manager.cfg.PIIService == nil {
 		return ErrPrivacyUnavailable
 	}
-	if options.prepared != nil && options.prepared.Model != options.requestedModel {
+	if options.localDelegation != nil && options.clientInference != nil {
+		return fmt.Errorf("%w: local delegation cannot share a turn with client inference", ErrLocalDelegationUnavailable)
+	}
+	if options.clientInference != nil {
+		switch options.clientInference.Source {
+		case orchestrator.ClientInferenceSourcePlan:
+			if strings.TrimSpace(options.clientInference.Model) == "" {
+				return fmt.Errorf("%w: plan root model is required", ErrClientInferenceUnavailable)
+			}
+			if options.clientInference.Provider == nil || isNilProvider(options.clientInference.Provider) {
+				return fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+			}
+			if options.prepared != nil && len(options.prepared.Manifest) > 0 {
+				return fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
+			}
+		case orchestrator.ClientInferenceSourceProject:
+		default:
+			return fmt.Errorf("%w: unsupported client inference source", ErrClientInferenceUnavailable)
+		}
+	}
+	if options.prepared != nil && options.prepared.Model != options.requestedModel && !isPlanBinding(options.clientInference) {
 		return ErrModelPolicyConflict
 	}
 
@@ -323,6 +406,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	model := c.model
 	exactModel := options.requestedModel != ""
 	switch {
+	case options.localOperation != nil:
+		model = ""
+	case isPlanBinding(options.clientInference):
+		model = options.clientInference.Model
 	case exactModel:
 		model = options.requestedModel
 	case options.strictModel:
@@ -401,6 +488,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	for _, entry := range history {
 		strict = strict || entry.Attachment || len(entry.Files) > 0
 	}
+	if isPlanBinding(options.clientInference) && strict {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
+	}
 	identity, ok := auth.IdentityFromContext(ctx)
 	if !ok || identity.ProjectID != c.projectID || identity.KeyID == "" {
 		c.mu.Unlock()
@@ -426,7 +517,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		identity.ProjectID = options.prepared.ProjectID
 		identity.KeyID = options.prepared.APIKeyID
 	}
-	if strict && exactModel {
+	if strict && exactModel && !isPlanBinding(options.clientInference) {
 		if err := c.manager.rt.ValidateSelectedModelAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			if errors.Is(err, orchestrator.ErrModelIncompatible) || errors.Is(err, orchestrator.ErrModelCatalogUnavailable) {
@@ -435,7 +526,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
 	}
-	if c.manager.cfg.Billing != nil {
+	if c.manager.cfg.Billing != nil && !isPlanBinding(options.clientInference) && !options.skipBillingAdmission {
 		if err := c.manager.cfg.Billing.AdmissionCheck(ctx, c.projectID, identity.KeyID, c.workspaceID, c.chatID); err != nil {
 			var denial *billing.DenialError
 			if errors.As(err, &denial) {
@@ -447,7 +538,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrBillingUnavailable, err)
 		}
 	}
-	if strict && !exactModel {
+	if strict && !exactModel && !isPlanBinding(options.clientInference) && options.localOperation == nil {
 		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
@@ -518,6 +609,25 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		manifest = cloneManifests(options.prepared.Manifest)
 	}
 	c.currentTurnAPIKeyID = identity.KeyID
+	c.turnHasLiveRelay = hasLiveRelayBinding(options.clientInference)
+	c.turnClientInferenceTools = c.turnHasLiveRelay && options.clientInference.IsProductionRelay()
+	c.turnLocalDelegation = options.localDelegation != nil
+	c.turnLocalOperation = options.localOperation != nil
+	c.turnProofBound = false
+	c.turnProofHash = [sha256.Size]byte{}
+	if options.localDelegation != nil && options.localDelegation.TurnProofBound {
+		c.turnProofHash = options.localDelegation.TurnProofHash
+		c.turnProofBound = true
+	}
+	if (options.localOperation != nil || c.turnClientInferenceTools) && options.turnProofBound {
+		c.turnProofHash = options.turnProofHash
+		c.turnProofBound = true
+	}
+	if options.clientInference != nil {
+		c.turnClientInferenceSource = options.clientInference.Source
+	} else {
+		c.turnClientInferenceSource = ""
+	}
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
 	c.turnSource = options.source
@@ -528,6 +638,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	turnCtx, turnCancel := context.WithCancel(executionCtx)
 	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
+	var stopConnectionWatch func() bool
+	if options.connectionCtx != nil {
+		stopConnectionWatch = context.AfterFunc(options.connectionCtx, turnCancel)
+	}
 	c.turnDone = make(chan struct{})
 	c.deliveryInbox = orchestrator.NewDeliveryInbox(orchestrator.DefaultDeliveryInboxCapacity)
 	c.turnDeliveryMessages = nil
@@ -587,6 +701,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		ClientTools:      c.broker,
 		DeliveryInbox:    c.deliveryInbox,
 		InputID:          inputID,
+		ClientInference:  options.clientInference,
+		LocalOperation:   options.localOperation,
+		LocalDelegation:  options.localDelegation,
 		Anonymize:        options.anonymize,
 		ContextChanged: func(messages []orchestrator.Message) {
 			c.syncRuntimeContext(turnID, messages)
@@ -665,6 +782,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
 		}
 		turnCancel()
+		if stopConnectionWatch != nil {
+			stopConnectionWatch()
+		}
 		if options.finish != nil {
 			options.finish(turnID, finalText, terminalType)
 		}
@@ -803,6 +923,14 @@ func (c *Chat) endTurnLocked() {
 	c.turnInput = ""
 	c.turnSource = ""
 	c.currentTurnAPIKeyID = ""
+	c.turnHasLiveRelay = false
+	c.turnClientInferenceTools = false
+	c.turnLocalDelegation = false
+	c.turnLocalOperation = false
+	c.clearTaskProofsLocked(c.currentTurnID)
+	c.turnProofHash = [sha256.Size]byte{}
+	c.turnProofBound = false
+	c.turnClientInferenceSource = ""
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
 	c.turnDeliveryMessages = nil
@@ -1000,6 +1128,25 @@ func (c *Chat) CancelTurn(actorAPIKeyID string) error {
 // agent.tool.result event into the chat buffer: holding c.mu across the
 // broker call would deadlock with that emission.
 func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKeyID string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, "")
+}
+
+func (c *Chat) ResolveClientToolWithTurnProof(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof)
+}
+
+func turnProofAuthorized(required, bound bool, storedHash [sha256.Size]byte, candidate string) bool {
+	if !required {
+		return true
+	}
+	if candidate == "" || !bound {
+		return false
+	}
+	candidateHash := sha256.Sum256([]byte(candidate))
+	return subtle.ConstantTimeCompare(candidateHash[:], storedHash[:]) == 1
+}
+
+func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
 	c.controlMu.Lock()
 	defer c.controlMu.Unlock()
 	c.mu.Lock()
@@ -1013,10 +1160,14 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 			candidates = append(candidates, candidate{broker: task.broker, task: task})
 		}
 	}
+	relayActive := c.turnHasLiveRelay && !c.turnClientInferenceTools && c.turnInProgress && !c.terminalDone
 	turn := c.privacyTurn
 	turnContext := c.turnCtx
 	privacyEnabled := c.privacyEnabled
 	c.mu.Unlock()
+	if relayActive {
+		return fmt.Errorf("%w: %w: call_id %s", ErrClientInferenceUnavailable, ErrClientToolNotFound, callID)
+	}
 	if privacyEnabled {
 		if turn == nil {
 			return pii.ErrClaim
@@ -1031,11 +1182,27 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 		output = protected
 	}
 	err := error(clienttools.ErrNotFound)
+	proofDenied := false
 	for _, candidate := range candidates {
 		if candidate.broker == nil {
 			continue
 		}
 		c.mu.Lock()
+		if candidate.task == nil && c.turnClientInferenceTools && c.currentTurnAPIKeyID != actorAPIKeyID {
+			proofDenied = true
+			c.mu.Unlock()
+			continue
+		}
+		authorized, ownerGone := c.clientToolCallAuthorizedLocked(candidate.task, candidate.broker, turnProof)
+		if ownerGone {
+			c.mu.Unlock()
+			continue
+		}
+		if !authorized {
+			proofDenied = true
+			c.mu.Unlock()
+			continue
+		}
 		if candidate.task == nil {
 			c.pendingControlActorAPIKeyID = actorAPIKeyID
 		} else {
@@ -1054,6 +1221,9 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 			break
 		}
 	}
+	if proofDenied && errors.Is(err, clienttools.ErrNotFound) {
+		return fmt.Errorf("%w: client tool output requires the initiating client's turn proof", ErrLocalDelegationUnavailable)
+	}
 
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
@@ -1067,14 +1237,26 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 	}
 }
 
-// resetBrokerLocked detaches the active turn broker so its pending calls can
-// no longer be resolved and returns it; the caller cancels it OUTSIDE the
-// chat lock (cancelBroker takes the broker lock, and the broker emits into
-// the chat buffer under its own lock, so cancelling under c.mu would
-// deadlock with a concurrent Resolve). Callers hold c.mu.
+func (c *Chat) clientToolCallAuthorizedLocked(task *taskRecord, broker *clienttools.Broker, turnProof string) (bool, bool) {
+	if task == nil {
+		if broker != c.broker || !c.turnInProgress || c.terminalDone {
+			return false, true
+		}
+		required := c.turnLocalDelegation || c.turnLocalOperation || c.turnClientInferenceTools
+		return turnProofAuthorized(required, c.turnProofBound, c.turnProofHash, turnProof), false
+	}
+	if task.settled || task.Status != "running" {
+		return false, true
+	}
+	return turnProofAuthorized(task.turnProofRequired, task.turnProofBound, task.turnProofHash, turnProof), false
+}
+
 func (c *Chat) resetBrokerLocked() *clienttools.Broker {
 	b := c.broker
 	c.broker = nil
+	if b != nil {
+		b.CancelTurn()
+	}
 	return b
 }
 
@@ -1097,6 +1279,14 @@ func (c *Chat) SteerTurn(text, targetAgentID, actorAPIKeyID string) error {
 	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return ErrNoTurnInProgress
+	}
+	if c.turnHasLiveRelay {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: steering is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+	}
+	if c.turnLocalDelegation {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: steering is not allowed on a local delegation turn", ErrLocalDelegationUnavailable)
 	}
 	payload := map[string]any{
 		"turn_id": c.currentTurnID,
