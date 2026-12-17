@@ -27,11 +27,13 @@ describe('Index Model endpoint', function (): void {
             'id' => 'openai/gpt-5-mini',
             'provider' => 'openai',
             'released_at' => '2025-10-15 00:00:00',
+            'catalog_metadata' => ['routing_only' => [], 'open_weights' => false],
         ]);
         $deprecated = LlmModel::factory()->deprecated()->create([
             'id' => 'anthropic/claude-sonnet-4',
             'provider' => 'anthropic',
             'released_at' => '2025-05-21 00:00:00',
+            'catalog_metadata' => ['routing_only' => ['anthropic']],
         ]);
         LlmModel::factory()->removed()->create([
             'id' => 'openai/gpt-4o',
@@ -46,12 +48,16 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.id', 'anthropic/claude-sonnet-4')
             ->assertJsonPath('data.0.object', 'model')
             ->assertJsonPath('data.0.type', 'llm')
+            ->assertJsonPath('data.0.routing_only', ['anthropic'])
+            ->assertJsonPath('data.0.open_weights', null)
             ->assertJsonPath('data.0.owned_by', 'anthropic')
             ->assertJsonPath('data.0.created', $deprecated->released_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', true)
             ->assertJsonPath('data.0.selectable', false)
             ->assertJsonPath('data.0.sunset_at', $deprecated->sunset_at->toISOString())
             ->assertJsonPath('data.1.id', 'openai/gpt-5-mini')
+            ->assertJsonPath('data.1.routing_only', [])
+            ->assertJsonPath('data.1.open_weights', false)
             ->assertJsonPath('data.1.type', 'llm')
             ->assertJsonPath('data.1.deprecated', false)
             ->assertJsonPath('data.1.selectable', false)

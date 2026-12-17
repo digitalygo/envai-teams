@@ -61,6 +61,23 @@ export const modelCatalogEntrySchema = z.looseObject({
   id: z.string().min(1),
   type: z.string(),
   display_name: z.string().nullish(),
+  description: z.string().nullish().catch(null),
+  owned_by: z.string().nullish().catch(null),
+  created: z.number().int().nullish().catch(null),
+  selectable: z.boolean().nullish().catch(null),
+  context_length: z.number().int().positive().nullish().catch(null),
+  max_completion_tokens: z.number().int().positive().nullish().catch(null),
+  architecture: z
+    .object({
+      input_modalities: z.array(z.string()).nullish().catch(null),
+      output_modalities: z.array(z.string()).nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
+  supported_parameters: z.array(z.string()).nullish().catch(null),
+  catalog_pricing: z.record(z.string(), z.number().nonnegative()).nullish().catch(null),
+  routing_only: z.array(z.string()).nullish().catch(null),
+  open_weights: z.boolean().nullish().catch(null),
   deprecated: z.boolean().nullish(),
   cost_estimate: modelCostEstimateSchema.nullish().catch(null),
 });

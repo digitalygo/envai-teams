@@ -14247,6 +14247,18 @@ components:
           additionalProperties:
             type: number
             minimum: 0
+        routing_only:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: Configured OpenRouter endpoint slugs. An empty array imposes no endpoint filter; null means that no curated policy is recorded.
+        open_weights:
+          type:
+          - boolean
+          - 'null'
+          description: Whether weights are reported as open by the curated catalog. Null means not reported.
         cost_estimate:
           oneOf:
           - $ref: '#/components/schemas/LlmModelCostEstimate'

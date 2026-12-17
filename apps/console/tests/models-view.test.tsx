@@ -1,0 +1,216 @@
+import { act, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelDirectory, ModelsView } from '@/components/models/models-view';
+import type { ModelCatalogEntry } from '@/lib/agents/schemas';
+import { renderWithProviders, testProject } from './helpers';
+
+const mocks = vi.hoisted(() => ({
+  scope: { companyId: 'company', projectId: 'project' } as {
+    companyId: string;
+    projectId: string;
+  } | null,
+  list: vi.fn(),
+}));
+
+vi.mock('@/lib/tenancy/project-context', () => ({
+  useProjectContext: () => ({ scope: mocks.scope }),
+}));
+vi.mock('@/lib/agents/service', () => ({
+  agentModelsQueryKey: (scope: { companyId: string; projectId: string }) => [
+    'models',
+    scope.companyId,
+    scope.projectId,
+  ],
+  listLlmModels: mocks.list,
+}));
+
+const suite: ModelCatalogEntry[] = [
+  {
+    id: 'one/vision-tools',
+    type: 'llm',
+    display_name: 'Vision tools',
+    owned_by: 'openai',
+    description: 'Descrizione reale',
+    context_length: 262_144,
+    max_completion_tokens: 8192,
+    architecture: { input_modalities: ['text', 'image', 'audio'], output_modalities: ['text'] },
+    supported_parameters: ['tools', 'reasoning', 'structured_outputs'],
+    catalog_pricing: { prompt: 0.2, completion: 1.2 },
+    routing_only: ['openai'],
+    open_weights: true,
+    selectable: true,
+  },
+  {
+    id: 'two/vision',
+    type: 'llm',
+    display_name: 'Vision base',
+    owned_by: 'anthropic',
+    architecture: { input_modalities: ['image'], output_modalities: ['text'] },
+    supported_parameters: [],
+    selectable: false,
+    deprecated: true,
+  },
+  {
+    id: 'three/text',
+    type: 'llm',
+    display_name: 'Solo testo',
+    routing_only: [],
+    supported_parameters: ['tools'],
+  },
+  { id: 'envai/team', type: 'team', display_name: 'Team fixture' },
+];
+
+function table() {
+  return within(screen.getByRole('table'));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  mocks.list.mockReset();
+  mocks.scope = { companyId: 'company', projectId: testProject.id };
+});
+
+describe('ModelDirectory', () => {
+  it('combines capability filters, searches and resets results', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ModelDirectory entries={suite} />);
+    expect(table().queryByText('Team fixture')).toBeNull();
+    expect(table().getByRole('button', { name: 'Solo testo' })).toBeVisible();
+
+    await user.click(screen.getByRole('checkbox', { name: 'Immagini' }));
+    expect(table().queryByRole('button', { name: 'Solo testo' })).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'Tool calling' }));
+    expect(table().queryByRole('button', { name: 'Vision base' })).toBeNull();
+    expect(table().getByRole('button', { name: 'Vision tools' })).toBeVisible();
+
+    await user.type(screen.getByRole('searchbox'), 'non-esiste');
+    expect(screen.getByText('Nessun modello corrispondente')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Azzera filtri' }));
+    expect(table().getByRole('button', { name: 'Vision base' })).toBeVisible();
+    await user.selectOptions(screen.getByLabelText('Ordina per'), 'prompt');
+    expect(table().getAllByRole('row')[1]).toHaveTextContent('Vision tools');
+
+    await user.click(screen.getByText('Laboratori', { selector: 'summary' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Anthropic' }));
+    expect(table().getAllByRole('row')).toHaveLength(2);
+    await user.click(screen.getByRole('checkbox', { name: 'OpenAI' }));
+    expect(table().getAllByRole('row')).toHaveLength(3);
+  });
+
+  it('shows details, distinguishes missing prices and compares up to three models', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<ModelDirectory entries={suite} />);
+    await user.click(table().getByRole('button', { name: 'Dettagli di Vision tools' }));
+    const detail = within(screen.getByRole('dialog', { name: 'Vision tools' }));
+    expect(detail.getByText('Descrizione reale')).toBeVisible();
+    expect(detail.getAllByText('OpenAI')).toHaveLength(2);
+    expect(detail.getByText('262.144')).toBeVisible();
+    expect(detail.getByText('1,2')).toBeVisible();
+    await user.click(detail.getByRole('button', { name: 'Copia ID' }));
+    expect(await detail.findByRole('status')).toHaveTextContent('ID copiato');
+    await user.keyboard('{Escape}');
+
+    await user.click(table().getByRole('button', { name: 'Vision base' }));
+    const base = within(screen.getByRole('dialog', { name: 'Vision base' }));
+    expect(base.getByText('Non selezionabile per un agente')).toBeVisible();
+    expect(base.getByText('Tariffe non riportate nel catalogo.')).toBeVisible();
+    await user.click(base.getByRole('button', { name: 'Chiudi' }));
+
+    await user.click(table().getByRole('checkbox', { name: 'Seleziona Vision tools' }));
+    await user.click(table().getByRole('checkbox', { name: 'Seleziona Solo testo' }));
+    await user.click(screen.getByRole('button', { name: 'Confronta (2)' }));
+    const comparison = within(screen.getByRole('dialog', { name: 'Confronta modelli' }));
+    expect(comparison.getByText('Nessun vincolo sugli endpoint OpenRouter')).toBeVisible();
+    expect(comparison.getByRole('columnheader', { name: 'Solo testo' })).toBeVisible();
+    await user.click(comparison.getByRole('button', { name: 'Chiudi' }));
+    await user.click(screen.getByRole('button', { name: 'Svuota selezione' }));
+    expect(screen.getByRole('button', { name: 'Confronta' })).toBeDisabled();
+  });
+
+  it('appends each batch once and resets visible rows when filters change', async () => {
+    const user = userEvent.setup();
+    const fixtures = Array.from({ length: 28 }, (_, index): ModelCatalogEntry => ({
+      ...suite[0],
+      type: 'llm',
+      id: `vendor/model-${index}`,
+      display_name: `Modello ${index}`,
+    }));
+    const callbacks: IntersectionObserverCallback[] = [];
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          callbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    renderWithProviders(<ModelDirectory entries={fixtures} />);
+    expect(table().getAllByRole('row')).toHaveLength(13);
+    const fire = (index: number) => {
+      const notify = callbacks[index];
+      if (notify === undefined) throw new Error('Expected the scroll observer to be connected');
+      notify([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    };
+    act(() => {
+      fire(0);
+      fire(0);
+    });
+    expect(table().getAllByRole('row')).toHaveLength(25);
+    act(() => fire(callbacks.length - 1));
+    expect(table().getAllByRole('row')).toHaveLength(29);
+    expect(screen.queryByRole('button', { name: 'Carica altri modelli' })).toBeNull();
+
+    await user.type(screen.getByRole('searchbox'), 'Modello 27');
+    expect(table().getAllByRole('row')).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: 'Azzera filtri' }));
+    expect(table().getAllByRole('row')).toHaveLength(13);
+  });
+
+  it('allows loading the next batch from the keyboard without an observer', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('IntersectionObserver', undefined);
+    const entries = Array.from({ length: 14 }, (_, index) => ({
+      ...suite[0],
+      type: 'llm',
+      id: `vendor/${index}`,
+    }));
+    renderWithProviders(<ModelDirectory entries={entries} />);
+    await user.click(screen.getByRole('button', { name: 'Carica altri modelli' }));
+    expect(table().getAllByRole('row')).toHaveLength(15);
+  });
+});
+
+describe('ModelsView', () => {
+  it('fetches the catalog for the selected project and shows loading before data', async () => {
+    mocks.list.mockResolvedValue({ object: 'list', data: suite, defaults: {} });
+    renderWithProviders(<ModelsView />);
+    expect(screen.getByText('Caricamento dei modelli')).toBeVisible();
+    await screen.findByText('3 modelli');
+    expect(mocks.list).toHaveBeenCalledWith({
+      projectId: mocks.scope?.projectId,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('does not request the catalog before project selection', () => {
+    mocks.scope = null;
+    renderWithProviders(<ModelsView />);
+    expect(screen.queryByRole('heading', { name: 'Modelli' })).toBeNull();
+    expect(mocks.list).not.toHaveBeenCalled();
+  });
+
+  it('renders the error state and retries the same project', async () => {
+    const user = userEvent.setup();
+    mocks.list
+      .mockRejectedValueOnce({ kind: 'network' })
+      .mockResolvedValueOnce({ object: 'list', data: [], defaults: {} });
+    renderWithProviders(<ModelsView />);
+    const alert = await screen.findByRole('alert');
+    await user.click(within(alert).getByRole('button', { name: 'Riprova' }));
+    expect(await screen.findByText('Nessun modello disponibile')).toBeVisible();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+});

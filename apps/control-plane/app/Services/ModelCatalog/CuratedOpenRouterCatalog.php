@@ -89,6 +89,7 @@ final class CuratedOpenRouterCatalog
             $id = $item['model_id'] ?? null;
             $name = $item['name'] ?? null;
             $description = $item['description']['it'] ?? $item['description']['en'] ?? null;
+            $openWeights = $item['metadata']['open_weights'] ?? null;
 
             if (! is_string($id) || ! preg_match('#\A[a-z0-9_.-]+/[a-z0-9_.-]+\z#i', $id)
                 || strlen($id) > 128 || isset($entries[$id]) || ! is_string($name) || trim($name) === ''
@@ -102,6 +103,7 @@ final class CuratedOpenRouterCatalog
                 'metadata' => [
                     'revision' => $revision,
                     'routing_only' => $this->routingOnly($item['routing']['only'] ?? null),
+                    'open_weights' => is_bool($openWeights) ? $openWeights : null,
                     'rates_per_million' => $this->rates($item['pricing'] ?? null),
                 ],
             ];

@@ -13,6 +13,7 @@ Implemented foundation:
 - Login with email and password (including a password visibility toggle).
 - An authenticated account dashboard for the signed-in user.
 - Logout.
+- The project sidebar links to the read-only models directory at `/console/models/`. It uses the project-authorized model list to show supported capabilities, numeric catalog rates per million tokens, and configured endpoint restrictions. The directory supports combined capability and provider filters, automatic row loading as the user scrolls, and side-by-side comparison of two or three models.
 
 Implemented and locally verified onboarding, user menu, and company settings extension (see the [onboarding delivery record](../../substrate/traces/operations/2026-11-02-console-onboarding-and-company-settings.md); real email delivery and production deployment are not claimed):
 

@@ -7,6 +7,7 @@ export type ManagementNavItemId =
   | 'immagini'
   | 'team'
   | 'agenti'
+  | 'modelli'
   | 'skills'
   | 'workspace'
   | 'apikeys'
@@ -37,6 +38,7 @@ export const managementNavGroups: readonly ManagementNavGroup[] = [
       { id: 'immagini', href: '/images' },
       { id: 'team', href: '/team' },
       { id: 'agenti', href: '/agents' },
+      { id: 'modelli', href: '/models' },
       { id: 'skills', href: '/skills' },
       { id: 'workspace', href: '/workspace' },
       { id: 'apikeys', href: '/api-keys' },

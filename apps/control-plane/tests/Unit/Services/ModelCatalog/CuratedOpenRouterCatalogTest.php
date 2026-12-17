@@ -10,7 +10,8 @@ use Carbon\CarbonImmutable;
 function curatedModelFixture(string $only = '', array $rates = ['prompt' => 0.3, 'completion' => 1.2]): array
 {
     return ['model_id' => 'vendor/model', 'inference_provider' => 'openrouter', 'name' => 'Curated model',
-        'description' => ['it' => 'Descrizione'], 'routing' => ['only' => $only], 'pricing' => $rates];
+        'description' => ['it' => 'Descrizione'], 'routing' => ['only' => $only], 'pricing' => $rates,
+        'metadata' => ['open_weights' => true]];
 }
 
 function curatedUpstreamFixture(): OpenRouterModelCatalogFetch
@@ -33,6 +34,7 @@ it('keeps only listed chat models plus internal exceptions and preserves per-mil
 
     expect(array_column($out->entries, 'id'))->toBe(['vendor/model', 'openai/gpt-6-luna-decisions', 'scaledown/summarize'])
         ->and($out->entries[0]['catalog_metadata']['routing_only'])->toBe([])
+        ->and($out->entries[0]['catalog_metadata']['open_weights'])->toBeTrue()
         ->and($out->entries[0]['catalog_metadata']['rates_per_million'])->toBe(['prompt' => '0.0000003', 'completion' => '1.2'])
         ->and($out->entries[0]['description'])->toBe('Descrizione')
         ->and($out->entries[2])->not->toHaveKey('catalog_metadata');
@@ -69,4 +71,15 @@ it('rejects duplicate IDs, malformed routing, string prices and incomplete token
     'empty CSV segment' => [[curatedModelFixture('lab,,other')]],
     'string price' => [[curatedModelFixture(rates: ['prompt' => '0.3', 'completion' => 1.2])]],
     'input only' => [[curatedModelFixture(rates: ['prompt' => 0.3])]],
+]);
+
+it('preserves a closed-weight flag and does not infer weights from missing or invalid values', function (array $metadata, ?bool $expected): void {
+    $source = ['revision' => str_repeat('a', 40), 'entries' => [array_replace(curatedModelFixture(), ['metadata' => $metadata])]];
+    $out = (new CuratedOpenRouterCatalog)->curate($source, curatedUpstreamFixture(), fn () => []);
+
+    expect($out->entries[0]['catalog_metadata']['open_weights'])->toBe($expected);
+})->with([
+    'closed' => [['open_weights' => false], false],
+    'missing' => [[], null],
+    'invalid' => [['open_weights' => 'yes'], null],
 ]);

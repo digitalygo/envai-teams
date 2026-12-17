@@ -55,6 +55,8 @@ final class IndexModelAction
                 'max_completion_tokens' => $model->max_completion_tokens,
                 'pricing' => $model->pricing,
                 'catalog_pricing' => $rates === [] ? null : array_map(floatval(...), $rates),
+                'routing_only' => $model->catalog_metadata['routing_only'] ?? null,
+                'open_weights' => $model->catalog_metadata['open_weights'] ?? null,
                 'cost_estimate' => $this->estimateFor($estimates, $model->getKey()),
                 'architecture' => $model->architecture,
                 'supported_parameters' => $model->supported_parameters,
