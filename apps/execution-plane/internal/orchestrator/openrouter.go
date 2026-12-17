@@ -508,14 +508,6 @@ func withChatOptions(ctx context.Context, options chatOptions) context.Context {
 	return context.WithValue(ctx, chatOptionsKey{}, options)
 }
 
-func chatProviderPolicy(ctx context.Context) openrouter.ProviderRouting {
-	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok && options.providerPolicy != nil {
-		return *options.providerPolicy
-	}
-
-	return openrouter.Policy()
-}
-
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
 	return buildWireChatRequestWithPolicy(model, messages, tools, stream, openrouter.Policy())
 }

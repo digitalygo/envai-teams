@@ -48,11 +48,11 @@ function curatedSyncFakes(mixed $upstream, array $allowed, array $only = [], str
                 ['tag' => 'other', 'context_length' => 200_000, 'max_completion_tokens' => 80_000, 'supported_parameters' => ['tools', 'reasoning', 'temperature']],
             ],
         ]]),
-        'https://api.github.com/repos/'.$repository.'/commits/'.$ref => Http::response([
+        'https://api.github.com/repos/'.$repository.'/commits/'.$ref => fn () => Http::response([
             'sha' => CURATED_CATALOG_TEST_COMMIT,
             'commit' => ['tree' => ['sha' => CURATED_CATALOG_TEST_TREE]],
         ]),
-        'https://api.github.com/repos/'.$repository.'/git/trees/'.CURATED_CATALOG_TEST_TREE.'*' => Http::response([
+        'https://api.github.com/repos/'.$repository.'/git/trees/'.CURATED_CATALOG_TEST_TREE.'*' => fn () => Http::response([
             'sha' => CURATED_CATALOG_TEST_TREE,
             'truncated' => false,
             'tree' => [
@@ -60,7 +60,7 @@ function curatedSyncFakes(mixed $upstream, array $allowed, array $only = [], str
                 ['path' => 'openai/models.json', 'type' => 'blob', 'mode' => '100644', 'size' => 456],
             ],
         ]),
-        'https://raw.githubusercontent.com/'.$repository.'/'.CURATED_CATALOG_TEST_COMMIT.'/openrouter/vendor/models.json' => Http::response($catalog),
+        'https://raw.githubusercontent.com/'.$repository.'/'.CURATED_CATALOG_TEST_COMMIT.'/openrouter/vendor/models.json' => fn () => Http::response($catalog),
     ]);
 }
 
@@ -256,7 +256,7 @@ describe('SyncOpenRouterModels command', function (): void {
             'synced_at' => CarbonImmutable::now()->addHour(),
         ]);
 
-        curatedSyncFakes(Http::response(syncCommandPage(['vendor/new'])), ['vendor/new']);
+        curatedSyncFakes(fn () => Http::response(syncCommandPage(['vendor/new'])), ['vendor/new']);
 
         $this->artisan('models:sync-openrouter')
             ->expectsOutputToContain('older than the last applied sync')

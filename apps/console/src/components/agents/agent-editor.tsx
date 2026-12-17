@@ -348,9 +348,7 @@ function AgentEditorForm({
     },
   });
 
-  const selectedModel = models.find(
-    (model) => model.type === 'llm' && model.id === state.model,
-  );
+  const selectedModel = models.find((model) => model.type === 'llm' && model.id === state.model);
 
   const toolOptions = toolSelectOptions({
     projectTools,

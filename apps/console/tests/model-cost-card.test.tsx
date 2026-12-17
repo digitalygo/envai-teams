@@ -71,7 +71,10 @@ describe('ModelCostCard', () => {
 
   it('shows an unrecognized reasoning identifier without treating it as aggregate', async () => {
     const user = userEvent.setup();
-    const available = { ...estimate, by_reasoning: { experimental_level: estimate.by_reasoning.low } };
+    const available = {
+      ...estimate,
+      by_reasoning: { experimental_level: estimate.by_reasoning.low },
+    };
     renderWithProviders(<ModelCostCard estimate={available} />);
 
     const scope = screen.getByRole('combobox', { name: 'Livello di ragionamento' });
@@ -90,9 +93,9 @@ describe('model catalog estimate parsing', () => {
       updated_at: '2026-12-17T00:00:00Z',
       aggregate: { ...estimate.aggregate, sample_count: 10 },
     };
-    expect(modelCatalogEntrySchema.parse({ ...model, cost_estimate: payload }).cost_estimate).toEqual(
-      estimate,
-    );
+    expect(
+      modelCatalogEntrySchema.parse({ ...model, cost_estimate: payload }).cost_estimate,
+    ).toEqual(estimate);
   });
 
   it('treats a malformed estimate as unavailable without hiding the catalog entry', () => {

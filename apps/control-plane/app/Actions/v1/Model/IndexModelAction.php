@@ -90,7 +90,7 @@ final class IndexModelAction
         }
 
         $defaults = ModelDefault::query()
-            ->whereHas('model', fn (Builder $query): Builder => $query->chatAvailable()->where('id', '<>', LlmModel::SYSTEM_SUMMARY_MODEL))
+            ->whereHas('model', fn (Builder $query): Builder => $query->chatCapable()->where('id', '<>', LlmModel::SYSTEM_SUMMARY_MODEL))
             ->pluck('model_id', 'role');
 
         return [
