@@ -8,9 +8,12 @@ use App\Models\ModelDefault;
 use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Tests\Support\BillingFixtures;
+use Tests\Support\BillingMedianFixtures;
 use Tests\Support\InteractsWithTenancy;
 
-uses(InteractsWithTenancy::class);
+uses(InteractsWithTenancy::class, BillingFixtures::class, BillingMedianFixtures::class);
 
 describe('Index Model endpoint', function (): void {
     beforeEach(function (): void {
@@ -57,6 +60,42 @@ describe('Index Model endpoint', function (): void {
             ->assertDontSee('openai/gpt-4o');
     });
 
+    it('exposes euro model estimates and the selected reasoning partition to a project key', function (): void {
+        config()->set('cache.default', 'array');
+        Cache::flush();
+        $requester = User::factory()->create();
+        $project = $this->projectFor($requester);
+        [, $token] = $this->projectKey($project, $requester);
+        $tenant = $this->billingMedianTenant();
+        $model = LlmModel::factory()->create(['id' => 'vendor/cost-estimate']);
+        $insufficient = LlmModel::factory()->create(['id' => 'vendor/insufficient']);
+
+        foreach (range(1, 10) as $_) {
+            $invocation = $this->billingMedianSample($tenant, $model->getKey(), '0.02', ['currency' => 'EUR']);
+            $invocation->update(['metadata' => ['reasoning_effort' => 'low']]);
+        }
+
+        $response = $this->withToken($token)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonPath('data.0.cost_estimate.currency', 'EUR')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.status', 'available')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p25', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p75', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p95', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.by_reasoning.low.status', 'available')
+            ->assertJsonPath('data.0.cost_estimate.by_reasoning.low.p95', '0.020000000000')
+            ->assertJsonMissingPath('data.0.cost_estimate.by_reasoning.default')
+            ->assertJsonPath('data.1.id', $insufficient->getKey())
+            ->assertJsonPath('data.1.cost_estimate.aggregate.status', 'insufficient_data')
+            ->assertJsonMissingPath('data.1.cost_estimate.aggregate.p25');
+
+        expect(json_decode((string) $response->getContent())->data[1]->cost_estimate->by_reasoning)
+            ->toBeInstanceOf(stdClass::class);
+    });
+
     it('lists project teams with their ids among the catalog entries', function (): void {
         $user = User::factory()->create();
         $project = $this->projectFor($user);
@@ -79,6 +118,7 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.type', 'team')
             ->assertJsonPath('data.0.owned_by', 'envai')
             ->assertJsonPath('data.0.team_id', $team->getKey())
+            ->assertJsonMissingPath('data.0.cost_estimate')
             ->assertJsonPath('data.0.created', $team->created_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', false)
             ->assertJsonPath('data.0.sunset_at', null);

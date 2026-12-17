@@ -7,6 +7,8 @@ namespace App\Services\Billing\Internal\Quote;
 use App\Models\AiInvocation;
 use App\Models\LlmModel;
 use App\Services\Billing\BillingException;
+use App\Services\Billing\ModelCatalogCharge;
+use App\Services\Billing\ModelCostEstimateService;
 use App\Services\Billing\ModelCostMedianService;
 use App\Services\Billing\Money;
 use Brick\Math\BigDecimal;
@@ -19,6 +21,7 @@ final class InvocationQuoteService
     public function __construct(
         private readonly ToolQuoteService $tools,
         private readonly ModelCostMedianService $medians,
+        private readonly ModelCostEstimateService $estimates,
     ) {}
 
     public function quote(AiInvocation $invocation): InvocationQuote
@@ -28,13 +31,17 @@ final class InvocationQuoteService
         }
 
         $quote = $this->catalogQuote($invocation);
-        $median = $this->medians->medianFor((string) $invocation->requested_model);
+        $model = (string) $invocation->requested_model;
+        $metadata = is_array($invocation->metadata) ? $invocation->metadata : [];
+        $estimate = ($quote->tariff['source'] ?? null) === ModelCatalogCharge::SOURCE
+            ? $this->estimates->p95For($model, ModelCostEstimateService::reasoningEffort($metadata['reasoning_effort'] ?? null))
+            : $this->medians->medianFor($model);
 
-        if ($median === null) {
+        if ($estimate === null) {
             return $quote->withAmount($this->fallbackHold()->toDecimalString());
         }
 
-        $hold = Money::fromDecimal($median);
+        $hold = Money::fromDecimal($estimate);
 
         if ($hold->isNegative()) {
             throw new BillingException('billing_quote_unavailable', 503);
@@ -74,7 +81,8 @@ final class InvocationQuoteService
         }
 
         $maxTokens = min($completionLimit, $contextLength);
-        $rates = $this->routingRates($model->pricing);
+        $tariff = ModelCatalogCharge::snapshot($model);
+        $rates = $tariff === [] ? $this->routingRates($model->pricing) : null;
 
         return new InvocationQuote(
             Money::zero()->toDecimalString(),
@@ -82,6 +90,7 @@ final class InvocationQuoteService
             $rates['prompt'] ?? null,
             $rates['completion'] ?? null,
             $rates['request'] ?? null,
+            tariff: $tariff,
         );
     }
 

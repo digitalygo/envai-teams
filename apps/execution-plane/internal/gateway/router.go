@@ -40,7 +40,8 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	if provider == nil {
 		return nil, nil, fmt.Errorf("gateway provider is required")
 	}
-	provider = orchestrator.NewOpenRouterModelRouter(provider)
+	modelRouter := orchestrator.NewOpenRouterModelRouter(provider)
+	provider = modelRouter
 	cfg := auth.ConfigFromEnv()
 	billing := wireBilling()
 	if bc, ok := provider.(interface {
@@ -75,6 +76,9 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		return nil, nil, fmt.Errorf("orchestrator db: %w", err)
 	}
 	store := orchestrator.NewStore(pool)
+	if mode == productionRouter {
+		modelRouter.SetOpenRouterCatalogRouting(store)
+	}
 	approvedProjectID, err := orchestrator.ApprovedBudgetMindProjectFromEnv()
 	if err != nil {
 		return nil, nil, err

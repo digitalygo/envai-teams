@@ -9,6 +9,8 @@ use App\Http\Resources\v1\Model\ModelCatalogResource;
 use App\Models\LlmModel;
 use App\Models\ModelDefault;
 use App\Models\Team;
+use App\Services\Billing\BillingException;
+use App\Services\Billing\ModelCostEstimateService;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -18,6 +20,8 @@ final class IndexModelAction
 {
     use AsAction;
 
+    public function __construct(private readonly ModelCostEstimateService $modelCosts) {}
+
     /**
      * @return array<string, mixed>
      */
@@ -25,12 +29,15 @@ final class IndexModelAction
     {
         $models = LlmModel::query()
             ->chatAvailable()
+            ->where('id', '<>', LlmModel::SYSTEM_SUMMARY_MODEL)
             ->orderBy('id')
             ->get();
 
         $data = [];
+        $estimates = $models->isEmpty() ? [] : $this->estimates();
 
         foreach ($models as $model) {
+            $rates = $model->catalog_metadata['rates_per_million'] ?? [];
             $data[] = [
                 'id' => $model->getKey(),
                 'object' => 'model',
@@ -47,6 +54,8 @@ final class IndexModelAction
                 'context_length' => $model->context_length,
                 'max_completion_tokens' => $model->max_completion_tokens,
                 'pricing' => $model->pricing,
+                'catalog_pricing' => $rates === [] ? null : array_map(floatval(...), $rates),
+                'cost_estimate' => $this->estimateFor($estimates, $model->getKey()),
                 'architecture' => $model->architecture,
                 'supported_parameters' => $model->supported_parameters,
                 'default_parameters' => $model->default_parameters,
@@ -81,7 +90,7 @@ final class IndexModelAction
         }
 
         $defaults = ModelDefault::query()
-            ->whereHas('model', fn (Builder $query): Builder => $query->chatCapable())
+            ->whereHas('model', fn (Builder $query): Builder => $query->chatAvailable()->where('id', '<>', LlmModel::SYSTEM_SUMMARY_MODEL))
             ->pluck('model_id', 'role');
 
         return [
@@ -92,6 +101,31 @@ final class IndexModelAction
                 'subagent' => $defaults->get('subagent'),
             ],
         ];
+    }
+
+    private function estimates(): ?array
+    {
+        try {
+            return $this->modelCosts->estimates();
+        } catch (BillingException) {
+            return null;
+        }
+    }
+
+    private function estimateFor(?array $estimates, string $model): ?array
+    {
+        if ($estimates === null) {
+            return null;
+        }
+
+        $estimate = $estimates[$model] ?? [
+            'currency' => 'EUR',
+            'aggregate' => ['status' => 'insufficient_data'],
+            'by_reasoning' => [],
+        ];
+        $estimate['by_reasoning'] = (object) $estimate['by_reasoning'];
+
+        return $estimate;
     }
 
     public function asController(IndexModelRequest $request, ProjectContext $context): JsonResponse

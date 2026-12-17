@@ -14,7 +14,7 @@ final class AvailableCatalogModel implements ValidationRule
     {
         $model = LlmModel::query()->find($value);
 
-        if ($model === null || ! $model->isChatAvailable()) {
+        if ($model === null || $model->getKey() === LlmModel::SYSTEM_SUMMARY_MODEL || ! $model->isChatAvailable()) {
             $fail('The selected model is not available in the catalog.');
         }
     }

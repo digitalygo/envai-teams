@@ -7,6 +7,8 @@ use App\Models\BillingWallet;
 use App\Models\LlmModel;
 use App\Models\UsageCostObservation;
 use App\Services\Billing\BillingLedger;
+use App\Services\Billing\Internal\Quote\InvocationQuoteService;
+use App\Services\Billing\ModelCostEstimateService;
 use App\Services\Billing\ModelCostMedianService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -517,3 +519,118 @@ it('serializes one hundred median hold attempts across two worker processes into
         ->and(app(BillingLedger::class)->walletSnapshot((string) $tenant['company']->getKey())->available)
         ->toBe('0.300000000000');
 });
+
+it('uses only the selected reasoning P95 for a catalog managed model at ten samples', function (): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $fixture['model']->forceFill([
+        'catalog_metadata' => [
+            'revision' => str_repeat('b', 40),
+            'routing_only' => ['example'],
+            'rates_per_million' => ['prompt' => '1', 'completion' => '3'],
+        ],
+    ])->save();
+    $fixture['invocation']->forceFill(['metadata' => [
+        ...$fixture['invocation']->metadata,
+        'reasoning_effort' => 'low',
+    ]])->save();
+
+    $model = $fixture['model']->getKey();
+
+    foreach (range(1, 10) as $amount) {
+        $high = $this->billingMedianSample($fixture, $model, '0.75');
+        $high->forceFill(['metadata' => ['reasoning_effort' => 'high']])->save();
+
+        if ($amount < 10) {
+            $low = $this->billingMedianSample($fixture, $model, '0.0'.$amount);
+            $low->forceFill(['metadata' => ['reasoning_effort' => 'low']])->save();
+        }
+    }
+
+    $estimate = app(ModelCostEstimateService::class);
+    $initial = $estimate->refresh()[$model];
+    config()->set('billing.estimation.fallback_hold', '0.80');
+
+    expect($initial['aggregate']['status'])->toBe('available')
+        ->and($initial['by_reasoning']['low'])->toBe(['status' => 'insufficient_data'])
+        ->and($initial['by_reasoning']['high']['p95'])->toBe('0.750000000000')
+        ->and(app(InvocationQuoteService::class)->quote($fixture['invocation'])->maximumAmount)->toBe('0.800000000000');
+
+    $this->billingMedianSample($fixture, $model, '0.11')->forceFill(['metadata' => ['reasoning_effort' => 'low']])->save();
+    $observed = $estimate->refresh()[$model]['by_reasoning']['low'];
+
+    expect($observed['status'])->toBe('available')
+        ->and($observed['p25'])->toBe('0.030000000000')
+        ->and($observed['p75'])->toBe('0.080000000000')
+        ->and($observed['p95'])->toBe('0.110000000000');
+
+    $response = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '0.110000000000');
+
+    expect(get_object_vars(json_decode((string) $response->getContent(), flags: JSON_THROW_ON_ERROR)->data->max_price))->toBe([]);
+});
+
+it('freezes the catalog revision and charges exact rates only when OpenRouter bills', function (string $upstream, array $units, string $debit, string $balance): void {
+    $fixture = $this->billingInternalTurn(seedMedian: false);
+    $fixture['model']->forceFill([
+        'catalog_metadata' => [
+            'revision' => str_repeat('a', 40),
+            'routing_only' => ['example'],
+            'rates_per_million' => [
+                'prompt' => '1000000',
+                'completion' => '2000000',
+                'input_cache_read' => '100000',
+                'input_cache_write' => '400000',
+            ],
+        ],
+    ])->save();
+
+    $reservationId = $this->signedBillingPost('/internal/v1/billing/reservations', $fixture['payload'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.max_amount', '1.000000000000')
+        ->json('data.reservation_id');
+
+    expect($fixture['invocation']->refresh()->metadata['billing_tariff']['revision'])->toBe(str_repeat('a', 40));
+
+    $fixture['model']->forceFill([
+        'catalog_metadata' => [
+            'revision' => str_repeat('b', 40),
+            'routing_only' => ['example'],
+            'rates_per_million' => ['prompt' => '0', 'completion' => '0'],
+        ],
+    ])->save();
+
+    $observed = $this->billingObservation($fixture['invocation'], $upstream, 'USD', 'provider_reported', 'actual-catalog');
+    $observed->forceFill(['units' => $units])->save();
+
+    $this->signedBillingPost(
+        '/internal/v1/billing/reservations/'.$reservationId.'/settle',
+        [...$fixture['payload'], 'observation_id' => (string) $observed->getKey()],
+    )->assertSuccessful()->assertJsonPath('data.status', 'settled');
+
+    $record = BillingReservation::query()->findOrFail($reservationId);
+    expect($record->settled_amount)->toBe($debit)
+        ->and($record->source_amount)->toBe($upstream)
+        ->and($record->source_currency)->toBe('USD')
+        ->and($observed->refresh()->amount)->toBe($upstream)
+        ->and(BillingWallet::query()->where('company_id', $fixture['company']->getKey())->value('balance_amount'))->toBe($balance);
+})->with([
+    'positive upstream charges exact frozen rates including cached reads and writes' => [
+        '0.010000000000',
+        ['input_tokens' => 4, 'output_tokens' => 1, 'cached_read_tokens' => 1, 'cached_write_tokens' => 1],
+        '4.500000000000',
+        '-3.500000000000',
+    ],
+    'zero upstream does not charge, even with usable rates' => [
+        '0.000000000000',
+        ['input_tokens' => 4, 'output_tokens' => 1, 'cached_read_tokens' => 1, 'cached_write_tokens' => 1],
+        '0.000000000000',
+        '1.000000000000',
+    ],
+    'incomplete usage falls back to original upstream amount' => [
+        '0.010000000000',
+        ['input_tokens' => 4, 'output_tokens' => 1, 'cached_read_tokens' => 1],
+        '0.010000000000',
+        '0.990000000000',
+    ],
+]);

@@ -80,6 +80,7 @@ type Intent struct {
 	Model            string
 	RouteProvider    string `json:"route_provider,omitempty"`
 	UpstreamModel    string `json:"upstream_model,omitempty"`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
 	StartedAt        time.Time
 }
 
@@ -165,6 +166,9 @@ func Prepare(ctx context.Context, recorder Recorder, provider, account, model, l
 	}
 	route := routeMetadataFromContext(ctx)
 	intent := Intent{OwnerToken: ID("owner_"), ID: ID("ainv_"), AttemptID: ID("att_"), LogicalRequestID: logicalID, Scope: scope, Provider: provider, Account: account, Model: model, RouteProvider: route.ProviderKey, UpstreamModel: route.UpstreamModel, StartedAt: time.Now().UTC()}
+	if provider == "openrouter" {
+		intent.ReasoningEffort = ReasoningEffortFromContext(ctx)
+	}
 	if intent.LogicalRequestID == "" {
 		intent.LogicalRequestID = intent.ID
 	}

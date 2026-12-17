@@ -79,14 +79,16 @@ type ProviderResponse struct {
 	CompletionTokens int
 	Model            string
 
-	CostUSD              float64
-	CostPresent          bool
-	ProviderCost         *string
-	RequestID            string
-	InvocationID         string
-	InputTokensObserved  *int
-	OutputTokensObserved *int
-	SettlementNotices    []billing.Notice
+	CostUSD                   float64
+	CostPresent               bool
+	ProviderCost              *string
+	RequestID                 string
+	InvocationID              string
+	InputTokensObserved       *int
+	OutputTokensObserved      *int
+	CachedReadTokensObserved  *int
+	CachedWriteTokensObserved *int
+	SettlementNotices         []billing.Notice
 }
 
 // Provider is the LLM contract consumed by the runtime loop.

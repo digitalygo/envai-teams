@@ -179,6 +179,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if st.req.PrivacyTurn != nil {
 			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
 		}
+		if !st.isPlanTurn() {
+			providerCtx, err = agentReasoningContext(providerCtx, st.team.Orchestrator)
+			if err != nil {
+				finishCost(providerCostObservation(ProviderResponse{}, err))
+				return err
+			}
+		}
 		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta

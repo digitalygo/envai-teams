@@ -74,6 +74,7 @@ final class ModelCatalogSnapshotFactory
             'context_length' => $this->optionalInt($raw, 'context_length'),
             'max_completion_tokens' => is_array($topProvider) ? $this->optionalInt($topProvider, 'max_completion_tokens') : null,
             'pricing' => $this->optionalArray($raw, 'pricing'),
+            'catalog_metadata' => $this->optionalArray($raw, 'catalog_metadata'),
             'architecture' => $architecture,
             'supported_parameters' => $this->optionalStringList($raw, 'supported_parameters'),
             'default_parameters' => $this->optionalArray($raw, 'default_parameters'),
@@ -104,6 +105,7 @@ final class ModelCatalogSnapshotFactory
             aliasTarget: $metadata['alias_target'],
             isModerated: $metadata['is_moderated'],
             payloadHash: $this->payloadHash($metadata),
+            catalogMetadata: $metadata['catalog_metadata'],
         );
     }
 

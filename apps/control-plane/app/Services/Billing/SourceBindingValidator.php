@@ -374,8 +374,23 @@ final class SourceBindingValidator
             return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unsupported_currency');
         }
 
+        $charge = $amount;
+
+        if ($invocation !== null && $invocation->provider === 'openrouter') {
+            if ((string) $observation->provenance !== 'provider_reported') {
+                return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unknown_cost');
+            }
+
+            $metadata = is_array($invocation->metadata) ? $invocation->metadata : [];
+            $tariff = $metadata['billing_tariff'] ?? null;
+
+            if ($amount->isPositive() && is_array($tariff)) {
+                $charge = ModelCatalogCharge::amount($tariff, $observation->units) ?? $amount;
+            }
+        }
+
         return SettlementEvidence::known(
-            $amount,
+            $charge,
             $amount->toDecimalString(),
             $currency,
             (string) $observation->getKey(),

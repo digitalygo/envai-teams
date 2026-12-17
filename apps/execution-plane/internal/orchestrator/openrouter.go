@@ -48,6 +48,7 @@ type OpenRouterClient struct {
 	baseURL         string
 	files           FileResolver
 	billing         BillingLedger
+	catalogRouting  OpenRouterCatalogRouting
 }
 
 func (c *OpenRouterClient) SetFileResolver(resolver FileResolver) {
@@ -70,7 +71,11 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, chatProviderPolicy(ctx))
+	policy, err := c.providerPolicy(ctx, model, messages)
+	if err != nil {
+		return ProviderResponse{}, err
+	}
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, policy)
 	if err != nil {
 		return ProviderResponse{}, err
 	}
@@ -131,7 +136,11 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // yields *ProviderError.
 func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, chatProviderPolicy(ctx))
+	policy, err := c.providerPolicy(ctx, model, messages)
+	if err != nil {
+		return out, err
+	}
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, policy)
 	if err != nil {
 		return out, err
 	}
@@ -481,7 +490,12 @@ type wireChatRequest struct {
 	Stream        bool                        `json:"stream,omitempty"`
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
+	Reasoning     *wireReasoning              `json:"reasoning,omitempty"`
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
+}
+
+type wireReasoning struct {
+	Effort string `json:"effort"`
 }
 
 type chatOptions struct {
@@ -520,6 +534,11 @@ func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileRe
 	if messagesHaveNativeFiles(messages) {
 		allow := false
 		policy.AllowFallbacks = &allow
+	}
+	if effort := usage.ReasoningEffortFromContext(ctx); effort != usage.DefaultReasoningEffort {
+		required := true
+		policy.RequireParameters = &required
+		w.Reasoning = &wireReasoning{Effort: effort}
 	}
 	w.Provider = &policy
 	if stream {
@@ -686,10 +705,12 @@ type wireChoice struct {
 }
 
 type wireUsage struct {
-	ExactCost        json.Number `json:"-"`
-	PromptTokens     *int        `json:"prompt_tokens"`
-	CompletionTokens *int        `json:"completion_tokens"`
-	Cost             *float64    `json:"cost"`
+	ExactCost         json.Number `json:"-"`
+	CachedReadTokens  *int        `json:"-"`
+	CachedWriteTokens *int        `json:"-"`
+	PromptTokens      *int        `json:"prompt_tokens"`
+	CompletionTokens  *int        `json:"completion_tokens"`
+	Cost              *float64    `json:"cost"`
 }
 
 type wireChatResponse struct {

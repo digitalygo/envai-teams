@@ -17,7 +17,9 @@ describe('model catalog sync config', function (): void {
 
         $resolved = require config_path('envai.php');
 
-        expect($resolved['model_catalog']['connect_timeout_seconds'])->toBe(5)
+        expect($resolved['model_catalog']['repository'])->toBe('digitalygo/envai-teams-models')
+            ->and($resolved['model_catalog']['ref'])->toBe('main')
+            ->and($resolved['model_catalog']['connect_timeout_seconds'])->toBe(5)
             ->and($resolved['model_catalog']['timeout_seconds'])->toBe(30)
             ->and($resolved['model_catalog']['max_attempts'])->toBe(3)
             ->and($resolved['model_catalog']['retry_delay_milliseconds'])->toBe(250)

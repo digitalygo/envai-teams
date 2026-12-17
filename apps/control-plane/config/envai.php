@@ -94,6 +94,8 @@ return [
     ],
 
     'model_catalog' => [
+        'repository' => env('ENVAI_MODEL_CATALOG_REPOSITORY', 'digitalygo/envai-teams-models'),
+        'ref' => env('ENVAI_MODEL_CATALOG_REF', 'main'),
         'connect_timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT', 5),
         'timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_TIMEOUT', 30),
         'max_attempts' => (int) env('ENVAI_MODEL_CATALOG_MAX_ATTEMPTS', 3),

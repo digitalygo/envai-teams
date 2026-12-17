@@ -27,6 +27,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	if err := child.st.reauthorizeAdmission(); err != nil {
 		return "", err
 	}
+	if child.clientProvider == nil {
+		reasoningCtx, err := agentReasoningContext(ctx, member.Agent)
+		if err != nil {
+			return "", err
+		}
+		ctx = reasoningCtx
+	}
 	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	ctx = usage.WithCostObserver(ctx, &child.costs)
