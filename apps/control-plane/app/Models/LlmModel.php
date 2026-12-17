@@ -15,6 +15,8 @@ class LlmModel extends Model
     /** @use HasFactory<LlmModelFactory> */
     use HasFactory;
 
+    public const string SYSTEM_SUMMARY_MODEL = 'scaledown/summarize';
+
     public $incrementing = false;
 
     protected $keyType = 'string';
@@ -38,6 +40,7 @@ class LlmModel extends Model
         'context_length',
         'max_completion_tokens',
         'pricing',
+        'catalog_metadata',
         'architecture',
         'supported_parameters',
         'default_parameters',
@@ -67,6 +70,7 @@ class LlmModel extends Model
             'last_seen_at' => 'datetime',
             'synced_at' => 'datetime',
             'pricing' => 'array',
+            'catalog_metadata' => 'array',
             'architecture' => 'array',
             'supported_parameters' => 'array',
             'default_parameters' => 'array',

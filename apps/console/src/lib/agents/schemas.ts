@@ -36,11 +36,33 @@ export const agentSchema = z.object({
 
 export type Agent = z.infer<typeof agentSchema>;
 
+const estimateAmountSchema = z.string().regex(/^[0-9]{1,18}(?:\.[0-9]{1,12})?$/);
+
+const modelCostPercentilesSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('insufficient_data') }),
+  z.object({
+    status: z.literal('available'),
+    p25: estimateAmountSchema,
+    p75: estimateAmountSchema,
+    p95: estimateAmountSchema,
+    band: z.enum(['low', 'medium', 'high', 'very_high']),
+  }),
+]);
+
+export const modelCostEstimateSchema = z.object({
+  currency: z.literal('EUR'),
+  aggregate: modelCostPercentilesSchema,
+  by_reasoning: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), modelCostPercentilesSchema),
+});
+
+export type ModelCostEstimate = z.infer<typeof modelCostEstimateSchema>;
+
 export const modelCatalogEntrySchema = z.looseObject({
   id: z.string().min(1),
   type: z.string(),
   display_name: z.string().nullish(),
   deprecated: z.boolean().nullish(),
+  cost_estimate: modelCostEstimateSchema.nullish().catch(null),
 });
 
 export type ModelCatalogEntry = z.infer<typeof modelCatalogEntrySchema>;

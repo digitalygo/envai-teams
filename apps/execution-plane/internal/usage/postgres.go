@@ -162,6 +162,9 @@ func invocationMetadata(intent Intent) []byte {
 		metadata["route_provider"] = intent.RouteProvider
 		metadata["upstream_model"] = intent.UpstreamModel
 	}
+	if intent.ReasoningEffort != "" {
+		metadata["reasoning_effort"] = intent.ReasoningEffort
+	}
 	payload, _ := json.Marshal(metadata)
 	return payload
 }

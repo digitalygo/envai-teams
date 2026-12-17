@@ -47,6 +47,7 @@ import { JsonField } from '@/components/agents/json-field';
 import { AgentSwitch } from '@/components/agents/agent-switch';
 import { AgentToolList } from '@/components/agents/agent-tool-list';
 import { FeatureTabs } from '@/components/agents/feature-tabs';
+import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { ModelSelect } from '@/components/agents/model-select';
 import { MarkdownEditor } from '@/components/markdown-editor';
 import { MultiSelect } from '@/components/multi-select';
@@ -347,6 +348,10 @@ function AgentEditorForm({
     },
   });
 
+  const selectedModel = models.find(
+    (model) => model.type === 'llm' && model.id === state.model,
+  );
+
   const toolOptions = toolSelectOptions({
     projectTools,
     storedEntries: initialState.toolsEnabled,
@@ -456,6 +461,9 @@ function AgentEditorForm({
                   emptyLabel={t('editor.modelEmpty')}
                   onChange={(model) => patch({ model })}
                 />
+                {selectedModel !== undefined && selectedModel.cost_estimate !== undefined && (
+                  <ModelCostCard key={selectedModel.id} estimate={selectedModel.cost_estimate} />
+                )}
                 <Field id="agent-description" label={t('editor.description')}>
                   {(control) => (
                     <Textarea

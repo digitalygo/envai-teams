@@ -36,5 +36,6 @@ final readonly class ModelCatalogEntry
         public ?array $aliasTarget,
         public ?bool $isModerated,
         public string $payloadHash,
+        public ?array $catalogMetadata = null,
     ) {}
 }

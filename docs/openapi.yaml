@@ -14156,7 +14156,7 @@ components:
       description: 'LLM entry of the catalog. `owned_by` is the model provider. Models that are unavailable upstream
         or past sunset are removed from the catalog and never appear; deprecated models appear with `deprecated:
         true` until sunset. `owned_by` is the model vendor, not the execution adapter. The OpenRouter metadata fields are informational copies of the upstream catalog: `pricing`
-        never drives billing, which uses the provider `usage.cost`.
+        is separate from `catalog_pricing` and the derived request cost estimate.
 
         '
       required:
@@ -14208,13 +14208,13 @@ components:
           type:
           - string
           - 'null'
-          description: Human readable model name from the upstream catalog
+          description: Human readable model name from the curated catalog when available
           example: Claude Sonnet 4.5
         description:
           type:
           - string
           - 'null'
-          description: Model description from the upstream catalog
+          description: Model description from the curated catalog when available
         canonical_slug:
           type:
           - string
@@ -14235,10 +14235,23 @@ components:
           type:
           - integer
           - 'null'
-          description: Maximum completion tokens reported by the top provider
+          description: Completion-token limit derived from the allowed endpoints when restricted
           example: 8192
         pricing:
           $ref: '#/components/schemas/OpenRouterPricing'
+        catalog_pricing:
+          type:
+          - object
+          - 'null'
+          description: Curated numeric list rates per million tokens, or null when not configured. No currency is stored in this catalog field.
+          additionalProperties:
+            type: number
+            minimum: 0
+        cost_estimate:
+          oneOf:
+          - $ref: '#/components/schemas/LlmModelCostEstimate'
+          - type: 'null'
+          description: Historical per-request estimate in EUR, or null when the estimate service is unavailable.
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:
@@ -14290,13 +14303,71 @@ components:
           - 'null'
           format: date-time
           description: When the entry was last synchronized from the upstream catalog
+    LlmModelCostEstimate:
+      type: object
+      required:
+      - currency
+      - aggregate
+      - by_reasoning
+      properties:
+        currency:
+          type: string
+          enum:
+          - EUR
+        aggregate:
+          $ref: '#/components/schemas/LlmModelCostPercentiles'
+        by_reasoning:
+          type: object
+          description: Estimates keyed by the exact selected reasoning level when recorded.
+          additionalProperties:
+            $ref: '#/components/schemas/LlmModelCostPercentiles'
+    LlmModelCostPercentiles:
+      oneOf:
+      - type: object
+        required:
+        - status
+        properties:
+          status:
+            type: string
+            enum:
+            - insufficient_data
+      - type: object
+        required:
+        - status
+        - p25
+        - p75
+        - p95
+        - band
+        properties:
+          status:
+            type: string
+            enum:
+            - available
+          p25:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p75:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p95:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          band:
+            type: string
+            description: Cost band derived from P95.
+            enum:
+            - low
+            - medium
+            - high
+            - very_high
+    LlmModelCostAmount:
+      type: string
+      pattern: '^[0-9]{1,18}(\.[0-9]{1,12})?$'
+      example: '0.001250000000'
     OpenRouterPricing:
       type:
       - object
       - 'null'
       description: 'Informational pricing copied verbatim from the upstream catalog. Values are exact decimal strings
-        and are never converted to floats; nested provider overrides are preserved as published. Billing uses the
-        provider `usage.cost`, not this object.
+        and are never converted to floats; nested provider overrides are preserved as published. This is separate from the
+        curated per-million-token list rates.
 
         '
       additionalProperties:
