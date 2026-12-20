@@ -20,6 +20,14 @@ set -o pipefail
 - **`/MEMORY.md` cap**: `/MEMORY.md` is limited to 12,000 Unicode characters (runes), in addition to the general workspace file limits of 1,048,576 bytes (1 MiB) and 1,000 lines per text file. When the runtime prunes `/MEMORY.md`, it keeps the header block and prioritizes recent facts.
 - **Agent write permissions**: runtime agents read workspace files through the knowledge tools that are exposed to them (`read`, `list`, `stat`, `wiki_read`, `wiki_ls`, `skill_read`). Workspace skill edits use generic `write` and require both `can_write_skills` and derived `write`. `wiki_write` needs `can_write_knowledge` and derived `write`. Agents with derived `read` see the titles and descriptions of available skills automatically and load bodies with `skill_read(title)`. Managed Wiki V1 namespaces are protected by the runtime isolation layer, not by a global per-path policy. A write to `/MEMORY.md` uses the tools available to the agent, so it can be denied when the agent has no permitted write tool.
 
+### Workspace skills and the orchestrator
+
+The built-in `create_skills` guide covers adding a file, revising it in place, verifying the result, and deleting an explicitly authorized file. The orchestrator uses `read`, `list`, `stat`, `write` and `delete_file` on the virtual workspace directly by default. This is not access to the host filesystem or Sprite. These tools still respect the workspace's managed namespaces; artifact deletion uses its separate tool and protocol.
+
+In the agent editor’s **Permissions** JSON, set `"write_skills": false` on the orchestrator to forbid skill edits without disabling ordinary workspace writes, `"write": false` to forbid both workspace writes and deletions, or `"delete_file": false` to disable file deletion. Existing explicit read, list and stat denials also apply. The orchestrator's default does not grant subagents any additional permissions: a subagent still requires its derived `write` permission and `can_write_skills` to mutate skills. The catalog reflects the changes on the next turn.
+
+`delete_file` is non-recursive and has no undo. It cannot delete protected built-in/project skills, managed Wiki objects, directories, or artifacts. A remote filesystem must support `rm_file` with a valid mutation receipt; no legacy removal fallback is attempted.
+
 > [!warning]
 > Durable workspace files require the fake filesystem HTTP service (`FAKESYSTEM_API_URL`) to be configured by the service operator:
 >

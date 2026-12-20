@@ -544,15 +544,16 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 
 func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error) {
 	fields, ok := map[string][]string{
-		"read":                    {"path"},
-		"list":                    {"path"},
-		"stat":                    {"path"},
-		"write":                   {"path"},
-		"wiki_read":               {"page"},
-		"wiki_write":              {"page"},
-		"skill_read":              {"title", "name"},
-		"wiki_read_source":        {"file_id", "path"},
-		"wiki_confirm_inbox_file": {"path"},
+		"read":                      {"path"},
+		"list":                      {"path"},
+		"stat":                      {"path"},
+		"write":                     {"path"},
+		deleteWorkspaceFileToolName: {"path"},
+		"wiki_read":                 {"page"},
+		"wiki_write":                {"page"},
+		"skill_read":                {"title", "name"},
+		"wiki_read_source":          {"file_id", "path"},
+		"wiki_confirm_inbox_file":   {"path"},
 	}[call.Name]
 	if !ok {
 		return call, nil

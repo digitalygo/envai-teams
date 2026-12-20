@@ -157,7 +157,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}
-		if st.perms["read"] {
+		workspacePerms := st.parentWorkspacePermissions()
+		if st.fs != nil {
+			tools = append(tools, workspaceFileTools(workspacePerms)...)
+		}
+		if workspacePerms.Allowed("read") {
 			tools = append(tools, skillReadTool())
 		}
 		if st.exposeClientTools() {
@@ -309,7 +313,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
-	systemPrompt += skillCatalogPrompt(st.perms["read"], st.skillCatalog)
+	workspacePerms := st.parentWorkspacePermissions()
+	systemPrompt += skillCatalogPrompt(workspacePerms.Allowed("read"), st.skillCatalog)
+	if st.fs != nil && workspacePerms.Allowed("read") && workspacePerms.Allowed("write") && st.parentCanWriteSkills() {
+		systemPrompt += "\nFor a request to create, revise, or remove a workspace skill, use skill_read with the title create_skills first and carry out the permitted workspace operations directly."
+	}
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{Role: "system", Content: systemPrompt})
 	out = append(out, cloneMessages(st.history)...)

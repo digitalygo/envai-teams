@@ -128,7 +128,7 @@ func workspaceSkillWriteDenied(p string, allowed bool) (string, bool) {
 }
 
 func (st *turnState) hasSkillReaders() bool {
-	if st.perms["read"] {
+	if st.parentWorkspacePermissions().Allowed("read") {
 		return true
 	}
 	for _, member := range st.team.Subagents() {

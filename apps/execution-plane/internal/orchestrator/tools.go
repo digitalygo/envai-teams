@@ -64,16 +64,17 @@ type readinessChecker interface {
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
-	"read":            ToolKindKnowledge,
-	"list":            ToolKindKnowledge,
-	"stat":            ToolKindKnowledge,
-	"write":           ToolKindKnowledge,
-	"execute":         ToolKindCode,
-	"wiki_read":       ToolKindKnowledge,
-	"wiki_ls":         ToolKindKnowledge,
-	"wiki_write":      ToolKindKnowledge,
-	skillReadToolName: ToolKindKnowledge,
-	"cron":            ToolKindServer,
+	"read":                      ToolKindKnowledge,
+	"list":                      ToolKindKnowledge,
+	"stat":                      ToolKindKnowledge,
+	"write":                     ToolKindKnowledge,
+	"execute":                   ToolKindCode,
+	"wiki_read":                 ToolKindKnowledge,
+	"wiki_ls":                   ToolKindKnowledge,
+	"wiki_write":                ToolKindKnowledge,
+	skillReadToolName:           ToolKindKnowledge,
+	deleteWorkspaceFileToolName: ToolKindKnowledge,
+	"cron":                      ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -130,63 +131,14 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	if derived.Allowed("register_artifact") && assignedNativeTool(def, "register_artifact") {
 		tools = append(tools, registerArtifactTool())
 	}
-	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "read",
-			Description: "Reads a file from the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the file to read"},
-				},
-			},
-		})
+	workspacePerms := make(subagent.PermissionSet, len(derived)+1)
+	for name, allowed := range derived {
+		workspacePerms[name] = allowed
 	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "list",
-			Description: "Lists the files in a directory of the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the directory to list"},
-				},
-			},
-		})
+	if _, set := workspacePerms[deleteWorkspaceFileToolName]; !set {
+		workspacePerms[deleteWorkspaceFileToolName] = def.CanWriteSkills
 	}
-	if derived.Allowed("stat") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "stat",
-			Description: "Shows information about a file or directory of the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the file or directory"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("write") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "write",
-			Description: "Writes a file to the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path", "content"},
-				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Absolute path of the file to write"},
-					"content": map[string]any{"type": "string", "description": "File content"},
-				},
-			},
-		})
-	}
+	tools = append(tools, workspaceFileTools(workspacePerms)...)
 	if deleteArtifactAllowed(derived, def) && !hasClientTool(clientTools, deleteArtifactToolName) {
 		tools = append(tools, deleteArtifactTool())
 	}
@@ -352,6 +304,9 @@ func (rt *Runtime) executeAgentTool(ctx context.Context, fs fakesystem.Filesyste
 			return writeFileError(path, err), kind, true, nil
 		}
 		return "", kind, false, nil
+	case deleteWorkspaceFileToolName:
+		content, isError := removeWorkspaceFile(ctx, fs, args, canWriteSkills)
+		return content, kind, isError, nil
 	case "list":
 		path, ok := stringArg(args, "path")
 		if !ok || path == "" {

@@ -250,7 +250,7 @@ func TestScenarioHTTPChildToolOutputReplayAndSecondTurn(t *testing.T) {
 	fixture := newScenarioHandlerFixture(t, scenario.Scenario{Version: 1, Name: "child output and second turn", Turns: []scenario.Turn{
 		{Message: "Look up alpha", Lanes: []scenario.Lane{
 			{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{
-				{Expect: &scenario.Expectation{Tools: []string{"delegate_task", "set_chat_title"}}, ToolCalls: []scenario.ToolCall{scenarioDelegate("delegate_alpha", "lookup alpha")}},
+				{Expect: &scenario.Expectation{Tools: []string{"delegate_task", "set_chat_title", "read", "list", "stat", "write", "delete_file", "skill_read"}}, ToolCalls: []scenario.ToolCall{scenarioDelegate("delegate_alpha", "lookup alpha")}},
 				{Expect: &scenario.Expectation{Messages: []scenario.MessageExpectation{{Role: "tool", ToolCallID: "delegate_alpha", Contains: scenarioText("child matched")}}}, Chunks: []string{"First ", "complete"}},
 			}},
 			{ID: "lookup-alpha", Purpose: scenario.PurposeSubagent, Agent: "lookup", Prompt: "lookup alpha", Steps: []scenario.Step{

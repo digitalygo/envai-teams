@@ -135,3 +135,14 @@ func (f *Filesystem) Stat(ctx context.Context, p string) (fakesystem.FileInfo, e
 	return fakesystem.FileInfo{Path: clean, Size: int64(len(data))}, nil
 }
 func (f *Filesystem) EnsureWorkspace(ctx context.Context) error { return f.Legacy.EnsureWorkspace(ctx) }
+
+func (f *Filesystem) RemoveWorkspaceFile(ctx context.Context, p string) error {
+	clean, err := checkedPath(p)
+	if err != nil {
+		return err
+	}
+	if clean == "/" || managedWikiPath(clean) {
+		return fakesystem.ErrReadOnly
+	}
+	return fakesystem.RemoveWorkspaceFile(ctx, f.Legacy, clean)
+}

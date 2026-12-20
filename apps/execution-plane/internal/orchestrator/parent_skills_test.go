@@ -138,10 +138,10 @@ func TestExecuteTurnRootSkillToolsDirectAccess(t *testing.T) {
 	if len(provider.ChildCalls()) != 0 {
 		t.Fatalf("child provider calls = %d, want 0 (no delegation)", len(provider.ChildCalls()))
 	}
-	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, skill_read" {
-		t.Fatalf("root tools = [%s], want delegate_task, set_chat_title, skill_read", got)
+	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read" {
+		t.Fatalf("root tools = [%s], want delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read", got)
 	}
-	for _, forbidden := range []string{"read", "list", "stat", "write", "skill_write", "wiki_read", "wiki_write", "execute", "exa_search", "cron"} {
+	for _, forbidden := range []string{"skill_write", "wiki_read", "wiki_write", "execute", "exa_search", "cron"} {
 		for _, name := range offered {
 			if name == forbidden {
 				t.Errorf("root catalog exposes forbidden tool %q", forbidden)
@@ -283,13 +283,13 @@ func TestRootSkillPermissionMatrix(t *testing.T) {
 		toolsOn  []ToolSpec
 		wantList int
 	}{
-		{"no permissions", nil, false, nil, 0},
+		{"workspace defaults", nil, true, nil, 1},
 		{"read only", PermissionSet{"read": true}, true, nil, 1},
-		{"list only", PermissionSet{"list": true}, false, nil, 0},
+		{"list only", PermissionSet{"list": true, "read": false}, false, nil, 0},
 		{"read and list", PermissionSet{"read": true, "list": true}, true, nil, 1},
 		{"read denied list allowed", PermissionSet{"read": false, "list": true}, false, nil, 0},
 		{"read allowed list denied", PermissionSet{"read": true, "list": false}, true, nil, 1},
-		{"tools enabled skills without permission", nil, false, []ToolSpec{{Name: skillReadToolName}, {Name: "skill_list"}}, 0},
+		{"tools enabled skills without permission", PermissionSet{"read": false}, false, []ToolSpec{{Name: skillReadToolName}, {Name: "skill_list"}}, 0},
 		{"tools enabled empty keeps intrinsic access", PermissionSet{"read": true, "list": true}, true, []ToolSpec{}, 1},
 	}
 	for _, test := range cases {
@@ -344,7 +344,7 @@ func TestRootSkillPermissionMatrix(t *testing.T) {
 	}
 }
 
-func TestRootSkillCatalogKeepsWriteAndGenericToolsOut(t *testing.T) {
+func TestRootWorkspaceToolsDoNotUnlockLegacyTools(t *testing.T) {
 	perms := PermissionSet{"read": true, "list": true, "stat": true, "write": true, "execute": true}
 	team := rootSkillTeam(perms)
 	team.Orchestrator.CanWriteKnowledge = true
@@ -367,23 +367,27 @@ func TestRootSkillCatalogKeepsWriteAndGenericToolsOut(t *testing.T) {
 
 	completion := runRootSkillTurn(t, runtime, filesystem, "cht_root_write", buffer)
 
-	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, skill_read" {
+	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read" {
 		t.Fatalf("root tools = [%s], want only the approved native read-only skill tools", got)
 	}
-	for id, result := range results {
-		if !strings.Contains(result, `"error":"unknown_tool"`) {
-			t.Errorf("call %s result = %q, want unknown_tool", id, result)
+	for _, id := range []string{"skill-write", "wiki-read", "wiki-write", "execute"} {
+		if !strings.Contains(results[id], `"error":"unknown_tool"`) {
+			t.Errorf("call %s result = %q, want unknown_tool", id, results[id])
 		}
 	}
-	if reads, lists := filesystem.counts(); reads != 2 || lists != 1 {
-		t.Errorf("filesystem access = %d reads / %d lists, want none", reads, lists)
+	if results["write"] != "" || !strings.Contains(results["list"], "shared") || strings.Contains(results["stat"], "error") {
+		t.Fatalf("workspace tool results = %#v", results)
 	}
-	if completion.Usage.ToolCalls != 0 {
-		t.Errorf("tool calls = %d, want 0 for unknown tools", completion.Usage.ToolCalls)
+	if reads, lists := filesystem.counts(); reads != 3 || lists != 2 {
+		t.Errorf("filesystem access = %d reads / %d lists, want 3 reads and 2 listings", reads, lists)
 	}
-	if got := len(eventsOfType(buffer.Events(), EventAgentToolStart)); got != 0 {
-		t.Errorf("tool.start events = %d, want 0 for unknown tools", got)
+	if completion.Usage.ToolCalls != 4 {
+		t.Errorf("tool calls = %d, want four workspace calls", completion.Usage.ToolCalls)
 	}
+	if got := len(eventsOfType(buffer.Events(), EventAgentToolStart)); got != 4 {
+		t.Errorf("tool.start events = %d, want four workspace calls", got)
+	}
+
 }
 
 func TestRootSkillSnapshotAndProjectIsolation(t *testing.T) {
@@ -512,7 +516,7 @@ func TestRootSkillToolErrors(t *testing.T) {
 		},
 		{
 			"read permission denied",
-			PermissionSet{"list": true},
+			PermissionSet{"list": true, "read": false},
 			func(t *testing.T) fakesystem.Filesystem { return &countingFilesystem{base: rootSkillMemory(t)} },
 			ToolCall{ID: "c", Name: skillReadToolName, Arguments: `{"title":"filesystem"}`},
 			`"error":"permission_denied"`, 0, 0, false,
@@ -579,7 +583,7 @@ func TestExecuteTurnRootSkillGuidanceKeepsCustomPrompt(t *testing.T) {
 		t.Errorf("system prompt injected project skill content: %q", system)
 	}
 
-	noToolsTeam := rootSkillTeam(nil)
+	noToolsTeam := rootSkillTeam(PermissionSet{"read": false})
 	plainProvider := newFakeProvider([]providerHandler{respond("done")}, nil)
 	plainRuntime := NewRuntime(rootSkillResolver(noToolsTeam), plainProvider, subagent.Config{SubagentDepth: 1})
 	if _, err := plainRuntime.ExecuteTurn(context.Background(), testRequest("cht_plain_prompt", testUser("read")), &EventBuffer{}); err != nil {
@@ -715,7 +719,7 @@ func TestRootSkillDirectHandlerRejectsCancelledAndClosedLifecycle(t *testing.T) 
 			fs:               filesystem,
 			lifecycle:        newTurnLifecycle(ctx, sink, parent),
 		}
-		result := rt.executeParentReadOnlySkillTool(st, ToolCall{ID: "c", Name: skillReadToolName, Arguments: `{"title":"workspace-only"}`})
+		result := rt.executeParentWorkspaceTool(st, ToolCall{ID: "c", Name: skillReadToolName, Arguments: `{"title":"workspace-only"}`})
 		if !result.isError || !strings.Contains(result.content, `"error":"task_rejected"`) {
 			t.Errorf("result = %+v, want task_rejected", result)
 		}
@@ -744,7 +748,7 @@ func TestRootSkillDirectHandlerRejectsCancelledAndClosedLifecycle(t *testing.T) 
 			fs:               filesystem,
 			lifecycle:        lifecycle,
 		}
-		result := rt.executeParentReadOnlySkillTool(st, ToolCall{ID: "c", Name: skillReadToolName, Arguments: `{"title":"workspace-only"}`})
+		result := rt.executeParentWorkspaceTool(st, ToolCall{ID: "c", Name: skillReadToolName, Arguments: `{"title":"workspace-only"}`})
 		if !result.isError || !strings.Contains(result.content, `"error":"task_rejected"`) {
 			t.Errorf("result = %+v, want task_rejected", result)
 		}
@@ -759,7 +763,7 @@ func TestRootSkillDirectHandlerRejectsCancelledAndClosedLifecycle(t *testing.T) 
 	t.Run("unlisted tool name", func(t *testing.T) {
 		rt := NewRuntime(&fakeResolver{}, newFakeProvider(nil, nil), subagent.Config{SubagentDepth: 1})
 		st := &turnState{rt: rt, ctx: context.Background(), perms: PermissionSet{"read": true, "write": true, "list": true}}
-		content, isError := rt.runParentReadOnlySkillTool(st, ToolCall{ID: "c", Name: "write", Arguments: `{"path":"/skills/x","content":"x"}`})
+		content, isError := rt.runParentWorkspaceTool(st, ToolCall{ID: "c", Name: "execute", Arguments: `{"code":"x"}`})
 		if !isError || !strings.Contains(content, `"error":"unknown_tool"`) {
 			t.Errorf("result = %q, %v, want unknown_tool", content, isError)
 		}

@@ -4,9 +4,9 @@ const (
 	orchestratorSetChatTitleTool = `- set_chat_title(title)
   Rename the chat when the user asks or when the topic changes; the first-turn title is automatic.`
 
-	orchestratorFakeFilesystemRule = `Do not invent files or wiki pages; verify via the fake filesystem API.`
+	orchestratorFakeFilesystemRule = `Use your own workspace filesystem tools when available. Do not invent files or wiki pages; verify using the available tools.`
 
-	orchestratorSystemPrompt = `You are the orchestrator of an agent team. Your job is to plan, delegate, and synthesize.
+	orchestratorSystemPrompt = `You are the orchestrator of an agent team. Use your own tools when sufficient; delegate tasks that need a specialist.
 
 Tool:
 - delegate_task(description, prompt, subagent_type, task_id?, background?)

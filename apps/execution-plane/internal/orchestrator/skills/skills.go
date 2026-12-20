@@ -48,7 +48,7 @@ func List() []Skill {
 		{Name: "execute", Description: "Run code using the authorized isolated execution environment.", Content: execute, ReadOnly: true},
 		{Name: "server_tools", Description: "Use web search, fetch, calculations, or unit conversion.", Content: serverTools, ReadOnly: true},
 		{Name: "write_wiki", Description: "Create or update wiki artifacts when permitted.", Content: writeWiki, ReadOnly: true},
-		{Name: "create_skills", Description: "Create or update reusable workspace procedures when permitted.", Content: createSkills, ReadOnly: true},
+		{Name: "create_skills", Description: "Create, update, or remove reusable workspace procedures when permitted.", Content: createSkills, ReadOnly: true},
 	}
 }
 

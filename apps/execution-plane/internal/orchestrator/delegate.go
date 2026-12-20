@@ -162,8 +162,8 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
-		case skillReadToolName:
-			results[i] = rt.executeParentReadOnlySkillTool(st, tc)
+		case skillReadToolName, "read", "list", "stat", "write", deleteWorkspaceFileToolName:
+			results[i] = rt.executeParentWorkspaceTool(st, tc)
 			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
@@ -667,8 +667,10 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 		}
 	}
 	derived := subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
-	if v, ok := st.perms[deleteArtifactToolName]; ok && !v {
-		derived[deleteArtifactToolName] = false
+	for _, name := range []string{deleteArtifactToolName, deleteWorkspaceFileToolName} {
+		if v, ok := st.perms[name]; ok && !v {
+			derived[name] = false
+		}
 	}
 	return derived
 }
