@@ -39,8 +39,15 @@ test('opens the project model directory from the sidebar and appends results as 
   );
   await expect(page.getByRole('heading', { name: 'Modelli' })).toBeVisible();
 
-  const table = page.getByRole('table');
+  const directory = page.getByRole('region', { name: 'Modelli disponibili' });
+  const priceNote = directory.getByText(
+    'I prezzi mostrati sono indicativi. Le tariffe dei provider possono variare in base alla fascia oraria, alla lunghezza del contesto o ad altri fattori. Cerchiamo di rispettare i prezzi mostrati per quanto possibile. Il costo effettivo può quindi essere superiore al prezzo indicato, che non costituisce un limite massimo. Tariffe del catalogo per 1 milione di token. Il trattino indica un dato non disponibile.',
+    { exact: true },
+  );
+  const table = directory.getByRole('table');
   await expect(table.getByRole('row')).toHaveCount(13);
+  await expect(priceNote).toBeVisible();
+  await expect(table.getByRole('cell', { name: '0,25', exact: true }).first()).toBeVisible();
   for (const index of [11, 23]) {
     await table
       .getByRole('button', { name: `Modello prova ${index}`, exact: true })
@@ -57,11 +64,10 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(
-    page
-      .getByRole('list', { name: 'Modelli disponibili' })
-      .getByRole('button', { name: 'Modello prova 0', exact: true }),
-  ).toBeVisible();
+  const list = directory.getByRole('list', { name: 'Modelli disponibili' });
+  await expect(list.getByRole('button', { name: 'Modello prova 0', exact: true })).toBeVisible();
+  await expect(priceNote).toBeVisible();
+  await expect(list.getByText('0,25', { exact: true })).toBeVisible();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);

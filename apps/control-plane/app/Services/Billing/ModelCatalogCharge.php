@@ -25,9 +25,7 @@ final class ModelCatalogCharge
     {
         $catalog = $model->catalog_metadata;
 
-        if (! is_array($catalog)
-            || ! is_string($catalog['revision'] ?? null)
-            || preg_match('/^[a-f0-9]{40,64}$/D', $catalog['revision']) !== 1) {
+        if (! self::hasRevision($catalog)) {
             return [];
         }
 
@@ -39,34 +37,61 @@ final class ModelCatalogCharge
         ];
     }
 
-    public static function amount(array $tariff, mixed $rawUnits): ?Money
+    private static function hasRevision(mixed $catalog): bool
     {
-        if (($tariff['source'] ?? null) !== self::SOURCE
-            || ($tariff['unit'] ?? null) !== 'per_million_tokens'
-            || ! is_array($rawUnits)) {
+        return is_array($catalog) && is_string($catalog['revision'] ?? null)
+            && preg_match('/^[a-f0-9]{40,64}$/D', $catalog['revision']) === 1;
+    }
+
+    public static function frozenAmount(mixed $tariff, mixed $rawUnits): ?Money
+    {
+        return self::hasRevision($tariff) ? self::amount($tariff, $rawUnits) : null;
+    }
+
+    public static function hasCompleteUsage(mixed $rawUnits): bool
+    {
+        return self::tokenClasses($rawUnits) !== null;
+    }
+
+    private static function tokenClasses(mixed $rawUnits): ?array
+    {
+        if (! is_array($rawUnits)) {
             return null;
         }
 
-        $rates = self::rates($tariff['rates'] ?? null);
         $input = self::tokens($rawUnits['input_tokens'] ?? null);
         $output = self::tokens($rawUnits['output_tokens'] ?? null);
         $cacheRead = self::tokens($rawUnits['cached_read_tokens'] ?? null);
         $cacheWrite = self::tokens($rawUnits['cached_write_tokens'] ?? null);
         $cacheWriteOneHour = self::tokens($rawUnits['cached_write_1h_tokens'] ?? 0);
 
-        if ($rates === null || $input === null || $output === null || $cacheRead === null
+        if ($input === null || $output === null || $cacheRead === null
             || $cacheWrite === null || $cacheWriteOneHour === null || $cacheWriteOneHour > $cacheWrite
             || $cacheRead > $input || $cacheWrite > $input - $cacheRead) {
             return null;
         }
 
-        $units = [
+        return [
             'prompt' => $input - $cacheRead - $cacheWrite,
             'completion' => $output,
             'input_cache_read' => $cacheRead,
             'input_cache_write' => $cacheWrite - $cacheWriteOneHour,
             'input_cache_write_1h' => $cacheWriteOneHour,
         ];
+    }
+
+    public static function amount(array $tariff, mixed $rawUnits): ?Money
+    {
+        if (($tariff['source'] ?? null) !== self::SOURCE
+            || ($tariff['unit'] ?? null) !== 'per_million_tokens') {
+            return null;
+        }
+
+        $rates = self::rates($tariff['rates'] ?? null);
+        $units = self::tokenClasses($rawUnits);
+        if ($rates === null || $units === null) {
+            return null;
+        }
 
         try {
             $total = BigDecimal::zero();
