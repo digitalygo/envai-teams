@@ -165,7 +165,7 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	return encoded, false
 }
 func reservedTool(name string) bool {
-	if name == setChatTitleToolName || name == "delegate_task" || strings.HasPrefix(name, "wiki_") {
+	if name == setChatTitleToolName || name == "delegate_task" || name == "skill_list" || name == "skill_write" || strings.HasPrefix(name, "wiki_") {
 		return true
 	}
 	_, ok := toolKindRegistry[name]

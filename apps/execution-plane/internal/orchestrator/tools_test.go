@@ -55,16 +55,16 @@ func TestBuildSubagentToolsGating(t *testing.T) {
 		def     AgentDefinition
 		want    string
 	}{
-		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, execute, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
+		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, execute, wiki_read, wiki_ls, wiki_write, skill_read"},
 		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, wiki_read, skill_read"},
-		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, delete_artifact, execute, wiki_write, skill_write"},
-		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, wiki_read, wiki_ls, wiki_write, skill_read, skill_list, skill_write"},
+		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, delete_artifact, execute, wiki_write"},
+		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_artifact, wiki_read, wiki_ls, wiki_write, skill_read"},
 		{"false values denied", subagent.PermissionSet{"read": false, "execute": true}, AgentDefinition{}, "execute"},
 		{"empty set", subagent.PermissionSet{}, AgentDefinition{}, ""},
 		{"nil set", nil, AgentDefinition{}, ""},
 		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write, delete_artifact"},
 		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, delete_artifact, wiki_write"},
-		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, delete_artifact, skill_write"},
+		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, delete_artifact"},
 		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, wiki_read, skill_read"},
 	}
 	for _, tt := range cases {
@@ -89,15 +89,15 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 	tools := buildSubagentTools(nil, nil, subagent.PermissionSet{
 		"read": true, "list": true, "stat": true, "write": true, "execute": true,
 	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, nil)
-	if len(tools) != 12 {
-		t.Fatalf("tool count = %d, want 12", len(tools))
+	if len(tools) != 10 {
+		t.Fatalf("tool count = %d, want 10", len(tools))
 	}
 	wantKinds := map[string]string{
 		"read": ToolKindKnowledge, "list": ToolKindKnowledge,
 		"stat": ToolKindKnowledge, "write": ToolKindKnowledge, "delete_artifact": ToolKindServer,
 		"execute":   ToolKindCode,
 		"wiki_read": ToolKindKnowledge, "wiki_ls": ToolKindKnowledge, "wiki_write": ToolKindKnowledge,
-		"skill_read": ToolKindKnowledge, "skill_list": ToolKindKnowledge, "skill_write": ToolKindKnowledge,
+		"skill_read": ToolKindKnowledge,
 	}
 	for i, tool := range tools {
 		if tool.Kind != wantKinds[tool.Name] {
@@ -130,8 +130,6 @@ func TestKindForTool(t *testing.T) {
 		{"wiki_ls", ToolKindKnowledge},
 		{"wiki_write", ToolKindKnowledge},
 		{"skill_read", ToolKindKnowledge},
-		{"skill_list", ToolKindKnowledge},
-		{"skill_write", ToolKindKnowledge},
 		{"delegate_task", ToolKindServer},
 		{"unknown", ToolKindServer},
 		{"", ToolKindServer},
@@ -338,20 +336,16 @@ func TestExecuteSubagentToolWikiSkills(t *testing.T) {
 		t.Errorf("wiki_ls content = %q, want alpha.md", content)
 	}
 
-	// skill_write -> canonical /skills path.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "skill_write", Arguments: `{"name":"search.md","content":"cerca"}`,
-	})
-	if isError {
-		t.Fatalf("skill_write errored: %s", content)
-	}
-	if content != "wrote /skills/search.md" {
-		t.Errorf("skill_write content = %q, want %q", content, "wrote /skills/search.md")
+	content, _, isError, _ = rt.executeAgentTool(ctx, fs, nil, ToolCall{
+		Name: "write", Arguments: `{"path":"/skills/search.md","content":"cerca"}`,
+	}, true)
+	if isError || content != "" {
+		t.Fatalf("authorized workspace write = %q, error=%v", content, isError)
 	}
 
 	// skill_read round trip.
 	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "skill_read", Arguments: `{"name":"search.md"}`,
+		Name: "skill_read", Arguments: `{"title":"search.md"}`,
 	})
 	if isError {
 		t.Fatalf("skill_read errored: %s", content)
@@ -360,35 +354,12 @@ func TestExecuteSubagentToolWikiSkills(t *testing.T) {
 		t.Errorf("skill_read content = %q, want cerca", content)
 	}
 
-	// skill_list enumerates the readonly in-code skills first, then the
-	// workspace skills.
-	const hardcodedSkillLines = "filesystem (readonly)\nread_wiki (readonly)\nread_skills (readonly)\nmemory (readonly)\nexecute (readonly)\nserver_tools (readonly)\nwrite_wiki (readonly)\ncreate_skills (readonly)"
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "skill_list", Arguments: `{}`,
-	})
-	if isError {
-		t.Fatalf("skill_list errored: %s", content)
-	}
-	if content != hardcodedSkillLines+"\nsearch.md" {
-		t.Errorf("skill_list content = %q, want %q", content, hardcodedSkillLines+"\nsearch.md")
-	}
-
 	// A missing /wiki directory reports the POSIX ls error.
 	empty := fakesystem.NewMemory("wsp_2")
 	content, _, isError, _ = rt.executeSubagentTool(ctx, empty, nil, ToolCall{Name: "wiki_ls", Arguments: `{}`})
 	if !isError || !strings.Contains(content, "No such file or directory") {
 		t.Fatalf("wiki_ls (missing dir) = %q (isError=%v), want ls: cannot access error", content, isError)
 	}
-	// An empty skills directory still lists the readonly in-code skills;
-	// the workspace part is empty, so the result is never the empty marker.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, empty, nil, ToolCall{Name: "skill_list", Arguments: `{}`})
-	if isError {
-		t.Fatalf("skill_list (empty) errored: %s", content)
-	}
-	if content != hardcodedSkillLines {
-		t.Errorf("skill_list (empty) content = %q, want %q", content, hardcodedSkillLines)
-	}
-
 	// read of a missing page maps the sentinel to not_found.
 	content, kind, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
 		Name: "wiki_read", Arguments: `{"page":"missing.md"}`,
@@ -406,7 +377,7 @@ func TestExecuteSubagentToolWikiSkills(t *testing.T) {
 
 // TestExecuteSubagentToolHardcodedSkills covers the readonly, in-code
 // skills: skill_read serves their embedded content even with an empty fake
-// filesystem, skill_write rejects overwriting them with a read_only error
+// filesystem rejects overwriting them with a read_only error
 // and skill_list always reports them.
 func TestExecuteSubagentToolHardcodedSkills(t *testing.T) {
 	t.Parallel()
@@ -424,7 +395,7 @@ func TestExecuteSubagentToolHardcodedSkills(t *testing.T) {
 				t.Fatalf("skills.Read(%s) miss", name)
 			}
 			content, kind, isError, usage := rt.executeSubagentTool(ctx, empty, nil, ToolCall{
-				Name: "skill_read", Arguments: `{"name":"` + name + `"}`,
+				Name: "skill_read", Arguments: `{"title":"` + name + `"}`,
 			})
 			if isError {
 				t.Fatalf("skill_read(%s) errored: %s", name, content)
@@ -442,7 +413,7 @@ func TestExecuteSubagentToolHardcodedSkills(t *testing.T) {
 		t.Run("write_"+name, func(t *testing.T) {
 			t.Parallel()
 			content, kind, isError, usage := rt.executeSubagentTool(ctx, empty, nil, ToolCall{
-				Name: "skill_write", Arguments: `{"name":"` + name + `","content":"overwrite"}`,
+				Name: "write", Arguments: `{"path":"/skills/` + name + `","content":"overwrite"}`,
 			})
 			if !isError {
 				t.Fatalf("skill_write(%s): want error, got %q", name, content)
@@ -483,8 +454,8 @@ func TestExecuteSubagentToolWikiSkillsInvalidArgs(t *testing.T) {
 	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
 		Name: "skill_read", Arguments: `{}`,
 	})
-	if !isError || !strings.Contains(content, "name is required") {
-		t.Errorf("skill_read missing name error = %q, want name is required", content)
+	if !isError || !strings.Contains(content, "title is required") {
+		t.Errorf("skill_read missing name error = %q, want title is required", content)
 	}
 
 	// wiki_write without content.
@@ -497,10 +468,10 @@ func TestExecuteSubagentToolWikiSkillsInvalidArgs(t *testing.T) {
 
 	// skill_write without content.
 	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "skill_write", Arguments: `{"name":"a.md"}`,
+		Name: "skill_write", Arguments: `{}`,
 	})
-	if !isError || !strings.Contains(content, "content is required") {
-		t.Errorf("skill_write missing content error = %q, want content is required", content)
+	if !isError || !strings.Contains(content, "unknown_tool") {
+		t.Errorf("retired skill_write error = %q, want unknown_tool", content)
 	}
 
 	// Empty content is rejected too.
@@ -525,10 +496,10 @@ func TestExecuteSubagentToolWikiSkillsInvalidArgs(t *testing.T) {
 		t.Errorf("nil fs wiki_ls error = %q, want filesystem not configured", content)
 	}
 	content, _, isError, _ = rt.executeSubagentTool(ctx, nil, nil, ToolCall{
-		Name: "skill_write", Arguments: `{"name":"a.md","content":"x"}`,
+		Name: "skill_list", Arguments: `{}`,
 	})
-	if !isError || !strings.Contains(content, "filesystem not configured") {
-		t.Errorf("nil fs skill_write error = %q, want filesystem not configured", content)
+	if !isError || !strings.Contains(content, "unknown_tool") {
+		t.Errorf("retired skill_list error = %q, want unknown_tool", content)
 	}
 }
 

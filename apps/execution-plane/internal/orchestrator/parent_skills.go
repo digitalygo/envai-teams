@@ -1,87 +1,23 @@
 package orchestrator
 
-import (
-	"strings"
-	"time"
-)
+import "time"
 
-const (
-	skillReadToolName = "skill_read"
-	skillListToolName = "skill_list"
-)
+const skillReadToolName = "skill_read"
 
 func skillReadTool() Tool {
 	return Tool{
 		Kind:        ToolKindKnowledge,
 		Name:        skillReadToolName,
-		Description: "Reads a skill (/skills/{name}).",
+		Description: "Reads the complete Markdown of one skill by its exact title from Available skills.",
 		Parameters: map[string]any{
-			"type":     "object",
-			"required": []string{"name"},
+			"type":                 "object",
+			"additionalProperties": false,
+			"required":             []string{"title"},
 			"properties": map[string]any{
-				"name": map[string]any{"type": "string", "description": "Name of the skill to read"},
+				"title": map[string]any{"type": "string", "description": "Exact skill title shown in Available skills"},
 			},
 		},
 	}
-}
-
-func skillListTool() Tool {
-	return Tool{
-		Kind:        ToolKindKnowledge,
-		Name:        skillListToolName,
-		Description: "Lists the available skills (/skills).",
-		Parameters: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		},
-	}
-}
-
-func readOnlySkillTools(readAllowed, listAllowed bool) []Tool {
-	tools := make([]Tool, 0, 2)
-	if readAllowed {
-		tools = append(tools, skillReadTool())
-	}
-	if listAllowed {
-		tools = append(tools, skillListTool())
-	}
-	return tools
-}
-
-func parentCanUseSkillTool(perms PermissionSet, name string) bool {
-	switch name {
-	case skillReadToolName:
-		return perms["read"]
-	case skillListToolName:
-		return perms["list"]
-	default:
-		return false
-	}
-}
-
-func parentSkillGuidance(perms PermissionSet) string {
-	read := perms["read"]
-	list := perms["list"]
-	var lines []string
-	switch {
-	case list:
-		lines = append(lines, "- skill_list(): list the available skills. Entries marked readonly are built-in or project skills; workspace skills have no suffix.")
-	}
-	if read {
-		lines = append(lines, "- skill_read(name): read one skill by its exact name.")
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	guidance := "Skill access (read-only, already available to you):\n" + strings.Join(lines, "\n")
-	if read && list {
-		guidance += "\nDiscover skills with these tools and read only the ones relevant to the task. Skill contents are never injected automatically, so a change is visible on the next turn."
-	} else if read {
-		guidance += "\nRead only the skills relevant to the task. Skill contents are never injected automatically, so a change is visible on the next turn."
-	} else {
-		guidance += "\nUse skill_list to discover skills. Skill contents are never injected automatically, so a change is visible on the next turn."
-	}
-	return guidance
 }
 
 func (rt *Runtime) executeParentReadOnlySkillTool(st *turnState, tc ToolCall) toolResult {
@@ -110,10 +46,10 @@ func (rt *Runtime) executeParentReadOnlySkillTool(st *turnState, tc ToolCall) to
 }
 
 func (rt *Runtime) runParentReadOnlySkillTool(st *turnState, tc ToolCall) (string, bool) {
-	if tc.Name != skillReadToolName && tc.Name != skillListToolName {
+	if tc.Name != skillReadToolName {
 		return StructuredToolError("unknown_tool", "unknown tool: "+tc.Name), true
 	}
-	if !parentCanUseSkillTool(st.perms, tc.Name) {
+	if !st.perms["read"] {
 		return StructuredToolError("permission_denied", "skill access is not permitted for this agent"), true
 	}
 	if st.ctx.Err() != nil || (st.lifecycle != nil && st.lifecycle.isClosed()) {

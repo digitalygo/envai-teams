@@ -18,5 +18,5 @@ Rules:
 
 - Always use absolute paths starting from `/`.
 - Check with `read` or `stat` before writing: never overwrite existing content by mistake, never invent files you have not verified.
-- Never use the filesystem for the wiki if you have the dedicated tools: `wiki_read`/`wiki_ls`/`wiki_write` are the correct way to access `/wiki`; `skill_*` for `/skills`. `read`/`list`/`write` remain for `/` and `/MEMORY.md`.
-- Do not assume writes to `/` persist beyond the session: durable changes concern wiki, skills and `MEMORY.md` through the dedicated tools.
+- Never use the filesystem for the wiki if you have the dedicated tools: `wiki_read`/`wiki_ls`/`wiki_write` are the correct way to access `/wiki`; use `skill_read(title)` to load a skill and use `write` for workspace skills only if authorized.
+- Do not assume writes to `/` persist beyond the session: durable changes concern wiki, skills and `MEMORY.md` through the appropriate tools.

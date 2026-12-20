@@ -117,7 +117,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 	}
 	history := []Message{
-		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
+		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived) + skillCatalogPrompt(derived.Allowed("read"), child.st.skillCatalog)},
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
@@ -346,7 +346,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
 					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
-					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, toolCall)
+					content, _, isError, usage = rt.executeAgentTool(ctx, child.st.fs, ce, toolCall, member.Agent.CanWriteSkills)
 				}
 				if ctx.Err() != nil {
 					return "", errChildCancelled

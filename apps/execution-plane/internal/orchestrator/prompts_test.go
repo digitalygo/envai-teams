@@ -131,8 +131,8 @@ func TestSubagentPromptSubstitution(t *testing.T) {
 		t.Errorf("SubagentPrompt = %q, want researcher/leaf/list, read prefix", got)
 	}
 	// The hardcoded skills block is appended after the base prompt.
-	if !strings.Contains(got, "## Available skills (in code)") {
-		t.Errorf("SubagentPrompt = %q, want the hardcoded skills block", got)
+	if strings.Contains(got, "## Available skills") {
+		t.Errorf("SubagentPrompt = %q, want only the base prompt", got)
 	}
 }
 

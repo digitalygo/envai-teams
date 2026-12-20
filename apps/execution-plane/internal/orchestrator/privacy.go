@@ -550,7 +550,7 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 		"write":                   {"path"},
 		"wiki_read":               {"page"},
 		"wiki_write":              {"page"},
-		"skill_read":              {"name"},
+		"skill_read":              {"title", "name"},
 		"wiki_read_source":        {"file_id", "path"},
 		"wiki_confirm_inbox_file": {"path"},
 	}[call.Name]

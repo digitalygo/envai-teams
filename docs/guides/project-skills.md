@@ -6,12 +6,12 @@ For architecture and normative rules, see the [Shared fixed project skills direc
 
 ## How skill layers interact
 
-Envai Teams exposes three skill layers under `/skills` and through the `skill_list` and `skill_read` tools:
+Envai Teams exposes three skill layers in the agent’s context. Each entry contains an exact title and a short description; `skill_read(title)` returns the complete Markdown.
 
-| Layer | Scope | Runtime path | `skill_list` entry | Agent write access |
+| Layer | Scope | Runtime path | Catalog title | Agent write access |
 | --- | --- | --- | --- | --- |
-| Built-in skills (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`) | Platform runtime | Resolved by name in `skill_read` | `<name> (readonly)` | Never writable; names are reserved against creation in `project_skills` |
-| Shared project skills (`project_skills`) | Project (`prj_<ulid>`) across all its workspaces and teams | Virtual single file `/skills/<name>` | `<name> (readonly, project)` | Never writable (`read_only` on both `skill_write` and generic `write`) |
+| Built-in skills (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`) | Platform runtime | Resolved by name in `skill_read` | `<name>` | Never writable; names are reserved against creation in `project_skills` |
+| Shared project skills (`project_skills`) | Project (`prj_<ulid>`) across all its workspaces and teams | Virtual single file `/skills/<name>` | `<name>` | Never writable (`read_only` on generic `write`) |
 | Workspace skills (`internal/fakesystem`) | Single workspace (`wsp_<ulid>`) | `/skills/<name>` or `/skills/<name>/SKILL.md` in the workspace fake filesystem | `<name>` | Writable when the agent has `can_write_skills: true` and derived `write` permission |
 
 Key runtime rules:
@@ -19,7 +19,7 @@ Key runtime rules:
 - **Precedence (`built-in > project > workspace`)**: built-in skill names are rejected when creating or renaming a project skill. If a project skill and a workspace skill or directory have the same `<name>`, `/skills/<name>` resolves to the project skill for that turn. The workspace file is hidden for that turn without being deleted from the fake filesystem; if you later delete or rename the project skill, subsequent turns see the workspace skill again.
 - **Single virtual file at `/skills/<name>`**: each project skill is mounted as a single file at `/skills/<name>` (not a `/skills/<name>/SKILL.md` directory bundle). Reading or listing `/skills/<name>/<child>` returns `not_a_directory`.
 - **Per-turn snapshot**: the execution gateway loads active `project_skills` rows once per turn after key reauthorization and before title generation or paid model calls. The parent orchestrator and all delegated subagents share that immutable snapshot for the turn, while API or console edits apply starting on the next turn. If loading or validating project skills fails at turn admission, the turn fails closed with `turn.failed` code `project_skills_resolution_failed` before any paid provider call.
-- **Direct orchestrator access and tool permissions**: both the parent orchestrator and delegated subagents can discover and read skills directly when their derived permissions allow it (`skill_list` requires `list` and `skill_read` requires `read`). Native read-only skill access is controlled by those `list` and `read` permissions, not by `tools_enabled`. The parent orchestrator can call `skill_list` and `skill_read` directly on the per-turn snapshot without delegating to a subagent, while generic filesystem tools (`read`, `list`, `stat`) remain subagent tools and the parent does not gain generic filesystem, wiki, write (`write` or `skill_write`), `execute`, or server tools. Runtime prompts include only guidance to discover and read skills on demand and never auto-inject full project skill Markdown content into the prompt.
+- **Direct orchestrator access and tool permissions**: the orchestrator and delegated agents with derived `read` receive the catalog automatically and can call `skill_read(title)`. This does not depend on `tools_enabled` or grant the orchestrator generic filesystem, wiki or write tools. A project description comes from the configured description (or Markdown frontmatter when blank). Workspace descriptions come from Markdown frontmatter. Entries without descriptions get a short scope label. Markdown bodies are loaded only on demand.
 - **Lifecycle and cleanup**: deleting a single workspace (`DELETE /api/v1/workspaces/{workspace_id}`) leaves `project_skills` intact. Deleting a project (`DELETE /api/v1/projects/{project_id}`) or company (`DELETE /api/v1/companies/{company_id}`) hard-deletes all `project_skills` rows for that project during the transactional access cut.
 
 ## Validation rules

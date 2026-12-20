@@ -15,6 +15,7 @@ import (
 const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
 
 type turnState struct {
+	skillCatalog             []skillSummary
 	usedNumericToolReplan    bool
 	pendingNumericToolReplan bool
 	rt                       *Runtime
@@ -156,7 +157,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}
-		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
+		if st.perms["read"] {
+			tools = append(tools, skillReadTool())
+		}
 		if st.exposeClientTools() {
 			for _, def := range st.parentClientTools {
 				if st.permitsRelayClientTool(def.Name) {
@@ -306,9 +309,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
-	if guidance := parentSkillGuidance(st.perms); guidance != "" {
-		systemPrompt += "\n\n" + guidance
-	}
+	systemPrompt += skillCatalogPrompt(st.perms["read"], st.skillCatalog)
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{Role: "system", Content: systemPrompt})
 	out = append(out, cloneMessages(st.history)...)

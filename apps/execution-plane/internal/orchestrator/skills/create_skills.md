@@ -34,7 +34,7 @@ description: In one sentence, WHEN to use it (the trigger), not what it does.
 
 ## Rules
 
-- `skill_write(name, content)` creates or updates workspace skills only when your existing permissions allow it. Built-in and project skills are read-only in the runtime; neither `skill_write` nor generic `write` can change project skills. Use `skill_list`/`skill_read` first to check for an existing skill.
+- Use `write(path, content)` under `/skills` when you have both workspace skill write permission and the generic write tool. Check the context catalog first and use `skill_read(title)` to inspect an existing skill. Built-in and project skills are read-only.
 - The `description` must state the activation trigger within ~60 characters: that's what guides when to load it.
 - Write steps with exact commands and a Pitfalls section: a skill without known-errors is less useful.
 - Readonly in-code skills cannot be overwritten.

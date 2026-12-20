@@ -5,86 +5,6 @@ import (
 	"testing"
 )
 
-// TestPromptGating covers the conditional assembly of the hardcoded skill
-// blocks: the baseline skills (filesystem, read_wiki, read_skills) are
-// always present, execute follows the "execute" permission, server_tools
-// follows any server-tool permission, write_wiki follows canWriteKnowledge
-// and create_skills follows canWriteSkills.
-func TestPromptGating(t *testing.T) {
-	t.Parallel()
-	base := func() map[string]bool {
-		return map[string]bool{}
-	}
-	cases := []struct {
-		name              string
-		derived           map[string]bool
-		canWriteKnowledge bool
-		canWriteSkills    bool
-		wantExecute       bool
-		wantServer        bool
-		wantWriteWiki     bool
-		wantCreateSkills  bool
-	}{
-		{"baseline", base(), false, false, false, false, false, false},
-		{"execute", withKey(base(), "execute"), false, false, true, false, false, false},
-		{"server websearch", withKey(base(), "websearch"), false, false, false, true, false, false},
-		{"server calculator", withKey(base(), "calculator"), false, false, false, true, false, false},
-		{"server unit", withKey(base(), "unit_converter"), false, false, false, true, false, false},
-		{"knowledge only", base(), true, false, false, false, true, false},
-		{"skills only", base(), false, true, false, false, false, true},
-		{"all", map[string]bool{"execute": true, "webfetch": true}, true, true, true, true, true, true},
-	}
-	for _, tt := range cases {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := Prompt(tt.derived, tt.canWriteKnowledge, tt.canWriteSkills)
-			assertContains(t, got, "How to use the workspace filesystem", true)
-			assertContains(t, got, "How to read the wiki", true)
-			assertContains(t, got, "How to find and use skills", true)
-			assertContains(t, got, "How to use MEMORY.md", true)
-			assertContains(t, got, "How to run code on a Sprite", tt.wantExecute)
-			assertContains(t, got, "Server tools (web, math, conversions)", tt.wantServer)
-			assertContains(t, got, "How to write to the wiki", tt.wantWriteWiki)
-			assertContains(t, got, "How to create skills", tt.wantCreateSkills)
-		})
-	}
-}
-
-func withKey(m map[string]bool, k string) map[string]bool {
-	out := map[string]bool{}
-	for kk, vv := range m {
-		out[kk] = vv
-	}
-	out[k] = true
-	return out
-}
-
-func assertContains(t *testing.T, got, sub string, want bool) {
-	t.Helper()
-	if strings.Contains(got, sub) != want {
-		t.Errorf("Prompt() presence of %q = %v, want %v", sub, strings.Contains(got, sub), want)
-	}
-}
-
-func TestPromptShape(t *testing.T) {
-	t.Parallel()
-	got := Prompt(map[string]bool{"execute": true, "websearch": true}, true, true)
-	if !strings.HasPrefix(got, "## Available skills (in code)") {
-		t.Errorf("Prompt = %q, want the section marker first", got)
-	}
-	// The read-wiki skill references the dedicated tools.
-	for _, want := range []string{"wiki_ls", "wiki_read", "skill_write", "/wiki", "/skills"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Prompt(...) missing %q", want)
-		}
-	}
-	// Blocks are separated by blank lines.
-	if !strings.Contains(got, "\n\n") {
-		t.Errorf("Prompt(...) = %q, want blank line between blocks", got)
-	}
-}
-
 // TestList covers the stable, readonly listing of the in-code skills.
 func TestList(t *testing.T) {
 	t.Parallel()
@@ -100,7 +20,7 @@ func TestList(t *testing.T) {
 		if !got[i].ReadOnly {
 			t.Errorf("List()[%d] %s ReadOnly = false, want true", i, got[i].Name)
 		}
-		if got[i].Content == "" {
+		if got[i].Content == "" || got[i].Description == "" {
 			t.Errorf("List()[%d] %s has empty Content", i, got[i].Name)
 		}
 	}
