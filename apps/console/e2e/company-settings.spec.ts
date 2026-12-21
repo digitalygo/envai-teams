@@ -319,7 +319,7 @@ test.describe('company invitation settings', () => {
 test.describe('company settings header layout on desktop', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test('aligns the create action with the breadcrumb row and the main content right edge', async ({
+  test('aligns the create action with the company heading and the main content right edge', async ({
     page,
   }) => {
     await mockCompanySettingsApi(page, {
@@ -328,31 +328,30 @@ test.describe('company settings header layout on desktop', () => {
     });
 
     await page.goto('/console/settings/company/');
-    const breadcrumb = page.getByRole('navigation', { name: settingsMessages.breadcrumb.label });
+
     const createAction = page.getByRole('button', { name: invitations.createAction }).first();
     const heading = page.getByRole('heading', { level: 1, name: settingsMessages.company.title });
-    await expect(breadcrumb).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
     await expect(createAction).toBeVisible();
     await expect(heading).toBeVisible();
+    await expect(page.getByText(/Gestisci membri e inviti per/)).toHaveCount(0);
     expect(await createAction.evaluate((element) => element.closest('nav') === null)).toBe(true);
 
-    const breadcrumbBox = await breadcrumb.boundingBox();
     const actionBox = await createAction.boundingBox();
     const headingBox = await heading.boundingBox();
-    expect(breadcrumbBox).not.toBeNull();
     expect(actionBox).not.toBeNull();
     expect(headingBox).not.toBeNull();
 
-    const breadcrumbCenter = (breadcrumbBox?.y ?? 0) + (breadcrumbBox?.height ?? 0) / 2;
+    const headingCenter = (headingBox?.y ?? 0) + (headingBox?.height ?? 0) / 2;
     const actionCenter = (actionBox?.y ?? 0) + (actionBox?.height ?? 0) / 2;
-    expect(Math.abs(actionCenter - breadcrumbCenter)).toBeLessThanOrEqual(2);
+    expect(Math.abs(actionCenter - headingCenter)).toBeLessThanOrEqual(2);
 
-    const contentRight = (headingBox?.x ?? 0) + (headingBox?.width ?? 0);
+    const headingRowBox = await heading.locator('..').boundingBox();
+    expect(headingRowBox).not.toBeNull();
+    const contentRight = (headingRowBox?.x ?? 0) + (headingRowBox?.width ?? 0);
     const actionRight = (actionBox?.x ?? 0) + (actionBox?.width ?? 0);
     expect(Math.abs(actionRight - contentRight)).toBeLessThanOrEqual(2);
-    expect(actionBox?.x ?? 0).toBeGreaterThan(
-      (breadcrumbBox?.x ?? 0) + (breadcrumbBox?.width ?? 0),
-    );
+    expect(actionBox?.x ?? 0).toBeGreaterThan((headingBox?.x ?? 0) + (headingBox?.width ?? 0));
   });
 
   test('shows the invitation table above the member users table', async ({ page }) => {
@@ -374,7 +373,7 @@ test.describe('company settings header layout on desktop', () => {
     expect(invitationsBox?.y ?? 0).toBeLessThan(membersBox?.y ?? 0);
   });
 
-  test('keeps the create action reachable on the breadcrumb row when only accepted invitations exist', async ({
+  test('keeps the create action reachable beside the heading when only accepted invitations exist', async ({
     page,
   }) => {
     const accepted: typeof companyInvitationFixture = {
@@ -388,18 +387,20 @@ test.describe('company settings header layout on desktop', () => {
     await mockCompanySettingsApi(page, { invitations: [accepted] });
 
     await page.goto('/console/settings/company/');
-    const breadcrumb = page.getByRole('navigation', { name: settingsMessages.breadcrumb.label });
-    const createAction = page.getByRole('button', { name: invitations.createAction }).first();
-    await expect(breadcrumb).toBeVisible();
-    await expect(createAction).toBeVisible();
 
-    const breadcrumbBox = await breadcrumb.boundingBox();
+    const createAction = page.getByRole('button', { name: invitations.createAction }).first();
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
+    await expect(createAction).toBeVisible();
+    const heading = page.getByRole('heading', { level: 1, name: settingsMessages.company.title });
+    await expect(heading).toBeVisible();
+
     const actionBox = await createAction.boundingBox();
-    expect(breadcrumbBox).not.toBeNull();
+    const headingBox = await heading.boundingBox();
     expect(actionBox).not.toBeNull();
-    const breadcrumbCenter = (breadcrumbBox?.y ?? 0) + (breadcrumbBox?.height ?? 0) / 2;
+    expect(headingBox).not.toBeNull();
+    const headingCenter = (headingBox?.y ?? 0) + (headingBox?.height ?? 0) / 2;
     const actionCenter = (actionBox?.y ?? 0) + (actionBox?.height ?? 0) / 2;
-    expect(Math.abs(actionCenter - breadcrumbCenter)).toBeLessThanOrEqual(2);
+    expect(Math.abs(actionCenter - headingCenter)).toBeLessThanOrEqual(2);
 
     await expect(page.getByRole('table', { name: members.listLabel })).toBeVisible();
     await expect(page.getByText(accepted.email)).toHaveCount(0);
@@ -477,20 +478,19 @@ test.describe('company settings tables on mobile', () => {
     expect(overflow.offenders).toEqual([]);
     expect(overflow.scrollWidth).toBeLessThanOrEqual(320);
 
-    const breadcrumb = page.getByRole('navigation', { name: settingsMessages.breadcrumb.label });
     const headerCreateAction = page.getByRole('button', { name: invitations.createAction });
-    await expect(breadcrumb).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
     await expect(headerCreateAction).toBeVisible();
     const createActionBox = await headerCreateAction.boundingBox();
-    const headingBox = await page
+    const headingRowBox = await page
       .getByRole('heading', { level: 1, name: settingsMessages.company.title })
+      .locator('..')
       .boundingBox();
     expect(createActionBox).not.toBeNull();
-    expect(headingBox).not.toBeNull();
-    expect((createActionBox?.x ?? 0) + (createActionBox?.width ?? 0)).toBeLessThanOrEqual(320);
-    const headingRight = (headingBox?.x ?? 0) + (headingBox?.width ?? 0);
-    expect(
-      Math.abs((createActionBox?.x ?? 0) + (createActionBox?.width ?? 0) - headingRight),
-    ).toBeLessThanOrEqual(2);
+    expect(headingRowBox).not.toBeNull();
+    const actionRight = (createActionBox?.x ?? 0) + (createActionBox?.width ?? 0);
+    const headerRight = (headingRowBox?.x ?? 0) + (headingRowBox?.width ?? 0);
+    expect(actionRight).toBeLessThanOrEqual(320);
+    expect(Math.abs(actionRight - headerRight)).toBeLessThanOrEqual(2);
   });
 });

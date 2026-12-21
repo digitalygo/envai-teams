@@ -44,6 +44,7 @@ export type SpendLimitEditorProps = {
   scopeId: string;
   allowedKeyIds: readonly string[];
   title: string;
+  editActionInHeader?: boolean;
 };
 
 const issueKeys: Record<SpendLimitFormIssue, string> = {
@@ -71,6 +72,7 @@ export function SpendLimitEditor({
   scopeId,
   allowedKeyIds,
   title,
+  editActionInHeader = false,
 }: SpendLimitEditorProps) {
   const t = useTranslations('billing.limits');
   const queryClient = useQueryClient();
@@ -157,10 +159,30 @@ export function SpendLimitEditor({
     }
   }
 
+  const editAction = canManage && !editing && !limitQuery.isError && (
+    <Button
+      variant="secondary"
+      size={editActionInHeader ? 'sm' : undefined}
+      className={editActionInHeader ? 'ml-auto min-h-11 shrink-0 sm:min-h-9' : undefined}
+      onClick={() => {
+        setEditing(true);
+        setFormOverride(snapshotForm);
+        setSaved(false);
+      }}
+    >
+      {t('editAction')}
+    </Button>
+  );
+
   return (
     <Card>
-      <CardHeader>
+      <CardHeader
+        className={
+          editActionInHeader ? 'flex-row flex-wrap items-center justify-between gap-3' : undefined
+        }
+      >
         <CardTitle>{title}</CardTitle>
+        {editActionInHeader && editAction}
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         {limitQuery.isPending ? (
@@ -396,18 +418,7 @@ export function SpendLimitEditor({
             )}
             {failure !== null && <SpendLimitErrorState error={failure} action="update" compact />}
             {canManage ? (
-              <div>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setEditing(true);
-                    setFormOverride(snapshotForm);
-                    setSaved(false);
-                  }}
-                >
-                  {t('editAction')}
-                </Button>
-              </div>
+              !editActionInHeader && <div>{editAction}</div>
             ) : (
               <p className="text-sm leading-relaxed text-ink-muted">{t('readOnlyNote')}</p>
             )}

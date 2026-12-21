@@ -42,16 +42,40 @@ test.describe('project settings', () => {
   test('renders general data, project users, spending limit and deletion in order', async ({
     page,
   }, testInfo) => {
+    await page.setViewportSize({ width: 1356, height: 849 });
     const fixture = await openProjectSettings(page);
 
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
     const headings = page.locator('main h2');
     await expect(headings.nth(0)).toHaveText(metadata.title);
     await expect(headings.nth(1)).toHaveText(projectMembersMessages.title);
     await expect(headings.nth(2)).toHaveText(settingsMessages.project.limitTitle);
     await expect(headings.nth(3)).toHaveText(deletion.title);
 
-    await expect(page.getByRole('button', { name: deletion.action })).toBeVisible();
-    await expect(page.getByRole('table', { name: projectMembersMessages.listLabel })).toBeVisible();
+    const table = page.getByRole('table', { name: projectMembersMessages.listLabel });
+    const adminBadge = table.getByText(projectMembersMessages.badges.admin, { exact: true });
+    const companyBadge = table.getByText(projectMembersMessages.badges.companyAccess, {
+      exact: true,
+    });
+
+    for (const [left, right] of [
+      [adminBadge, companyBadge],
+      [headings.nth(2), page.getByRole('button', { name: billingMessages.limits.editAction })],
+      [headings.nth(3), page.getByRole('button', { name: deletion.action })],
+    ] as const) {
+      await expect(left).toBeVisible();
+      await expect(right).toBeVisible();
+      const leftBounds = (await left.boundingBox())!;
+      const rightBounds = (await right.boundingBox())!;
+      expect(rightBounds.x).toBeGreaterThanOrEqual(leftBounds.x + leftBounds.width);
+      expect(
+        Math.abs(leftBounds.y + leftBounds.height / 2 - rightBounds.y - rightBounds.height / 2),
+      ).toBeLessThan(2);
+    }
+    await expect(
+      page.getByText('Elimina definitivamente questo progetto', { exact: false }),
+    ).toHaveCount(0);
+    expect(projectRequests(fixture.requests, 'DELETE')).toHaveLength(0);
     expect(requestsTo(fixture.requests, '/billing/wallet')).toHaveLength(0);
     expect(requestsTo(fixture.requests, '/api-keys')).toHaveLength(0);
     expect(requestsTo(fixture.requests, '/members').filter((r) => r.method !== 'GET')).toHaveLength(

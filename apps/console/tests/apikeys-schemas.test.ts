@@ -96,7 +96,7 @@ describe('apiKeyCreatedSchema', () => {
 
 describe('apiKeyCreateBodySchema', () => {
   it('accepts the fixed payload shape with every allowed expiration', () => {
-    for (const expires_at of ['1h', '30d', '90d', '1y', 'never'] as const) {
+    for (const expires_at of ['1h', '1d', '7d', '30d', '90d', '180d', '1y', 'never'] as const) {
       expect(apiKeyCreateBodySchema.parse({ name: 'ci-deploy', expires_at })).toEqual({
         name: 'ci-deploy',
         expires_at,
@@ -112,7 +112,7 @@ describe('apiKeyCreateBodySchema', () => {
   });
 
   it('rejects unknown expirations and empty names', () => {
-    for (const expires_at of ['7d', '2h', '1d', '3600s', '']) {
+    for (const expires_at of ['5d', '2h', '3600s', '']) {
       expect(apiKeyCreateBodySchema.safeParse({ name: 'ci-deploy', expires_at }).success).toBe(
         false,
       );
@@ -120,8 +120,17 @@ describe('apiKeyCreateBodySchema', () => {
     expect(apiKeyCreateBodySchema.safeParse({ name: '', expires_at: '30d' }).success).toBe(false);
   });
 
-  it('exposes exactly the five contract expirations in order', () => {
-    expect(apiKeyExpirationSchema.options).toEqual(['1h', '30d', '90d', '1y', 'never']);
+  it('exposes exactly the eight contract expirations in order', () => {
+    expect(apiKeyExpirationSchema.options).toEqual([
+      '1h',
+      '1d',
+      '7d',
+      '30d',
+      '90d',
+      '180d',
+      '1y',
+      'never',
+    ]);
   });
 });
 

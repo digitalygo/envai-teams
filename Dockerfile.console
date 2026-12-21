@@ -41,7 +41,9 @@ COPY . .
 
 RUN bun run build \
     && test -f out/index.html \
-    && test -d out/_next/static
+    && test -d out/_next/static \
+    && test -s out/brand/envai-logo.svg \
+    && test -s out/brand/favicon.ico
 
 FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS console-caddy-builder
 

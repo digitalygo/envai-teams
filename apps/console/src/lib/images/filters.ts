@@ -215,7 +215,7 @@ export function formatHistoryCost(
     return '—';
   }
   const currency = cost.currency.trim().toUpperCase();
-  if (currency !== 'USD' && currency !== 'EUR') {
+  if (currency !== 'EUR') {
     return '—';
   }
   const amount = cost.amount.trim();

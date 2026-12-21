@@ -79,7 +79,7 @@ func (rt *Runtime) startDetachedDelegate(st *turnState, a delegateArgs) toolResu
 	}
 	child := rt.newChildTask(st, member, st.derivePermissions(member), a, model)
 	task := DetachedTask{TaskID: child.id, ProjectID: st.req.ProjectID, APIKeyID: st.req.APIKeyID, WorkspaceID: st.req.WorkspaceID, ChatID: st.req.ChatID, OriginTurnID: st.turnID, Description: a.Description, AgentName: member.Agent.Name, Scheduling: a.Scheduling}
-	state := &turnState{rt: rt, req: st.req, team: st.team, parent: child.completion, turnID: child.id, parentInstanceID: child.completion.InstanceID, model: st.model, perms: st.perms, fs: st.fs, depth: st.depth + 1, clientDefs: st.clientDefs, provider: st.provider}
+	state := &turnState{rt: rt, req: st.req, team: st.team, parent: child.completion, turnID: child.id, parentInstanceID: child.completion.InstanceID, model: st.model, perms: st.perms, fs: st.fs, skillCatalog: st.skillCatalog, depth: st.depth + 1, clientDefs: st.clientDefs, provider: st.provider}
 	state.req.CompletionID = child.id
 	state.req.Claim = nil
 	state.req.PrepareTerminal = nil

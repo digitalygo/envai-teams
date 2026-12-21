@@ -11,4 +11,4 @@ Sources in inbox, outbox or deleted states are not accessible to ordinary retrie
 
 Follow artifact search continuations until `is_complete` is true. Never treat a partial search or provider failure as proof no relevant source exists.
 
-Legacy wiki pages outside managed namespaces remain readable through the legacy tools when the workspace has not activated a managed wiki. Never use legacy paths to bypass the catalog or lifecycle gates.
+If the managed Wiki is disabled, Wiki is unavailable. Use the catalog and its source or artifact IDs; there is no legacy fallback.

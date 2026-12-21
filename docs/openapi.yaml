@@ -897,8 +897,8 @@ paths:
         `local_first_operations` on `GET /atp/v3/capabilities` when `native-tasks-v1` is requested; requests without
         `native-tasks-v1` fail with `422 native_tasks_required`). Allows a local-first client that already holds the
         conversation to invoke one explicit, whitelisted server operation per request: read-only knowledge and utility
-        tools (`wiki_ls`, `wiki_read`, `wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`,
-        `wiki_read_artifact`, `list` restricted to `/wiki` or a directory under `/wiki`, `calculator`, `exa_search`
+        tools (`wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`, `wiki_read_artifact`,
+        `calculator`, `exa_search`
         with a single `query` argument) or foreground `delegate_task` (`background` false/omitted, `task_id` and
         `scheduling` empty/omitted). Raw command execution (`execute`), raw file reads and writes, URL fetching
         (`exa_contents`), background or scheduled delegation, and writes of any kind are rejected (`422
@@ -2432,7 +2432,9 @@ paths:
         409 with type `file_conflict`. Content must be non empty, valid UTF-8, at most 1048576 bytes and at most
         1000 lines; `/MEMORY.md` is additionally capped at 12000 characters. The root `/` and the protected `/wiki`
         and `/skills` paths are accepted as existing directories only, so create answers 409 for them. Protected
-        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. A missing
+        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. Skill definitions
+        at `/skills/<title>` or `/skills/<title>/SKILL.md` require a non-blank string description in their YAML frontmatter.
+        A missing
         workspace answers 404 with type `not_found`.
 
         '
@@ -2474,7 +2476,8 @@ paths:
       description: 'Overwrites the content of an existing file. The response is the 200 descriptor without `content`.
         A missing file answers 404 with type `file_not_found`; targeting a directory answers 409 with type `file_conflict`.
         Content validation matches create: non empty, valid UTF-8, at most 1048576 bytes and 1000 lines, and 12000
-        characters for `/MEMORY.md`. A missing workspace answers 404 with type `not_found`.
+        characters for `/MEMORY.md`. A legacy skill remains readable, but updating a skill definition requires a
+        non-blank string description in its YAML frontmatter. A missing workspace answers 404 with type `not_found`.
 
         '
       tags:
@@ -2968,9 +2971,9 @@ paths:
       description: 'Returns the global LLM model catalog with team entries and the platform defaults per role.
         LLM entries report `deprecated`, `selectable` and `sunset_at` and carry the informational OpenRouter metadata synchronized
         from the upstream catalog; models unavailable upstream and models past sunset never appear, deprecated models
-        appear with `deprecated: true`. The catalog itself is platform level and never project scoped; team entries
-        are filtered to the teams of the caller project when the request carries a project context. The optional
-        project header is accepted here and nowhere else changes the catalog rows. `selectable` is technical guidance for llm
+        appear with `deprecated: true`. The LLM catalog list is platform level; team entries and optional
+        `observed_cache_read`, `observed_team_performance` and `observed_team_availability` statistics are scoped to the caller project when the
+        request carries a project context. Without project context, no project statistics are returned. `selectable` is technical guidance for llm
         entries only, never permission, filtering or client-list membership; `owned_by` remains the model vendor, not the
         execution adapter. The response is a top-level
         `{object, data, defaults}` object without a data wrapper.
@@ -5944,7 +5947,7 @@ paths:
     post:
       operationId: createProjectSkill
       summary: Create a project skill
-      description: Creates a shared project skill. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
+      description: Creates a shared project skill with a non-blank description. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
       tags:
       - Project skills
       x-youtrack-issue: ENVAS-83
@@ -6202,6 +6205,289 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/calls:
+    get:
+      operationId: getProjectCallHistory
+      summary: Project AI call history, daily activity and filter choices
+      description: Requires a verified human session with project visibility. Returns up to 30 terminal provider calls
+        in the UTC window, newest first by start time and invocation ID. Use next_cursor with the same filters to read
+        more. Within each indexed filter list values are ORed, while different lists are ANDed. Calls that did not
+        reach the provider are excluded. Observed cost may be null or zero and is not the final wallet debit.
+        The filters view returns the available models and providers for the window without call rows. The analytics
+        view summarizes the same filtered calls by start date, one row per UTC day. Prompts and responses are not returned.
+      tags:
+      - Reporting
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectHeader'
+      - $ref: '#/components/parameters/ReportFrom'
+      - $ref: '#/components/parameters/ReportTo'
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum: [filters, analytics]
+      - name: cursor
+        in: query
+        description: Opaque cursor from the preceding response. Only supported for call history.
+        schema:
+          type: string
+          maxLength: 250
+      - name: models
+        in: query
+        description: Indexed query names, e.g. models[0]. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      - name: providers
+        in: query
+        description: Indexed query names, e.g. providers[0]. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      - name: api_key_ids
+        in: query
+        description: Indexed project API key IDs, not credentials. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      responses:
+        '200':
+          description: A page of project calls, daily activity or the available filter choices.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [data, next_cursor]
+                  properties:
+                    next_cursor:
+                      type: string
+                      nullable: true
+                    data:
+                      type: array
+                      maxItems: 30
+                      items:
+                        type: object
+                        required: [id, started_at, model, provider, input_tokens, output_tokens, cached_input_tokens, cost, customer_cost, status, duration_ms, error_code, api_key_label]
+                        properties:
+                          id:
+                            type: string
+                          started_at:
+                            type: string
+                            format: date-time
+                          model:
+                            type: string
+                            nullable: true
+                          provider:
+                            type: string
+                          input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                          output_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                          cached_input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Explicitly observed input tokens read from cache, already included in input_tokens.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Recorded customer wallet charge, separate from the observed provider cost; null if unavailable.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
+                          cost:
+                            type: object
+                            nullable: true
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                pattern: '^[A-Z]{3}$'
+                          status:
+                            type: string
+                            enum: [completed, failed, cancelled, other]
+                          duration_ms:
+                            type: integer
+                            nullable: true
+                          error_code:
+                            type: string
+                            nullable: true
+                          api_key_label:
+                            type: string
+                            nullable: true
+                - type: object
+                  required: [data]
+                  properties:
+                    data:
+                      type: object
+                      required: [models, providers]
+                      properties:
+                        models:
+                          type: array
+                          items:
+                            type: string
+                        providers:
+                          type: array
+                          items:
+                            type: string
+                - type: object
+                  required: [window, daily]
+                  properties:
+                    window:
+                      type: object
+                      required: [from, to, timezone]
+                      properties:
+                        from:
+                          type: string
+                          format: date
+                        to:
+                          type: string
+                          format: date
+                        timezone:
+                          type: string
+                          enum: [UTC]
+                    daily:
+                      type: array
+                      items:
+                        type: object
+                        required: [date, call_count, input_tokens, output_tokens, measured_input_calls, measured_output_calls, customer_cost, charged_calls]
+                        properties:
+                          date:
+                            type: string
+                            format: date
+                          call_count:
+                            type: integer
+                            minimum: 0
+                            description: Number of terminal, recorded provider calls matching the filters; excludes known unsent requests.
+                          input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded input tokens, including cached reads; null when calls exist but none report input tokens. Zero for an empty day.
+                          output_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded output tokens; null when calls exist but none report output tokens. Zero for an empty day.
+                          measured_input_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed input token count.
+                          measured_output_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed output token count.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Sum of observed wallet charges in EUR; null if no charge was recorded.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
+                          charged_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with a recorded wallet charge.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/recent-calls:
+    get:
+      operationId: getRecentProjectCalls
+      summary: Recent AI calls with observed or settled cost
+      description: Returns up to five project calls with observed or settled cost, newest first by start time.
+        Observed provider cost takes precedence over a tariff estimate and is not the final wallet debit.
+        Customer cost reports the independent settled EUR amount; an observed or settled zero is kept.
+        A verified human session with project visibility is required. No prompt or response content is returned.
+      tags:
+      - Reporting
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectHeader'
+      responses:
+        '200':
+          description: Recent AI calls with recorded cost
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 5
+                    items:
+                      type: object
+                      required: [id, started_at, model, provider, input_tokens, output_tokens, cost, customer_cost]
+                      properties:
+                        id:
+                          type: string
+                        started_at:
+                          type: string
+                          format: date-time
+                        model:
+                          type: string
+                          nullable: true
+                        provider:
+                          type: string
+                        input_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        output_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        customer_cost:
+                          $ref: '#/components/schemas/SettledCustomerCost'
+                        cost:
+                          type: object
+                          nullable: true
+                          required: [amount, currency]
+                          properties:
+                            amount:
+                              type: string
+                              description: Exact observed decimal amount.
+                            currency:
+                              type: string
+                              pattern: '^[A-Z]{3}$'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
   /projects/{project_id}/logs:
     get:
       operationId: getProjectLogs
@@ -7675,13 +7961,10 @@ components:
           type: string
           minLength: 1
           enum:
-          - wiki_ls
-          - wiki_read
           - wiki_list_categories
           - wiki_get_category_index
           - wiki_search_artifacts
           - wiki_read_artifact
-          - list
           - calculator
           - exa_search
           - delegate_task
@@ -8448,6 +8731,9 @@ components:
           type: string
         canonical_path:
           type: string
+        original_name:
+          type: string
+          description: Original upload filename, present for raw source entries.
         description:
           type: string
         inserted_at:
@@ -10180,6 +10466,17 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/CleanupResult'
+    SettledCustomerCost:
+      type: [object, 'null']
+      description: Verified EUR settlement total; null when there is no verified settlement, not zero.
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          enum: [EUR]
+        amount:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{12}$'
     UsageMoney:
       type: object
       description: Exact decimal amount of one currency; unknown costs are never stored as zero
@@ -10268,12 +10565,15 @@ components:
       type: object
       description: Media aggregate totals of one report day or project; no per-generation log survives purge
       required:
+      - customer_cost
       - totals
       - priced_observations
       - unknown_observations
       - unknown_currency_observations
       - by_api_key
       properties:
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
@@ -10298,10 +10598,12 @@ components:
       description: 'Usage and cost totals of one UTC calendar day. Invocation cost observations are grouped per
         currency as exact decimals with unknown-cost and not-submitted invocations counted separately; media
         contributions come from the surviving project, key, day, currency and cost category aggregates.
+        Customer cost is settled EUR for invocations and excludes the separate media settlements.
 
         '
       required:
       - date
+      - customer_cost
       - totals
       - invocation_count
       - unknown_invocations
@@ -10315,6 +10617,8 @@ components:
           type: string
           format: date
           description: UTC calendar day
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
@@ -12708,7 +13012,7 @@ components:
           - string
           - 'null'
           maxLength: 65535
-          description: Nullable free-text description without NUL bytes
+          description: Free-text description without NUL bytes; null is retained in reads of legacy records.
         content:
           type: string
           minLength: 1
@@ -12741,7 +13045,7 @@ components:
             $ref: '#/components/schemas/ProjectSkill'
     ProjectSkillCreateRequest:
       type: object
-      description: Project skill payload. `name` and Markdown `content` are required. Ownership and audit fields cannot be supplied.
+      description: Project skill payload. `name`, a non-blank `description`, and Markdown `content` are required. Ownership and audit fields cannot be supplied.
       additionalProperties: true
       not:
         anyOf:
@@ -12763,6 +13067,7 @@ components:
           - updated_at
       required:
       - name
+      - description
       - content
       properties:
         name:
@@ -12782,11 +13087,10 @@ components:
             - create_skills
           example: incident_response
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
@@ -12798,7 +13102,7 @@ components:
         content: "# Incident response\n\nEscalate after triage.\n"
     ProjectSkillUpdateRequest:
       type: object
-      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. Leading and trailing Markdown whitespace is preserved.
+      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. An omitted `description` preserves an existing non-blank value. Legacy skills without one require a non-blank `description` before updating. Leading and trailing Markdown whitespace is preserved.
       additionalProperties: true
       not:
         anyOf:
@@ -12835,11 +13139,10 @@ components:
             - write_wiki
             - create_skills
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
@@ -14056,15 +14359,16 @@ components:
             - completions:write
         expires_at:
           type: string
-          description: 'Expiration window, default `30d`: `1h` (one hour), `30d` (30 days), `90d` (90 days),
-            `1y` (one year), `never` (no expiry, valid until revocation).
-
-            '
+          description: 'Expiration window, default `30d` when omitted: `1h`, `1d`, `7d`, `30d`,
+            `90d`, `180d`, `1y`, or `never` (no expiration).'
           default: 30d
           enum:
           - 1h
+          - 1d
+          - 7d
           - 30d
           - 90d
+          - 180d
           - 1y
           - never
         spend_limit:
@@ -14156,7 +14460,7 @@ components:
       description: 'LLM entry of the catalog. `owned_by` is the model provider. Models that are unavailable upstream
         or past sunset are removed from the catalog and never appear; deprecated models appear with `deprecated:
         true` until sunset. `owned_by` is the model vendor, not the execution adapter. The OpenRouter metadata fields are informational copies of the upstream catalog: `pricing`
-        never drives billing, which uses the provider `usage.cost`.
+        is separate from `catalog_pricing` and the derived request cost estimate.
 
         '
       required:
@@ -14208,13 +14512,13 @@ components:
           type:
           - string
           - 'null'
-          description: Human readable model name from the upstream catalog
+          description: Human readable model name from the curated catalog when available
           example: Claude Sonnet 4.5
         description:
           type:
           - string
           - 'null'
-          description: Model description from the upstream catalog
+          description: Model description from the curated catalog when available
         canonical_slug:
           type:
           - string
@@ -14235,10 +14539,111 @@ components:
           type:
           - integer
           - 'null'
-          description: Maximum completion tokens reported by the top provider
+          description: Completion-token limit derived from the allowed endpoints when restricted
           example: 8192
         pricing:
           $ref: '#/components/schemas/OpenRouterPricing'
+        catalog_pricing:
+          type:
+          - object
+          - 'null'
+          description: Curated numeric list rates per million tokens, or null when not configured. No currency is stored in this catalog field.
+          additionalProperties:
+            type: number
+            minimum: 0
+        routing_only:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: Configured OpenRouter endpoint slugs. An empty array imposes no endpoint filter; null means that no curated policy is recorded.
+        open_weights:
+          type:
+          - boolean
+          - 'null'
+          description: Whether weights are reported as open by the curated catalog. Null means not reported.
+        cost_estimate:
+          oneOf:
+          - $ref: '#/components/schemas/LlmModelCostEstimate'
+          - type: 'null'
+          description: Historical per-request estimate in EUR, or null when the estimate service is unavailable.
+        observed_providers:
+          type: array
+          description: Serving provider names actually observed in completed calls in the caller project over the last 30 days. Omitted without verified provider names or project context. Never inferred from catalog routing rules.
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 80
+        observed_cache_read:
+          type: object
+          description: Project-only cache-read share for the requested model on completed OpenRouter calls in the last rolling 30 UTC days, based on call start time.
+            Weighted by total input tokens including the tokens read from cache. Only calls with positive total
+            input and an explicit, consistent cache-read counter are measured. Omitted without measurements or
+            project scope. Zero means the measured calls served no input tokens from cache.
+          required: [percentage, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times the total measured cache-read tokens divided by the total measured input tokens.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of completed calls included in the calculation.
+            window_days:
+              type: integer
+              const: 30
+        observed_team_performance:
+          type: object
+          description: Project-only end-to-end duration of successfully completed Teams turns with this orchestrator model.
+            Measures turn execution, including orchestration and tools, from Teams turn start to finish, not provider
+            TTFT, inference throughput, or client-network timing. Includes positively timed turns confirmed by the
+            execution journal, based on starts in the last rolling 30 UTC days. Omitted without measurements or project scope.
+          required: [window_days, measured_turns, duration_p50_ms, duration_p95_ms]
+          properties:
+            window_days:
+              type: integer
+              const: 30
+            measured_turns:
+              type: integer
+              minimum: 1
+            duration_p50_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: Median end-to-end duration, in milliseconds.
+            duration_p95_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: 95th percentile end-to-end duration, in milliseconds.
+        observed_team_availability:
+          type: object
+          description: Percentage of classifiable calls made by Teams for this requested model and project.
+            Uses durable OpenRouter-adapter call records started in the last rolling 30 UTC days, not published
+            provider uptime. Requires a completed response with a provider response ID and both token counts
+            to count as success. The denominator also includes explicit HTTP 5xx and 429 responses and known
+            invalid responses. Excludes unsent requests, cancellations, other request errors, and indeterminate
+            outcomes without a known failure response. Omitted without measurements or project scope.
+          required: [percentage, successful_calls, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times successful_calls divided by measured_calls.
+            successful_calls:
+              type: integer
+              minimum: 0
+              description: Number of successful calls, always at most measured_calls.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of classifiable successful and unsuccessful calls.
+            window_days:
+              type: integer
+              const: 30
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:
@@ -14290,13 +14695,71 @@ components:
           - 'null'
           format: date-time
           description: When the entry was last synchronized from the upstream catalog
+    LlmModelCostEstimate:
+      type: object
+      required:
+      - currency
+      - aggregate
+      - by_reasoning
+      properties:
+        currency:
+          type: string
+          enum:
+          - EUR
+        aggregate:
+          $ref: '#/components/schemas/LlmModelCostPercentiles'
+        by_reasoning:
+          type: object
+          description: Estimates keyed by the exact selected reasoning level when recorded.
+          additionalProperties:
+            $ref: '#/components/schemas/LlmModelCostPercentiles'
+    LlmModelCostPercentiles:
+      oneOf:
+      - type: object
+        required:
+        - status
+        properties:
+          status:
+            type: string
+            enum:
+            - insufficient_data
+      - type: object
+        required:
+        - status
+        - p25
+        - p75
+        - p95
+        - band
+        properties:
+          status:
+            type: string
+            enum:
+            - available
+          p25:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p75:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p95:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          band:
+            type: string
+            description: Cost band derived from P95.
+            enum:
+            - low
+            - medium
+            - high
+            - very_high
+    LlmModelCostAmount:
+      type: string
+      pattern: '^[0-9]{1,18}(\.[0-9]{1,12})?$'
+      example: '0.001250000000'
     OpenRouterPricing:
       type:
       - object
       - 'null'
       description: 'Informational pricing copied verbatim from the upstream catalog. Values are exact decimal strings
-        and are never converted to floats; nested provider overrides are preserved as published. Billing uses the
-        provider `usage.cost`, not this object.
+        and are never converted to floats; nested provider overrides are preserved as published. This is separate from the
+        curated per-million-token list rates.
 
         '
       additionalProperties:

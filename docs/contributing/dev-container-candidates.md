@@ -1,7 +1,7 @@
 # Dev container candidates and vulnerability monitoring
 
-A push to protected `dev` runs the Dev candidate workflow on the private
-`ci-contabo` group. It has no production release or deployment credentials,
+A push to protected `dev` runs the Dev candidate workflow on standard
+GitHub-hosted `ubuntu-24.04` Linux amd64 runners. It has no production release or deployment credentials,
 does not dispatch Swarm, and cannot publish to the production package names.
 The job checks out the exact Dev commit, verifies the registry digest, Linux
 amd64 platform and embedded source revision for each component, and scans it
@@ -17,8 +17,9 @@ stable, beta and alpha channels, it resolves the four published aliases to
 immutable Linux amd64 digests, then scans those digests without filtering
 unfixed findings. These aliases are the supported inventory, not all
 historical versions or disposable Dev builds. If an alias or its identity
-cannot be verified, the corresponding check fails operationally. Raw and
-evaluated reports stay in private GitHub Actions artifacts for 14 days.
+cannot be verified, the corresponding check fails operationally. On a private repository, raw and evaluated reports stay in GitHub Actions
+artifacts for 14 days. On a public repository, the workflow does not upload those
+reports; it still evaluates findings and publishes the run outcome.
 
 The evaluator checks .security/vulnerabilities.json. A scoped reviewed
 exception has an expiry and cannot mask a new fix, new severity, a different

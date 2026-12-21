@@ -13,7 +13,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func localOp(tool, arguments string) *LocalOperation {
@@ -38,14 +40,10 @@ func localMemberOp(tool, arguments, memberName string) *LocalOperation {
 func TestParseLocalOperationWhitelist(t *testing.T) {
 	t.Parallel()
 	valid := []struct{ tool, args string }{
-		{"wiki_ls", `{}`},
-		{"wiki_read", `{"page":"alpha.md"}`},
 		{"wiki_list_categories", `{}`},
 		{"wiki_get_category_index", `{"category_id":"cat_1","type":"raw","from":1,"to":3}`},
 		{"wiki_search_artifacts", `{"query":"alpha"}`},
 		{"wiki_read_artifact", `{"artifact_id":"art_1"}`},
-		{"list", `{"path":"/wiki"}`},
-		{"list", `{"path":"/wiki/sub/../sub"}`},
 		{"calculator", `{"expression":"2 + 3 * 4"}`},
 		{"exa_search", `{"query":"atlas"}`},
 		{"delegate_task", `{"description":"d","prompt":"p","subagent_type":"researcher"}`},
@@ -57,6 +55,10 @@ func TestParseLocalOperationWhitelist(t *testing.T) {
 		}
 	}
 	invalid := []struct{ tool, args string }{
+		{"wiki_ls", `{}`},
+		{"wiki_read", `{"page":"alpha.md"}`},
+		{"list", `{"path":"/wiki"}`},
+		{"list", `{"path":"/wiki/sub/../sub"}`},
 		{"execute", `{"code":"x","language":"go"}`},
 		{"wiki_write", `{"page":"a","content":"b"}`},
 		{"wiki_delete_artifact", `{"mutation_id":"m","artifact_id":"a","expected_revision":1}`},
@@ -174,56 +176,38 @@ func TestLocalOperationCalculatorWithoutProviderCall(t *testing.T) {
 	}
 }
 
-func TestLocalOperationWikiLsAndPermissionGate(t *testing.T) {
+func TestLocalOperationManagedWikiDisabledAndPermissionGate(t *testing.T) {
 	t.Parallel()
-	fs := fakesystem.NewMemory("wsp_1")
-	if err := fs.Write(context.Background(), "/wiki/alpha.md", []byte("alpha")); err != nil {
-		t.Fatalf("seed wiki: %v", err)
-	}
-	if err := fs.Write(context.Background(), "/wiki/beta.md", []byte("beta")); err != nil {
-		t.Fatalf("seed wiki: %v", err)
-	}
-
-	allowed := testTeam(PermissionSet{"list": true})
-	rt := newTestRuntime(&fakeResolver{team: allowed, defaults: map[string]string{RoleOrchestrator: "orch-model"}}, newFakeProvider(nil, nil))
-	rt.SetFilesystem(fs)
-	buf := &EventBuffer{}
-	req := testRequest("cht_local_wiki", testUser("history"))
-	req.LocalOperation = localOp("wiki_ls", `{}`)
-	completion, err := rt.ExecuteTurn(context.Background(), req, buf)
-	if err != nil {
-		t.Fatalf("ExecuteTurn() error = %v", err)
-	}
-	if completion.Status != StatusSucceeded {
-		t.Fatalf("completion.Status = %q, want succeeded", completion.Status)
-	}
-	dones := eventsOfType(buf.Events(), EventAgentTextDone)
-	if len(dones) != 1 {
-		t.Fatalf("agent.text.done count = %d, want 1", len(dones))
-	}
-	if text, _ := dones[0].Payload["text"].(string); !strings.Contains(text, "alpha.md") || !strings.Contains(text, "beta.md") {
-		t.Fatalf("wiki_ls text = %q, want alpha.md and beta.md", text)
-	}
-	toolDone := eventsOfType(buf.Events(), EventAgentToolComplete)
-	if len(toolDone) != 1 || toolDone[0].Payload["is_error"] != false {
-		t.Fatalf("agent.tool.complete = %+v, want one non-error completion", toolDone)
-	}
-
-	denied := testTeam(nil)
-	rtDenied := newTestRuntime(&fakeResolver{team: denied, defaults: map[string]string{RoleOrchestrator: "orch-model"}}, newFakeProvider(nil, nil))
-	rtDenied.SetFilesystem(fs)
-	bufDenied := &EventBuffer{}
-	reqDenied := testRequest("cht_local_wiki_denied", testUser("history"))
-	reqDenied.LocalOperation = localOp("wiki_ls", `{}`)
-	if _, err := rtDenied.ExecuteTurn(context.Background(), reqDenied, bufDenied); err != nil {
-		t.Fatalf("ExecuteTurn denied() error = %v", err)
-	}
-	deniedDones := eventsOfType(bufDenied.Events(), EventAgentTextDone)
-	if len(deniedDones) != 1 {
-		t.Fatalf("agent.text.done count = %d, want 1", len(deniedDones))
-	}
-	if text, _ := deniedDones[0].Payload["text"].(string); !strings.Contains(text, "permission_denied") {
-		t.Fatalf("denied wiki_ls text = %q, want permission_denied", text)
+	for _, tc := range []struct {
+		permissions PermissionSet
+		want        string
+	}{
+		{PermissionSet{"list": true}, "not_configured"},
+		{nil, "permission_denied"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			team := testTeam(tc.permissions)
+			provider := newFakeProvider(nil, nil)
+			rt := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model"}}, provider)
+			buf := &EventBuffer{}
+			req := testRequest("cht_local_wiki", testUser("history"))
+			req.LocalOperation = localOp("wiki_list_categories", `{}`)
+			completion, err := rt.ExecuteTurn(context.Background(), req, buf)
+			if err != nil || completion.Status != StatusSucceeded {
+				t.Fatalf("completion=%+v err=%v", completion, err)
+			}
+			dones := eventsOfType(buf.Events(), EventAgentTextDone)
+			if len(dones) != 1 || !strings.Contains(dones[0].Payload["text"].(string), tc.want) {
+				t.Fatalf("agent.text.done=%+v want %s", dones, tc.want)
+			}
+			toolDone := eventsOfType(buf.Events(), EventAgentToolComplete)
+			if len(toolDone) != 1 || toolDone[0].Payload["is_error"] != true {
+				t.Fatalf("tool.complete=%+v want one denial", toolDone)
+			}
+			if got := provider.CallCount(); got != 0 {
+				t.Fatalf("provider calls = %d, want 0", got)
+			}
+		})
 	}
 }
 
@@ -463,7 +447,7 @@ func TestLocalOperationMemberDirectUsesDerivedPermissions(t *testing.T) {
 		wantErr bool
 	}{
 		{"member calculator allowed by intersection", localMemberOp("calculator", `{"expression":"2 + 3 * 4"}`, "calc"), "14", false},
-		{"member wiki_ls denied without child list", localMemberOp("wiki_ls", `{}`, "reader"), "permission_denied", false},
+		{"member managed Wiki listing denied without child list", localMemberOp("wiki_list_categories", `{}`, "reader"), "permission_denied", false},
 		{"unknown member denied", localMemberOp("calculator", `{"expression":"1+1"}`, "outsider"), "", true},
 		{"unchecked member mismatch denied", localMemberOp("calculator", `{"expression":"1+1"}`, "calc "), "", true},
 		{"malformed plan member denied", localMemberOp("calculator", `{"expression":"1+1"}`, "broken"), "", true},
@@ -527,19 +511,22 @@ func TestBoundLocalOperationResultUTF8Safe(t *testing.T) {
 	}
 }
 
-func TestLocalOperationWikiReadBoundsBeforeEmit(t *testing.T) {
+func TestLocalOperationManagedWikiBoundsBeforeEmit(t *testing.T) {
 	t.Parallel()
-	fs := fakesystem.NewMemory("wsp_1")
 	body := strings.Repeat("é", 200000)
-	if err := fs.Write(context.Background(), "/wiki/big.md", []byte(body)); err != nil {
-		t.Fatalf("seed wiki: %v", err)
-	}
-	team := testTeam(PermissionSet{"read": true})
+	team := testTeam(PermissionSet{"list": true})
 	rt := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model"}}, newFakeProvider(nil, nil))
-	rt.SetFilesystem(fs)
+	rt.SetWiki(&wiki.Service{Domain: ordinaryWikiDomain(func(_ context.Context, _ wiki.Actor, action string, _, output any) error {
+		if action != "list_categories" {
+			return errors.New("unexpected Wiki action")
+		}
+		*output.(*any) = map[string]string{"description": body}
+		return nil
+	})})
 	buf := &EventBuffer{}
 	req := testRequest("cht_local_big", testUser("history"))
-	req.LocalOperation = localOp("wiki_read", `{"page":"big.md"}`)
+	req.LocalOperation = localOp("wiki_list_categories", `{}`)
+	req.Claim = &completions.Claim{Token: "liveclaim", Fence: 7}
 	completion, err := rt.ExecuteTurn(context.Background(), req, buf)
 	if err != nil {
 		t.Fatalf("ExecuteTurn() error = %v", err)

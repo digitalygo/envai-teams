@@ -76,6 +76,8 @@ use App\Actions\v1\Project\DeleteProjectAction;
 use App\Actions\v1\Project\GetProjectAction;
 use App\Actions\v1\Project\IndexProjectAction;
 use App\Actions\v1\Project\LogsProjectAction;
+use App\Actions\v1\Project\ProjectCallsAction;
+use App\Actions\v1\Project\RecentCallsProjectAction;
 use App\Actions\v1\Project\StoreProjectAction;
 use App\Actions\v1\Project\UpdateProjectAction;
 use App\Actions\v1\Project\UsageProjectAction;
@@ -333,6 +335,7 @@ Route::group(['prefix' => 'v1'], function () {
 
     Route::group(['prefix' => 'models', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context:optional', 'verified.human']], function () {
         Route::get('/', IndexModelAction::class);
+
     });
 
     Route::group(['prefix' => 'api-keys', 'middleware' => ['human.session', 'human.bearer', 'auth:web', 'human.session.integrity', 'verified.human', 'human.csrf', 'project.context', 'project.live']], function () {
@@ -350,6 +353,8 @@ Route::group(['prefix' => 'v1'], function () {
         Route::group(['prefix' => '{project}'], function () {
             Route::get('/usage', UsageProjectAction::class);
             Route::get('/logs', LogsProjectAction::class);
+            Route::get('/calls', ProjectCallsAction::class)->middleware('human.bearer');
+            Route::get('/recent-calls', RecentCallsProjectAction::class)->middleware('human.bearer');
         });
     });
 

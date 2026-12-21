@@ -6,12 +6,12 @@ For architecture and normative rules, see the [Shared fixed project skills direc
 
 ## How skill layers interact
 
-Envai Teams exposes three skill layers under `/skills` and through the `skill_list` and `skill_read` tools:
+Envai Teams exposes three skill layers in the agent’s context. Each entry contains an exact title and a short description; `skill_read(title)` returns the complete Markdown.
 
-| Layer | Scope | Runtime path | `skill_list` entry | Agent write access |
+| Layer | Scope | Runtime path | Catalog title | Agent write access |
 | --- | --- | --- | --- | --- |
-| Built-in skills (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`) | Platform runtime | Resolved by name in `skill_read` | `<name> (readonly)` | Never writable; names are reserved against creation in `project_skills` |
-| Shared project skills (`project_skills`) | Project (`prj_<ulid>`) across all its workspaces and teams | Virtual single file `/skills/<name>` | `<name> (readonly, project)` | Never writable (`read_only` on both `skill_write` and generic `write`) |
+| Built-in skills (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`) | Platform runtime | Resolved by name in `skill_read` | `<name>` | Never writable; names are reserved against creation in `project_skills` |
+| Shared project skills (`project_skills`) | Project (`prj_<ulid>`) across all its workspaces and teams | Virtual single file `/skills/<name>` | `<name>` | Never writable (`read_only` on generic `write`) |
 | Workspace skills (`internal/fakesystem`) | Single workspace (`wsp_<ulid>`) | `/skills/<name>` or `/skills/<name>/SKILL.md` in the workspace fake filesystem | `<name>` | Writable when the agent has `can_write_skills: true` and derived `write` permission |
 
 Key runtime rules:
@@ -19,7 +19,7 @@ Key runtime rules:
 - **Precedence (`built-in > project > workspace`)**: built-in skill names are rejected when creating or renaming a project skill. If a project skill and a workspace skill or directory have the same `<name>`, `/skills/<name>` resolves to the project skill for that turn. The workspace file is hidden for that turn without being deleted from the fake filesystem; if you later delete or rename the project skill, subsequent turns see the workspace skill again.
 - **Single virtual file at `/skills/<name>`**: each project skill is mounted as a single file at `/skills/<name>` (not a `/skills/<name>/SKILL.md` directory bundle). Reading or listing `/skills/<name>/<child>` returns `not_a_directory`.
 - **Per-turn snapshot**: the execution gateway loads active `project_skills` rows once per turn after key reauthorization and before title generation or paid model calls. The parent orchestrator and all delegated subagents share that immutable snapshot for the turn, while API or console edits apply starting on the next turn. If loading or validating project skills fails at turn admission, the turn fails closed with `turn.failed` code `project_skills_resolution_failed` before any paid provider call.
-- **Direct orchestrator access and tool permissions**: both the parent orchestrator and delegated subagents can discover and read skills directly when their derived permissions allow it (`skill_list` requires `list` and `skill_read` requires `read`). Native read-only skill access is controlled by those `list` and `read` permissions, not by `tools_enabled`. The parent orchestrator can call `skill_list` and `skill_read` directly on the per-turn snapshot without delegating to a subagent, while generic filesystem tools (`read`, `list`, `stat`) remain subagent tools and the parent does not gain generic filesystem, wiki, write (`write` or `skill_write`), `execute`, or server tools. Runtime prompts include only guidance to discover and read skills on demand and never auto-inject full project skill Markdown content into the prompt.
+- **Direct orchestrator access and tool permissions**: the orchestrator and delegated agents with derived `read` receive the catalog automatically and can call `skill_read(title)`. This does not depend on `tools_enabled`. A project description comes from the configured description (or Markdown frontmatter when blank). Workspace descriptions come from Markdown frontmatter. Entries without descriptions get a short scope label. Markdown bodies are loaded only on demand.
 - **Lifecycle and cleanup**: deleting a single workspace (`DELETE /api/v1/workspaces/{workspace_id}`) leaves `project_skills` intact. Deleting a project (`DELETE /api/v1/projects/{project_id}`) or company (`DELETE /api/v1/companies/{company_id}`) hard-deletes all `project_skills` rows for that project during the transactional access cut.
 
 ## Validation rules
@@ -27,7 +27,7 @@ Key runtime rules:
 | Field | Constraints |
 | --- | --- |
 | `name` | Required on `POST`, optional on `PUT`. 1 to 64 ASCII characters matching `^[a-z][a-z0-9_-]{0,63}$`. Must be unique within the project (`(project_id, name)`) and must not be one of the eight reserved built-in names (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`). |
-| `description` | Optional and nullable on `POST` and `PUT`. Up to 65,535 Unicode characters with no NUL (`\0`) bytes. |
+| `description` | Required and non-blank on `POST`. On `PUT`, omit it only if the stored description is already non-blank; a legacy skill must receive a description before it can be saved. Valid UTF-8, up to 65,535 characters, without NUL (`\0`) bytes. |
 | `content` | Required on `POST`, optional (non-null when present) on `PUT`. Valid UTF-8 Markdown up to 65,535 Unicode characters with at least one non-whitespace character and no NUL (`\0`) bytes. Leading, trailing, and internal whitespace and line breaks are preserved verbatim. |
 | Prohibited body fields | `id`, `project_id`, `created_by_user_id`, `user_id`, `workspace_id`, `company_id`, `created_at`, and `updated_at` use Laravel `prohibited` validation: non-empty values are rejected with `422 Unprocessable Entity`, while null or empty values are ignored because store and update actions both whitelist only `name`, `description`, and `content`. Creation alone assigns `project_id` and nullable `created_by_user_id` from the trusted `ProjectContext`; updates never change either. |
 
@@ -98,7 +98,7 @@ If `{skill_id}` does not exist or belongs to another project, the endpoint retur
 
 ### 4. Update a project skill (`PUT /api/v1/projects/{project_id}/skills/{skill_id}`)
 
-`PUT` accepts partial updates (`name`, `description`, and `content` are each optional when updating):
+`PUT` accepts partial updates. Omit `description` to keep a valid existing description. Legacy skills can still be read; to update one without a description, supply it alongside any other changes:
 
 ```bash
 jq -n '{
@@ -136,7 +136,7 @@ unset ENVAI_API_KEY
 Signed-in users with project access can manage shared project skills in the web console at `/console/skills/?company=<cmp_id>&project=<prj_id>` (**Skill di progetto** in the sidebar):
 
 - Search skills by name, description, or Markdown content, or click **Crea skill** (`?skill=new`) to open the creation form.
-- Edit the skill name, optional description, and plain-text Markdown content in a `<Textarea>` (the console never renders skill Markdown as raw HTML and preserves whitespace).
+- Edit the skill name, required description, and plain-text Markdown content in a `<Textarea>` (the console never renders skill Markdown as raw HTML and preserves whitespace).
 - Badges (`Sola lettura per gli agenti`) indicate that agents read the skill without write access, while authorized human sessions can edit or delete it with confirmation.
 - Unsaved drafts and in-flight saves or deletes are guarded against accidental navigation or scope switching.
 

@@ -497,6 +497,7 @@ services:
             - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}:/workspace"
             - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}-bun-cache:/bun-cache"
             - ./apps/console/src:/workspace/src:ro
+            - ./apps/console/public:/workspace/public:ro
             - ./apps/console/messages:/workspace/messages:ro
             - ./apps/console/tests:/workspace/tests:ro
             - ./apps/console/package.json:/workspace/package.json:ro
@@ -548,6 +549,7 @@ services:
             - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}:/workspace"
             - "${CONSOLE_WORKSPACE:-./apps/console/.container-work}-bun-cache:/bun-cache"
             - ./apps/console/src:/workspace/src:ro
+            - ./apps/console/public:/workspace/public:ro
             - ./apps/console/messages:/workspace/messages:ro
             - ./apps/console/tests:/workspace/tests:ro
             - ./apps/console/e2e:/workspace/e2e:ro

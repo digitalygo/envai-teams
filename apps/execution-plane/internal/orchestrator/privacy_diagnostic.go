@@ -209,9 +209,12 @@ func logAssistantProtectionSuccess(rejection privacyRejection) {
 	log.Printf("pii_protection_succeeded stage=assistant_response outcome=succeeded duration_ms=%d turn_correlation=%s has_tool_calls=%t proposed_tool_calls=%d", capPrivacyDiagnosticDurationMS(rejection.durationMS), correlation, rejection.hasToolCalls, capPrivacyDiagnosticCount(rejection.proposedToolCalls))
 }
 
-func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, err error, detail string, diagnostic *privacyArgumentsDiagnostic, duration time.Duration) {
+func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, toolName string, err error, detail string, diagnostic *privacyArgumentsDiagnostic, duration time.Duration) {
+	if _, approved := approvedBudgetMindTools[toolName]; !approved && !fixedPrivacyToolAllowlist[toolName] {
+		toolName = "unavailable"
+	}
 	kind := privacyRejectedKind(detail, diagnostic.numericKind)
-	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn))
+	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
 }
 
 func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
@@ -230,6 +233,25 @@ func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, messag
 		log.Printf("pii_protection_failed stage=parent_tool_history record=%s rejected_field=%s reason=%s outcome=failed duration_ms=%d turn_correlation=%s", record, field, privacyProtectionFailureReason(err), privacyDiagnosticDurationMS(time.Since(startedAt)), privacyTurnCorrelation(ctx, turn))
 	}
 	return protected, err
+}
+
+func logPrivacyRequestMessageFailure(ctx context.Context, turn *pii.Turn, role string, rejection privacyRejection) {
+	switch role {
+	case "system", "user", "assistant", "tool":
+	default:
+		role = "unknown"
+	}
+	field := "unspecified"
+	switch rejection.field {
+	case "content", "tool_call_id", "tool_call_name", "tool_call_arguments":
+		field = rejection.field
+	}
+	toolName := "unavailable"
+	if fixedPrivacyToolAllowlist[rejection.toolName] {
+		toolName = rejection.toolName
+	}
+	kind := privacyRejectedKind(rejection.detail, rejection.numericKind)
+	log.Printf("pii_request_message_rejected role=%s rejected_field=%s rejected_kind=%s tool_name=%s turn_correlation=%s", role, field, kind, toolName, privacyTurnCorrelation(ctx, turn))
 }
 
 func logPrivacyProtectionRequestSuccess(ctx context.Context, turn *pii.Turn, duration time.Duration) {
@@ -274,6 +296,7 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"cron":                            true,
 	"delegate_task":                   true,
 	"delete_artifact":                 true,
+	"delete_file":                     true,
 	"exa_contents":                    true,
 	"exa_search":                      true,
 	"execute":                         true,
@@ -293,10 +316,8 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"wiki_delete_artifact":            true,
 	"wiki_get_category_index":         true,
 	"wiki_list_categories":            true,
-	"wiki_ls":                         true,
 	"wiki_mutation_status":            true,
 	"wiki_query_category_index":       true,
-	"wiki_read":                       true,
 	"wiki_read_artifact":              true,
 	"wiki_read_source":                true,
 	"wiki_remove_artifact_reference":  true,
@@ -304,7 +325,6 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"wiki_search_artifacts":           true,
 	"wiki_update_artifact":            true,
 	"wiki_upsert_raw_reference":       true,
-	"wiki_write":                      true,
 	"write":                           true,
 }
 

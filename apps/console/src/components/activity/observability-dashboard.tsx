@@ -11,6 +11,8 @@ import {
   type ObservationSeries,
 } from '@/components/activity/observability-charts';
 import type { ActivityObservability, ActivityObservabilityDay } from '@/lib/activity/observability';
+import { activityBuckets, type ActivityGrouping } from '@/lib/activity/buckets';
+import type { ActivityWindow } from '@/lib/activity/service';
 import { isSafeReportKeyId } from '@/lib/activity/url-state';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 
@@ -39,17 +41,21 @@ function ObservationCard({
   );
 }
 
-function dailyPoints(days: ActivityObservabilityDay[]) {
-  return days.map((day) => ({
-    label: day.date,
-    values: {
-      event_count: day.event_count,
-      tool_start_count: day.tool_start_count,
-      file_read_start_count: day.file_read_start_count,
-      turn_failure_count: day.turn_failure_count,
-      agent_failure_count: day.agent_failure_count,
-      tool_failure_count: day.tool_failure_count,
-    },
+const dailyMeasures = [
+  'event_count',
+  'tool_start_count',
+  'file_read_start_count',
+  'turn_failure_count',
+  'agent_failure_count',
+  'tool_failure_count',
+] as const;
+
+function dailyPoints(days: ActivityObservabilityDay[], grouping: ActivityGrouping) {
+  return activityBuckets(days, grouping).map((bucket) => ({
+    label: bucket.label,
+    values: Object.fromEntries(
+      dailyMeasures.map((key) => [key, bucket.days.reduce((total, day) => total + day[key], 0)]),
+    ),
   }));
 }
 
@@ -116,14 +122,32 @@ export function ObservationKeyFilter({
 export function ObservationVolume({
   report,
   selectedDay,
+  grouping,
   onSelectDay,
+  onBucket,
 }: {
   report: ActivityObservability;
   selectedDay: string;
+  grouping: ActivityGrouping;
   onSelectDay: (day: string) => void;
+  onBucket: (window: ActivityWindow) => void;
 }) {
   const t = useTranslations('activity');
   const [metric, setMetric] = useState('event_count');
+  const buckets = activityBuckets(report.daily, grouping);
+  const selectedLabel =
+    buckets.find(({ from, to }) => selectedDay >= from && selectedDay <= to)?.label ?? '';
+
+  function selectBucket(label: string) {
+    if (label === '') {
+      onSelectDay('');
+      return;
+    }
+    const bucket = buckets.find((item) => item.label === label);
+    if (bucket === undefined) return;
+    if (bucket.from === bucket.to) onSelectDay(bucket.from);
+    else onBucket({ from: bucket.from, to: bucket.to });
+  }
   const labels: Record<string, string> = {
     event_count: t('observedEvents'),
     tool_start_count: t('observedTools'),
@@ -132,7 +156,7 @@ export function ObservationVolume({
   return (
     <ObservationCard
       title={t('eventVolume')}
-      hint={t('eventVolumeHint')}
+      hint={t(grouping === 'day' ? 'eventVolumeHint' : 'eventVolumeGroupedHint')}
       action={
         <label className="flex items-center gap-2 text-xs text-ink-muted">
           {t('chartMeasure')}
@@ -167,10 +191,11 @@ export function ObservationVolume({
       </p>
       <ObservationTrend
         title={t('eventVolume')}
-        points={dailyPoints(report.daily)}
+        points={dailyPoints(report.daily, grouping)}
+        axisLabel={t(grouping === 'day' ? 'day' : 'bucketWindow')}
         series={[{ key: metric, label: labels[metric]!, className: 'bg-accent' }]}
-        selectedDay={selectedDay}
-        onSelectDay={onSelectDay}
+        selectedDay={selectedLabel}
+        onSelectDay={selectBucket}
       />
     </ObservationCard>
   );
@@ -178,9 +203,11 @@ export function ObservationVolume({
 
 export function ObservabilityDashboard({
   report,
+  grouping,
   eventsHref,
 }: {
   report: ActivityObservability;
+  grouping: ActivityGrouping;
   eventsHref: (type?: string) => string;
 }) {
   const t = useTranslations('activity');
@@ -281,7 +308,8 @@ export function ObservabilityDashboard({
         </dl>
         <ObservationTrend
           title={t('observedFailures')}
-          points={dailyPoints(report.daily)}
+          points={dailyPoints(report.daily, grouping)}
+          axisLabel={t(grouping === 'day' ? 'day' : 'bucketWindow')}
           series={failureSeries}
         />
         {report.failures.tool_result_unknown_status_count > 0 && (
@@ -352,7 +380,8 @@ export function ObservabilityDashboard({
           <div className="grid min-w-0 gap-6 lg:grid-cols-[2fr_1fr]">
             <ObservationTrend
               title={t('fileReadActivity')}
-              points={dailyPoints(report.daily)}
+              points={dailyPoints(report.daily, grouping)}
+              axisLabel={t(grouping === 'day' ? 'day' : 'bucketWindow')}
               series={[
                 { key: 'file_read_start_count', label: t('observedReads'), className: 'bg-accent' },
               ]}

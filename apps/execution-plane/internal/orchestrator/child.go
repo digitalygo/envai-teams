@@ -27,6 +27,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	if err := child.st.reauthorizeAdmission(); err != nil {
 		return "", err
 	}
+	if child.clientProvider == nil {
+		reasoningCtx, err := agentReasoningContext(ctx, member.Agent)
+		if err != nil {
+			return "", err
+		}
+		ctx = reasoningCtx
+	}
 	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
 	ctx = usage.WithCostObserver(ctx, &child.costs)
@@ -37,7 +44,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	// The code executor is resolved once per child and used for both tool
 	// building and tool execution, so every execute call of this session
 	// shares the same Sprite sandbox.
-	ce := rt.CodeExecutor()
+	var ce CodeExecutor
+	if !member.wikiLookup {
+		ce = rt.CodeExecutor()
+	}
 	sessionActive := false
 	var sessionIntent usage.Intent
 	var sessionReservation billing.Reservation
@@ -84,6 +94,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	hasAttachments := false
 	childFiles := make([]Message, 0)
 	for _, message := range child.st.req.Messages {
+		if member.wikiLookup {
+			break
+		}
 		if message.Attachment && len(message.Files) == 0 {
 			hasAttachments = true
 			prompt += "\n\nAttached source context:\n" + message.Content
@@ -110,7 +123,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 	}
 	history := []Message{
-		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
+		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived) + skillCatalogPrompt(derived.Allowed("read"), child.st.skillCatalog)},
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
@@ -140,6 +153,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			}
 			tools = append(tools, tool)
 		}
+	}
+	if member.wikiLookup {
+		history[0].Content = member.Agent.SystemPrompt
+		tools = wikiLookupTools()
 	}
 	allowedTools := map[string]bool{}
 	for _, tool := range tools {
@@ -304,15 +321,6 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
-				if tc.Name == deleteArtifactToolName {
-					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
-					if err != nil {
-						return "", err
-					}
-					child.addToolCall()
-					history = append(history, approvedToolResultMessage(originalCall, output))
-					continue
-				}
 				if child.st.req.PrivacyTurn != nil && !internalResolved {
 					resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
 					if resolveErr != nil {
@@ -320,6 +328,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", PrivacyBoundaryError(resolveErr)
 					}
 					toolCall = resolved
+				}
+				if isArtifactDeleteCall(toolCall) {
+					output, _, err := runDeleteArtifactToTarget(ctx, child.st, child.agent, tc, toolCall, deleteArtifactAllowed(child.derived, member.Agent))
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, approvedToolResultMessage(originalCall, output))
+					continue
 				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{
@@ -339,7 +356,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
 					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
-					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, toolCall)
+					content, _, isError, usage = rt.executeAgentTool(ctx, child.st.fs, ce, toolCall, member.Agent.CanWriteSkills)
 				}
 				if ctx.Err() != nil {
 					return "", errChildCancelled

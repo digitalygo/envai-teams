@@ -69,6 +69,7 @@ export function ApiKeysManager({
   const submittingRef = useRef(false);
   const createDialogOpenRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const expirationInputRef = useRef<HTMLSelectElement>(null);
   const limitAmountInputRef = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
@@ -122,9 +123,10 @@ export function ApiKeysManager({
 
   const createPending = createMutation.isPending;
   const busy = createPending || revokePending;
-  const nameIssues = apiKeyFormIssues(formState);
+  const formIssues = apiKeyFormIssues(formState);
+  const nameIssues = formIssues.filter((issue) => issue !== 'expirationRequired');
   const limitIssues = canConfigureLimit ? apiKeyLimitFormIssues(limitState) : [];
-  const issues = [...nameIssues, ...limitIssues];
+  const issues = [...formIssues, ...limitIssues];
   const dirty = isApiKeyFormDirty(formState) || isApiKeyLimitFormDirty(limitState);
   useDraftGuard({
     dirty,
@@ -138,6 +140,8 @@ export function ApiKeysManager({
         return t('create.errors.nameRequired');
       case 'nameTooLong':
         return t('create.errors.nameTooLong');
+      case 'expirationRequired':
+        return t('create.errors.expirationRequired');
       default:
         return t(`create.limit.errors.${issue}`);
     }
@@ -169,19 +173,27 @@ export function ApiKeysManager({
       nameInputRef.current?.focus();
       return;
     }
+    const expiresAt = formState.expiresAt;
+    if (expiresAt === '') {
+      expirationInputRef.current?.focus();
+      return;
+    }
     if (limitIssues.length > 0) {
       limitAmountInputRef.current?.focus();
       return;
     }
     submittingRef.current = true;
     createMutation.mutate(
-      apiKeyCreatePayload(formState, canConfigureLimit ? limitState : undefined),
+      apiKeyCreatePayload({ ...formState, expiresAt }, canConfigureLimit ? limitState : undefined),
     );
   }
 
   const validationFields =
     createMutation.error?.kind === 'validation' ? createMutation.error.fields : null;
   const serverNameError = validationFields?.name?.[0];
+  const expirationError =
+    validationFields?.expires_at?.[0] ??
+    (submitted && formState.expiresAt === '' ? issueMessage('expirationRequired') : null);
   const clientNameIssue = submitted ? nameIssues[0] : undefined;
   const clientNameError = clientNameIssue === undefined ? null : issueMessage(clientNameIssue);
   const hasBlockingIssues = submitted && issues.length > 0;
@@ -249,6 +261,8 @@ export function ApiKeysManager({
             )}
             <CreateApiKeyForm
               nameInputRef={nameInputRef}
+              expirationInputRef={expirationInputRef}
+              expirationError={expirationError}
               name={formState.name}
               expiresAt={formState.expiresAt}
               clientNameError={clientNameError}

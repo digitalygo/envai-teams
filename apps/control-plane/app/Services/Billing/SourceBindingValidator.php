@@ -351,6 +351,10 @@ final class SourceBindingValidator
             ->first();
 
         if ($observation === null) {
+            if ($observationId !== null && $invocation?->provider === 'openrouter') {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
             return SettlementEvidence::unknown(null, null, 'usage:'.$reservation->invocation_id.':none', 'unknown_cost');
         }
 
@@ -358,29 +362,45 @@ final class SourceBindingValidator
             throw new BillingException('billing_settlement_mismatch', 409);
         }
 
-        $key = 'usage:'.$observation->getKey();
+        $id = (string) $observation->getKey();
+        $key = 'usage:'.$id;
+        $openRouter = $invocation?->provider === 'openrouter';
+        if ($openRouter && $reservation->status === BillingReservation::STATUS_SETTLED
+            && $reservation->settlement_source_id === $id && $reservation->settlement_key === $key) {
+            return SettlementEvidence::known(
+                Money::fromDecimal($reservation->settled_amount),
+                $reservation->source_amount,
+                $reservation->source_currency,
+                $id,
+                $key,
+            );
+        }
+
         $currency = is_string($observation->currency) ? strtoupper($observation->currency) : null;
         $amount = $observation->amount === null ? null : Money::fromDecimal((string) $observation->amount);
+        $reason = match (true) {
+            $observation->provenance === 'unknown', $amount === null, $currency === null => 'unknown_cost',
+            $amount->isNegative() => 'negative_cost',
+            ! $this->config->supportsProviderCostCurrency($currency) => 'unsupported_currency',
+            $openRouter && $observation->provenance !== 'provider_reported' => 'unknown_cost',
+            default => null,
+        };
 
-        if ((string) $observation->provenance === 'unknown' || $amount === null || $currency === null) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unknown_cost');
+        $source = $reason === null ? $amount : null;
+        $charge = $source;
+        if ($openRouter && ! $source?->isZero()) {
+            $catalog = ModelCatalogCharge::frozenAmount($invocation->metadata['billing_tariff'] ?? null, $observation->units);
+            if ($catalog !== null && ($source === null || $catalog->compare($source) > 0)) {
+                $charge = $catalog;
+            }
+            if ($charge === null && ModelCatalogCharge::hasCompleteUsage($observation->units)) {
+                $reason = 'missing_pricing';
+            }
         }
 
-        if ($amount->isNegative()) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'negative_cost');
-        }
-
-        if (! $this->config->supportsProviderCostCurrency($currency)) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unsupported_currency');
-        }
-
-        return SettlementEvidence::known(
-            $amount,
-            $amount->toDecimalString(),
-            $currency,
-            (string) $observation->getKey(),
-            $key,
-        );
+        return $charge === null
+            ? SettlementEvidence::unknown($currency, $id, $key, $reason)
+            : SettlementEvidence::known($charge, $source?->toDecimalString(), $currency, $id, $key);
     }
 
     private function mediaSettlementEvidence(BillingReservation $reservation, ?string $observationId): SettlementEvidence

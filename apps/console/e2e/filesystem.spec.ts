@@ -114,7 +114,7 @@ async function setupWorkspaceApi(page: Page, requests: LoggedRequest[]) {
               entries.set(name, descriptor(directoryPath, 'directory'));
             }
           }
-          for (const [filePath, content] of files) {
+          for (const filePath of files.keys()) {
             if (!filePath.startsWith(prefix)) {
               continue;
             }
@@ -242,17 +242,21 @@ test.describe('workspace files', () => {
     await page.goto(workspaceUrl('/skills'));
     await page.getByRole('button', { name: 'Crea skill' }).click();
     await page.getByLabel('Nome della skill').fill('Review guide');
-    await page.getByRole('button', { name: 'Crea skill' }).last().click();
+    const createSkill = page.getByRole('button', { name: 'Crea skill' }).last();
+    await expect(createSkill).toBeDisabled();
+    await page.getByLabel('Descrizione della skill').fill('Usala per la revisione.');
+    await createSkill.click();
     await expect(page).toHaveURL(/path=%2Fskills%2Freview-guide%2FSKILL.md/);
     await expect(page.getByRole('textbox', { name: 'Contenuto del file' })).toHaveValue(
-      '# Review guide\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n',
+      '---\nname: "review-guide"\ndescription: "Usala per la revisione."\n---\n\n# Review guide\n',
     );
 
     const createRequest = requests.find((request) => request.method === 'POST');
     expect(createRequest?.headers['x-envai-project-id']).toBe(demoProject.id);
     expect(createRequest?.body).toEqual({
       path: '/skills/review-guide/SKILL.md',
-      content: '# Review guide\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n',
+      content:
+        '---\nname: "review-guide"\ndescription: "Usala per la revisione."\n---\n\n# Review guide\n',
     });
 
     const invalidRequestCount = requests.filter((request) => request.url.includes('/files')).length;

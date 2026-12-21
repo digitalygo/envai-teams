@@ -11,7 +11,7 @@ const ScaleDownSummaryModel = "scaledown/summarize"
 
 type ProviderRouting struct {
 	Order             []string          `json:"order,omitempty"`
-	Only              []string          `json:"only"`
+	Only              []string          `json:"only,omitempty"`
 	AllowFallbacks    *bool             `json:"allow_fallbacks"`
 	MaxPrice          *ProviderMaxPrice `json:"max_price,omitempty"`
 	RequireParameters *bool             `json:"require_parameters,omitempty"`

@@ -138,6 +138,14 @@ func (r *ModelRouter) SetBillingLedger(ledger BillingLedger) {
 	}
 }
 
+func (r *ModelRouter) SetOpenRouterCatalogRouting(resolver OpenRouterCatalogRouting) {
+	if setter, ok := r.adapters[OpenRouterAdapter].(interface {
+		SetOpenRouterCatalogRouting(OpenRouterCatalogRouting)
+	}); ok {
+		setter.SetOpenRouterCatalogRouting(resolver)
+	}
+}
+
 func (r *ModelRouter) SetFileResolver(resolver FileResolver) {
 	for _, adapter := range r.adapters {
 		if setter, ok := adapter.(interface{ SetFileResolver(FileResolver) }); ok {

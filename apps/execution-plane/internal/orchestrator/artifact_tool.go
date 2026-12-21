@@ -11,19 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 const deleteArtifactToolName = "delete_artifact"
-
-func deleteArtifactTool() Tool {
-	return Tool{Kind: ToolKindServer, Name: deleteArtifactToolName, Description: "Deletes a file under /artifact. File only: directories and paths outside /artifact are rejected.", Parameters: map[string]any{
-		"type": "object", "required": []string{"path"}, "additionalProperties": false,
-		"properties": map[string]any{"path": map[string]any{"type": "string"}},
-	}}
-}
 
 func isArtifactDescendant(p string) bool {
 	return fakesystem.IsArtifactDescendant(p)
@@ -234,20 +226,33 @@ func deleteArtifactPayload(ctx context.Context, st *turnState, raw string) (map[
 }
 
 func runDeleteArtifact(ctx context.Context, st *turnState, agent *AgentRef, tc ToolCall, allowed bool) (string, bool, error) {
+	return runDeleteArtifactToTarget(ctx, st, agent, tc, tc, allowed)
+}
+
+func runDeleteArtifactToTarget(ctx context.Context, st *turnState, agent *AgentRef, public, internal ToolCall, allowed bool) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", true, err
 	}
 	callID := NewCallID()
 	started := time.Now()
-	if err := st.emit(EventAgentToolStart, agent, map[string]any{"call_id": callID, "tool_name": deleteArtifactToolName, "kind": ToolKindServer, "args": parsedArgsOrEmpty(tc.Arguments)}); err != nil {
+	if err := st.emit(EventAgentToolStart, agent, map[string]any{"call_id": callID, "tool_name": deleteWorkspaceFileToolName, "kind": ToolKindKnowledge, "args": parsedArgsOrEmpty(public.Arguments)}); err != nil {
 		return "", true, err
 	}
 	var payload map[string]any
 	var err error
 	if !allowed {
-		err = toolErr("permission_denied", deleteArtifactToolName+" is not permitted for this agent")
+		err = toolErr("permission_denied", deleteWorkspaceFileToolName+" is not permitted for this artifact")
 	} else {
-		payload, err = deleteArtifactPayload(ctx, st, tc.Arguments)
+		publicTarget, ok := artifactWriteTarget(public)
+		publicPath, valid := publicArtifactWritePath(publicTarget)
+		if !ok || !valid {
+			err = toolErr("artifact_path_invalid", "path must identify a file inside /artifact")
+		} else {
+			payload, err = deleteArtifactPayload(ctx, st, internal.Arguments)
+			if err == nil {
+				payload["path"] = publicPath
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return "", true, ctx.Err()
@@ -263,15 +268,6 @@ func runDeleteArtifact(ctx context.Context, st *turnState, agent *AgentRef, tc T
 	return content, failed, err
 }
 
-func hasClientTool(defs []clienttools.Definition, name string) bool {
-	for _, def := range defs {
-		if def.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 func deleteArtifactAllowed(derived subagent.PermissionSet, def AgentDefinition) bool {
 	if !derived.Allowed("write") {
 		return false
@@ -285,8 +281,16 @@ func deleteArtifactAllowed(derived subagent.PermissionSet, def AgentDefinition) 
 	return true
 }
 
-func (rt *Runtime) executeChildDeleteArtifactTool(ctx context.Context, child *childTask, tc ToolCall) (string, bool, error) {
-	return runDeleteArtifact(ctx, child.st, child.agent, tc, deleteArtifactAllowed(child.derived, child.member.Agent))
+func isArtifactDeleteCall(tc ToolCall) bool {
+	if tc.Name != deleteWorkspaceFileToolName {
+		return false
+	}
+	p, ok := artifactWriteTarget(tc)
+	if !ok {
+		return false
+	}
+	_, err := cleanArtifactPath(p)
+	return err == nil
 }
 
 func artifactWriteError(p string, err error) string {

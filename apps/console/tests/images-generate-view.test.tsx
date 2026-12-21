@@ -1065,7 +1065,7 @@ describe('ImageGenerateView', () => {
     expect(submitMock).not.toHaveBeenCalled();
   });
 
-  it('displays EUR instead of USD for price_classes average_price while preserving native EUR, other currencies, and null values', async () => {
+  it('shows model price class labels without exposing provider or mixed-currency average amounts', async () => {
     modelsMock.mockResolvedValueOnce([
       {
         model: 'google/nano-banana-2',
@@ -1108,13 +1108,14 @@ describe('ImageGenerateView', () => {
 
     renderWithProviders(<ImageGenerateView />);
 
-    expect(await screen.findByText('~0.064833 EUR')).toBeInTheDocument();
-    expect(screen.getByText('~0.120000 EUR')).toBeInTheDocument();
-    expect(screen.getByText('~0.250000 GBP')).toBeInTheDocument();
+    expect(await screen.findByText('Classi di prezzo')).toBeInTheDocument();
+    expect(screen.getByText('1K')).toBeInTheDocument();
+    expect(screen.getByText('2K')).toBeInTheDocument();
+    expect(screen.getByText('4K')).toBeInTheDocument();
     expect(screen.getByText('Null currency')).toBeInTheDocument();
     expect(screen.getByText('Null amount')).toBeInTheDocument();
-    expect(screen.queryByText(/0\.010000/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/USD/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0\.064833|0\.120000|0\.250000|0\.010000/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\b(?:USD|EUR|GBP)\b/i)).not.toBeInTheDocument();
   });
 
   it('handles Laravel int model_settings (OpenAI and Recraft number_of_images) as safe integers and blocks invalid or out-of-range edits without fallback', async () => {

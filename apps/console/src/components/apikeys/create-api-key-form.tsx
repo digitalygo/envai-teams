@@ -14,8 +14,10 @@ import { apiKeyExpirationSchema, type ApiKeyExpiration } from '@/lib/apikeys/sch
 
 export type CreateApiKeyFormProps = {
   nameInputRef: RefObject<HTMLInputElement | null>;
+  expirationInputRef: RefObject<HTMLSelectElement | null>;
   name: string;
-  expiresAt: ApiKeyExpiration;
+  expiresAt: ApiKeyExpiration | '';
+  expirationError: string | null;
   clientNameError: string | null;
   serverNameError: string | null;
   busy: boolean;
@@ -59,10 +61,17 @@ export function CreateApiKeyForm(props: CreateApiKeyFormProps) {
             />
           )}
         </Field>
-        <Field id="api-key-create-expiration" label={t('expiration')} hint={t('expirationHint')}>
+        <Field
+          id="api-key-create-expiration"
+          label={t('expiration')}
+          hint={t('expirationHint')}
+          error={props.expirationError ?? undefined}
+        >
           {(control) => (
             <Select
               {...control}
+              ref={props.expirationInputRef}
+              required
               value={props.expiresAt}
               onChange={(event) => {
                 const next = expirationOptions.find((option) => option === event.target.value);
@@ -71,6 +80,9 @@ export function CreateApiKeyForm(props: CreateApiKeyFormProps) {
                 }
               }}
             >
+              <option value="" disabled>
+                {t('expirationPlaceholder')}
+              </option>
               {expirationOptions.map((option) => (
                 <option key={option} value={option}>
                   {t(`expirationOptions.${option}`)}

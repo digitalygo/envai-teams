@@ -15,38 +15,38 @@ describe('Delete workspace file endpoint', function (): void {
     it('deletes a file without recursion', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => 'old'], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([$prefix.'/docs/guide.md' => 'old'], [$prefix, $prefix.'/docs']);
 
-        $response = $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md");
+        $response = $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md");
 
         $response
             ->assertStatus(204)
             ->assertNoContent();
 
-        $fake->assertCommandSent('rm', ['path' => $prefix.'/wiki/guide.md', 'recursive' => false]);
+        $fake->assertCommandSent('rm', ['path' => $prefix.'/docs/guide.md', 'recursive' => false]);
     });
 
     it('deletes a directory recursively when requested', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/wiki', $prefix.'/wiki/sub']);
+        $fake = new FakeFilesystemHttpFake([], [$prefix, $prefix.'/docs', $prefix.'/docs/sub']);
 
-        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/sub&recursive=true")
+        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/sub&recursive=true")
             ->assertStatus(204)
             ->assertNoContent();
 
-        $fake->assertCommandSent('rm', ['path' => $prefix.'/wiki/sub', 'recursive' => true]);
+        $fake->assertCommandSent('rm', ['path' => $prefix.'/docs/sub', 'recursive' => true]);
     });
 
     it('round-trips a deletion through index', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => 'old'], [$prefix, $prefix.'/wiki']);
+        new FakeFilesystemHttpFake([$prefix.'/docs/guide.md' => 'old'], [$prefix, $prefix.'/docs']);
 
-        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md")
+        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md")
             ->assertStatus(204);
 
-        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md")
+        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md")
             ->assertStatus(404)
             ->assertJsonPath('error.type', 'file_not_found');
     });
@@ -88,7 +88,7 @@ describe('Delete workspace file endpoint', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
-        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md&recursive=banana")
+        $this->actingAs($user)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md&recursive=banana")
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
     });
@@ -96,7 +96,7 @@ describe('Delete workspace file endpoint', function (): void {
     it('returns 401 for unauthenticated requests', function (): void {
         new FakeFilesystemHttpFake;
 
-        $this->deleteJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki/guide.md')
+        $this->deleteJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs/guide.md')
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
@@ -117,7 +117,7 @@ describe('Delete workspace file endpoint', function (): void {
         $intruder = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($intruder)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md")
+        $this->actingAs($intruder)->deleteJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md")
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 
@@ -129,7 +129,7 @@ describe('Delete workspace file endpoint', function (): void {
         $user = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($user)->deleteJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/wiki/guide.md')
+        $this->actingAs($user)->deleteJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files?path=/docs/guide.md')
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 

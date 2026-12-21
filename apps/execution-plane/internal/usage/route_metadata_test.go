@@ -59,3 +59,31 @@ func TestRouteMetadataSurvivesPreparationAndSpool(t *testing.T) {
 		t.Fatalf("identity route retained internal metadata: %+v", identityMetadata)
 	}
 }
+
+func TestReasoningEffortPersistsOnlySelectedOpenRouterLevel(t *testing.T) {
+	base := WithScope(context.Background(), usageScopeFixture())
+	if _, err := WithReasoningEffort(base, "unknown"); err != ErrInvalidReasoningEffort {
+		t.Fatal(err)
+	}
+	recorder := &routeRecorder{}
+	intent, err := Prepare(base, recorder, "openrouter", "account", "model", "")
+	if err != nil || intent.ReasoningEffort != DefaultReasoningEffort {
+		t.Fatalf("default effort = %+v %v", intent, err)
+	}
+	high, err := WithReasoningEffort(base, "high")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, err = Prepare(high, recorder, "openrouter", "account", "model", "")
+	if err != nil || intent.ReasoningEffort != "high" {
+		t.Fatalf("selected effort = %+v %v", intent, err)
+	}
+	var metadata map[string]string
+	if err := json.Unmarshal(invocationMetadata(intent), &metadata); err != nil || metadata["reasoning_effort"] != "high" {
+		t.Fatalf("stored effort = %+v %v", metadata, err)
+	}
+	intent, err = Prepare(high, recorder, "other", "account", "model", "")
+	if err != nil || intent.ReasoningEffort != "" {
+		t.Fatalf("unrelated provider effort = %+v %v", intent, err)
+	}
+}

@@ -80,7 +80,7 @@ const createdSkill: ProjectSkill = {
   ...skill,
   id: 'skl-created',
   name: 'new-guide',
-  description: null,
+  description: '  Descrizione  ',
   content: '# Nuova guida\n',
 };
 
@@ -336,6 +336,7 @@ describe('project skill editor', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(skillsMessages.editor.errors.summary);
     expect(screen.getByLabelText(skillsMessages.editor.name)).toHaveFocus();
     expect(screen.getByText(skillsMessages.editor.errors.nameInvalid)).toBeInTheDocument();
+    expect(screen.getByText(skillsMessages.editor.errors.descriptionRequired)).toBeInTheDocument();
     expect(screen.getByText(skillsMessages.editor.errors.contentRequired)).toBeInTheDocument();
     expect(mockedCreate).not.toHaveBeenCalled();
   });
@@ -407,6 +408,43 @@ describe('project skill editor', () => {
     expect(rendered.queryClient.getQueryData(projectSkillQueryKey(scope, createdSkill.id))).toEqual(
       createdSkill,
     );
+  });
+
+  it('keeps a legacy description empty and requires a real value before saving edits', async () => {
+    const legacy = { ...skill, description: null };
+    mockedGet.mockResolvedValueOnce(legacy);
+    const user = userEvent.setup();
+    renderSkills(`company=cmp-a&project=prj-a&skill=${legacy.id}`);
+    const description = await screen.findByLabelText(skillsMessages.editor.description);
+    expect(description).toHaveValue('');
+    expect(description).toHaveAttribute('aria-required', 'true');
+    await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveEdit }));
+    expect(description).toHaveFocus();
+    expect(mockedUpdate).not.toHaveBeenCalled();
+    mockedUpdate.mockResolvedValueOnce({ ...legacy, description: 'Quando rivedi un documento.' });
+    await user.type(description, 'Quando rivedi un documento.');
+    await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveEdit }));
+    await waitFor(() =>
+      expect(mockedUpdate).toHaveBeenCalledWith({
+        projectId: scope.projectId,
+        skillId: legacy.id,
+        body: { description: 'Quando rivedi un documento.' },
+      }),
+    );
+  });
+
+  it('does not mark the description saved if an OK response still contains the legacy value', async () => {
+    const legacy = { ...skill, description: null };
+    mockedGet.mockResolvedValueOnce(legacy);
+    mockedUpdate.mockResolvedValueOnce(legacy);
+    const user = userEvent.setup();
+    renderSkills(`company=cmp-a&project=prj-a&skill=${legacy.id}`);
+    const description = await screen.findByLabelText(skillsMessages.editor.description);
+    await user.type(description, 'Quando rivedi un documento.');
+    await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveEdit }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.server);
+    expect(description).toHaveValue('Quando rivedi un documento.');
+    expect(screen.queryByText(skillsMessages.editor.saved)).not.toBeInTheDocument();
   });
 
   it('shows no changes and sends only a changed field on edit', async () => {

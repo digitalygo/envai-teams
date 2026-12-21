@@ -10,6 +10,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func TestParentLoopInitialDrainPrivacyFailureSkipsModelWork(t *testing.T) {
@@ -182,11 +183,13 @@ func TestParentReplansOneRewrittenNumericClientArgumentWithoutLeakingProposal(t 
 			if err := rt.SetApprovedBudgetMindProjectID(""); err != nil {
 				t.Fatal(err)
 			}
+			rt.SetWiki(&wiki.Service{})
 			rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("list_contracts", time.Second)}})
 			signer := &privacySigningCapture{}
 			broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
 			req := testRequest("cht_1", testUser("Find contracts without changing their scope"))
 			req.ProjectID = trustProjectA
+			req.Filesystem = fakesystem.NewMemory("wsp_1")
 			req.CompletionID, req.Anonymize, req.PrivacyTurn, req.ClientTools = "cmpl_1", true, turn, broker
 			var persisted []Message
 			req.HistoryAppend = func(msgs []Message) { persisted = append(persisted, cloneMessages(msgs)...) }
@@ -227,6 +230,10 @@ func TestParentReplansOneRewrittenNumericClientArgumentWithoutLeakingProposal(t 
 				for _, message := range msgs {
 					if strings.Contains(message.Content, "Your previous tool proposal could not be sent") {
 						hasHint = true
+						if !strings.Contains(message.Content, "If the user explicitly asked for workspace Wiki content") ||
+							!strings.Contains(message.Content, "subagent_type wiki_lookup") {
+							t.Fatal("expected a conditional Wiki fallback for requests explicitly about the Wiki")
+						}
 					}
 					for _, call := range message.ToolCalls {
 						if strings.Contains(call.ID, "abandoned_fixture") || strings.Contains(call.ID, "first_batch_fixture") || strings.Contains(call.Arguments, `"limit":17`) || strings.Contains(call.Arguments, `"limit":18`) {

@@ -15,6 +15,7 @@ import (
 const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
 
 type turnState struct {
+	skillCatalog             []skillSummary
 	usedNumericToolReplan    bool
 	pendingNumericToolReplan bool
 	rt                       *Runtime
@@ -139,7 +140,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 		msgs := rt.buildParentMessages(st)
 		if st.pendingNumericToolReplan {
-			msgs = append(msgs, Message{Role: "system", Content: numericToolReplanHint, piiPrepared: true})
+			hint := numericToolReplanHint
+			if name := st.wikiLookupName(); name != "" {
+				hint += " If the user explicitly asked for workspace Wiki content, use foreground delegate_task with subagent_type " + name + " instead of retrying an application document-listing tool. This is a different authorized lookup path; keep all user constraints."
+			}
+			msgs = append(msgs, Message{Role: "system", Content: hint, piiPrepared: true})
 			st.pendingNumericToolReplan = false
 		}
 		tools := make([]Tool, 0, 2)
@@ -156,7 +161,14 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}
-		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
+		workspacePerms := st.parentWorkspacePermissions()
+		if st.fs != nil {
+			tools = append(tools, workspaceFileTools(workspacePerms)...)
+		}
+		if workspacePerms.Allowed("read") {
+			tools = append(tools, skillReadTool())
+		}
+		tools = append(tools, st.parentUtilityTools()...)
 		if st.exposeClientTools() {
 			for _, def := range st.parentClientTools {
 				if st.permitsRelayClientTool(def.Name) {
@@ -178,6 +190,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		providerCtx := st.ctx
 		if st.req.PrivacyTurn != nil {
 			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
+		}
+		if !st.isPlanTurn() {
+			providerCtx, err = agentReasoningContext(providerCtx, st.team.Orchestrator)
+			if err != nil {
+				finishCost(providerCostObservation(ProviderResponse{}, err))
+				return err
+			}
 		}
 		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
@@ -299,8 +318,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
-	if guidance := parentSkillGuidance(st.perms); guidance != "" {
-		systemPrompt += "\n\n" + guidance
+	if name := st.wikiLookupName(); name != "" {
+		systemPrompt += "\nWhen the user explicitly asks for workspace Wiki content, go straight to foreground delegate_task with subagent_type " + name + ", even if application document-listing or search tools are also exposed. Application listings are not the workspace Wiki; do not call them first or use them as a substitute for Wiki evidence. Ask the Wiki lookup for exact /wiki/raw or /wiki/artifacts paths and use read(path) to inspect them before relying on them. This preference does not change routing for questions about non-Wiki application data."
+	}
+	workspacePerms := st.parentWorkspacePermissions()
+	systemPrompt += skillCatalogPrompt(workspacePerms.Allowed("read"), st.skillCatalog)
+	if st.fs != nil && workspacePerms.Allowed("read") && workspacePerms.Allowed("write") && st.parentCanWriteSkills() {
+		systemPrompt += "\nFor a request to create, revise, or remove a workspace skill, use skill_read with the title create_skills first and carry out the permitted workspace operations directly."
 	}
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{Role: "system", Content: systemPrompt})

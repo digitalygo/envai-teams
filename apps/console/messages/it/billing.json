@@ -29,8 +29,8 @@
     "forbiddenNote": "Il portafoglio, le ricariche e la ricarica automatica sono riservati agli amministratori aziendali e ai super amministratori."
   },
   "transactions": {
-    "title": "Movimenti del portafoglio",
-    "tableLabel": "Movimenti del portafoglio",
+    "title": "Transazioni",
+    "tableLabel": "Transazioni",
     "emptyTitle": "Nessun movimento",
     "emptyBody": "Le ricariche e i consumi compariranno qui dopo la prima operazione.",
     "kind": {

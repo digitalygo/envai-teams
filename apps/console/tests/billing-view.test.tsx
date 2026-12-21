@@ -470,26 +470,44 @@ describe('concise billing presentation', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('refreshes wallet and movements on demand without writes', async () => {
+  it('uses a compact accessible refresh, updates wallet and transactions, and never writes', async () => {
     const mock = setBillingMock({
       companies: [[testCompany]],
       projects: [[testProject]],
       wallet: fixtureWallet,
-      transactions: [],
+      transactions: {
+        status: 200,
+        delayMs: 300,
+        body: {
+          data: [fixtureTransaction],
+          links: { first: null, last: null, prev: null, next: null },
+          meta: { current_page: 1, from: 1, last_page: 1, per_page: 10, to: 1, total: 1 },
+        },
+      },
     });
 
     renderBilling();
 
-    await screen.findByText('1.234,06 €');
+    expect(await screen.findByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
+    expect(screen.queryByRole('navigation', { name: 'Percorso' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('list', { name: 'Transazioni' })).toBeVisible();
+    expect(screen.getByRole('heading', { level: 2, name: 'Transazioni' })).toBeVisible();
     expect(billingRequests(mock.requests, '/billing/wallet')).toHaveLength(1);
     expect(billingRequests(mock.requests, '/billing/transactions')).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole('button', { name: billingMessages.refresh }));
+    const refresh = screen.getByRole('button', { name: billingMessages.refresh });
+    expect(refresh).toHaveAttribute('title', billingMessages.refresh);
+    expect(refresh).toHaveTextContent(/^$/);
+    expect(refresh).toBeEnabled();
+
+    await userEvent.click(refresh);
+    await waitFor(() => expect(refresh).toBeDisabled());
 
     await waitFor(() => expect(billingRequests(mock.requests, '/billing/wallet')).toHaveLength(2));
     await waitFor(() =>
       expect(billingRequests(mock.requests, '/billing/transactions')).toHaveLength(2),
     );
+    await waitFor(() => expect(refresh).toBeEnabled());
     expect(postRequests(mock)).toHaveLength(0);
     expect(mock.requests.filter((request) => request.method === 'put')).toHaveLength(0);
   });

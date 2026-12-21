@@ -164,8 +164,9 @@ func privacyProviderError(ctx context.Context, err error) error {
 func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message, tools []Tool) ([]Message, []Tool, error) {
 	protectedMessages := make([]Message, len(messages))
 	for index, message := range messages {
-		protected, err := ProtectMessage(ctx, p.turn, message)
+		protected, rejection, err := protectMessageDetailed(ctx, p.turn, message, tools, true)
 		if err != nil {
+			logPrivacyRequestMessageFailure(ctx, p.turn, message.Role, rejection)
 			return nil, nil, err
 		}
 		protectedMessages[index] = protected
@@ -226,7 +227,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 		rejection.detail = detail
 		return Message{}, rejection, err
 	}
-	if approvedResultProvenanceValid(ctx, turn, message) {
+	if (message.Role == "tool" && message.wikiCorrelationID != "" && message.ToolCallID == message.wikiCorrelationID) || approvedResultProvenanceValid(ctx, turn, message) {
 		if detail, err = validateOpaqueCorrelationToken(message.ToolCallID); err != nil {
 			rejection.field = "tool_call_id"
 			rejection.detail = detail
@@ -251,7 +252,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			}
 			seenCallIDs[call.ID] = struct{}{}
 		}
-		if approvedCallProvenanceValid(ctx, turn, call) {
+		if (call.wikiCorrelationID != "" && call.ID == call.wikiCorrelationID && isReadOnlyWikiTool(call.Name)) || approvedCallProvenanceValid(ctx, turn, call) {
 			if detail, err = validateOpaqueCorrelationToken(call.ID); err != nil {
 				rejection.field = "tool_call_id"
 				rejection.detail = detail
@@ -382,6 +383,17 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			rejection.detail = "json_not_object"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
+		if turn != nil && isOfferedReadOnlyWikiTool(call.Name, offeredTools) {
+			correlation, err := mintApprovedCorrelationToken()
+			if err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, err
+			}
+			call.ID = correlation
+			call.wikiCorrelationID = correlation
+			validatedCalls[index] = call
+		}
 	}
 	message.ToolCalls = validatedCalls
 	return message, newPrivacyRejection(len(message.ToolCalls)), nil
@@ -425,9 +437,9 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	}
 	startedAt := time.Now()
 	diagnostic := newPrivacyArgumentsDiagnostic()
-	outbound, detail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
+	outbound, detail, err := protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, true)
 	if err != nil {
-		logToolDispatchProtectionFailure(ctx, turn, err, detail, diagnostic, time.Since(startedAt))
+		logToolDispatchProtectionFailure(ctx, turn, call.Name, err, detail, diagnostic, time.Since(startedAt))
 		boundaryErr := PrivacyBoundaryError(err)
 		if diagnostic.numericKind == "rewritten_numeric" {
 			return ToolCall{}, &rewrittenNumericToolArgument{toolName: call.Name, cause: boundaryErr}
@@ -441,14 +453,12 @@ func isNativeFilePath(name, key string) bool {
 	switch name {
 	case "read", "list", "stat", "wiki_read_source":
 		return key == "path"
-	case "wiki_read":
-		return key == "page"
 	}
 	return false
 }
 
 func hasNativeFilePath(name string) bool {
-	return isNativeFilePath(name, "path") || isNativeFilePath(name, "page")
+	return isNativeFilePath(name, "path")
 }
 
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
@@ -457,6 +467,10 @@ func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall
 }
 
 func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic) (ToolCall, string, error) {
+	return protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, false)
+}
+
+func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic, localDispatch bool) (ToolCall, string, error) {
 	if strings.TrimSpace(call.Arguments) == "" {
 		return ToolCall{}, "empty_arguments", pii.ErrUnsupportedJSON
 	}
@@ -479,7 +493,7 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 			useApprovedMark = false
 		}
 	}
-	if useApprovedMark || hasNativeFilePath(call.Name) {
+	if useApprovedMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
 		privacyNextPosition(diagnostic)
 		protectedObject := make(map[string]any, len(object))
 		keys := make([]string, 0, len(object))
@@ -489,6 +503,19 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 		sort.Strings(keys)
 		for _, key := range keys {
 			keyPosition := privacyNextPosition(diagnostic)
+			if minimum, control := wikiCatalogControlMinimum(call.Name, key); control {
+				valuePosition := privacyNextPosition(diagnostic)
+				number, ok := object[key].(json.Number)
+				value, err := number.Int64()
+				if !ok || err != nil || value < minimum || value > 1<<53-1 {
+					markPrivacyRejection(diagnostic, valuePosition, 1)
+					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+				}
+				if localDispatch {
+					protectedObject[key] = number
+				}
+				continue
+			}
 			if (useApprovedMark && isApprovedPagingField(call.Name, key)) || isNativeFilePath(call.Name, key) {
 				if isNativeFilePath(call.Name, key) {
 					path, ok := object[key].(string)
@@ -513,7 +540,8 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 					markPrivacyRejection(diagnostic, keyPosition, 1)
 					return ToolCall{}, detail, err
 				}
-				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && isNativeFilePath(call.Name, protectedKey)) {
+				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
+				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl)) {
 					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
 				}
 			}
@@ -544,15 +572,17 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 
 func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error) {
 	fields, ok := map[string][]string{
-		"read":                    {"path"},
-		"list":                    {"path"},
-		"stat":                    {"path"},
-		"write":                   {"path"},
-		"wiki_read":               {"page"},
-		"wiki_write":              {"page"},
-		"skill_read":              {"name"},
-		"wiki_read_source":        {"file_id", "path"},
-		"wiki_confirm_inbox_file": {"path"},
+		"read":                      {"path"},
+		"list":                      {"path"},
+		"stat":                      {"path"},
+		"write":                     {"path"},
+		deleteWorkspaceFileToolName: {"path"},
+		"skill_read":                {"title", "name"},
+		"wiki_get_category_index":   {"category_id"},
+		"wiki_query_category_index": {"category_id"},
+		"wiki_read_artifact":        {"artifact_id"},
+		"wiki_read_source":          {"file_id", "path"},
+		"wiki_confirm_inbox_file":   {"path"},
 	}[call.Name]
 	if !ok {
 		return call, nil
@@ -1082,6 +1112,9 @@ func approvedResultProvenanceValid(ctx context.Context, turn *pii.Turn, message 
 
 func approvedToolResultMessage(call ToolCall, content string) Message {
 	message := Message{Role: "tool", Content: content, ToolCallID: call.ID}
+	if call.wikiCorrelationID != "" && call.wikiCorrelationID == call.ID && isReadOnlyWikiTool(call.Name) {
+		message.wikiCorrelationID = call.ID
+	}
 	if call.approvedMark != nil {
 		message.approvedResultMark = &approvedToolResultMark{projectID: call.approvedMark.projectID, turnID: call.approvedMark.turnID, correlationID: call.approvedMark.correlationID, toolName: call.approvedMark.toolName}
 	}
@@ -1431,9 +1464,12 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 		}
 		if event.Type == EventAgentToolStart && key == "args" {
 			name, _ := event.Payload["tool_name"].(string)
-			if args, ok := value.(map[string]any); ok && hasNativeFilePath(name) {
+			if args, ok := value.(map[string]any); ok && (hasNativeFilePath(name) || hasWikiCatalogControlFields(name)) {
 				out := make(map[string]any, len(args))
 				for _, k := range sortedSchemaKeys(args) {
+					if _, control := wikiCatalogControlMinimum(name, k); control {
+						continue
+					}
 					v := args[k]
 					if isNativeFilePath(name, k) {
 						if _, ok := v.(string); !ok {
@@ -1446,7 +1482,8 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 					if err != nil {
 						return Event{}, err
 					}
-					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) {
+					_, catalogControl := wikiCatalogControlMinimum(name, protectedKey)
+					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) || catalogControl {
 						return Event{}, pii.ErrUnsupportedJSON
 					}
 					protected, err := protectDataValue(ctx, turn, v)

@@ -88,7 +88,7 @@ describe('filesystem paths', () => {
     expect(skillFilePath('API Review')).toBe('/skills/api-review/SKILL.md');
     expect(skillFilePath('')).toBeNull();
     expect(skillFilePath('../escape')).toBeNull();
-    expect(skillFileTemplate('API Review')).toContain('# API Review');
+    expect(skillFileTemplate('API Review', 'Quando rivedi una API.')).toContain('# API Review');
     expect(memoryFileTemplate()).toBe('# Memoria\n');
   });
 });

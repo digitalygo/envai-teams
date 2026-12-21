@@ -1,11 +1,4 @@
 {
-  "breadcrumb": {
-    "label": "Percorso",
-    "settings": "Impostazioni",
-    "project": "Progetto",
-    "company": "Azienda",
-    "billing": "Fatturazione"
-  },
   "project": {
     "title": "Impostazioni del progetto",
     "description": "Gestisci le impostazioni di {name}.",
@@ -34,7 +27,6 @@
     },
     "deletion": {
       "title": "Elimina progetto",
-      "description": "Elimina definitivamente questo progetto e tutto ciò che contiene.",
       "action": "Elimina progetto",
       "confirmTitle": "Eliminare il progetto?",
       "confirmBody": "L'eliminazione è irreversibile.",
@@ -67,7 +59,6 @@
   },
   "company": {
     "title": "Impostazioni aziendali",
-    "description": "Gestisci membri e inviti per {name}.",
     "loading": "Caricamento delle impostazioni aziendali in corso…",
     "accessRevalidating": "Verifica dei permessi aziendali in corso…",
     "accessDeniedTitle": "Accesso non disponibile",

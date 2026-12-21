@@ -77,9 +77,9 @@ func TestPGRecorderAllowsLateFinishAfterParentDeletionAndKeyRevocation(t *testin
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, "running", "", "", "", false))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$8 AND api_key_id=$9 AND workspace_id=$10`)).
@@ -205,7 +205,7 @@ func TestPGRecorderOpenCloseAndSummaryUseProjectKeyScope(t *testing.T) {
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT status,revision,clock_timestamp() FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 AND chat_id IS NOT DISTINCT FROM NULLIF($6,'')`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.ChatID).
 		WillReturnRows(pgxmock.NewRows([]string{"status", "revision", "as_of"}).AddRow("closed", int64(2), time.Now().UTC()))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT o.currency,o.amount::text,o.provenance FROM ai_invocations i LEFT JOIN LATERAL (SELECT currency,amount,provenance FROM usage_cost_observations WHERE invocation_id=i.id ORDER BY CASE provenance WHEN 'provider_reported' THEN 0 WHEN 'tariff_calculated' THEN 1 ELSE 2 END,observed_at DESC,id DESC LIMIT 1) o ON true WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.project_id=$3 AND i.api_key_id=$4 AND i.workspace_id=$5 AND NOT (i.status='cancelled' AND i.error_code IS NOT DISTINCT FROM 'provider_not_submitted' AND NOT EXISTS(SELECT 1 FROM usage_cost_observations proof WHERE proof.invocation_id=i.id))`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT o.currency,o.amount::text,o.provenance FROM ai_invocations i LEFT JOIN LATERAL (SELECT currency,amount,provenance FROM usage_cost_observations WHERE invocation_id=i.id ORDER BY CASE provenance WHEN 'provider_reported' THEN 0 WHEN 'tariff_calculated' THEN 1 ELSE 2 END,observed_at DESC,id DESC LIMIT 1) o ON true WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.project_id=$3 AND i.api_key_id=$4 AND i.workspace_id=$5 AND NOT ((i.status='cancelled' AND i.error_code IS NOT DISTINCT FROM 'provider_not_submitted' AND NOT EXISTS(SELECT 1 FROM usage_cost_observations proof WHERE proof.invocation_id=i.id)) OR (i.status='failed' AND i.error_code IS NOT DISTINCT FROM 'billing_denied' AND (i.provider='openrouter' OR COALESCE(i.metadata->'billing_denied_before_submission'='true'::jsonb,false)) AND i.provider_request_id IS NULL AND i.resolved_model IS NULL AND o.amount IS NULL))`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"currency", "amount", "provenance"}))
 	db.ExpectCommit()
@@ -247,6 +247,68 @@ func TestTurnClaimCheckUsesProjectKeyScope(t *testing.T) {
 	}
 }
 
+func TestPGRecorderBillingDenialBeforeSubmission(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status, code, request, model               string
+		marker, existing, contradiction, commit, persist bool
+	}{
+		{name: "records failed audit row without cost", status: "submitting", commit: true, persist: true},
+		{name: "replay does not recreate or update records", status: "failed", code: ErrorCodeBillingDenied, marker: true, commit: true},
+		{name: "prior provider request conflicts", status: "submitting", request: "req-provider"},
+		{name: "prior provider model conflicts", status: "submitting", model: "model-provider"},
+		{name: "prior cost observation conflicts", status: "submitting", existing: true},
+		{name: "previously dispatched state conflicts", status: "running"},
+		{name: "previously failed state without the marker conflicts", status: "failed", code: ErrorCodeBillingDenied},
+		{name: "late provider observation cannot overwrite the denial", status: "failed", code: ErrorCodeBillingDenied, marker: true, contradiction: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := newUsageMock(t)
+			recorder := &PGRecorder{DB: db}
+			scope := usageScopeFixture()
+			intent := Intent{ID: "ainv_test", AttemptID: "att_test", Scope: scope, Provider: "openrouter", Account: "account", Model: "model"}
+			finished := time.Now().UTC()
+			observed := Observation{Status: "failed", ErrorCode: ErrorCodeBillingDenied, BillingDeniedBeforeSubmission: true, FinishedAt: finished}
+			if tc.contradiction {
+				observed = Observation{Status: "outcome_unknown", ErrorCode: "provider_outcome_unknown", FinishedAt: finished}
+			}
+			db.ExpectBegin()
+			db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
+				WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+				WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
+			db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+				WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
+				WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, tc.status, tc.code, tc.request, tc.model, tc.marker))
+			if !tc.contradiction && tc.request == "" && tc.model == "" {
+				db.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS(SELECT 1 FROM usage_cost_observations WHERE invocation_id=$1)`)).
+					WithArgs(intent.ID).
+					WillReturnRows(pgxmock.NewRows([]string{"exists"}).AddRow(tc.existing))
+			}
+			if tc.persist {
+				db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,error_code=$3,metadata=metadata||'{"billing_denied_before_submission":true}'::jsonb,finished_at=$4,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$5 AND api_key_id=$6 AND workspace_id=$7`)).
+					WithArgs(intent.ID, "failed", ErrorCodeBillingDenied, finished, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+					WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+				db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`)).
+					WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
+					WillReturnResult(pgconn.NewCommandTag("UPDATE 1"))
+			}
+			if tc.commit {
+				db.ExpectCommit()
+			} else {
+				db.ExpectRollback()
+			}
+			err := recorder.Finish(context.Background(), intent, observed)
+			if tc.commit && err != nil || !tc.commit && !errors.Is(err, ErrObservationConflict) {
+				t.Fatalf("Finish() = %v, want commit = %t", err, tc.commit)
+			}
+			if err := db.ExpectationsWereMet(); err != nil {
+				t.Fatalf("pre-dispatch failure must not write a cost observation: %v", err)
+			}
+		})
+	}
+}
+
 func TestPGRecorderNoCallFinishPersistsStatusWithoutCostObservation(t *testing.T) {
 	t.Parallel()
 	db := newUsageMock(t)
@@ -261,9 +323,9 @@ func TestPGRecorderNoCallFinishPersistsStatusWithoutCostObservation(t *testing.T
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, "running", "", "", "", false))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,error_code=NULLIF($3,''),finished_at=$4,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$5 AND api_key_id=$6 AND workspace_id=$7`)).
@@ -292,9 +354,9 @@ func TestPGRecorderNoCallReplayIsIdempotentWithoutNewRows(t *testing.T) {
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "cancelled", "provider_not_submitted", ""))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, "cancelled", "provider_not_submitted", "", "", false))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_usage_scopes SET revision=revision+1,status=CASE WHEN close_requested_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ai_invocations i WHERE i.origin_type=$1 AND i.origin_id=$2 AND i.status IN ('prepared','submitting','running')) THEN 'closed' ELSE status END,updated_at=clock_timestamp() WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5`)).
@@ -334,9 +396,9 @@ func TestPGRecorderNoCallContradictedByPriorObservationOrProviderRequest(t *test
 			db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 				WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 				WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-			db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+			db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 				WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-				WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, testCase.status, "", testCase.providerRequest))
+				WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, testCase.status, "", testCase.providerRequest, "", false))
 			if testCase.priorObservation {
 				db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 					WithArgs(intent.ID).WillReturnRows(pgxmock.NewRows([]string{"payload_hash"}).AddRow("abc"))
@@ -365,9 +427,9 @@ func TestPGRecorderNoCallRejectedForObservedUnits(t *testing.T) {
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`)).
 		WithArgs(scope.OriginType, scope.OriginID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow("usc_test"))
-	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
+	db.ExpectQuery(regexp.QuoteMeta(`SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`)).
 		WithArgs(intent.ID, scope.ProjectID, scope.APIKeyID, scope.WorkspaceID, scope.OriginType, scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).
-		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id"}).AddRow(intent.ID, "running", "", ""))
+		WillReturnRows(pgxmock.NewRows([]string{"id", "status", "error_code", "provider_request_id", "resolved_model", "pre_dispatch_denial"}).AddRow(intent.ID, "running", "", "", "", false))
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT payload_hash FROM usage_cost_observations WHERE invocation_id=$1 AND observation_key='response'`)).
 		WithArgs(intent.ID).WillReturnError(pgx.ErrNoRows)
 	db.ExpectExec(regexp.QuoteMeta(`UPDATE ai_invocations SET status=$2,provider_request_id=NULLIF($3,''),resolved_model=NULLIF($4,''),usage=$5,error_code=NULLIF($6,''),finished_at=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$8 AND api_key_id=$9 AND workspace_id=$10`)).

@@ -258,7 +258,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     FakeFilesystemFailure::InvalidPath => ['invalid_path', 'The provided path is invalid.', 422],
                     FakeFilesystemFailure::Truncated => ['file_too_large', 'The file is too large to read.', 422],
                     FakeFilesystemFailure::MalformedResponse => ['file_service_error', 'The file service returned an invalid response.', 422],
-                    FakeFilesystemFailure::Unavailable => ['file_service_unavailable', 'The file service is temporarily unavailable.', 503],
+                    FakeFilesystemFailure::ManagedNamespace, FakeFilesystemFailure::Unavailable => ['file_service_unavailable', 'The file service is temporarily unavailable.', 503],
                 };
 
                 return response()->json([

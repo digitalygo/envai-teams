@@ -120,7 +120,7 @@ describe('images filters and retention helpers', () => {
     expect(isMediaExpired(sampleRow.expires_at, atExpiry)).toBe(true);
     expect(isMediaExpired('not-a-date', beforeExpiry)).toBe(true);
 
-    expect(formatHistoryCost(sampleRow.cost, sampleRow.expires_at, beforeExpiry)).toBe('0.07 EUR');
+    expect(formatHistoryCost(sampleRow.cost, sampleRow.expires_at, beforeExpiry)).toBe('—');
     expect(
       formatHistoryCost(
         { amount: '0.067000', currency: 'EUR' },
@@ -157,14 +157,14 @@ describe('images filters and retention helpers', () => {
     ).toBe('0 EUR');
     expect(
       formatHistoryCost(
-        { amount: '0.000000', currency: 'USD' },
+        { amount: '0.000000', currency: 'EUR' },
         sampleRow.expires_at,
         beforeExpiry,
       ),
     ).toBe('0 EUR');
     expect(
       formatHistoryCost(
-        { amount: '0.000125', currency: 'USD' },
+        { amount: '0.000125', currency: 'EUR' },
         sampleRow.expires_at,
         beforeExpiry,
       ),
@@ -181,21 +181,21 @@ describe('images filters and retention helpers', () => {
     ).toBe('0.01 EUR');
     expect(
       formatHistoryCost(
-        { amount: '007.5000', currency: 'USD' },
+        { amount: '007.5000', currency: 'EUR' },
         sampleRow.expires_at,
         beforeExpiry,
       ),
     ).toBe('7.5 EUR');
     expect(
       formatHistoryCost(
-        { amount: '9007199254740993.123456', currency: 'USD' },
+        { amount: '9007199254740993.123456', currency: 'EUR' },
         sampleRow.expires_at,
         beforeExpiry,
       ),
     ).toBe('9007199254740993.12 EUR');
     expect(
       formatHistoryCost(
-        { amount: '9007199254740993.995', currency: 'USD' },
+        { amount: '9007199254740993.995', currency: 'EUR' },
         sampleRow.expires_at,
         beforeExpiry,
       ),
@@ -208,9 +208,11 @@ describe('images filters and retention helpers', () => {
       ),
     ).toBe('—');
     expect(
-      formatHistoryCost({ amount: '1e-5', currency: 'USD' }, sampleRow.expires_at, beforeExpiry),
+      formatHistoryCost({ amount: '1e-5', currency: 'EUR' }, sampleRow.expires_at, beforeExpiry),
     ).toBe('—');
-    expect(formatHistoryCost(sampleRow.cost, sampleRow.expires_at, atExpiry)).toBe('—');
+    expect(
+      formatHistoryCost({ amount: '0.067000', currency: 'EUR' }, sampleRow.expires_at, atExpiry),
+    ).toBe('—');
     expect(formatHistoryCost(null, sampleRow.expires_at, beforeExpiry)).toBe('—');
 
     expect(formatDurationMs(null)).toBe('—');

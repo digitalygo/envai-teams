@@ -76,4 +76,28 @@ func TestFilesystemWrapperMutationUnsupportedBase(t *testing.T) {
 	if _, err := fs.DeleteFile(ctx, "/artifact/a.txt"); !errors.Is(err, fakesystem.ErrMutationUnsupported) {
 		t.Fatalf("plain delete err = %v, want unsupported", err)
 	}
+	if err := fakesystem.RemoveWorkspaceFile(ctx, fs, "/skills/a.md"); !errors.Is(err, fakesystem.ErrMutationUnsupported) {
+		t.Fatalf("plain workspace file removal err = %v, want unsupported", err)
+	}
+}
+
+func TestFilesystemWrapperWorkspaceFileRemovalGuardFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const skill = "/skills/example/SKILL.md"
+	base := fakesystem.NewMemory(testWorkspaceID)
+	if err := base.Write(ctx, skill, []byte("keep")); err != nil {
+		t.Fatal(err)
+	}
+	locker := &fakeLocker{err: ErrWorkspaceUnavailable}
+	fs := NewFilesystem(base, locker, testProjectID, testWorkspaceID)
+	if err := fakesystem.RemoveWorkspaceFile(ctx, fs, skill); !errors.Is(err, ErrWorkspaceUnavailable) {
+		t.Fatalf("workspace file removal err = %v, want workspace unavailable", err)
+	}
+	if data, err := base.Read(ctx, skill); err != nil || string(data) != "keep" {
+		t.Fatalf("guard failure changed skill: Read() = %q, %v", data, err)
+	}
+	if locker.calls != 1 || locker.ran != 0 || locker.projectID != testProjectID || locker.workspaceID != testWorkspaceID {
+		t.Fatalf("unexpected guard state: %+v", locker)
+	}
 }

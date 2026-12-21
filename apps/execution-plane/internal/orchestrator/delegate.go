@@ -128,6 +128,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 				results[i] = depthFailureResult(err, a.Background)
 				continue
 			}
+			if a.Background && a.SubagentType == st.wikiLookupName() {
+				results[i] = toolResult{content: StructuredToolError("invalid_args", "Wiki lookup requires foreground delegation"), isError: true}
+				continue
+			}
 			if a.Background {
 				results[i] = rt.startBackgroundDelegate(st, a)
 				continue
@@ -159,11 +163,17 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			}
 			results[i] = toolResult{content: StructuredToolError("permission_denied", deleteArtifactToolName+" is not permitted for this agent"), isError: true}
 			st.lifecycle.addRootToolCall()
+		case "execute", "exa_search", "exa_contents", "calculator", "convert_units":
+			result, err := rt.executeParentUtilityTool(st, tc)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = result
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
-		case skillReadToolName, skillListToolName:
-			results[i] = rt.executeParentReadOnlySkillTool(st, tc)
+		case skillReadToolName, "read", "list", "stat", "write", deleteWorkspaceFileToolName:
+			results[i] = rt.executeParentWorkspaceTool(st, tc)
 			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
@@ -301,6 +311,12 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 			derived = st.derivePermissions(member)
 			projectChild = true
 		}
+	case member.wikiLookup && st.isPlanTurn():
+		clientProvider = st.planChildProvider()
+		if clientProvider == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = st.model
 	case hasPlan:
 		clientProvider = st.planChildProvider()
 		if clientProvider == nil {
@@ -654,6 +670,9 @@ func (st *turnState) subagentByType(name string) (Member, bool) {
 }
 
 func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
+	if member.wikiLookup {
+		return subagent.PermissionSet{"read": true}
+	}
 	child := childPermissions(member.Agent)
 	if len(member.Agent.Permissions) == 0 {
 		child = PermissionSet(subagent.ExplorePermissionSet())
@@ -667,8 +686,13 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 		}
 	}
 	derived := subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
-	if v, ok := st.perms[deleteArtifactToolName]; ok && !v {
-		derived[deleteArtifactToolName] = false
+	for _, name := range []string{deleteArtifactToolName, deleteWorkspaceFileToolName} {
+		if v, ok := st.perms[name]; ok && !v {
+			derived[name] = false
+		}
+		if v, ok := member.Agent.Permissions[name]; ok && !v {
+			derived[name] = false
+		}
 	}
 	return derived
 }

@@ -16,9 +16,24 @@ set -o pipefail
 ## Storage model and deployment requirements
 
 - **Workspaces own state, not teams**: `/wiki`, `/skills`, and `/MEMORY.md` belong to `workspace_id`. When a remote filesystem service is configured (see the warning below), multiple chats in the same workspace share the same files regardless of which `team_id` each chat uses. Without it, each chat gets its own non-shared, non-durable in-memory filesystem.
-- **No version history**: `/wiki`, `/skills`, and `/MEMORY.md` store only current state. Overwriting or deleting a file replaces it immediately without keeping historical revisions.
+- **Ordinary files have no version history**: overwriting or deleting a file in `/skills` or `/MEMORY.md` replaces its current state. Managed Wiki Pages track a revision used to prevent conflicting edits.
 - **`/MEMORY.md` cap**: `/MEMORY.md` is limited to 12,000 Unicode characters (runes), in addition to the general workspace file limits of 1,048,576 bytes (1 MiB) and 1,000 lines per text file. When the runtime prunes `/MEMORY.md`, it keeps the header block and prioritizes recent facts.
-- **Agent write permissions**: runtime agents read workspace files through the knowledge tools that are exposed to them (`read`, `list`, `stat`, `wiki_read`, `wiki_ls`, `skill_read`, `skill_list`). Write tools appear only when both gates pass: `skill_write` needs the agent's `can_write_skills` flag and the derived `write` permission, and `wiki_write` needs `can_write_knowledge` and the derived `write` permission. The generic `write` tool has its own gates. Managed Wiki V1 namespaces are protected by the runtime isolation layer, not by a global per-path policy. A write to `/MEMORY.md` uses the tools available to the agent, so it can be denied when the agent has no permitted write tool.
+- **Agent write permissions**: runtime agents read workspace files through the knowledge tools that are exposed to them (`read`, `list`, `stat`, `skill_read`). Workspace skill edits use generic `write` and require both `can_write_skills` and derived `write`. Wiki retrieval and mutation use the managed Wiki tools; mutation tools require the applicable role and write permissions. Agents with derived `read` see the titles and descriptions of available skills automatically and load bodies with `skill_read(title)`. Agents cannot fall back to ordinary workspace files under `/wiki` when managed Wiki is disabled. A write to `/MEMORY.md` uses the tools available to the agent, so it can be denied when the agent has no permitted write tool.
+- **Skill descriptions**: a human or agent writing `/skills/<title>` or `/skills/<title>/SKILL.md` must include a non-blank string `description` in the YAML frontmatter (at most 8192 UTF-8 bytes between the opening and closing `---` lines). Files without a description can still be read; add one when saving them next. Other files inside a skill bundle do not require frontmatter.
+
+### Managed Wiki
+
+When managed Wiki is available and the orchestrator can read the workspace, a read-only Wiki lookup agent is automatically available for foreground delegation. It locates relevant Sources and Pages; the orchestrator uses `read(path)` on their exact paths. Without managed Wiki, there is no legacy namespace fallback. The console displays managed Wiki artifacts as **Pages**. Their existing `/wiki/artifacts` paths and API contracts remain unchanged; ordinary chat artifacts are still under `/artifact`.
+
+In an anonymized turn, Wiki catalog pagination and revision numbers are validated as integers and used unchanged for internal catalog requests. Those input fields are omitted from replayed model tool calls and protected tool-start events. Free-text searches and the contents returned by source reads still go through privacy protection.
+
+### Workspace skills and the orchestrator
+
+The built-in `create_skills` guide covers adding a file, revising it in place, verifying the result, and deleting an explicitly authorized file. The orchestrator uses `read`, `list`, `stat`, `write` and `delete_file` on the virtual workspace directly by default. This is not access to the host filesystem or Sprite. These tools still respect the workspace's managed namespaces; artifact deletion through `delete_file` preserves the separate artifact event protocol.
+
+In the agent editor’s **Permissions** JSON, set `"write_skills": false` on the orchestrator to forbid skill edits without disabling ordinary workspace writes, `"write": false` to forbid both workspace writes and deletions, or `"delete_file": false` to disable file deletion. Existing explicit read, list and stat denials also apply. The orchestrator's default does not grant subagents any additional permissions: a subagent still requires its derived `write` permission and `can_write_skills` to mutate skills. The catalog reflects the changes on the next turn.
+
+`delete_file` is non-recursive and has no undo. It cannot delete protected built-in/project skills, managed Wiki objects, or directories. A remote filesystem must support `rm_file` with a valid mutation receipt; no legacy removal fallback is attempted.
 
 > [!warning]
 > Durable workspace files require the fake filesystem HTTP service (`FAKESYSTEM_API_URL`) to be configured by the service operator:

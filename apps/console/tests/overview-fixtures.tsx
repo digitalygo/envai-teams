@@ -7,7 +7,7 @@ import {
 } from 'axios';
 import { apiClient } from '@/lib/api/client';
 import type { Agent } from '@/lib/agents/schemas';
-import type { ProjectLogEntry, UsageReportDay } from '@/lib/overview/schemas';
+import type { ProjectLogEntry, RecentCall, UsageReportDay } from '@/lib/overview/schemas';
 import { utcToday } from '@/lib/overview/service';
 import type { Team } from '@/lib/teams/schemas';
 import type { Workspace } from '@/lib/workspaces/schemas';
@@ -31,7 +31,7 @@ export type OverviewMockOptions = {
   teams?: OverviewPages<Team>;
   workspaces?: OverviewPages<Workspace>;
   usage?: OverviewPages<UsageReportDay>;
-  logs?: OverviewPages<ProjectLogEntry>;
+  recentCalls?: OverviewPages<RecentCall>;
 };
 
 export type OverviewMockApi = {
@@ -120,6 +120,20 @@ export function logEntry(overrides: Partial<ProjectLogEntry> = {}): ProjectLogEn
     ts: '2026-03-08T10:15:00Z',
     agent: { id: overviewAgent.id, role: 'primary' },
     data: { status: 'completed' },
+    ...overrides,
+  };
+}
+
+export function recentCall(overrides: Partial<RecentCall> = {}): RecentCall {
+  return {
+    id: 'ainv_01j5calls000000000000000a',
+    started_at: '2026-03-08T10:15:00Z',
+    model: 'mistralai/mistral-5-flash',
+    provider: 'openrouter',
+    input_tokens: 1200,
+    output_tokens: 42,
+    cost: { currency: 'USD', amount: '0.000768150000' },
+    customer_cost: { currency: 'EUR', amount: '0.0007' },
     ...overrides,
   };
 }
@@ -217,8 +231,8 @@ export function createOverviewMockApi(options: OverviewMockOptions = {}): Overvi
     if (/^\/projects\/[^/]+\/usage$/.test(url)) {
       return responseFor(config, options.usage ?? [], reportPage);
     }
-    if (/^\/projects\/[^/]+\/logs$/.test(url)) {
-      return responseFor(config, options.logs ?? [], reportPage);
+    if (/^\/projects\/[^/]+\/recent-calls$/.test(url)) {
+      return responseFor(config, options.recentCalls ?? [], listEnvelope);
     }
     return tenancy.adapter(config);
   };

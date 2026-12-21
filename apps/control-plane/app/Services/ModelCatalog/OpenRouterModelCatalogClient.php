@@ -148,7 +148,26 @@ final class OpenRouterModelCatalogClient
         return $resolved;
     }
 
+    public function fetchEndpoints(string $modelId): array
+    {
+        $path = '/models/'.implode('/', array_map(rawurlencode(...), explode('/', $modelId))).'/endpoints';
+        $data = $this->request($path)->json('data');
+
+        if (! is_array($data) || ($data['id'] ?? null) !== $modelId
+            || ! is_array($data['endpoints'] ?? null) || ! array_is_list($data['endpoints'])
+            || count($data['endpoints']) > 256) {
+            throw ModelCatalogSyncException::malformedResponse();
+        }
+
+        return $data['endpoints'];
+    }
+
     private function send(int $offset): Response
+    {
+        return $this->request('/models/user', ['limit' => $this->pageSize, 'offset' => $offset, 'output_modalities' => 'all']);
+    }
+
+    private function request(string $path, array $query = []): Response
     {
         $attempt = 0;
 
@@ -162,7 +181,7 @@ final class OpenRouterModelCatalogClient
                     ->connectTimeout($this->connectTimeoutSeconds)
                     ->timeout($this->timeoutSeconds)
                     ->withOptions(['allow_redirects' => false])
-                    ->get('/models/user', ['limit' => $this->pageSize, 'offset' => $offset, 'output_modalities' => 'all']);
+                    ->get($path, $query);
             } catch (ConnectionException) {
                 if ($attempt >= $this->maxAttempts) {
                     throw ModelCatalogSyncException::connectionFailed();

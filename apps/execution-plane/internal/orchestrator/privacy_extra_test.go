@@ -606,7 +606,7 @@ func TestParentToolResultProtectedBeforeHistoryAndPersistence(t *testing.T) {
 		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{
 			ID:        "call_skill_1",
 			Name:      skillReadToolName,
-			Arguments: `{"name":"sample"}`,
+			Arguments: `{"title":"sample"}`,
 		}}}}, nil
 	}
 	provider := newFakeProvider([]providerHandler{readSkill, respond("done")}, nil)
@@ -667,7 +667,7 @@ func TestParentToolResultProtectionFailureFailsClosedBeforeHistory(t *testing.T)
 		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{
 			ID:        "call_skill_1",
 			Name:      skillReadToolName,
-			Arguments: `{"name":"sample"}`,
+			Arguments: `{"title":"sample"}`,
 		}}}}, nil
 	}
 	provider := newFakeProvider([]providerHandler{readSkill}, nil)

@@ -1,6 +1,13 @@
 # Repository CI specification
 
-This document supplements the canonical Digitalygo CI specification for `digitalygo/envai-teams` (private repository; old remote alias `digitalygo/1-1-5-envai-aaas`).
+This document supplements the canonical Digitalygo CI specification for `digitalygo/envai-teams` (old remote alias `digitalygo/1-1-5-envai-aaas`).
+
+## Runner placement
+
+All current Envai Teams workflows use the standard GitHub-hosted `ubuntu-24.04`
+Linux x64 runner. The pool is free for public repositories and keeps the existing
+`linux/amd64` target. This changes runner placement only: protected refs,
+permissions, scans, and publication gates still apply.
 
 ## Container outputs
 

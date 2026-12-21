@@ -22,7 +22,7 @@
 ## The 12k cap
 
 - `MEMORY.md` is capped at 12,000 characters. If you exceed it, prune **with priority to recent facts**: drop the obsolete or least-relevant ones.
-- If something is worth keeping but no longer fits, spill it to the wiki via `wiki_write` (if authorized) rather than forcing it into memory.
+- If something is worth keeping but no longer fits, save it as a managed Wiki artifact if authorized rather than forcing it into memory.
 
 ## Keep it current
 

@@ -229,7 +229,9 @@ func TestLocalOperationsRejectWithoutSideEffects(t *testing.T) {
 	}{
 		{"missing native extension", `{"tool":"calculator","arguments":{"expression":"1+1"}}`, false, http.StatusUnprocessableEntity},
 		{"raw command", `{"tool":"execute","arguments":{"code":"x","language":"go"}}`, true, http.StatusUnprocessableEntity},
-		{"write", `{"tool":"wiki_write","arguments":{"page":"a","content":"b"}}`, true, http.StatusUnprocessableEntity},
+		{"retired Wiki list", `{"tool":"wiki_ls","arguments":{}}`, true, http.StatusUnprocessableEntity},
+		{"retired Wiki read", `{"tool":"wiki_read","arguments":{"page":"a"}}`, true, http.StatusUnprocessableEntity},
+		{"retired Wiki write", `{"tool":"wiki_write","arguments":{"page":"a","content":"b"}}`, true, http.StatusUnprocessableEntity},
 		{"url fetch", `{"tool":"exa_contents","arguments":{"urls":["https://example.com"]}}`, true, http.StatusUnprocessableEntity},
 		{"background delegate", `{"tool":"delegate_task","arguments":{"prompt":"p","subagent_type":"researcher","background":true}}`, true, http.StatusUnprocessableEntity},
 		{"unknown member", `{"tool":"delegate_task","arguments":{"prompt":"p","subagent_type":"outsider"},"expected_source":"project","expected_model":"model_test"}`, true, http.StatusUnprocessableEntity},

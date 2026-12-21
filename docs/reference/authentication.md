@@ -185,7 +185,7 @@ jq -n '{
 Request fields:
 
 - `name` (required string, max 255 characters).
-- `expires_at` (optional string enum: `"1h"`, `"30d"`, `"90d"`, `"1y"`, or `"never"`; defaults to `"30d"` when omitted). `"1h"` yields a server-computed 3600 second lifetime for both the stored `expires_at` and the JWT `exp`. The console test chat uses it after an explicit user click; creating a key through a session never authorizes paid work.
+- `expires_at` (optional string enum: `"1h"`, `"1d"`, `"7d"`, `"30d"`, `"90d"`, `"180d"`, `"1y"`, or `"never"`; defaults to `"30d"` when omitted). The console requires choosing a preset explicitly. `"1h"` yields a server-computed 3600 second lifetime for both the stored `expires_at` and the JWT `exp`. The console test chat uses it after an explicit user click; creating a key through a session never authorizes paid work.
 - `scopes` (optional non-empty array; every item must be `"completions:write"`, which is also the default when omitted).
 - `project_id`, `created_by_user_id`, and `user_id` are prohibited in the request body (`422 validation_error`).
 

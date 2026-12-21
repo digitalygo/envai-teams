@@ -53,9 +53,10 @@ type AgentDefinition struct {
 }
 
 type Member struct {
-	Agent    AgentDefinition
-	Position int
-	Role     string
+	wikiLookup bool
+	Agent      AgentDefinition
+	Position   int
+	Role       string
 }
 
 // CapabilityHint returns a short human-readable description of what the

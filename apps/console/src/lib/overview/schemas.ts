@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { laravelPageSchema } from '@/lib/api/request';
 
+const customerCostSchema = z
+  .object({
+    currency: z.literal('EUR'),
+    amount: z.string().regex(/^[0-9]{1,18}(?:\.[0-9]{1,12})?$/),
+  })
+  .nullish()
+  .catch(null);
+
 export const moneyLineSchema = z.object({
   currency: z.string(),
   amount: z.string(),
@@ -21,6 +29,7 @@ export const usageKeyBreakdownSchema = z.object({
 export type UsageKeyBreakdown = z.infer<typeof usageKeyBreakdownSchema>;
 
 export const usageMediaTotalsSchema = z.object({
+  customer_cost: customerCostSchema,
   totals: z.array(moneyLineSchema),
   priced_observations: z.number(),
   unknown_observations: z.number(),
@@ -50,6 +59,7 @@ export const usageProjectBreakdownSchema = z.object({
 export type UsageProjectBreakdown = z.infer<typeof usageProjectBreakdownSchema>;
 
 export const usageReportDaySchema = z.object({
+  customer_cost: customerCostSchema,
   date: z.string(),
   totals: z.array(moneyLineSchema),
   invocation_count: z.number(),
@@ -84,6 +94,24 @@ export const projectLogEntrySchema = z.object({
 });
 
 export type ProjectLogEntry = z.infer<typeof projectLogEntrySchema>;
+
+const observedCallCostSchema = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  amount: z.string().regex(/^[0-9]{1,18}(?:\.[0-9]{1,12})?$/),
+});
+
+export const recentCallSchema = z.object({
+  id: z.string().min(1),
+  started_at: z.iso.datetime({ offset: true }),
+  model: z.string().nullable(),
+  provider: z.string().min(1),
+  input_tokens: z.number().int().nonnegative().nullable(),
+  output_tokens: z.number().int().nonnegative().nullable(),
+  cost: observedCallCostSchema.nullable(),
+  customer_cost: customerCostSchema,
+});
+export type RecentCall = z.infer<typeof recentCallSchema>;
+export const recentCallsSchema = z.array(recentCallSchema).max(5);
 
 export const usageReportPageSchema = laravelPageSchema(usageReportDaySchema);
 

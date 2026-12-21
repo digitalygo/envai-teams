@@ -104,13 +104,14 @@ class DevCandidateTest(unittest.TestCase):
         for workflow in (b, w):
             for job in workflow["jobs"].values():
                 self.assertIn("github.ref_protected", job["if"])
-                self.assertEqual(job["runs-on"]["group"], "ci-contabo")
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertNotIn("SWARM_REPOSITORY_DISPATCH_TOKEN", build)
         self.assertNotIn("KCHAT_WEBHOOK_URL", build)
         self.assertIn("--scanners secret --image-config-scanners secret", build)
         self.assertIn("--ignore-unfixed=false", weekly)
         self.assertIn("--ignorefile /dev/null", weekly)
         self.assertIn("operational-error", weekly)
+        self.assertIn("github.event.repository.private && steps.scan.outcome", weekly)
         self.assertEqual(w["jobs"]["scan"]["permissions"]["packages"], "read")
 
 

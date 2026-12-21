@@ -1,4 +1,5 @@
 import type { UsageReportDay } from '@/lib/overview/schemas';
+import { activityBuckets, type ActivityGrouping } from '@/lib/activity/buckets';
 import { sumActivityMoney } from '@/lib/activity/summary';
 
 export type ActivityMetric = 'invocations' | 'turns' | 'spend';
@@ -29,11 +30,24 @@ export function activityChartSeries(
   days: readonly UsageReportDay[],
   metric: ActivityMetric,
   currency: string,
+  grouping: ActivityGrouping = 'day',
 ) {
-  const values = days.map((day) => {
-    const value = activityMetricValue(day, metric, currency);
+  const buckets = activityBuckets(days, grouping);
+  return scaledActivityPoints(
+    buckets.map((bucket) => ({
+      date: bucket.label,
+      value:
+        grouping === 'day'
+          ? activityMetricValue(bucket.days[0]!, metric, currency)
+          : activityBucketValue(bucket.days, metric, currency),
+    })),
+  );
+}
+
+export function scaledActivityPoints(points: readonly { date: string; value: string | null }[]) {
+  const values = points.map(({ date, value }) => {
     const [whole = '', fraction = ''] = (value ?? '0').split('.');
-    return { date: day.date, value, units: BigInt(`${whole}${fraction}`), scale: fraction.length };
+    return { date, value, units: BigInt(`${whole}${fraction}`), scale: fraction.length };
   });
   const scale = Math.max(0, ...values.map((value) => value.scale));
   const normalized = values.map((value) => value.units * 10n ** BigInt(scale - value.scale));
@@ -48,4 +62,22 @@ export function activityChartSeries(
     height:
       maximum === 0n ? 0 : Number((magnitudes[index]! * 10000n) / maximum) / (signed ? 200 : 100),
   }));
+}
+
+function activityBucketValue(
+  days: readonly UsageReportDay[],
+  metric: ActivityMetric,
+  currency: string,
+) {
+  if (metric === 'spend')
+    return (
+      sumActivityMoney(days.flatMap((day) => day.totals)).find((line) => line.currency === currency)
+        ?.amount ?? null
+    );
+  const count = days.reduce(
+    (total, day) =>
+      total + BigInt(metric === 'turns' ? day.completion_count : day.invocation_count),
+    0n,
+  );
+  return String(count);
 }

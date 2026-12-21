@@ -51,13 +51,10 @@ func localOperationError(message string) error {
 }
 
 var localOperationPermissions = map[string]string{
-	"wiki_ls":                 "list",
-	"wiki_read":               "read",
 	"wiki_list_categories":    "list",
 	"wiki_get_category_index": "list",
 	"wiki_search_artifacts":   "read",
 	"wiki_read_artifact":      "read",
-	"list":                    "list",
 	"calculator":              "calculator",
 	"exa_search":              "websearch",
 }
@@ -241,13 +238,8 @@ func decodeLocalOperationArguments(raw json.RawMessage) (map[string]any, error) 
 
 func validateLocalOperationArguments(tool string, args map[string]any) error {
 	switch tool {
-	case "wiki_ls", "wiki_list_categories":
+	case "wiki_list_categories":
 		return requireOnlyFields(args)
-	case "wiki_read":
-		if err := requireOnlyFields(args, "page"); err != nil {
-			return err
-		}
-		return requireStringArg(args, "page", true, 1024)
 	case "wiki_get_category_index":
 		if err := requireOnlyFields(args, "category_id", "type", "from", "to", "all", "catalog_revision"); err != nil {
 			return err
@@ -294,18 +286,6 @@ func validateLocalOperationArguments(tool string, args map[string]any) error {
 			return err
 		}
 		return requireStringArg(args, "artifact_id", true, 256)
-	case "list":
-		if err := requireOnlyFields(args, "path"); err != nil {
-			return err
-		}
-		if err := requireStringArg(args, "path", true, 1024); err != nil {
-			return err
-		}
-		cleaned := cleanWikiListPath(args["path"].(string))
-		if cleaned != "/wiki" && !strings.HasPrefix(cleaned, "/wiki/") {
-			return localOperationError("path must be /wiki or a directory under /wiki")
-		}
-		return nil
 	case "calculator":
 		if err := requireOnlyFields(args, "expression"); err != nil {
 			return err
@@ -321,23 +301,6 @@ func validateLocalOperationArguments(tool string, args map[string]any) error {
 	default:
 		return localOperationError("unsupported local operation tool: " + tool)
 	}
-}
-
-func cleanWikiListPath(value string) string {
-	parts := strings.Split(value, "/")
-	cleaned := make([]string, 0, len(parts))
-	for _, part := range parts {
-		switch part {
-		case "", ".":
-		case "..":
-			if len(cleaned) > 0 {
-				cleaned = cleaned[:len(cleaned)-1]
-			}
-		default:
-			cleaned = append(cleaned, part)
-		}
-	}
-	return "/" + strings.Join(cleaned, "/")
 }
 
 func validateDelegateLocalOperationArguments(args map[string]any) error {
@@ -602,7 +565,7 @@ func (rt *Runtime) executeLocalDirectOperation(st *turnState, rootRef *AgentRef,
 	default:
 		toolCosts := &providerCostState{}
 		toolCtx := usage.AddCostObserver(st.ctx, toolCosts)
-		if rt.wikiService() != nil && wiki.Allowed("retrieval", call.Name) {
+		if wiki.Allowed("retrieval", call.Name) {
 			content, isError = rt.executeWikiTool(toolCtx, st, call)
 		} else {
 			content, _, isError, _ = rt.executeSubagentTool(toolCtx, st.fs, nil, call)

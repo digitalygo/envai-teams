@@ -79,6 +79,13 @@ func TestFailureCodeAndDeniedObservation(t *testing.T) {
 	if code := FailureCode(errors.New("other")); code != "billing_error" {
 		t.Fatalf("code = %q", code)
 	}
+	denied := DeniedObservation(&DenialError{Code: "billing_wallet_insufficient"})
+	if !denied.BillingDeniedBeforeSubmission || denied.Status != "failed" || denied.ErrorCode != usage.ErrorCodeBillingDenied {
+		t.Fatalf("denied observation does not preserve the pre-dispatch failure: %+v", denied)
+	}
+	if ambiguous := DeniedObservation(ErrUnavailable); ambiguous.BillingDeniedBeforeSubmission {
+		t.Fatalf("ambiguous response cannot prove a billing denial: %+v", ambiguous)
+	}
 	observed := DeniedObservation(&Error{Status: 503, Code: "billing_quote_unavailable"})
 	if observed.Status != "failed" || observed.ErrorCode != "billing_quote_unavailable" || observed.Cost != nil {
 		t.Fatalf("observation = %+v", observed)

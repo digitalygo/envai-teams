@@ -84,7 +84,7 @@ describe('DashboardGate', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Verificata il 4 marzo 2026')).toBeInTheDocument();
     expect(screen.getByText(dashboardMessages.status.session.active)).toBeInTheDocument();
-    expect(screen.getByText(dashboardMessages.status.globalAdmin.inactive)).toBeInTheDocument();
+    expect(screen.queryByText(dashboardMessages.status.globalAdmin.title)).not.toBeInTheDocument();
   });
 
   it('renders unverified accounts without inventing a company role', async () => {
@@ -98,7 +98,9 @@ describe('DashboardGate', () => {
     expect(
       screen.getByText(dashboardMessages.status.emailVerification.unverifiedHint),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(dashboardMessages.status.session.active)).toHaveLength(2);
+    const activeBadges = screen.getAllByText(dashboardMessages.status.session.active);
+    expect(activeBadges).toHaveLength(2);
+    for (const badge of activeBadges) expect(badge).toHaveClass('text-success', 'bg-success-soft');
     expect(screen.getByText(dashboardMessages.status.globalAdmin.hint)).toBeInTheDocument();
   });
 

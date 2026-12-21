@@ -13,6 +13,8 @@ import {
   activityCurrencies,
   type ActivityMetric,
 } from '@/lib/activity/analytics';
+import type { ActivityGrouping } from '@/lib/activity/buckets';
+import type { ActivityWindow } from '@/lib/activity/service';
 import type { MoneyLine, UsageReportDay } from '@/lib/overview/schemas';
 
 export function ActivityMoney({
@@ -127,6 +129,8 @@ export function ActivitySummaryView({
   selectedDay,
   metric,
   currency,
+  grouping = 'day',
+  onBucket,
   onChange,
 }: {
   days: readonly UsageReportDay[];
@@ -135,6 +139,8 @@ export function ActivitySummaryView({
   selectedDay: string;
   metric: ActivityMetric;
   currency: string;
+  grouping?: ActivityGrouping;
+  onBucket?: (window: ActivityWindow) => void;
   onChange: (changes: Record<string, string>) => void;
 }) {
   const t = useTranslations('activity');
@@ -204,9 +210,11 @@ export function ActivitySummaryView({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h2 id="activity-chart-title" className="text-base font-semibold">
-              {t('chartTitle')}
+              {t(grouping === 'day' ? 'chartTitle' : 'groupedChartTitle')}
             </h2>
-            <p className="mt-1 max-w-xl text-xs leading-relaxed text-ink-muted">{t('chartHint')}</p>
+            <p className="mt-1 max-w-xl text-xs leading-relaxed text-ink-muted">
+              {t(grouping === 'day' ? 'chartHint' : 'groupedChartHint')}
+            </p>
           </div>
           <div className="flex flex-wrap gap-3">
             <Field id="analytics-metric" label={t('metric')}>
@@ -250,6 +258,8 @@ export function ActivitySummaryView({
         <ActivityChart
           days={days}
           metric={metric}
+          grouping={grouping}
+          onBucket={onBucket}
           currency={currency}
           selectedDay={selectedDay}
           onSelectDay={(day) => onChange({ day })}

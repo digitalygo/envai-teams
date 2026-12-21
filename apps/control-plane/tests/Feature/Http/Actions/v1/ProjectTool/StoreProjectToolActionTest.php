@@ -166,12 +166,12 @@ describe('Store Project Tool endpoint', function (): void {
         expect(ProjectTool::query()->count())->toBe(0);
     });
 
-    it('rejects the reserved cron tool name', function (): void {
+    it('rejects a reserved utility tool name', function (string $name): void {
         $project = Project::factory()->create();
         $token = projectToken($project);
 
         $response = $this->withToken($token)->postJson('/api/v1/tools', [
-            'name' => 'cron',
+            'name' => $name,
             'parameters' => ['type' => 'object'],
         ]);
 
@@ -182,7 +182,7 @@ describe('Store Project Tool endpoint', function (): void {
             ->assertJsonMissingPath('data');
 
         expect(ProjectTool::query()->count())->toBe(0);
-    });
+    })->with(['cron', 'delete_file']);
 
     it('rejects a name already registered by the same user', function (): void {
         $project = Project::factory()->create();

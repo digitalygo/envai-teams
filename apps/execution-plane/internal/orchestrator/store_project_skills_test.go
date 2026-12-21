@@ -16,9 +16,9 @@ func TestStoreProjectSkillsScopedOrderedQuery(t *testing.T) {
 	store := NewStore(mock)
 	updated := time.Date(2026, 10, 27, 9, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(regexp.QuoteMeta(projectSkillsQuery)).WithArgs(testProjectID).
-		WillReturnRows(pgxmock.NewRows([]string{"name", "content", "updated_at"}).
-			AddRow("alpha", []byte("first"), updated).
-			AddRow("beta", []byte("second"), updated.Add(time.Minute)))
+		WillReturnRows(pgxmock.NewRows([]string{"name", "description", "content", "updated_at"}).
+			AddRow("alpha", "description", []byte("first"), updated).
+			AddRow("beta", "", []byte("second"), updated.Add(time.Minute)))
 
 	skills, err := store.ProjectSkills(context.Background(), testProjectID)
 	if err != nil {
@@ -27,10 +27,10 @@ func TestStoreProjectSkillsScopedOrderedQuery(t *testing.T) {
 	if len(skills) != 2 {
 		t.Fatalf("ProjectSkills() returned %d entries, want 2", len(skills))
 	}
-	if skills[0].Name != "alpha" || string(skills[0].Content) != "first" || !skills[0].UpdatedAt.Equal(updated) {
+	if skills[0].Name != "alpha" || skills[0].Description != "description" || string(skills[0].Content) != "first" || !skills[0].UpdatedAt.Equal(updated) {
 		t.Errorf("ProjectSkills()[0] = %+v", skills[0])
 	}
-	if skills[1].Name != "beta" || string(skills[1].Content) != "second" || !skills[1].UpdatedAt.Equal(updated.Add(time.Minute)) {
+	if skills[1].Name != "beta" || skills[1].Description != "" || string(skills[1].Content) != "second" || !skills[1].UpdatedAt.Equal(updated.Add(time.Minute)) {
 		t.Errorf("ProjectSkills()[1] = %+v", skills[1])
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -63,7 +63,7 @@ func TestStoreProjectSkillsQueryAndScanErrors(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
 		mock.ExpectQuery(regexp.QuoteMeta(projectSkillsQuery)).WithArgs(testProjectID).
-			WillReturnRows(pgxmock.NewRows([]string{"name", "content", "updated_at"}).AddRow("alpha", 42, time.Now()))
+			WillReturnRows(pgxmock.NewRows([]string{"name", "description", "content", "updated_at"}).AddRow("alpha", "description", 42, time.Now()))
 		_, err := NewStore(mock).ProjectSkills(context.Background(), testProjectID)
 		if err == nil || !regexp.MustCompile(`scan project skill`).MatchString(err.Error()) {
 			t.Errorf("ProjectSkills() error = %v, want scan error", err)
@@ -76,7 +76,7 @@ func TestStoreProjectSkillsQueryAndScanErrors(t *testing.T) {
 	t.Run("rows error", func(t *testing.T) {
 		t.Parallel()
 		mock := newStoreMock(t)
-		rows := pgxmock.NewRows([]string{"name", "content", "updated_at"}).AddRow("alpha", []byte("content"), time.Now()).CloseError(rowFailure)
+		rows := pgxmock.NewRows([]string{"name", "description", "content", "updated_at"}).AddRow("alpha", "description", []byte("content"), time.Now()).CloseError(rowFailure)
 		mock.ExpectQuery(regexp.QuoteMeta(projectSkillsQuery)).WithArgs(testProjectID).WillReturnRows(rows)
 		_, err := NewStore(mock).ProjectSkills(context.Background(), testProjectID)
 		if !errors.Is(err, rowFailure) {

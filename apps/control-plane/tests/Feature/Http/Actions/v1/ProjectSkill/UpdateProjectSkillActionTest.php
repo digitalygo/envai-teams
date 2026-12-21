@@ -28,7 +28,6 @@ describe('Update project skill endpoint', function (): void {
         $response = $this->withToken($token)
             ->putJson('/api/v1/projects/'.$project->getKey().'/skills/'.$skill->getKey(), [
                 'name' => 'incident_response-v2',
-                'description' => null,
                 'content' => $content,
             ]);
 
@@ -36,7 +35,7 @@ describe('Update project skill endpoint', function (): void {
             ->assertJsonPath('data.id', $skill->getKey())
             ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.name', 'incident_response-v2')
-            ->assertJsonPath('data.description', null)
+            ->assertJsonPath('data.description', 'Old description')
             ->assertJsonPath('data.content', $content);
 
         expect($skill->fresh()->content)->toBe($content);
@@ -71,6 +70,7 @@ describe('Update project skill endpoint', function (): void {
         $skill = ProjectSkill::factory()->create([
             'project_id' => $project->getKey(),
             'name' => 'current_name',
+            'description' => 'Use when renaming the skill.',
         ]);
         ProjectSkill::factory()->create([
             'project_id' => $project->getKey(),
@@ -118,6 +118,8 @@ describe('Update project skill endpoint', function (): void {
             ['content' => str_repeat('文', 65536)],
             ['description' => str_repeat('é', 65536)],
             ['description' => "invalid\0text"],
+            ['description' => null],
+            ['description' => "\u{2003}\u{200B}\u{FEFF}"],
             ['project_id' => Project::factory()->create()->getKey()],
             ['created_by_user_id' => User::factory()->create()->getKey()],
             ['id' => 'psk_01ARZ3NDEKTSV4RRFFQ69G5FAV'],
@@ -136,6 +138,25 @@ describe('Update project skill endpoint', function (): void {
         }
 
         expect($skill->fresh()->name)->toBe($skill->name);
+    });
+
+    it('keeps a legacy skill readable and requires a description before updating it', function (): void {
+        $project = Project::factory()->create();
+        $skill = ProjectSkill::factory()->create([
+            'project_id' => $project->getKey(),
+            'description' => null,
+            'content' => '# Legacy',
+        ]);
+        $path = '/api/v1/projects/'.$project->getKey().'/skills/'.$skill->getKey();
+        $this->withToken(projectToken($project))->getJson($path)
+            ->assertOk()->assertJsonPath('data.description', null);
+
+        $this->putJson($path, ['content' => '# Not saved'])->assertUnprocessable()
+            ->assertJsonStructure(['error' => ['details' => ['description']]]);
+        expect($skill->fresh()->content)->toBe('# Legacy');
+        $this->putJson($path, ['description' => 'Use this when upgrading.', 'content' => '# Updated'])
+            ->assertOk()->assertJsonPath('data.description', 'Use this when upgrading.')
+            ->assertJsonPath('data.content', '# Updated');
     });
 
     it('returns 404 for cross-project ids and 403 for a mismatched project header without changes', function (): void {
@@ -193,6 +214,7 @@ describe('Update project skill endpoint', function (): void {
             'project_id' => $project->getKey(),
             'created_by_user_id' => $creator->getKey(),
             'name' => 'before',
+            'description' => 'Use before saving.',
         ]);
         $action = new UpdateProjectSkillAction;
         $context = ProjectContext::forJob($project->getKey(), null, null);

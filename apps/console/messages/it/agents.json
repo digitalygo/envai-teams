@@ -7,6 +7,31 @@
     "primary": "Orchestratore",
     "subagent": "Sottoagente"
   },
+  "modelCost": {
+    "title": "Costo stimato per richiesta",
+    "description": "Intervallo tipico (P25–P75). La fascia si basa sul P95.",
+    "scope": "Livello di ragionamento",
+    "aggregate": "Tutti i livelli",
+    "range": "Da {min} a {max}",
+    "insufficientData": "Dati insufficienti",
+    "unavailable": "Stima non disponibile",
+    "levels": {
+      "default": "Predefinito",
+      "none": "Disattivato",
+      "minimal": "Minimo",
+      "low": "Basso",
+      "medium": "Medio",
+      "high": "Alto",
+      "xhigh": "Molto alto",
+      "max": "Massimo"
+    },
+    "bands": {
+      "low": "Costo basso",
+      "medium": "Costo medio",
+      "high": "Costo alto",
+      "very_high": "Costo molto alto"
+    }
+  },
   "list": {
     "tableLabel": "Agenti del progetto",
     "filterLabel": "Filtra per nome",
