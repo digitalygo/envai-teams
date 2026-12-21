@@ -96,6 +96,36 @@ it('accepts a callback before submit acknowledgement and deduplicates callbacks 
     Queue::assertPushed(ConvertWikiSource::class);
 });
 
+it('bounds a signed Scribe v3 word timeline before spooling and renders the accepted transcript', function () {
+    [$source, $job] = conversionSource('audio', 'mp3');
+    $attempt = submittedConversionAttempt($source, $job);
+    [$body] = callbackForConversion($source, $attempt);
+    $payload = json_decode($body, true, 64, JSON_THROW_ON_ERROR);
+    $transcript = &$payload['data']['transcription'];
+    $transcript['model_id'] = 'scribe_v3';
+    $transcript['words'] = [];
+    for ($i = 0; $i < 100; $i++) {
+        $transcript['words'][] = ['text' => 'example', 'start' => $i / 10, 'end' => ($i + 1) / 10];
+    }
+    $body = json_encode($payload, JSON_THROW_ON_ERROR);
+    $timestamp = time();
+    $signature = 't='.$timestamp.',v0='.hash_hmac('sha256', $timestamp.'.'.$body, 'callback-secret');
+    $request = fn () => $this->call('POST', '/api/v1/wiki/providers/elevenlabs/callback', [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_ELEVENLABS_SIGNATURE' => $signature], $body);
+
+    config(['wiki_conversion.callback_max_bytes' => strlen($body) - 1]);
+    $request()->assertStatus(413)->assertJsonPath('error.code', 'callback_body_too_large');
+    expect($attempt->fresh()->callback_storage_key)->toBeNull();
+
+    config(['wiki_conversion.callback_max_bytes' => strlen($body)]);
+    $request()->assertSuccessful();
+    expect($attempt->fresh()->callback_storage_key)->not->toBeNull();
+    app(ConversionRunner::class)->run($job->id);
+    expect($source->fresh()->lifecycle)->toBe('inbox')
+        ->and($this->filesystem->writes[0]['content'])->toContain('Provider word timeline')
+        ->and(AiInvocation::query()->findOrFail($attempt->invocation_id)->resolved_model)->toBe('scribe_v3');
+    Http::assertNothingSent();
+});
+
 it('rejects signed callbacks with mismatched local correlation and conflicting results', function () {
     [$source, $job] = conversionSource('audio', 'mp3');
     $attempt = submittedConversionAttempt($source, $job);

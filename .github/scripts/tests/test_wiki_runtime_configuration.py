@@ -19,18 +19,23 @@ def setting(path, name):
 
 
 class TestWikiRuntimeConfiguration(unittest.TestCase):
-    def test_upload_limit_is_decimal_gigabyte_in_development_and_production(self):
+    def test_transcription_upload_limit_is_three_decimal_gigabytes(self):
         for relative in ("docker/8.5/php.ini", "docker/production/php-production.ini"):
             with self.subTest(configuration=relative):
                 path = APP / relative
-                self.assertEqual(setting(path, "upload_max_filesize"), "1000000000")
-                self.assertGreater(int(setting(path, "post_max_size")), 1_000_000_000)
+                self.assertEqual(setting(path, "upload_max_filesize"), "3000000000")
+                self.assertEqual(int(setting(path, "post_max_size")), 3_001_000_000)
                 self.assertGreaterEqual(int(setting(path, "max_input_time")), 3600)
 
-    def test_apache_request_limit_includes_multipart_overhead(self):
-        text = (APP / "docker/production/apache-global.conf").read_text(encoding="utf-8")
-        limit = int(re.search(r"^LimitRequestBody (\d+)$", text, flags=re.MULTILINE).group(1))
-        self.assertEqual(limit, int(setting(APP / "docker/production/php-production.ini", "post_max_size")))
+    def test_large_request_exception_is_scoped_to_wiki_source_uploads(self):
+        apache = (APP / "docker/production/apache-global.conf").read_text(encoding="utf-8")
+        edge = (ROOT / "infra/edge/Caddyfile").read_text(encoding="utf-8")
+        path = "^/api/v1/workspaces/[^/]+/files/sources/?$"
+        self.assertIn("\nLimitRequestBody 1001000000\n", apache)
+        self.assertIn(f'<LocationMatch "{path}">\n    LimitRequestBody 0\n</LocationMatch>', apache)
+        self.assertEqual(apache.count("LimitRequestBody 0"), 1)
+        self.assertIn(f"method POST\n\t\tpath_regexp wiki_source_upload {path}", edge)
+        self.assertIn("handle @wiki_source_upload {\n\t\trequest_body {\n\t\t\tmax_size 3001000000", edge)
 
     def test_production_memory_limit_is_not_raised_to_buffer_originals(self):
         self.assertEqual(setting(APP / "docker/production/php-production.ini", "memory_limit"), "512M")
