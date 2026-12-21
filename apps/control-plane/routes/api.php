@@ -76,6 +76,7 @@ use App\Actions\v1\Project\DeleteProjectAction;
 use App\Actions\v1\Project\GetProjectAction;
 use App\Actions\v1\Project\IndexProjectAction;
 use App\Actions\v1\Project\LogsProjectAction;
+use App\Actions\v1\Project\ProjectCallsAction;
 use App\Actions\v1\Project\RecentCallsProjectAction;
 use App\Actions\v1\Project\StoreProjectAction;
 use App\Actions\v1\Project\UpdateProjectAction;
@@ -351,6 +352,7 @@ Route::group(['prefix' => 'v1'], function () {
         Route::group(['prefix' => '{project}'], function () {
             Route::get('/usage', UsageProjectAction::class);
             Route::get('/logs', LogsProjectAction::class);
+            Route::get('/calls', ProjectCallsAction::class)->middleware('human.bearer');
             Route::get('/recent-calls', RecentCallsProjectAction::class)->middleware('human.bearer');
         });
     });

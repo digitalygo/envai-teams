@@ -421,9 +421,19 @@ export function ProjectOverview() {
       </section>
 
       <section aria-labelledby="overview-calls-title" className="flex flex-col gap-3">
-        <h2 id="overview-calls-title" className="text-base font-semibold text-ink">
-          {t('calls.title')}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="overview-calls-title" className="text-base font-semibold text-ink">
+            {t('calls.title')}
+          </h2>
+          <Link
+            href={hrefFor('/calls')}
+            onClick={guardNavigationClick}
+            className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {t('callHistory.viewAll')}
+            <ArrowUpRight aria-hidden="true" className="size-4" />
+          </Link>
+        </div>
         <RecentCallsSection
           entries={recentCallsQuery.data ?? []}
           pending={recentCallsQuery.isPending}

@@ -40,5 +40,37 @@
     "empty": "Nessuna chiamata recente con costo registrato.",
     "loading": "Caricamento delle chiamate recenti…",
     "missing": "–"
+  },
+  "callHistory": {
+    "title": "Chiamate",
+    "subtitle": "Le chiamate inviate nel progetto. Il costo osservato non è l’addebito a saldo.",
+    "viewAll": "Vedi tutte le chiamate",
+    "table": "Storico delle chiamate del progetto",
+    "models": "Modello",
+    "providers": "Provider",
+    "key": "Chiave API",
+    "filterForm": "Filtra le chiamate",
+    "refresh": "Aggiorna dati",
+    "missingFilter": "Filtro non disponibile nel periodo",
+    "apply": "Applica filtri",
+    "reset": "Azzera filtri",
+    "invalid": "Periodo o filtri non validi",
+    "empty": "Nessuna chiamata per i filtri selezionati.",
+    "more": "Carica altre chiamate",
+    "retryMore": "Riprova a caricare altre chiamate",
+    "tokens": "Token in / out",
+    "details": "Dettaglio chiamata",
+    "openCall": "Dettaglio chiamata: {model}, {when}",
+    "status": "Esito",
+    "errorCode": "Codice errore",
+    "duration": "Durata complessiva",
+    "durationMs": "{duration, number} ms",
+    "close": "Chiudi",
+    "states": {
+      "completed": "Completata",
+      "failed": "Fallita",
+      "cancelled": "Annullata",
+      "other": "Altro"
+    }
   }
 }

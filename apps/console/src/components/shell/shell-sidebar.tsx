@@ -4,6 +4,7 @@ import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  Activity,
   ChartNoAxesCombined,
   Bot,
   FileText,
@@ -29,6 +30,7 @@ import { cn } from '@/lib/cn';
 const navigationIcons = {
   panoramica: LayoutDashboard,
   attivita: ChartNoAxesCombined,
+  chiamate: Activity,
   eventi: ListFilter,
   immagini: ImageIcon,
   team: Network,

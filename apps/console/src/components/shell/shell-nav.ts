@@ -3,6 +3,7 @@ import type { Company } from '@/lib/tenancy/schemas';
 export type ManagementNavItemId =
   | 'panoramica'
   | 'attivita'
+  | 'chiamate'
   | 'eventi'
   | 'immagini'
   | 'team'
@@ -34,6 +35,7 @@ export const managementNavGroups: readonly ManagementNavGroup[] = [
     items: [
       { id: 'panoramica', href: '/dashboard' },
       { id: 'attivita', href: '/activity' },
+      { id: 'chiamate', href: '/calls' },
       { id: 'eventi', href: '/events' },
       { id: 'immagini', href: '/images' },
       { id: 'team', href: '/team' },
