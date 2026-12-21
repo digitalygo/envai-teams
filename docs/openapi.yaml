@@ -2969,7 +2969,7 @@ paths:
         LLM entries report `deprecated`, `selectable` and `sunset_at` and carry the informational OpenRouter metadata synchronized
         from the upstream catalog; models unavailable upstream and models past sunset never appear, deprecated models
         appear with `deprecated: true`. The LLM catalog list is platform level; team entries and optional
-        `observed_cache_read` and `observed_team_performance` statistics are scoped to the caller project when the
+        `observed_cache_read`, `observed_team_performance` and `observed_team_availability` statistics are scoped to the caller project when the
         request carries a project context. Without project context, no project statistics are returned. `selectable` is technical guidance for llm
         entries only, never permission, filtering or client-list membership; `owned_by` remains the model vendor, not the
         execution adapter. The response is a top-level
@@ -14513,6 +14513,32 @@ components:
               type: number
               exclusiveMinimum: 0
               description: 95th percentile end-to-end duration, in milliseconds.
+        observed_team_availability:
+          type: object
+          description: Percentage of classifiable calls made by Teams for this requested model and project.
+            Uses durable OpenRouter-adapter call records started in the last rolling 30 UTC days, not published
+            provider uptime. Requires a completed response with a provider response ID and both token counts
+            to count as success. The denominator also includes explicit HTTP 5xx and 429 responses and known
+            invalid responses. Excludes unsent requests, cancellations, other request errors, and indeterminate
+            outcomes without a known failure response. Omitted without measurements or project scope.
+          required: [percentage, successful_calls, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times successful_calls divided by measured_calls.
+            successful_calls:
+              type: integer
+              minimum: 0
+              description: Number of successful calls, always at most measured_calls.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of classifiable successful and unsuccessful calls.
+            window_days:
+              type: integer
+              const: 30
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:
