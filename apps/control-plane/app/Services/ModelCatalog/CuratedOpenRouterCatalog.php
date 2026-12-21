@@ -188,7 +188,7 @@ final class CuratedOpenRouterCatalog
 
             $tag = $endpoint['tag'];
 
-            if (! in_array($tag, $only, true) && ! $this->matchesPrefix($tag, $only, $endpoint['service_tier'] ?? null)) {
+            if (! self::matchesRoutingOnly($tag, $only, $endpoint['service_tier'] ?? null)) {
                 continue;
             }
 
@@ -218,8 +218,12 @@ final class CuratedOpenRouterCatalog
         return $raw;
     }
 
-    private function matchesPrefix(string $tag, array $only, mixed $tier): bool
+    public static function matchesRoutingOnly(string $tag, array $only, mixed $tier): bool
     {
+        if (in_array($tag, $only, true)) {
+            return true;
+        }
+
         $suffix = substr($tag, (int) strrpos($tag, '/') + 1);
         if (($tier !== null && $tier !== '' && $tier !== 'standard' && $tier !== 'priority')
             || in_array($suffix, ['flex', 'fast', 'ultrafast', 'turbo'], true)) {
