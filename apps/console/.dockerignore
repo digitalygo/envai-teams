@@ -10,3 +10,6 @@
 !postcss.config.mjs
 !caddy
 !caddy/**
+!public
+!public/brand
+!public/brand/envai-logo.svg
