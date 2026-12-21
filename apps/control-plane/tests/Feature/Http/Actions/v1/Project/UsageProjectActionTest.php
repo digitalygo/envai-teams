@@ -8,8 +8,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
+use Tests\Support\SettledCustomerSpendFixtures;
 
-uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
+uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class, SettledCustomerSpendFixtures::class);
 
 function insertUnpricedInvocation($project, $workspace, ApiKey $key, string $day = '-1 day', array $attributes = []): string
 {
@@ -162,6 +163,47 @@ describe('Project usage endpoint', function (): void {
         expect($row['media']['totals'])->toBe([['currency' => 'USD', 'amount' => '2.500000000000']])
             ->and($row['media']['unknown_currency_observations'])->toBe(1)
             ->and($row['media']['unknown_observations'])->toBe(1);
+    });
+
+    it('reports exact settled EUR separately for AI and media and keeps unconfirmed spend unknown', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$otherKey] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        [$paid] = $this->seedInvocation($project, $workspace, $key, 'USD', '18', day: 'today');
+        [$otherPaid] = $this->seedInvocation($project, $workspace, $otherKey, 'EUR', '61', day: 'today');
+        [$free] = $this->seedInvocation($project, $workspace, $key, 'USD', '92', day: 'yesterday');
+        [$unsettled] = $this->seedInvocation($project, $workspace, $key, 'EUR', '73', day: '-2 days');
+        $this->recordCustomerSettlement($project, $key, $paid, '1.000000000001');
+        $this->recordCustomerSettlement($project, $otherKey, $otherPaid, '2.000000000002');
+        $this->recordCustomerSettlement($project, $key, $free, '0.000000000000');
+        $this->recordCustomerSettlement($project, $key, $unsettled, null);
+        $today = now()->toDateString();
+        $yesterday = now()->subDay()->toDateString();
+        $before = now()->subDays(2)->toDateString();
+        $this->recordCustomerMediaAggregate($project, $key, $today, '9.000000000003', 1);
+        $this->recordCustomerMediaAggregate($project, $otherKey, $today, '8.000000000004', 1);
+        $this->recordCustomerMediaAggregate($project, $key, $yesterday, '0.000000000000', 1);
+        $this->recordCustomerMediaAggregate($project, $key, $before, '0.000000000000', 0);
+
+        $url = '/api/v1/projects/'.$project->getKey().'/usage?from='.$before.'&to='.$today;
+        $days = collect($this->withToken($token)->getJson($url)->assertOk()->json('data'))->keyBy('date');
+
+        expect($days[$today]['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '3.000000000003'])
+            ->and($days[$today]['media']['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '17.000000000007'])
+            ->and($days[$today]['totals'])->toBe([
+                ['currency' => 'EUR', 'amount' => '61.000000000000'],
+                ['currency' => 'USD', 'amount' => '18.000000000000'],
+            ])
+            ->and($days[$yesterday]['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '0.000000000000'])
+            ->and($days[$yesterday]['media']['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '0.000000000000'])
+            ->and($days[$before]['customer_cost'])->toBeNull()
+            ->and($days[$before]['media']['customer_cost'])->toBeNull();
+
+        $filtered = collect($this->withToken($token)->getJson($url.'&api_key_id='.$key->getKey())->assertOk()->json('data'))->keyBy('date');
+
+        expect($filtered[$today]['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '1.000000000001'])
+            ->and($filtered[$today]['media']['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '9.000000000003']);
     });
 
     it('filters by an authorized api key and hides a key of another project', function (): void {

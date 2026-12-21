@@ -7,8 +7,9 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
+use Tests\Support\SettledCustomerSpendFixtures;
 
-uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
+uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class, SettledCustomerSpendFixtures::class);
 
 function recentProjectCallsUrl(Project $project): string
 {
@@ -70,6 +71,7 @@ describe('Recent project calls endpoint', function (): void {
                 'input_tokens' => 135,
                 'output_tokens' => 0,
                 'cost' => ['amount' => '0.000000000000', 'currency' => 'USD'],
+                'customer_cost' => null,
             ])
             ->and($response->json('data.1.id'))->toBe($estimated)
             ->and($response->json('data.1.model'))->toBe('model/fixture')
@@ -118,6 +120,31 @@ describe('Recent project calls endpoint', function (): void {
             ->assertJsonMissing(['id' => $foreignId]);
 
         expect(array_column($response->json('data'), 'id'))->toBe(array_slice($ids, 0, 5));
+    });
+
+    it('shows only settled customer spend and includes settled calls without supplier pricing', function (): void {
+        $user = $this->companyAdmin($this->createCompany());
+        $project = $this->projectFor($user);
+        [$key] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        [$paid, $observation] = $this->seedInvocation($project, $workspace, $key, 'USD', '3', day: 'today');
+        [$free] = $this->seedInvocation($project, $workspace, $key, 'USD', '7', day: '-1 day');
+        [$unsettled] = $this->seedInvocation($project, $workspace, $key, 'EUR', '5', day: '-2 days');
+        DB::table('usage_cost_observations')->where('id', $observation)->update([
+            'provenance' => 'unknown', 'currency' => null, 'amount' => null,
+        ]);
+        $this->recordCustomerSettlement($project, $key, $paid, '4.000000000001');
+        $this->recordCustomerSettlement($project, $key, $free, '0.000000000000');
+        $this->recordCustomerSettlement($project, $key, $unsettled, null);
+
+        $data = $this->actingAs($user)->getJson(recentProjectCallsUrl($project))->assertOk()->json('data');
+
+        expect(array_column($data, 'id'))->toBe([$paid, $free, $unsettled])
+            ->and($data[0]['cost'])->toBeNull()
+            ->and($data[0]['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '4.000000000001'])
+            ->and($data[1]['cost'])->toBe(['amount' => '7.000000000000', 'currency' => 'USD'])
+            ->and($data[1]['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '0.000000000000'])
+            ->and($data[2]['customer_cost'])->toBeNull();
     });
 
     it('rejects anonymous and project-key requests', function (): void {

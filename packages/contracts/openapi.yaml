@@ -6420,10 +6420,10 @@ paths:
   /projects/{project_id}/recent-calls:
     get:
       operationId: getRecentProjectCalls
-      summary: Recent AI calls with known observed cost
-      description: Returns up to five project calls with an attributable cost, newest first by start time.
+      summary: Recent AI calls with observed or settled cost
+      description: Returns up to five project calls with observed or settled cost, newest first by start time.
         Observed provider cost takes precedence over a tariff estimate and is not the final wallet debit.
-        An observed zero is kept. Calls without a known amount and currency are omitted.
+        Customer cost reports the independent settled EUR amount; an observed or settled zero is kept.
         A verified human session with project visibility is required. No prompt or response content is returned.
       tags:
       - Reporting
@@ -6446,7 +6446,7 @@ paths:
                     maxItems: 5
                     items:
                       type: object
-                      required: [id, started_at, model, provider, input_tokens, output_tokens, cost]
+                      required: [id, started_at, model, provider, input_tokens, output_tokens, cost, customer_cost]
                       properties:
                         id:
                           type: string
@@ -6466,8 +6466,11 @@ paths:
                           type: integer
                           minimum: 0
                           nullable: true
+                        customer_cost:
+                          $ref: '#/components/schemas/SettledCustomerCost'
                         cost:
                           type: object
+                          nullable: true
                           required: [amount, currency]
                           properties:
                             amount:
@@ -10457,6 +10460,17 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/CleanupResult'
+    SettledCustomerCost:
+      type: [object, 'null']
+      description: Verified EUR settlement total; null when there is no verified settlement, not zero.
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          enum: [EUR]
+        amount:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{12}$'
     UsageMoney:
       type: object
       description: Exact decimal amount of one currency; unknown costs are never stored as zero
@@ -10545,12 +10559,15 @@ components:
       type: object
       description: Media aggregate totals of one report day or project; no per-generation log survives purge
       required:
+      - customer_cost
       - totals
       - priced_observations
       - unknown_observations
       - unknown_currency_observations
       - by_api_key
       properties:
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
@@ -10575,10 +10592,12 @@ components:
       description: 'Usage and cost totals of one UTC calendar day. Invocation cost observations are grouped per
         currency as exact decimals with unknown-cost and not-submitted invocations counted separately; media
         contributions come from the surviving project, key, day, currency and cost category aggregates.
+        Customer cost is settled EUR for invocations and excludes the separate media settlements.
 
         '
       required:
       - date
+      - customer_cost
       - totals
       - invocation_count
       - unknown_invocations
@@ -10592,6 +10611,8 @@ components:
           type: string
           format: date
           description: UTC calendar day
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
