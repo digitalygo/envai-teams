@@ -87,6 +87,21 @@ export const modelCatalogEntrySchema = z.looseObject({
   deprecated: z.boolean().nullish(),
   cost_estimate: modelCostEstimateSchema.nullish().catch(null),
   observed_cache_read: modelCacheReadSchema.nullish().catch(null),
+  observed_providers: z.array(z.string()).nullish().catch(null),
+  observed_team_availability: z
+    .object({
+      percentage: z.number().min(0).max(100),
+      successful_calls: z.number().int().nonnegative(),
+      measured_calls: z.number().int().positive(),
+      window_days: z.number().int().positive(),
+    })
+    .refine(
+      ({ successful_calls, measured_calls, percentage }) =>
+        successful_calls <= measured_calls &&
+        Math.abs((successful_calls / measured_calls) * 100 - percentage) <= 0.010000000001,
+    )
+    .nullish()
+    .catch(null),
   observed_team_performance: z
     .object({
       window_days: z.number().int().positive(),

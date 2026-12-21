@@ -105,13 +105,11 @@ describe('ModelDirectory', () => {
     await user.click(table().getByRole('button', { name: 'Dettagli di Vision tools' }));
     const detail = within(screen.getByRole('dialog', { name: 'Vision tools' }));
     expect(detail.getByText('Descrizione reale')).toBeVisible();
-    const providers = within(detail.getByRole('region', { name: 'Provider' }));
-    expect(providers.getByText('Laboratorio')).toBeVisible();
-    expect(providers.getByText('Gateway per le chiamate gestite')).toBeVisible();
-    expect(providers.getByText('OpenRouter', { exact: true })).toBeVisible();
-    expect(providers.getByText('Vincoli del catalogo')).toBeVisible();
+    const providers = within(detail.getByRole('region', { name: 'Provider osservati' }));
+    expect(providers.getByText('Laboratorio:')).toBeVisible();
+    expect(providers.getByText('Provider configurati')).toBeVisible();
     expect(providers.getAllByText('OpenAI')).toHaveLength(2);
-    expect(providers.getByText('L’elenco degli endpoint non è disponibile.')).toBeVisible();
+    expect(providers.getByText('Nessun provider misurato nel progetto.')).toBeVisible();
     expect(detail.getByText('262.144')).toBeVisible();
     expect(detail.getByText('1,2')).toBeVisible();
     await user.click(detail.getByRole('button', { name: 'Copia ID' }));
@@ -122,7 +120,9 @@ describe('ModelDirectory', () => {
     const base = within(screen.getByRole('dialog', { name: 'Vision base' }));
     expect(base.getByText('Non selezionabile per un agente')).toBeVisible();
     expect(
-      within(base.getByRole('region', { name: 'Provider' })).getByText('Non disponibile'),
+      within(base.getByRole('region', { name: 'Provider osservati' })).getByText(
+        'Nessun provider misurato nel progetto.',
+      ),
     ).toBeVisible();
     expect(base.getByText('Tariffe non riportate nel catalogo.')).toBeVisible();
     await user.click(base.getByRole('button', { name: 'Chiudi' }));
@@ -131,67 +131,127 @@ describe('ModelDirectory', () => {
     await user.click(table().getByRole('checkbox', { name: 'Seleziona Solo testo' }));
     await user.click(screen.getByRole('button', { name: 'Confronta (2)' }));
     const comparison = within(screen.getByRole('dialog', { name: 'Confronta modelli' }));
-    expect(comparison.getByText('Nessun vincolo sugli endpoint OpenRouter')).toBeVisible();
+    expect(comparison.getByText('Nessun vincolo del catalogo')).toBeVisible();
     expect(comparison.getByRole('columnheader', { name: 'Solo testo' })).toBeVisible();
     await user.click(comparison.getByRole('button', { name: 'Chiudi' }));
     await user.click(screen.getByRole('button', { name: 'Svuota selezione' }));
     expect(screen.getByRole('button', { name: 'Confronta' })).toBeDisabled();
   });
 
-  it('distinguishes upstream endpoint inventory from the catalog allowlist and leaves availability unguaranteed', () => {
-    const model = { ...suite[0], routing_only: ['openai', 'openrouter-new-region'] };
-    renderWithProviders(
-      <ModelDetailDialog
-        model={model}
-        onClose={vi.fn()}
-        endpointInventory={{
-          status: 'available',
-          endpoints: [
-            { provider_name: 'OpenAI', name: 'OpenAI', tag: null },
-            { provider_name: 'Example Cloud', name: 'Example Cloud Europe', tag: 'eu-dedicated' },
-          ],
-        }}
-      />,
-    );
-
-    const providers = within(screen.getByRole('region', { name: 'Provider' }));
-    const [restrictions, upstream] = providers.getAllByRole('list');
-    expect(restrictions).toHaveTextContent('openrouter-new-region');
-    expect(restrictions).not.toHaveTextContent('Example Cloud');
-    expect(upstream).toHaveTextContent('Example Cloud Europe');
-    expect(upstream).toHaveTextContent('eu-dedicated');
-    expect(upstream).not.toHaveTextContent('openrouter-new-region');
-    expect(providers.getByText(/non garantisce disponibilità per il tuo account/)).toBeVisible();
+  it('shows only observed providers ahead of the description and separates them from the laboratory', () => {
+    const model = modelCatalogEntrySchema.parse({
+      ...suite[0],
+      routing_only: ['openai/private-tier'],
+      observed_providers: ['deepseek', 'DeepSeek', 'Cloud North', ' OpenRouter ', ' '],
+    });
+    renderWithProviders(<ModelDetailDialog model={model} onClose={vi.fn()} />);
+    const dialog = within(screen.getByRole('dialog'));
+    const providerSection = dialog.getByRole('region', { name: 'Provider osservati' });
+    const providers = within(providerSection);
+    expect(providers.getAllByRole('listitem')).toHaveLength(2);
+    expect(providers.getByText('DeepSeek')).toBeVisible();
+    expect(providers.getByText('Cloud North')).toBeVisible();
+    expect(providers.getByText('OpenAI')).toBeVisible();
+    expect(providers.queryByText('Provider configurati')).not.toBeInTheDocument();
+    expect(
+      providerSection.compareDocumentPosition(dialog.getByText('Descrizione reale')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(dialog.queryByText(/openrouter|private-tier/i)).not.toBeInTheDocument();
   });
 
-  it('distinguishes loading, empty and unavailable OpenRouter lists without changing the catalog restriction', () => {
-    const model = { ...suite[0], routing_only: [] };
-    const close = vi.fn();
-    const { rerender } = renderWithProviders(
-      <ModelDetailDialog model={model} onClose={close} endpointInventory={{ status: 'loading' }} />,
-    );
+  it('shows only deduplicated safe configured names if providers were not observed', () => {
+    const model = modelCatalogEntrySchema.parse({
+      ...suite[0],
+      owned_by: 'openrouter',
+      description: 'Information from https://openrouter.ai/internal.',
+      routing_only: [
+        'deepseek/fp8',
+        'deepseek/fp16',
+        'example-cloud/private-tier',
+        'openrouter/internal',
+        '/invalid',
+      ],
+    });
+    renderWithProviders(<ModelDetailDialog model={model} onClose={vi.fn()} />);
+    const dialog = within(screen.getByRole('dialog'));
+    const providers = within(dialog.getByRole('region', { name: 'Provider osservati' }));
+    expect(providers.getByText('Nessun provider misurato nel progetto.')).toBeVisible();
+    expect(providers.getByText('Provider configurati')).toBeVisible();
+    expect(providers.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'DeepSeek',
+      'Example Cloud',
+    ]);
+    expect(providers.getByText('–')).toBeVisible();
+    expect(dialog.queryByText(/openrouter|fp8|fp16|private-tier|invalid/i)).not.toBeInTheDocument();
+  });
 
-    const providers = within(screen.getByRole('region', { name: 'Provider' }));
-    expect(providers.getByRole('status')).toHaveTextContent('Caricamento degli endpoint');
-    rerender(
-      <ModelDetailDialog
-        model={model}
-        onClose={close}
-        endpointInventory={{ status: 'available', endpoints: [] }}
-      />,
-    );
+  it('shows Teams availability and the duration distribution as separate project measures', () => {
+    const model = modelCatalogEntrySchema.parse({
+      ...suite[0],
+      observed_team_availability: {
+        percentage: 75,
+        successful_calls: 3,
+        measured_calls: 4,
+        window_days: 7,
+      },
+      observed_team_performance: {
+        duration_p50_ms: 900,
+        duration_p95_ms: 1900,
+        measured_turns: 9,
+        window_days: 30,
+      },
+    });
+    renderWithProviders(<ModelDetailDialog model={model} onClose={vi.fn()} />);
+    const performance = within(screen.getByRole('region', { name: 'Prestazioni' }));
+    expect(performance.getByText('Misurate in Teams')).toBeVisible();
+    expect(performance.getByText('0,9 s')).toBeVisible();
+    expect(performance.getByText('1,9 s')).toBeVisible();
+    expect(performance.getByText('Disponibilità osservata in Teams')).toBeVisible();
+    expect(performance.getByText('75%')).toBeVisible();
     expect(
-      providers.getByText('OpenRouter non ha riportato endpoint per questo modello.'),
+      performance.getByText('3 chiamate riuscite su 4 negli ultimi 7 giorni nel progetto.'),
     ).toBeVisible();
+    expect(performance.queryByText(/openrouter/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    undefined,
+    null,
+    { percentage: 100, successful_calls: 0, measured_calls: 0, window_days: 30 },
+    { percentage: 100, successful_calls: 0, measured_calls: 4, window_days: 30 },
+    { percentage: 10, successful_calls: 11, measured_calls: 10, window_days: 30 },
+  ])(
+    'does not present absent or invalid availability as 100%% (%j)',
+    (observed_team_availability) => {
+      const model = modelCatalogEntrySchema.parse({ ...suite[0], observed_team_availability });
+      renderWithProviders(<ModelDetailDialog model={model} onClose={vi.fn()} />);
+      const performance = within(screen.getByRole('region', { name: 'Prestazioni' }));
+      expect(performance.getByText('Nessuna chiamata misurata nel progetto.')).toBeVisible();
+      expect(performance.queryByText('100%')).not.toBeInTheDocument();
+    },
+  );
+
+  it('renders genuine 0% and 100% as observed with a positive sample, without showing durations', () => {
+    const availability = { percentage: 0, successful_calls: 0, measured_calls: 4, window_days: 30 };
+    const model = modelCatalogEntrySchema.parse({
+      ...suite[0],
+      observed_team_availability: availability,
+    });
+    const { rerender } = renderWithProviders(<ModelDetailDialog model={model} onClose={vi.fn()} />);
+    const performance = within(screen.getByRole('region', { name: 'Prestazioni' }));
+    expect(performance.getByText('0%')).toBeVisible();
+    expect(performance.queryByText('Durata mediana del turno')).not.toBeInTheDocument();
     rerender(
       <ModelDetailDialog
-        model={model}
-        onClose={close}
-        endpointInventory={{ status: 'unavailable' }}
+        model={{
+          ...model,
+          observed_team_availability: { ...availability, percentage: 100, successful_calls: 4 },
+        }}
+        onClose={vi.fn()}
       />,
     );
-    expect(providers.getByText('L’elenco degli endpoint non è disponibile.')).toBeVisible();
-    expect(providers.getByText('Nessun vincolo sugli endpoint OpenRouter')).toBeVisible();
+    expect(performance.getByText('100%')).toBeVisible();
   });
 
   it.each([
@@ -216,6 +276,7 @@ describe('ModelDirectory', () => {
       expect(detail.getByText(expected, { exact: true })).toBeVisible();
       const statement = detail.getByText(/negli ultimi 30 giorni/);
       expect(statement).toHaveTextContent('2 chiamate con dati');
+      expect(statement).not.toHaveTextContent(/openrouter/i);
       expect(detail.getByRole('heading', { name: 'Tariffe per 1 milione di token' })).toBeVisible();
     },
   );

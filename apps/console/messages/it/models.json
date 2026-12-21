@@ -49,16 +49,12 @@
   "release": "Data di uscita",
   "routing": "Instradamento",
   "provider": {
-    "title": "Provider",
-    "managedGateway": "Gateway per le chiamate gestite",
-    "catalogRestrictions": "Vincoli del catalogo",
-    "endpointsHeading": "Endpoint riportati da OpenRouter",
-    "endpointsHint": "Questa lista non garantisce disponibilità per il tuo account o la singola chiamata. Le chiamate gestite rispettano i vincoli del catalogo e le altre regole di instradamento applicabili.",
-    "endpointsUnknown": "L’elenco degli endpoint non è disponibile.",
-    "endpointsLoading": "Caricamento degli endpoint…",
-    "endpointsEmpty": "OpenRouter non ha riportato endpoint per questo modello."
+    "title": "Provider osservati",
+    "configured": "Provider configurati",
+    "noData": "Nessun provider misurato nel progetto."
   },
-  "unrestricted": "Nessun vincolo sugli endpoint OpenRouter",
+  "unrestricted": "Nessun vincolo del catalogo",
+  "restricted": "Vincolo del catalogo attivo",
   "pricing": "Tariffe per 1 milione di token",
   "catalogPriceNote": "I prezzi mostrati sono indicativi. Le tariffe dei provider possono variare in base alla fascia oraria, alla lunghezza del contesto o ad altri fattori. Cerchiamo di rispettare i prezzi mostrati per quanto possibile. Il costo effettivo può quindi essere superiore al prezzo indicato, che non costituisce un limite massimo. Tariffe del catalogo per 1 milione di token. Il trattino indica un dato non disponibile.",
   "rateUnit": "per 1 M di token",
@@ -73,7 +69,7 @@
   "cacheRead": {
     "title": "Token di input letti dalla cache",
     "belowMinimum": "Meno di {minimum}",
-    "context": "Quota misurata sulle chiamate OpenRouter completate nel progetto negli ultimi {days} giorni. {count, plural, one {# chiamata con dati} other {# chiamate con dati}}."
+    "context": "Quota misurata sulle chiamate completate nel progetto negli ultimi {days} giorni. {count, plural, one {# chiamata con dati} other {# chiamate con dati}}."
   },
   "status": {
     "yes": "Sì",
@@ -105,12 +101,10 @@
     "teamsContext": "{count, plural, one {# turno completato} other {# turni completati}} del progetto negli ultimi {days} giorni. La durata include orchestrazione e strumenti.",
     "turnP50": "Durata mediana del turno",
     "turnP95": "Durata del turno · P95",
-    "openRouterTitle": "Riportate da OpenRouter",
-    "openRouterContext": "Ultimi 30 minuti. I token/s includono l’attesa del primo token. I dati mancanti non vengono mostrati.",
-    "ttft": "Primo token · mediana",
-    "throughput": "Velocità · mediana",
-    "uptime": "Disponibilità",
-    "seconds": "{value} s",
-    "tokensPerSecond": "{value} token/s"
+    "availabilityTitle": "Disponibilità osservata in Teams",
+    "availabilityNoData": "Nessuna chiamata misurata nel progetto.",
+    "availabilityContext": "{successful, plural, one {# chiamata riuscita} other {# chiamate riuscite}} su {measured} negli ultimi {days} giorni nel progetto.",
+    "availabilityNote": "È la quota di chiamate riuscite tra quelle misurate, non una garanzia di servizio.",
+    "seconds": "{value} s"
   }
 }

@@ -18,7 +18,13 @@ test('opens the project model directory from the sidebar and appends results as 
       output_modalities: ['text'],
     },
     supported_parameters: index === 0 ? ['tools', 'reasoning'] : [],
-    routing_only: ['deepseek'],
+    routing_only: ['deepseek/private-tier'],
+    observed_providers: index === 0 ? ['mistral'] : undefined,
+    description: 'Descrizione di prova',
+    observed_team_availability:
+      index === 0
+        ? { percentage: 75, successful_calls: 3, measured_calls: 4, window_days: 30 }
+        : undefined,
     catalog_pricing: { prompt: 0.25, completion: 1 },
     observed_team_performance:
       index === 0
@@ -46,24 +52,10 @@ test('opens the project model directory from the sidebar and appends results as 
     });
   });
 
-  let endpointLoads = 0;
-  await page.route('/api/v1/models/lab/demo-0/endpoints', async (route) => {
-    endpointLoads++;
-    expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
-    await route.fulfill({
-      json: {
-        openrouter_endpoints: [
-          {
-            tag: 'deepseek/fp8',
-            name: 'DeepSeek FP8',
-            provider_name: 'DeepSeek',
-            latency_p50_seconds: 0.25,
-            throughput_p50_tokens_per_second: 42,
-            uptime_percentage: null,
-          },
-        ],
-      },
-    });
+  const endpointRequests: string[] = [];
+  page.on('request', (request) => {
+    if (/\/api\/v1\/models\/.+\/endpoints/.test(request.url()))
+      endpointRequests.push(request.url());
   });
 
   await page.setViewportSize({ width: 1440, height: 760 });
@@ -97,14 +89,15 @@ test('opens the project model directory from the sidebar and appends results as 
   await page.getByRole('checkbox', { name: 'Tool calling' }).check();
   await expect(page.getByText('1 modello', { exact: true })).toBeVisible();
   await table.getByRole('button', { name: 'Dettagli di Modello prova 0' }).click();
-  const providers = page.getByRole('dialog').getByRole('region', { name: 'Provider' });
-  await expect(providers.getByText('DeepSeek', { exact: true })).toHaveCount(3);
-  await expect(providers.getByText('DeepSeek FP8', { exact: true })).toBeVisible();
-  await expect(providers.getByText('OpenRouter', { exact: true })).toBeVisible();
-  await expect(providers.getByText('Vincoli del catalogo', { exact: true })).toBeVisible();
-  await expect(
-    providers.getByText(/non garantisce disponibilità per il tuo account/),
-  ).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  const providers = dialog.getByRole('region', { name: 'Provider osservati' });
+  await expect(providers.getByText('DeepSeek', { exact: true })).toBeVisible();
+  await expect(providers.getByText('Mistral', { exact: true })).toBeVisible();
+  await expect(providers.getByText('Provider configurati')).toHaveCount(0);
+  await expect(dialog.getByText(/openrouter|private-tier/i)).toHaveCount(0);
+  const providerBounds = await providers.boundingBox();
+  const descriptionBounds = await dialog.getByText('Descrizione di prova').boundingBox();
+  expect(providerBounds!.y).toBeLessThan(descriptionBounds!.y);
   const costs = page
     .getByRole('dialog')
     .getByRole('region', { name: 'Costo stimato per richiesta' });
@@ -114,11 +107,10 @@ test('opens the project model directory from the sidebar and appends results as 
   const performance = page.getByRole('region', { name: 'Prestazioni' });
   await expect(performance.getByText('Misurate in Teams')).toBeVisible();
   await expect(performance.getByText('0,9 s')).toBeVisible();
-  await expect(performance.getByText('Riportate da OpenRouter')).toBeVisible();
-  await expect(performance.getByText('0,25 s')).toBeVisible();
-  await expect(performance.getByText('42 token/s')).toBeVisible();
-  await expect(performance.getByText('Disponibilità', { exact: true })).toHaveCount(0);
-  expect(endpointLoads).toBe(1);
+  await expect(performance.getByText('Disponibilità osservata in Teams')).toBeVisible();
+  await expect(performance.getByText('75%')).toBeVisible();
+  await expect(performance.getByText(/3 chiamate riuscite su 4/)).toBeVisible();
+  expect(endpointRequests).toEqual([]);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -129,7 +121,9 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(list.getByText('0,25', { exact: true })).toBeVisible();
   await list.getByRole('button', { name: 'Modello prova 0', exact: true }).click();
   await expect(costs.getByText('0,00076815 €')).toBeVisible();
-  await expect(providers.getByText('Gateway per le chiamate gestite')).toBeVisible();
+  await expect(providers.getByText('Mistral', { exact: true })).toBeVisible();
+  await expect(performance.getByText('75%')).toBeVisible();
+  expect(endpointRequests).toEqual([]);
   await page.keyboard.press('Escape');
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))

@@ -4,10 +4,9 @@ import { useFormatter, useTranslations } from 'next-intl';
 import { useState } from 'react';
 import {
   ModelProviderSection,
-  type ModelEndpointInventory,
+  publicModelDetailText,
 } from '@/components/models/model-provider-section';
 import { ModelPerformance } from '@/components/models/model-performance';
-import type { OpenRouterEndpoint } from '@/lib/models/endpoints';
 import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -59,12 +58,12 @@ function useModelSummary() {
     value === null ? t('status.unknown') : t(value ? 'status.yes' : 'status.no');
   const author = (model: ModelCatalogEntry) => {
     const id = modelProvider(model);
-    return id === null ? t('missing') : providerName(id);
+    return id === null ? t('missing') : (publicModelDetailText(providerName(id)) ?? t('missing'));
   };
   const routing = (model: ModelCatalogEntry) => {
     const only = model.routing_only;
     if (only == null) return t('status.unknown');
-    return only.length === 0 ? t('unrestricted') : only.map(providerName).join(', ');
+    return t(only.length === 0 ? 'unrestricted' : 'restricted');
   };
   const modalities = (values: string[] | null) =>
     values?.length ? values.map(label).join(', ') : t('missing');
@@ -74,13 +73,9 @@ function useModelSummary() {
 export function ModelDetailDialog({
   model,
   onClose,
-  endpointInventory,
-  endpointMetrics,
 }: {
   model: ModelCatalogEntry;
   onClose: () => void;
-  endpointInventory?: ModelEndpointInventory;
-  endpointMetrics?: readonly OpenRouterEndpoint[] | null;
 }) {
   const t = useTranslations('models');
   const format = useFormatter();
@@ -94,6 +89,7 @@ export function ModelDetailDialog({
   ];
   const estimate = model.cost_estimate;
   const cacheRead = model.observed_cache_read;
+  const description = publicModelDetailText(model.description);
   const hasPercentiles =
     estimate != null &&
     [estimate.aggregate, ...Object.values(estimate.by_reasoning)].some(
@@ -129,15 +125,18 @@ export function ModelDetailDialog({
           </span>
         )}
       </div>
+      <ModelProviderSection
+        laboratory={author(model)}
+        providers={model.observed_providers}
+        routingOnly={model.routing_only}
+      />
       {(model.deprecated || model.selectable === false) && (
         <div className="flex flex-wrap gap-2">
           {model.deprecated && <Badge>{t('status.deprecated')}</Badge>}
           {model.selectable === false && <Badge>{t('status.notSelectable')}</Badge>}
         </div>
       )}
-      {model.description && (
-        <p className="leading-relaxed wrap-break-word text-ink">{model.description}</p>
-      )}
+      {description && <p className="leading-relaxed wrap-break-word text-ink">{description}</p>}
       <dl className="grid grid-cols-2 gap-3 border-t border-border pt-4 text-sm">
         {fields.map(([title, value]) => (
           <div key={title}>
@@ -201,12 +200,10 @@ export function ModelDetailDialog({
           </p>
         </section>
       )}
-      <ModelProviderSection
-        laboratory={author(model)}
-        routingOnly={model.routing_only}
-        endpointInventory={endpointInventory}
+      <ModelPerformance
+        observed={model.observed_team_performance}
+        availability={model.observed_team_availability}
       />
-      <ModelPerformance observed={model.observed_team_performance} endpoints={endpointMetrics} />
       <Button className="self-end" variant="secondary" onClick={onClose}>
         {t('close')}
       </Button>
