@@ -17,7 +17,7 @@ set -o pipefail
 
 - **Workspaces own state, not teams**: `/wiki`, `/skills`, and `/MEMORY.md` belong to `workspace_id`. When a remote filesystem service is configured (see the warning below), multiple chats in the same workspace share the same files regardless of which `team_id` each chat uses. Without it, each chat gets its own non-shared, non-durable in-memory filesystem.
 - **Ordinary files have no version history**: overwriting or deleting a file in `/skills` or `/MEMORY.md` replaces its current state. Managed Wiki Pages track a revision used to prevent conflicting edits.
-- **`/MEMORY.md` cap**: `/MEMORY.md` is limited to 12,000 Unicode characters (runes), in addition to the general workspace file limits of 1,048,576 bytes (1 MiB) and 1,000 lines per text file. When the runtime prunes `/MEMORY.md`, it keeps the header block and prioritizes recent facts.
+- **`/MEMORY.md` cap**: `/MEMORY.md` is limited to 24,000 Unicode characters (runes), in addition to the general workspace file limits of 10,485,760 bytes (10 MiB) and 10,000 lines by default per text file. When the runtime prunes `/MEMORY.md`, it keeps the header block and prioritizes recent facts.
 - **Agent write permissions**: runtime agents read workspace files through the knowledge tools that are exposed to them (`read`, `list`, `stat`, `skill_read`). Workspace skill edits use generic `write` and require both `can_write_skills` and derived `write`. Wiki retrieval and mutation use the managed Wiki tools; mutation tools require the applicable role and write permissions. Agents with derived `read` see the titles and descriptions of available skills automatically and load bodies with `skill_read(title)`. Agents cannot fall back to ordinary workspace files under `/wiki` when managed Wiki is disabled. A write to `/MEMORY.md` uses the tools available to the agent, so it can be denied when the agent has no permitted write tool.
 - **Skill descriptions**: a human or agent writing `/skills/<title>` or `/skills/<title>/SKILL.md` must include a non-blank string `description` in the YAML frontmatter (at most 8192 UTF-8 bytes between the opening and closing `---` lines). Files without a description can still be read; add one when saving them next. Other files inside a skill bundle do not require frontmatter.
 
@@ -189,8 +189,8 @@ Supported source formats depend on operator configuration:
 
 - Native converters handle Markdown (`.md`), plain text (`.txt`), CSV (`.csv`), and Excel workbooks (`.xlsx`).
 - PDF (`.pdf`) and Word (`.docx`) conversion uses `mistral-ocr-latest` and requires verified Mistral OCR credentials and `pdfinfo` on the server.
-- Audio (`.mp3` and audio-only extraction from `.mp4`) uses the asynchronous ElevenLabs `scribe_v2` API (`POST /api/v1/wiki/providers/elevenlabs/callback`) and requires verified ElevenLabs credentials, webhook configuration, `ffmpeg`, and `ffprobe`.
-- The maximum upload size in the contract is `1,000,000,000` bytes (1 GB) inclusive, subject to reverse-proxy upload limits and upstream provider submission caps (such as the default 50 MB OCR document limit before account verification). Standalone images, legacy `.doc`/`.xls`, `.xlsm`, and `.pptx` are rejected.
+- Audio (`.mp3` and audio-only extraction from `.mp4`) uses the asynchronous ElevenLabs `scribe_v3` API (`POST /api/v1/wiki/providers/elevenlabs/callback`) and requires verified ElevenLabs credentials, webhook configuration, `ffmpeg`, and `ffprobe`.
+- The maximum upload size is 3 GB for MP3/MP4 submitted for conversion and 1 GB for other supported originals, inclusive, subject to reverse-proxy upload limits and upstream provider submission caps (such as the default 50 MB OCR document limit before account verification). Standalone images, legacy `.doc`/`.xls`, `.xlsm`, and `.pptx` are rejected.
 
 ### Poll conversion status and download the original source
 

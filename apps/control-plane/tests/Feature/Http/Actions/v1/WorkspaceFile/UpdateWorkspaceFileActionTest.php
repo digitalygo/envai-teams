@@ -83,18 +83,18 @@ describe('Update workspace file endpoint', function (): void {
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/MEMORY.md',
-            'content' => str_repeat('a', 12000),
+            'content' => str_repeat('a', 24000),
         ])->assertOk();
     });
 
-    it('enforces the MEMORY.md 12000 character cap on update', function (): void {
+    it('enforces the MEMORY.md 24000 character cap on update', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([$prefix.'/MEMORY.md' => 'old'], [$prefix]);
 
         $this->actingAs($user)->putJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/MEMORY.md',
-            'content' => str_repeat('a', 12001),
+            'content' => str_repeat('a', 24001),
         ])
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');

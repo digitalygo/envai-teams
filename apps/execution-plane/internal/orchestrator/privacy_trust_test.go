@@ -32,35 +32,35 @@ func newTrustTurn(t *testing.T, projectID string) *pii.Turn {
 	return turn
 }
 
-func TestApprovedBudgetMindProjectConfigValidation(t *testing.T) {
-	valid, err := parseApprovedBudgetMindProjectID(trustProjectA)
-	if err != nil || valid != trustProjectA {
-		t.Fatalf("valid project = %q err=%v", valid, err)
-	}
-	empty, err := parseApprovedBudgetMindProjectID("")
-	if err != nil || empty != "" {
-		t.Fatalf("empty project = %q err=%v, want default-off", empty, err)
-	}
-	for _, value := range []string{"prj_test", "prj_01arz3ndektsv4rrffq69g5fav", trustProjectA + "," + trustProjectB, " " + trustProjectA, trustProjectA + " ", "prj_01ARZ3NDEKTSV4RRFFQ69G5FA"} {
-		if _, err := parseApprovedBudgetMindProjectID(value); err == nil {
-			t.Fatalf("project %q accepted, want strict single prj_<ulid>", value)
-		}
-	}
-	t.Setenv(approvedBudgetMindProjectEnv, trustProjectA)
-	fromEnv, err := ApprovedBudgetMindProjectFromEnv()
-	if err != nil || fromEnv != trustProjectA {
-		t.Fatalf("env project = %q err=%v", fromEnv, err)
-	}
-	rt := NewRuntime(nil, nil, subagent.Config{})
-	if got := rt.approvedBudgetMindProject(); got != trustProjectA {
-		t.Fatalf("runtime env project = %q, want %q", got, trustProjectA)
-	}
-	if err := rt.SetApprovedBudgetMindProjectID("prj_test"); err == nil {
-		t.Fatal("runtime accepted invalid project id")
-	}
-	t.Setenv(approvedBudgetMindProjectEnv, "prj_test")
-	if _, err := ApprovedBudgetMindProjectFromEnv(); err == nil {
-		t.Fatal("env accepted invalid project id, want startup validation error")
+func TestNewRuntimeProtectsClientToolArgumentsWithoutProjectExceptions(t *testing.T) {
+	for _, projectID := range []string{trustProjectA, trustProjectB} {
+		t.Run(projectID, func(t *testing.T) {
+			rt := NewRuntime(nil, nil, subagent.Config{})
+			turn := newTrustTurn(t, projectID)
+			ctx := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), projectID, rt.approvedBudgetMindProject())
+			const toolName = "get_counterparty_info"
+			offered := []Tool{{Name: toolName, Kind: ToolKindClient}}
+			provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{
+				Role:      "assistant",
+				ToolCalls: []ToolCall{{ID: "call_1", Name: toolName, Arguments: `{"name":"Din Din"}`}},
+			}}}
+			result, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Message.ToolCalls) != 1 {
+				t.Fatalf("unexpected tool proposals: %+v", result.Message.ToolCalls)
+			}
+			call := result.Message.ToolCalls[0]
+			outbound, err := prepareToolDispatch(ctx, turn, []ToolCall{call})
+			if err != nil || len(outbound) != 1 || outbound[0].Arguments != `{"name":"[ORG_1]"}` {
+				t.Fatalf("dispatch did not apply standard protection: %+v err=%v", outbound, err)
+			}
+			call.Arguments = `{"name":"Din Din","limit":20}`
+			if outbound, err = prepareToolDispatch(ctx, turn, []ToolCall{call}); outbound != nil || !errors.Is(err, ErrPrivacyBoundary) {
+				t.Fatalf("rewritten numeric argument did not fail closed: %+v err=%v", outbound, err)
+			}
+		})
 	}
 }
 
@@ -257,4 +257,14 @@ func TestSerializedEventCannotMintDisplayProvenance(t *testing.T) {
 			t.Fatalf("%s provenanced text event = %+v, want unchanged display", name, masked.Payload)
 		}
 	}
+}
+func (rt *Runtime) SetApprovedBudgetMindProjectID(projectID string) error {
+	parsed, err := parseApprovedBudgetMindProjectID(projectID)
+	if err != nil {
+		return err
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.approvedBudgetMindProjectID = parsed
+	return nil
 }

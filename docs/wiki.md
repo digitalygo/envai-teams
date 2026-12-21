@@ -15,7 +15,7 @@ The public contract is `packages/contracts/openapi.yaml`; `wiki.json` describes 
 
 Paths above are relative to `/api/v1/workspaces/{workspace_id}` except where fully specified. All metadata responses use `{data: ...}`. Source status retains scoped tombstones. Original download at GET `/files/sources/{file_id}/download` checks current RAW visibility; it is not a public S3 URL.
 
-Supported originals: MD/TXT, CSV, XLSX, PDF/DOCX via `mistral-ocr-4-1`, MP3 and MP4 audio via direct ElevenLabs `scribe_v2` (ElevenLabs webhook and retry readiness remain excluded from the current operational readiness scope). MP4 has no frame analysis. The inclusive original limit is 1,000,000,000 bytes. There is no independent application duration limit. Provider limitations and incomplete conversion are explicit errors, never silent truncation. Stream large uploads from a local file; align proxy/PHP request-size and timeout settings with this limit.
+Supported originals: MD/TXT, CSV, XLSX, PDF/DOCX via `mistral-ocr-4-1`, MP3 and MP4 audio via direct ElevenLabs `scribe_v3` (ElevenLabs webhook and retry readiness remain excluded from the current operational readiness scope). MP4 has no frame analysis. The inclusive original limit is 3,000,000,000 bytes for MP3/MP4 submitted for conversion and 1,000,000,000 bytes for other supported uploads. There is no independent application duration limit. Provider limitations and incomplete conversion are explicit errors, never silent truncation. Stream large uploads from a local file; align proxy/PHP request-size and timeout settings with this limit.
 
 ## Queue, replay and status
 

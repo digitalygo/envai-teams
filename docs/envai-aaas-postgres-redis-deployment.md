@@ -166,7 +166,7 @@ In alpha i segreti sono divisi per consumer:
 
 - AaaS comune: `REDIS_URL`.
 - Laravel: `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE` (letti da `config/database.php`).
-- Go: `DATABASE_URL` in `internal/auth/config.go`; `DIRECT_DATABASE_URL` è dichiarato in `compose.yaml` ma non ha consumer nel codice Go.
+- Go: `DATABASE_URL` in `internal/auth/config.go`.
 - Fake filesystem: `POSTGRES_DSN` separato per migrazione e runtime.
 
 Per il definitivo i nomi devono perdere il suffisso `_alpha`. Porte e host sono specifici dell'ambiente e non vanno copiati da alpha. Non riusare database, prefissi di chiave o chiavi di alpha: il database definitivo parte vuoto e le chiavi di firma e di cifratura sono nuove.

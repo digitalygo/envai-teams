@@ -9,6 +9,13 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
+type ManagedReasoning struct {
+	Supervisor       string
+	Subagent         string
+	InboxProposers   [3]string
+	FallbackSubagent string
+}
+
 type ManagedRunner struct {
 	Provider              Provider
 	Wiki                  *wiki.Service
@@ -16,6 +23,7 @@ type ManagedRunner struct {
 	SubagentModel         string
 	InboxProposerModels   [3]string
 	FallbackSubagentModel string
+	Reasoning             ManagedReasoning
 	Queue                 ManagedAttemptQueue
 	RetryPolicy           ManagedRetryPolicy
 }
@@ -51,11 +59,11 @@ func (r *ManagedRunner) RunFile(ctx context.Context, actor wiki.Actor, file wiki
 	delegated := false
 	tool := Tool{Name: "delegate_task", Description: "Delegate the exact assigned file to the platform maintenance agent in foreground.", Parameters: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"file_id"}, "properties": map[string]any{"file_id": map[string]any{"type": "string"}, "background": map[string]any{"type": "boolean", "const": false}}}}
 	for iteration := 0; iteration < 8; iteration++ {
-		response, err := r.Provider.Chat(usage.WithScope(ctx, actor.Scope("orchestrator")), r.SupervisorModel, history, []Tool{tool})
+		response, err := r.chatWithEffort(usage.WithScope(ctx, actor.Scope("orchestrator")), r.SupervisorModel, r.Reasoning.Supervisor, history, []Tool{tool})
 		if err != nil {
 			return &wiki.DomainError{Code: "wiki_orchestrator_unavailable", Message: "managed orchestrator unavailable"}
 		}
-		history = append(history, Message{Role: "assistant", Content: response.Message.Content, ToolCalls: response.Message.ToolCalls})
+		history = append(history, managedAssistantHistory(response.Message))
 		if len(response.Message.ToolCalls) == 0 {
 			if delegated {
 				return nil
@@ -100,13 +108,25 @@ func (r *ManagedRunner) RunFile(ctx context.Context, actor wiki.Actor, file wiki
 	return errors.New("managed supervisor iteration limit")
 }
 
-func (r *ManagedRunner) runChild(ctx context.Context, actor wiki.Actor, file wiki.AssignedFile, models ...string) (string, error) {
+func managedAssistantHistory(message AssistantMessage) Message {
+	return Message{Role: "assistant", Content: message.Content, ToolCalls: message.ToolCalls, providerReasoning: message.providerReasoning}
+}
+
+func (r *ManagedRunner) chatWithEffort(ctx context.Context, model, effort string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	requestContext, err := usage.WithReasoningEffort(ctx, effort)
+	if err != nil {
+		return ProviderResponse{}, err
+	}
+	return r.Provider.Chat(requestContext, model, messages, tools)
+}
+
+func (r *ManagedRunner) runChild(ctx context.Context, actor wiki.Actor, file wiki.AssignedFile) (string, error) {
+	return r.runChildWithModel(ctx, actor, file, r.SubagentModel, r.Reasoning.Subagent)
+}
+
+func (r *ManagedRunner) runChildWithModel(ctx context.Context, actor wiki.Actor, file wiki.AssignedFile, model, effort string) (string, error) {
 	if actor.Role() == "inbox" {
 		return "", errors.New("managed inbox requires its proposal leader")
-	}
-	model := r.SubagentModel
-	if len(models) > 0 {
-		model = models[0]
 	}
 	prompt := managedOutboxPrompt
 	assignment, err := marshalWikiModelResult(file)
@@ -120,11 +140,11 @@ func (r *ManagedRunner) runChild(ctx context.Context, actor wiki.Actor, file wik
 		allowed[tool.Name] = true
 	}
 	for iteration := 0; iteration < 40; iteration++ {
-		response, err := r.Provider.Chat(usage.WithScope(ctx, actor.Scope("subagent")), model, history, tools)
+		response, err := r.chatWithEffort(usage.WithScope(ctx, actor.Scope("subagent")), model, effort, history, tools)
 		if err != nil {
 			return "", err
 		}
-		history = append(history, Message{Role: "assistant", Content: response.Message.Content, ToolCalls: response.Message.ToolCalls})
+		history = append(history, managedAssistantHistory(response.Message))
 		if len(response.Message.ToolCalls) == 0 {
 			return response.Message.Content, nil
 		}

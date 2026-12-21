@@ -26,7 +26,7 @@ function usagePage(
 ): LaravelPage<UsageReportDay> {
   return {
     data,
-    meta: { current_page: 1, last_page: 1, per_page: 90, total: data.length, ...meta },
+    meta: { current_page: 1, last_page: 1, per_page: 200, total: data.length, ...meta },
   };
 }
 
@@ -160,7 +160,7 @@ describe('activity report query keys', () => {
 });
 
 describe('activity usage service', () => {
-  it('gets a complete period with 90 rows per page, project scope and cancellation', async () => {
+  it('gets a complete period with 200 rows per page, project scope and cancellation', async () => {
     const projectId = 'project /?#&';
     const page = usagePage();
     const mock = mockUsage(page, 200, projectId);
@@ -172,7 +172,7 @@ describe('activity usage service', () => {
     expect(mock.requests).toHaveLength(1);
     expect(mock.requests[0]?.method).toBe('get');
     expect(mock.requests[0]?.url).toBe('/projects/project%20%2F%3F%23%26/usage');
-    expect(mock.requests[0]?.params).toEqual({ from: window.from, to: window.to, per_page: 90 });
+    expect(mock.requests[0]?.params).toEqual({ from: window.from, to: window.to, per_page: 200 });
     expect(headerValue(mock.requests[0]?.headers ?? {}, 'x-envai-project-id')).toBe(projectId);
     expect(get).toHaveBeenCalledWith(
       '/projects/project%20%2F%3F%23%26/usage',
@@ -190,6 +190,32 @@ describe('activity usage service', () => {
     await expect(
       getActivityUsage({ projectId: testProject.id, window: reportWindow }),
     ).resolves.toEqual(days);
+  });
+
+  it('loads all 365 days across two pages before returning data', async () => {
+    const reportWindow = { from: '2026-01-01', to: '2026-12-31' };
+    const days = Array.from({ length: 365 }, (_, index) =>
+      usageDay({ date: new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10) }),
+    );
+    const mock = createMockApi(
+      [days.slice(0, 200), days.slice(200)].map((rows, index) => ({
+        method: 'get' as const,
+        url: `/projects/${testProject.id}/usage`,
+        status: 200,
+        data: usagePage(rows, { current_page: index + 1, last_page: 2, total: 365 }),
+      })),
+    );
+    apiClient.defaults.adapter = mock.adapter;
+
+    await expect(
+      getActivityUsage({ projectId: testProject.id, window: reportWindow, apiKeyId: 'key-a' }),
+    ).resolves.toEqual(days);
+    expect(mock.requests[1]?.params).toEqual({
+      ...reportWindow,
+      per_page: 200,
+      page: 2,
+      api_key_id: 'key-a',
+    });
   });
 
   it('sends an optional API-key filter without mixing project scope or cancellation signals', async () => {
@@ -228,9 +254,9 @@ describe('activity usage service', () => {
 
     expect(mock.requests).toHaveLength(3);
     expect(mock.requests.map((request) => request.params)).toEqual([
-      { from: window.from, to: window.to, per_page: 90, api_key_id: firstKey },
-      { from: window.from, to: window.to, per_page: 90, api_key_id: 'key-b' },
-      { from: window.from, to: window.to, per_page: 90 },
+      { from: window.from, to: window.to, per_page: 200, api_key_id: firstKey },
+      { from: window.from, to: window.to, per_page: 200, api_key_id: 'key-b' },
+      { from: window.from, to: window.to, per_page: 200 },
     ]);
     for (const request of mock.requests) {
       expect(request.url).toBe(`/projects/${testProject.id}/usage`);
@@ -273,7 +299,7 @@ describe('activity usage service', () => {
     { total: 2 },
     { total: 0 },
     { per_page: 0 },
-    { per_page: 91 },
+    { per_page: 201 },
     { per_page: 1.5 },
   ])('rejects incomplete or inconsistent usage pagination %j', async (meta) => {
     mockUsage(usagePage(undefined, meta));
@@ -504,7 +530,7 @@ describe('activity logs service', () => {
     await expect(
       getActivityLogs({
         projectId: testProject.id,
-        window: { from: '2026-01-01', to: '2026-04-01' },
+        window: { from: '2026-01-01', to: '2027-01-01' },
         filters,
         page: 1,
       }),

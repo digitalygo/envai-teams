@@ -31,6 +31,8 @@
         <env name="ENVAI_MEDIA_LOOKUP_SECRET" value="testing-media-identifier-lookup-secret" force="true"/>
         <server name="ENVAI_MEDIA_LOOKUP_SECRET" value="testing-media-identifier-lookup-secret"/>
         <env name="MAIL_MAILER" value="array"/>
+        <env name="MAIL_FROM_ADDRESS" value="hello@example.test"/>
+        <env name="FILESYSTEM_DISK" value="local"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="PULSE_ENABLED" value="false"/>

@@ -31,13 +31,13 @@ final class OpenRouterModelCatalogClient
         return new self(
             config('services.openrouter.api_key'),
             (string) config('services.openrouter.base_url', 'https://openrouter.ai/api/v1'),
-            (int) config('envai.model_catalog.connect_timeout_seconds', 5),
+            (int) config('envai.model_catalog.connect_timeout_seconds', 30),
             (int) config('envai.model_catalog.timeout_seconds', 30),
             (int) config('envai.model_catalog.max_attempts', 3),
-            (int) config('envai.model_catalog.retry_delay_milliseconds', 250),
+            (int) config('envai.model_catalog.retry_delay_milliseconds', 1000),
             (int) config('envai.model_catalog.max_retry_after_seconds', 30),
             (int) config('envai.model_catalog.page_size', 500),
-            (int) config('envai.model_catalog.max_pages', 20),
+            (int) config('envai.model_catalog.max_pages', 50),
         );
     }
 
@@ -177,6 +177,10 @@ final class OpenRouterModelCatalogClient
             try {
                 $response = Http::baseUrl($this->baseUrl)
                     ->withToken((string) $this->apiKey)
+                    ->withHeaders([
+                        'HTTP-Referer' => 'https://envai.it',
+                        'X-OpenRouter-Title' => 'envai',
+                    ])
                     ->acceptJson()
                     ->connectTimeout($this->connectTimeoutSeconds)
                     ->timeout($this->timeoutSeconds)

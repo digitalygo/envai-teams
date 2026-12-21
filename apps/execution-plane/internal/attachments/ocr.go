@@ -102,7 +102,7 @@ func AllOCRText(manifest []Manifest) bool {
 }
 
 func OCRAttachmentsEnabled() bool {
-	return ProtectedOCREnabled() && os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true"
+	return ProtectedOCREnabled() && Enabled()
 }
 
 func ProtectedOCREnabled() bool {

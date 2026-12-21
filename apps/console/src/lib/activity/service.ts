@@ -7,7 +7,7 @@ import {
   type UsageReportDay,
 } from '@/lib/overview/schemas';
 import { managementQueryKey, type TenancyScope } from '@/lib/tenancy/query-keys';
-import { activityMaxWindowDays, summarizeActivity, validateActivityWindow } from './summary';
+import { summarizeActivity, validateActivityWindow } from './summary';
 import { isSafeReportKeyId } from './url-state';
 
 export type ActivityWindow = {
@@ -115,27 +115,7 @@ function assertActivityWindow(window: ActivityWindow): void {
   }
 }
 
-function assertCompleteUsage(page: LaravelPage<UsageReportDay>, window: ActivityWindow): void {
-  const start = Date.parse(`${window.from}T00:00:00.000Z`);
-  const end = Date.parse(`${window.to}T00:00:00.000Z`);
-  const expectedDays = (end - start) / millisecondsPerDay + 1;
-  if (
-    page.meta.current_page !== 1 ||
-    page.meta.last_page !== 1 ||
-    page.meta.total !== expectedDays ||
-    page.data.length !== expectedDays ||
-    !Number.isInteger(page.meta.per_page) ||
-    page.meta.per_page < expectedDays ||
-    page.meta.per_page > activityMaxWindowDays ||
-    page.data.some(
-      (day, index) =>
-        day.date !== new Date(start + index * millisecondsPerDay).toISOString().slice(0, 10),
-    )
-  ) {
-    throw new ApiError('server');
-  }
-  summarizeActivity(page.data);
-}
+const activityUsagePageSize = 200;
 
 export async function getActivityUsage(args: {
   projectId: string;
@@ -144,24 +124,56 @@ export async function getActivityUsage(args: {
   signal?: AbortSignal;
 }): Promise<UsageReportDay[]> {
   assertActivityWindow(args.window);
+  const start = Date.parse(`${args.window.from}T00:00:00.000Z`);
+  const end = Date.parse(`${args.window.to}T00:00:00.000Z`);
+  const expectedDays = (end - start) / millisecondsPerDay + 1;
   const params: Record<string, string | number> = {
     from: args.window.from,
     to: args.window.to,
-    per_page: activityMaxWindowDays,
+    per_page: activityUsagePageSize,
   };
   if (args.apiKeyId !== undefined && args.apiKeyId !== '') {
     params.api_key_id = args.apiKeyId;
   }
-  const page = await readResource({
-    path: `/projects/${encodeURIComponent(args.projectId)}/usage`,
-    projectId: args.projectId,
-    params,
-    signal: args.signal,
-    schema: usageReportPageSchema,
-    envelope: 'raw',
-  });
-  assertCompleteUsage(page, args.window);
-  return page.data;
+  const loadPage = (page: number) =>
+    readResource({
+      path: `/projects/${encodeURIComponent(args.projectId)}/usage`,
+      projectId: args.projectId,
+      params: page === 1 ? params : { ...params, page },
+      signal: args.signal,
+      schema: usageReportPageSchema,
+      envelope: 'raw',
+    });
+
+  const first = await loadPage(1);
+  const pageSize = first.meta.per_page;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > activityUsagePageSize) {
+    throw new ApiError('server');
+  }
+
+  const pageCount = Math.ceil(expectedDays / pageSize);
+  const days: UsageReportDay[] = [];
+  for (let index = 1; index <= pageCount; index += 1) {
+    const { data, meta } = index === 1 ? first : await loadPage(index);
+    const offset = (index - 1) * pageSize;
+    if (
+      meta.current_page !== index ||
+      meta.last_page !== pageCount ||
+      meta.total !== expectedDays ||
+      meta.per_page !== pageSize ||
+      data.length !== Math.min(pageSize, expectedDays - offset) ||
+      data.some(
+        (day, dayIndex) =>
+          day.date !==
+          new Date(start + (offset + dayIndex) * millisecondsPerDay).toISOString().slice(0, 10),
+      )
+    ) {
+      throw new ApiError('server');
+    }
+    days.push(...data);
+  }
+  summarizeActivity(days);
+  return days;
 }
 
 export async function getActivityLogs(args: {

@@ -69,7 +69,7 @@ chmod 600 .env
 
 Open `.env` in your text editor and check these values before starting the stack:
 
-- Keep `APP_ENV=local`. The local developer key command (`dev:api-key`) refuses to run outside `local` and `testing` environments.
+- Local Compose supplies `APP_ENV=local` and keeps the local `laravel` database, file storage and Mailpit defaults. You do not need to copy these values into `.env`.
 - Leave `APP_KEY=` empty on a fresh clone so `make ... install` generates it once. If your `.env` already has a non-empty `APP_KEY`, keep it unchanged so existing encrypted database values remain readable.
 - Set `OPENROUTER_API_KEY` to your OpenRouter secret key.
 
@@ -80,7 +80,7 @@ Edit `OPENROUTER_API_KEY` directly in your text editor. Do not pass secret keys 
 A minimal local text-agent evaluation requires a valid `OPENROUTER_API_KEY`, the companion `envai-pii` build context for `compose.yaml`, and the local Compose containers (`pgsql`, `redis`, `mailpit`, `pgbouncer`, `control-plane`, `scheduler`, `queue-worker`, `pii`, `gateway`, and `edge`). Keep `WIKI_ENABLED=false` and leave the optional subsystem credentials blank:
 
 - `FAKESYSTEM_API_URL`: when empty, the Go gateway falls back to an isolated in-memory filesystem created per chat. That fallback is sufficient for text-only turns, but files written to `/wiki`, `/skills`, or `/MEMORY.md` exist only inside that single chat's resident memory, disappear on idle eviction or gateway restart, and are never shared across chats or visible to the control plane. `compose.yaml` does not start a remote fake-filesystem service.
-- `WIKI_ENABLED`: defaults to `false`. Leave it `false` unless you have deployed a compatible remote fake-filesystem service, private S3 storage, and scoped wiki service tokens.
+- `WIKI_ENABLED`: local Compose defaults to `false`. Enable it once you have deployed a compatible remote fake-filesystem service, private S3 storage, and scoped Wiki service tokens.
 - `SPRITES_TOKEN`: required only when subagents invoke the sandboxed `execute` tool on Fly.io Sprites.
 - `EXECUTION_SIGNING_KEK`: required only to sign outgoing client-tool invocations. When empty, the gateway starts normally with client-tool signing disabled.
 - `PII_API_TOKEN` and `PII_DICTIONARY_KEK`: `make up` and `make up-edge` always start the internal `pii` service (`envai-pii:local`) on a dedicated internal network with `gateway` (no Compose profile, no published host port, and no hard startup `depends_on` from `gateway` to `pii`) and set `PII_API_URL` on `gateway` to `${PII_API_URL:-http://pii:5005}`. When `PII_API_TOKEN` and `PII_DICTIONARY_KEK` are left blank in `.env`, `gateway` logs `PII anonymization opt-in disabled: invalid configuration` at startup and keeps opt-in anonymization disabled: default turns (`anonymize: false` or omitted) make zero calls to `pii`, while `anonymize: true` returns `503 pii_unavailable`. Nothing auto-generates PII secrets. To enable `anonymize: true` locally, set a non-empty `PII_API_TOKEN` (shared only by `gateway` and `pii`) and a base64-encoded 32-byte `PII_DICTIONARY_KEK` (read only by `gateway`) in `.env` and re-run `make ... up-edge`; see [Opt-in PII anonymization](../guides/pii-anonymization.md).

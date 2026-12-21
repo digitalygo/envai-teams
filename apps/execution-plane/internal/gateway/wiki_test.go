@@ -29,30 +29,29 @@ func configureWikiModels(t *testing.T) {
 }
 
 func TestWikiRoleModelResolution(t *testing.T) {
-	t.Run("disabled mode requires no role models", func(t *testing.T) {
+	t.Run("disabled mode does not require feature dependencies", func(t *testing.T) {
 		configureWikiModels(t)
 		t.Setenv("WIKI_ENABLED", "false")
+		t.Setenv("WIKI_SERVICE_TOKEN", "")
 		config, err := wikiConfigFromEnv()
-		if err != nil || config.SupervisorModel != "" || config.SubagentModel != "" || config.InboxProposerModels != [3]string{} {
+		if err != nil || config.Enabled || config.DecisionsModel != decisions.Model {
 			t.Fatal(config, err)
 		}
-		if config.DecisionsModel != decisions.Model {
-			t.Fatal(config)
-		}
 	})
-	t.Run("enabled mode requires both role models", func(t *testing.T) {
+	t.Run("enabled mode defaults all role models and reasoning", func(t *testing.T) {
 		configureWikiModels(t)
-		if _, err := wikiConfigFromEnv(); err == nil {
-			t.Fatal("missing roles accepted")
+		t.Setenv("WIKI_CONTROL_PLANE_URL", "")
+		t.Setenv("WIKI_FALLBACK_SUBAGENT_MODEL", "")
+		config, err := wikiConfigFromEnv()
+		if err != nil || !config.Enabled || config.ControlURL != "http://control-plane" ||
+			config.SupervisorModel != "openai/gpt-6.2-sol" || config.SubagentModel != "mistralai/mistral-5-flash" ||
+			config.FallbackSubagentModel != "deepseek/deepseek-v4.1-flash-1214" ||
+			config.InboxProposerModels != [3]string{"meta/muse-ember-1.1", "mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"} {
+			t.Fatal(config, err)
 		}
-		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
-		if _, err := wikiConfigFromEnv(); err == nil {
-			t.Fatal("missing subagent model accepted")
-		}
-		t.Setenv("WIKI_SUPERVISOR_MODEL", "")
-		t.Setenv("WIKI_SUBAGENT_MODEL", "subagent/model")
-		if _, err := wikiConfigFromEnv(); err == nil {
-			t.Fatal("missing supervisor model accepted")
+		want := orchestrator.ManagedReasoning{Supervisor: "medium", Subagent: "high", FallbackSubagent: "max", InboxProposers: [3]string{"medium", "high", "high"}}
+		if config.Reasoning != want {
+			t.Fatalf("reasoning = %#v; want %#v", config.Reasoning, want)
 		}
 	})
 	t.Run("legacy model feeds both roles independently", func(t *testing.T) {
@@ -110,14 +109,18 @@ func TestWikiRoleModelResolution(t *testing.T) {
 			t.Fatal(config, err)
 		}
 	})
-	t.Run("proposer models do not replace required supervisor and subagent roles", func(t *testing.T) {
+	t.Run("proposer overrides do not replace defaults for other roles", func(t *testing.T) {
 		configureWikiModels(t)
-		t.Setenv("WIKI_SUPERVISOR_MODEL", "supervisor/model")
 		t.Setenv("WIKI_INBOX_PROPOSER_1_MODEL", "proposer/one")
 		t.Setenv("WIKI_INBOX_PROPOSER_2_MODEL", "proposer/two")
 		t.Setenv("WIKI_INBOX_PROPOSER_3_MODEL", "proposer/three")
-		if _, err := wikiConfigFromEnv(); err == nil {
-			t.Fatal("proposer models replaced required subagent role")
+		config, err := wikiConfigFromEnv()
+		if err != nil || config.SupervisorModel != wikiDefaultSupervisorModel || config.SubagentModel != wikiDefaultSubagentModel {
+			t.Fatal(config, err)
+		}
+		defaultEffort := usage.DefaultReasoningEffort
+		if config.Reasoning.InboxProposers != [3]string{defaultEffort, defaultEffort, defaultEffort} {
+			t.Fatalf("custom models inherited unrelated reasoning: %#v", config.Reasoning)
 		}
 	})
 	t.Run("whitespace only role falls back independently", func(t *testing.T) {
@@ -155,13 +158,11 @@ func TestWikiRoleModelResolution(t *testing.T) {
 		}
 		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "  prompt-v2  ")
 		t.Setenv("WIKI_SUMMARY_MAX_INPUT_BYTES", "1024")
-		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "1")
 		config, err = wikiConfigFromEnv()
 		if err != nil || config.SummaryModel != "scaledown/summarize" || config.SummaryPromptVersion != "prompt-v2" || config.SummaryMaxInputBytes != 1024 {
 			t.Fatal(config, err)
 		}
 		t.Setenv("WIKI_SUMMARY_PROMPT_VERSION", "   ")
-		t.Setenv("WIKI_SUMMARY_MAX_DESCRIPTION_CHARS", "bad")
 		config, err = wikiConfigFromEnv()
 		if err != nil || config.SummaryPromptVersion != "wiki-summary-v2" || config.SummaryMaxInputBytes != 1024 {
 			t.Fatal(config, err)
@@ -185,6 +186,34 @@ func TestWikiRoleModelResolution(t *testing.T) {
 			t.Fatal(config, err)
 		}
 	})
+}
+
+func TestWikiAutoEnablementRequiresAllDependencies(t *testing.T) {
+	configureWikiModels(t)
+	t.Setenv("WIKI_ENABLED", "")
+	t.Setenv("WIKI_ORIGINAL_SOURCES_ENABLED", "false")
+	config, err := wikiConfigFromEnv()
+	if err != nil || !config.Enabled || !wikiOriginalSourcesAdvertised() {
+		t.Fatal(config, err)
+	}
+	for _, key := range []string{"WIKI_SERVICE_TOKEN", "FAKESYSTEM_API_URL", "FAKESYSTEM_MANAGED_TOKEN", "FAKESYSTEM_OUTBOX_TOKEN", "OPENROUTER_API_KEY"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, " ")
+			config, err := wikiConfigFromEnv()
+			if err != nil || config.Enabled || wikiOriginalSourcesAdvertised() {
+				t.Fatal(config, err)
+			}
+			t.Setenv("WIKI_ENABLED", "true")
+			if _, err := wikiConfigFromEnv(); err == nil {
+				t.Fatal("explicit enable with incomplete dependencies was accepted")
+			}
+		})
+	}
+	t.Setenv("WIKI_ENABLED", "false")
+	config, err = wikiConfigFromEnv()
+	if err != nil || config.Enabled || wikiOriginalSourcesAdvertised() {
+		t.Fatal(config, err)
+	}
 }
 
 func TestWikiConfigurationRejectsInvalidDurationsAndNonfiniteThreshold(t *testing.T) {

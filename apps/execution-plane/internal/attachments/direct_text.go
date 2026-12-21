@@ -41,7 +41,7 @@ func AllOCROrDirectText(manifest []Manifest) bool {
 }
 
 func DirectTextEnabled() bool {
-	return os.Getenv("CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED") == "true" && os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true"
+	return os.Getenv("CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED") == "true" && Enabled()
 }
 
 func ValidateDirectText(data []byte) (string, error) {

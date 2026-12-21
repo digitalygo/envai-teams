@@ -68,7 +68,7 @@ Chat crons add two control plane owned durable records: the schedule with its pr
 
 - The parent provider request, in production and in the lab, must not omit messages because of a 48-message limit, a 256 KiB limit or any substituted arbitrary count or byte cap. It includes the full current working history: the compact summary when one exists, the post-compact tail, and every message of a chat that has not been compacted, in original order with tool calls bound to their results.
 - Semantic compaction stays token-triggered as defined above. When compaction is unavailable, disabled, failed or produces an empty result, request construction must not fall back to silent slicing or truncation of history.
-- The context window comes from the selected model’s `models.context_length`, resolved independently for each turn, never from `CHAT_CONTEXT_WINDOW_TOKENS`. Missing or invalid catalog metadata fails explicitly before provider execution when compaction is enabled.
+- The context window comes from the selected model’s `models.context_length`, resolved independently for each turn. Missing or invalid catalog metadata fails explicitly before provider execution when compaction is enabled.
 - The resolved model context window and the native file resource rejection safeguards remain separate controls. Removing the legacy fixed 256 KiB aggregate history guard does not remove them.
 - This rule does not state that the lab has a compactor, and it does not change child deduplication, error hygiene, tool output safety truncation, retention, schemas or endpoints.
 

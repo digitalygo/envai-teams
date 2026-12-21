@@ -213,8 +213,9 @@ describe('SyncOpenRouterModels command', function (): void {
     });
 
     it('writes nothing when a shrink is not confirmed', function (): void {
-        foreach (['vendor/a', 'vendor/b', 'vendor/c', 'vendor/d'] as $id) {
-            LlmModel::factory()->create(['id' => $id, 'upstream_available' => true]);
+        LlmModel::factory()->create(['id' => 'vendor/a', 'upstream_available' => true]);
+        foreach (range(1, 20) as $index) {
+            LlmModel::factory()->create(['id' => 'vendor/removed-'.$index, 'upstream_available' => true]);
         }
 
         curatedSyncFakes(
@@ -226,8 +227,21 @@ describe('SyncOpenRouterModels command', function (): void {
             ->expectsOutputToContain('shrink was not confirmed')
             ->assertExitCode(1);
 
-        expect(DB::table('models')->where('upstream_available', true)->count())->toBe(4)
+        expect(DB::table('models')->where('upstream_available', true)->count())->toBe(21)
             ->and(DB::table('models')->where('id', 'vendor/a')->value('synced_at'))->toBeNull();
+    });
+
+    it('does not request confirmation when the snapshot loses exactly 95 percent', function (): void {
+        LlmModel::factory()->create(['id' => 'vendor/a', 'upstream_available' => true]);
+        foreach (range(1, 19) as $index) {
+            LlmModel::factory()->create(['id' => 'vendor/removed-'.$index, 'upstream_available' => true]);
+        }
+
+        curatedSyncFakes(Http::sequence()->push(syncCommandPage(['vendor/a'])), ['vendor/a']);
+
+        $this->artisan('models:sync-openrouter')->assertExitCode(0);
+
+        expect(DB::table('models')->where('upstream_available', true)->pluck('id')->all())->toBe(['vendor/a']);
     });
 
     it('skips a run while another sync holds the lock', function (): void {

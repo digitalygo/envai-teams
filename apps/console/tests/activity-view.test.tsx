@@ -292,7 +292,7 @@ describe('Activity call analytics', () => {
     await screen.findByRole('button', { name: /Mostra tutto il periodo/ });
     await userEvent.click(screen.getByRole('button', { name: /^Periodo:/ }));
     expect(screen.getByLabelText('Dal')).toHaveValue('2026-10-22');
-    fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2026-01-01' } });
+    fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2025-01-01' } });
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     expect(screen.getByText(/Scegli date valide/)).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Ultimi 7 giorni' }));

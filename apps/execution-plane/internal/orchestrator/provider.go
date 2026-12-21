@@ -10,10 +10,11 @@ import (
 )
 
 type Message struct {
-	Role       string
-	Content    string
-	Attachment bool
-	Files      []attachments.NativeFile
+	providerReasoning wireReasoningContinuation
+	Role              string
+	Content           string
+	Attachment        bool
+	Files             []attachments.NativeFile
 	// ToolCalls carries the assistant tool calls of this message: the
 	// provider wire format serializes them as tool_calls so a multi-turn
 	// tool loop keeps the provider's call ids stable across requests.
@@ -59,9 +60,10 @@ type approvedToolResultMark struct {
 }
 
 type AssistantMessage struct {
-	Role      string
-	Content   string
-	ToolCalls []ToolCall
+	providerReasoning wireReasoningContinuation
+	Role              string
+	Content           string
+	ToolCalls         []ToolCall
 }
 
 type Tool struct {

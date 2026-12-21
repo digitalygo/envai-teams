@@ -45,7 +45,7 @@ Related directives, expectations, and runbooks:
 ### Root composition
 
 - `compose.yaml` at the repository root owns all local development services: `pgsql` on PostgreSQL 18, `redis` running `redis-server --save "" --appendonly no`, `pgbouncer` on port `6432` (`POOL_MODE=transaction`, `AUTH_TYPE=scram-sha-256`), `mailpit`, `control-plane`, `scheduler`, `queue-worker`, `gateway` on `:8081`, `gateway-dev` (the `dev` target of `Dockerfile.execution-plane`, a development toolchain service invoked primarily through `compose run --rm`, `make go`, and `make test-go` rather than as a production service), and optional `edge` under the `edge` profile. No separate compose file may exist under `apps/control-plane`.
-- The Go gateway connects through `DATABASE_URL` via `pgbouncer:6432` with transaction pooling. Laravel connects directly to `pgsql:5432`. `DIRECT_DATABASE_URL` in local `compose.yaml` is an unused local compatibility variable with no consumer in the Go codebase; it is not a required gateway input and must never be used by Go to bypass PgBouncer.
+- The Go gateway connects through `DATABASE_URL` via `pgbouncer:6432` with transaction pooling. Laravel connects directly to `pgsql:5432`.
 - Both planes connect to the single shared Redis (`REDIS_URL` set to `redis://redis:6379/0` in local Compose, or `REDIS_ADDR` fallback in Go when `REDIS_URL` is empty). `JWKS_URL` for Go is `http://control-plane/.well-known/jwks.json`, `SUBAGENT_DEPTH` defaults to `1`, and `EXECUTION_USAGE_REDIS_PREFIX` is set explicitly (`envai:local:execution-usage` in local Compose as a local example only, never a global default).
 - The local composition must validate with `docker compose config` and build cleanly with `docker compose build`.
 
@@ -138,7 +138,7 @@ Detailed rules live in [Company and project tenancy directive](../auth/DRC-envai
 | `Dockerfile.control-plane`, `Dockerfile.execution-plane`, `Dockerfile.edge`, `Dockerfile.console` | file | Yes | Root production container build definitions (`Dockerfile.console` target `console-runtime` with build context `apps/console` is the optional static console; `apps/control-plane/docker/8.5` and `Dockerfile.execution-plane` target `dev` are local development and test images) |
 | `CONSOLE_UPSTREAM` | string | No | Private-network upstream for the optional console Caddy server on port `8080`, defaults to `console:8080` |
 | `CONTAINER_ROLE` | string | Yes | Control-plane container mode in production (`app`, `queue-worker`, `scheduler`, or one-shot `migrate`) |
-| `DATABASE_URL` for Go | string | Yes | PostgreSQL connection string through `pgbouncer:6432` in transaction pool mode (`DIRECT_DATABASE_URL` in local `compose.yaml` is unused by Go and not required) |
+| `DATABASE_URL` for Go | string | Yes | PostgreSQL connection string through `pgbouncer:6432` in transaction pool mode |
 | `DB_HOST` and `DB_PORT` for Laravel | string / integer | Yes | Direct PostgreSQL connection on port `5432` (schema-owner role for migrations) |
 | `REDIS_URL` (or `REDIS_ADDR` fallback) | string | Yes | Single shared nonpersistent Redis connection (`redis://redis:6379/0` in local Compose) |
 | `EXECUTION_USAGE_REDIS_PREFIX` | string | Yes | Explicit non-secret spool prefix (`^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$`), identical across replicas in one deployment and distinct per environment (`envai:local:execution-usage` in local Compose example only) |

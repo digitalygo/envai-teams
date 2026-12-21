@@ -58,6 +58,12 @@ func TestDecisionsDedicatedWireAndLedger(t *testing.T) {
 		if r.URL.Path != "/api/alpha/decisions" || r.Header.Get("Authorization") != "Bearer fixture-key" {
 			t.Errorf("wrong endpoint/auth")
 		}
+		if referer := r.Header.Get("HTTP-Referer"); referer != "https://envai.it" {
+			t.Errorf("HTTP-Referer = %q, want https://envai.it", referer)
+		}
+		if title := r.Header.Get("X-OpenRouter-Title"); title != "envai" {
+			t.Errorf("X-OpenRouter-Title = %q, want envai", title)
+		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Fatalf("read decision wire: %v", err)

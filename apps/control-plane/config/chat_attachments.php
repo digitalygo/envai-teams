@@ -2,8 +2,17 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Env;
+
+$serviceToken = env('CHAT_ATTACHMENTS_SERVICE_TOKEN');
+$disk = env('CHAT_ATTACHMENTS_DISK', 's3');
+$dependenciesConfigured = trim((string) $serviceToken) !== ''
+    && ($disk !== 's3' || trim((string) env('AWS_BUCKET')) !== '');
+
+$enabled = trim((string) Env::getRepository()->get('CHAT_ATTACHMENTS_ENABLED'));
+
 return [
-    'enabled' => (bool) env('CHAT_ATTACHMENTS_ENABLED', false),
+    'enabled' => $enabled === '' ? $dependenciesConfigured : $enabled === 'true',
     'protected_text_enabled' => (bool) env('CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED', false),
     'protected_ocr_enabled' => (bool) env('CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED', false),
     'direct_text_enabled' => in_array(env('CHAT_ATTACHMENTS_DIRECT_TEXT_ENABLED', false), [true, 'true'], true),
@@ -11,7 +20,7 @@ return [
     'max_protected_total_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_TOTAL_BYTES', 8388608),
     'max_protected_pages' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_PAGES', 200),
     'max_protected_extracted_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_PROTECTED_EXTRACTED_BYTES', 16777216),
-    'disk' => env('CHAT_ATTACHMENTS_DISK', 's3'),
+    'disk' => $disk,
     'max_upload_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_UPLOAD_BYTES', 1000000000),
     'max_attachments' => min(10, max(1, (int) env('CHAT_ATTACHMENTS_MAX_COUNT', 10))),
     'max_context_bytes' => (int) env('CHAT_ATTACHMENTS_MAX_CONTEXT_BYTES', 196608),
@@ -28,5 +37,5 @@ return [
     'docx_pdf_max_output_bytes' => (int) env('CHAT_ATTACHMENTS_DOCX_PDF_MAX_OUTPUT_BYTES', 67108864),
     'protected_ocr_work_claim_seconds' => (int) env('CHAT_PROTECTED_OCR_WORK_CLAIM_SECONDS', 300),
     'protected_ocr_provider_url_seconds' => (int) env('CHAT_PROTECTED_OCR_PROVIDER_URL_SECONDS', 900),
-    'service_token' => env('CHAT_ATTACHMENTS_SERVICE_TOKEN'),
+    'service_token' => $serviceToken,
 ];

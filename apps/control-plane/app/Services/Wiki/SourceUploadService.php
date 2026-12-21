@@ -14,6 +14,7 @@ use App\Services\Tenancy\ProjectContext;
 use App\Services\Tenancy\TenantMutationGuard;
 use App\Services\Wiki\Conversion\ConversionException;
 use App\Services\Wiki\Conversion\SourceFormatInspector;
+use App\Services\Wiki\Conversion\SourceUploadLimits;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -41,7 +42,8 @@ final class SourceUploadService
             throw new WikiException('invalid_upload', 422);
         }
         $bytes = filesize($path);
-        if ($bytes === false || $bytes > (int) config('wiki.max_upload_bytes', 1_000_000_000)) {
+        $extension = pathinfo($file->getClientOriginalName(), PATHINFO_EXTENSION);
+        if ($bytes === false || $bytes > SourceUploadLimits::bytes($extension, $processing === 'convert')) {
             throw new WikiException('upload_too_large', 413);
         }
         try {

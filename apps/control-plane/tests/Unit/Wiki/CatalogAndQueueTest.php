@@ -16,14 +16,14 @@ use Tests\Support\WikiFixtures;
 it('enforces atomic queue capacity after idempotency and preserves persisted defaults', function (): void {
     $workspace = Workspace::factory()->create();
     $service = app(OperationService::class);
-    config(['wiki.waiting_capacity' => 2, 'wiki.inbox_batch_size' => 25, 'wiki.outbox_batch_size' => 10]);
+    config(['wiki.waiting_capacity' => 2, 'wiki.outbox_batch_size' => 10]);
     $first = $service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one', WikiFixtures::context($workspace));
     $service->accept($workspace, 'sync', 'https://hooks.example/b', 'two', WikiFixtures::context($workspace));
     expect($service->accept($workspace, 'inbox', 'https://hooks.example/a', 'one', WikiFixtures::context($workspace))->id)->toBe($first->id);
     expect(fn () => $service->accept($workspace, 'outbox', 'https://hooks.example/c', 'three', WikiFixtures::context($workspace)))->toThrow(WikiException::class, 'The workspace wiki queue is full');
     expect(fn () => $service->accept($workspace, 'other', 'https://hooks.example/c', 'four', WikiFixtures::context($workspace)))->toThrow(WikiException::class);
-    config(['wiki.inbox_batch_size' => 99]);
-    expect($first->fresh()->inbox_batch_size)->toBe(25)->and(WikiOperation::query()->orderBy('queue_sequence')->pluck('queue_sequence')->all())->toBe([1, 2]);
+    config(['wiki.outbox_batch_size' => 99]);
+    expect($first->fresh()->inbox_batch_size)->toBe(25)->and($first->fresh()->outbox_batch_size)->toBe(10)->and(WikiOperation::query()->orderBy('queue_sequence')->pluck('queue_sequence')->all())->toBe([1, 2]);
 });
 
 it('creates category and first raw atomically and refuses withdrawn resurrection', function (): void {

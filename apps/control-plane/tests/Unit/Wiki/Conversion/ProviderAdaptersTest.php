@@ -58,7 +58,7 @@ it('rejects undocumented failure types missing transcript and malformed metadata
     [['type' => 'speech_to_text.completed', 'data' => ['requestId' => 'x', 'text' => '', 'transcription_id' => 4]], 'callback_invalid_transcription_id'],
 ]);
 
-it('uses direct asynchronous Scribe v2 multipart with an explicit dedicated webhook', function () {
+it('uses direct asynchronous Scribe v3 multipart with an explicit dedicated webhook', function () {
     $sentBody = '';
     Http::fake(function ($request) use (&$sentBody) {
         $sentBody = $request->body();
@@ -77,7 +77,7 @@ it('uses direct asynchronous Scribe v2 multipart with an explicit dedicated webh
 
         return str_starts_with($request->url(), 'https://api.elevenlabs.io/v1/speech-to-text?')
             && $request->hasHeader('xi-api-key', 'test-secret')
-            && ($fields['model_id'] ?? null) === 'scribe_v2'
+            && ($fields['model_id'] ?? null) === 'scribe_v3'
             && ($fields['webhook'] ?? null) === 'true'
             && ($fields['webhook_id'] ?? null) === 'webhook-one'
             && ($fields['use_multi_channel'] ?? null) === 'false'
@@ -250,4 +250,14 @@ it('extracts only audio from MP4 and terminates when the durable claim is lost',
     $audio->remove();
     expect(fn () => app(AudioPreparer::class)->prepare($source, 'mp4', fn () => throw new ConversionException('conversion_claim_lost')))->toThrow(ConversionException::class, 'conversion_claim_lost');
     unlink($source);
+});
+
+it('uses the pinned Scribe v3 list tariff only for the matching model', function () {
+    $tariff = config('wiki_conversion.elevenlabs.tariff');
+    $tariff['provider_account'] = 'account';
+    $calculator = new ConversionCostEvidence;
+    $usage = ['audio_duration_secs' => '3600'];
+
+    expect($calculator->evidence('elevenlabs', 'account', $usage, 'scribe_v3', $tariff)['amount'])->toBe('0.200000000000')
+        ->and($calculator->evidence('elevenlabs', 'account', $usage, 'scribe_v2', $tariff)['amount'])->toBeNull();
 });

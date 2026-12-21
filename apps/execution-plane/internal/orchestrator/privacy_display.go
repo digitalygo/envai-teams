@@ -40,10 +40,6 @@ func withoutForegroundPrivacyApproval(ctx context.Context) context.Context {
 	return context.WithValue(ctx, privacyDisplayContextKey{}, privacyDisplayBinding{denied: true})
 }
 
-func WithForegroundPrivacyApprovalForProject(ctx context.Context, trustedProjectID string, authorizedProjectID string) context.Context {
-	return withForegroundPrivacyApproval(ctx, trustedProjectID, authorizedProjectID)
-}
-
 func WithoutForegroundPrivacyApproval(ctx context.Context) context.Context {
 	return withoutForegroundPrivacyApproval(ctx)
 }

@@ -965,10 +965,10 @@ it('admits a chat attachment OCR source from persisted attachment state', functi
 it('keeps ElevenLabs conversion reservations and holds unchanged', function (): void {
     config()->set('wiki_conversion.elevenlabs.account_id', 'test-account');
     config()->set('wiki_conversion.elevenlabs.tariff', [
-        'id' => 'elevenlabs-scribe-v2-file',
-        'version' => 'scribe-v2-file-2026-11-v1',
+        'id' => 'elevenlabs-scribe-v3-file',
+        'version' => 'scribe-v3-file-2026-12-v1',
         'provider_account' => 'test-account',
-        'model' => 'scribe_v2',
+        'model' => 'scribe_v3',
         'unit' => 'audio_duration_secs',
         'currency' => 'USD',
         'unit_price' => '0.001',

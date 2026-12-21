@@ -35,8 +35,15 @@ func TestDecodeLiveClientInferenceBegin(t *testing.T) {
 	}
 }
 
-func TestLiveClientInferenceDisabledByDefault(t *testing.T) {
+func TestLiveClientInferenceEnabledByDefault(t *testing.T) {
 	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "")
+	if !liveClientInferenceEnabled() {
+		t.Fatal("live relay should be enabled by default")
+	}
+}
+
+func TestLiveClientInferenceCanBeDisabled(t *testing.T) {
+	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "false")
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/atp/v3/chats/example/client-inference-live", nil)
 	new(api).clientInferenceLiveChat(response, request)

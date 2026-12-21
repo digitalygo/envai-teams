@@ -52,7 +52,7 @@ final class ModelCatalogReconciler
     public static function fromConfig(): self
     {
         return new self(
-            (int) config('envai.model_catalog.shrink_threshold_percent', 20),
+            (int) config('envai.model_catalog.shrink_threshold_percent', 95),
             (string) config('envai.model_catalog.lock_key', 'envai:model-catalog:openrouter-sync'),
             (int) config('envai.model_catalog.lock_seconds', 900),
         );

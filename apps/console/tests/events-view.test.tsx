@@ -204,15 +204,15 @@ describe('activity URL window and shared controls', () => {
     'from=&to=',
     'from=2026-02-30&to=2026-03-02',
     'from=2026-10-07&to=2026-10-01',
-    'from=2026-01-01&to=2026-04-01',
+    'from=2026-01-01&to=2027-01-01',
   ])('rejects invalid URL windows: %s', (query) => {
     expect(readActivityWindow(new URLSearchParams(query))).toBeNull();
   });
 
-  it('accepts exactly 90 inclusive UTC dates', () => {
-    expect(readActivityWindow(new URLSearchParams('from=2026-01-01&to=2026-03-31'))).toEqual({
+  it('accepts exactly 365 inclusive UTC dates', () => {
+    expect(readActivityWindow(new URLSearchParams('from=2026-01-01&to=2026-12-31'))).toEqual({
       from: '2026-01-01',
-      to: '2026-03-31',
+      to: '2026-12-31',
     });
   });
 
@@ -220,11 +220,12 @@ describe('activity URL window and shared controls', () => {
     const onApply = vi.fn();
     const { rerender } = renderWithProviders(<ActivityPeriod window={period} onApply={onApply} />);
     await userEvent.click(screen.getByRole('button', { name: /^Periodo:/ }));
-    fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2026-01-01' } });
+    fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2025-01-01' } });
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     expect(screen.getByLabelText('Dal')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText(/Scegli date valide/)).toBeInTheDocument();
     expect(onApply).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2026-01-01' } });
     fireEvent.change(screen.getByLabelText('Al'), { target: { value: '2026-01-03' } });
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     expect(onApply).toHaveBeenLastCalledWith({ from: '2026-01-01', to: '2026-01-03' });

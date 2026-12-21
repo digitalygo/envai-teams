@@ -913,10 +913,6 @@ func (c *Chat) protectPrivacyEvent(event orchestrator.Event, turnID string) (orc
 	turn := c.privacyTurn
 	ctx := c.turnCtx
 	enabled := c.currentTurnID == turnID && c.privacyEnabled
-	var approvedProjectID string
-	if c.manager != nil {
-		approvedProjectID = c.manager.rt.ApprovedBudgetMindProjectID()
-	}
 	c.mu.Unlock()
 	if !enabled || turn == nil || event.Type == orchestrator.EventTurnStarted || event.Type == orchestrator.EventTurnDictionaryDelta || event.Type == orchestrator.EventTurnAnonymizationStarted || event.Type == orchestrator.EventTurnAnonymizationFinished {
 		return event, nil
@@ -924,7 +920,7 @@ func (c *Chat) protectPrivacyEvent(event orchestrator.Event, turnID string) (orc
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return orchestrator.ProtectEvent(orchestrator.WithForegroundPrivacyApprovalForProject(ctx, turn.Scope().ProjectID, approvedProjectID), turn, event)
+	return orchestrator.ProtectEvent(ctx, turn, event)
 }
 
 func (c *Chat) addPrivacyTerminalLocked(event *orchestrator.Event) {

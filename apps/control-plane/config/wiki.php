@@ -4,19 +4,27 @@ declare(strict_types=1);
 
 use Illuminate\Support\Env;
 
+$serviceToken = env('WIKI_SERVICE_TOKEN');
+$ffsToken = env('WIKI_FFS_SERVICE_TOKEN');
+$ffsUrl = env('WIKI_FFS_API_URL') ?: env('FAKESYSTEM_API_URL');
+$dependenciesConfigured = trim((string) $serviceToken) !== ''
+    && trim((string) $ffsToken) !== ''
+    && trim((string) $ffsUrl) !== '';
+
+$enabled = trim((string) Env::getRepository()->get('WIKI_ENABLED'));
+
 return [
-    'enabled' => (bool) env('WIKI_ENABLED', false),
+    'enabled' => $enabled === '' ? $dependenciesConfigured : $enabled === 'true',
     'original_sources_enabled' => Env::getRepository()->get('WIKI_ORIGINAL_SOURCES_ENABLED') === 'true',
     'source_disk' => env('WIKI_SOURCE_DISK', 's3'),
     'max_upload_bytes' => 1_000_000_000,
     'waiting_capacity' => (int) env('WIKI_WAITING_CAPACITY', 20),
-    'inbox_batch_size' => (int) env('WIKI_INBOX_BATCH_SIZE', 25),
     'outbox_batch_size' => (int) env('WIKI_OUTBOX_BATCH_SIZE', 10),
     'summary_model' => (string) env('WIKI_SUMMARY_MODEL', 'scaledown/summarize'),
     'summary_prompt_version' => (string) env('WIKI_SUMMARY_PROMPT_VERSION', 'wiki-summary-v2'),
     'technical_attempts' => (int) env('WIKI_TECHNICAL_ATTEMPTS', 3),
     'lease_seconds' => (int) env('WIKI_LEASE_SECONDS', 90),
-    'service_token' => env('WIKI_SERVICE_TOKEN'),
+    'service_token' => $serviceToken,
     'public_listing' => [
         'page_size' => (int) env('WIKI_PUBLIC_LISTING_PAGE_SIZE', 500),
         'max_entries' => (int) env('WIKI_PUBLIC_LISTING_MAX_ENTRIES', 10000),
@@ -29,9 +37,9 @@ return [
         'max_document_bytes' => 1_000_000_000,
     ],
     'ffs' => [
-        'base_url' => env('WIKI_FFS_API_URL', env('FAKESYSTEM_API_URL')),
+        'base_url' => $ffsUrl,
         'namespace' => 'envai',
-        'service_token' => env('WIKI_FFS_SERVICE_TOKEN'),
+        'service_token' => $ffsToken,
         'timeout' => (int) env('WIKI_FFS_TIMEOUT', 20),
         'lease_seconds' => 30,
     ],

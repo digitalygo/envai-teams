@@ -126,13 +126,13 @@ describe('Create workspace file endpoint', function (): void {
         ]);
     });
 
-    it('enforces the MEMORY.md 12000 character cap', function (): void {
+    it('enforces the MEMORY.md 24000 character cap', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $fake = new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/MEMORY.md',
-            'content' => str_repeat('a', 12001),
+            'content' => str_repeat('a', 24001),
         ])
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
@@ -146,7 +146,7 @@ describe('Create workspace file endpoint', function (): void {
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/MEMORY.md',
-            'content' => str_repeat('a', 12000),
+            'content' => str_repeat('a', 24000),
         ])->assertStatus(201);
     });
 
@@ -156,7 +156,7 @@ describe('Create workspace file endpoint', function (): void {
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
             'path' => '/docs/long.md',
-            'content' => str_repeat('a', 12001),
+            'content' => str_repeat('a', 24001),
         ])->assertStatus(201);
     });
 

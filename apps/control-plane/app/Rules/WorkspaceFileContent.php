@@ -21,9 +21,9 @@ final class WorkspaceFileContent implements ValidationRule
         ?int $maxLines = null,
         ?int $maxMemoryChars = null,
     ) {
-        $this->maxBytes = $maxBytes ?? (int) config('envai.fake_filesystem.limits.max_content_bytes', 1048576);
-        $this->maxLines = $maxLines ?? (int) config('envai.fake_filesystem.limits.max_lines', 1000);
-        $this->maxMemoryChars = $maxMemoryChars ?? (int) config('envai.fake_filesystem.limits.max_memory_chars', 12000);
+        $this->maxBytes = $maxBytes ?? (int) config('envai.fake_filesystem.limits.max_content_bytes', 10485760);
+        $this->maxLines = $maxLines ?? (int) config('envai.fake_filesystem.limits.max_lines', 10000);
+        $this->maxMemoryChars = $maxMemoryChars ?? (int) config('envai.fake_filesystem.limits.max_memory_chars', 24000);
     }
 
     public function validate(string $attribute, mixed $value, Closure $fail): void

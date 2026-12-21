@@ -395,11 +395,11 @@ describe('Project activity analytics representation', function (): void {
         $this->withToken($this->activityToken)->getJson($this->activityUrl.$query)->assertStatus(422);
     })->with(['&page=1', '&per_page=100', '&type=agent.tool.start']);
 
-    it('enforces a hard ninety-day window even when the configured report limit is higher', function (): void {
-        config(['envai.reporting.max_days' => 365]);
+    it('enforces a hard 365-day window even when the configured report limit is higher', function (): void {
+        config(['envai.reporting.max_days' => 366]);
         $url = '/api/v1/projects/'.$this->activityProject->getKey().'/logs?view=analytics&from=2026-01-01&to=';
-        $this->withToken($this->activityToken)->getJson($url.'2026-03-31')->assertOk()->assertJsonCount(90, 'data.daily');
-        $this->withToken($this->activityToken)->getJson($url.'2026-04-01')->assertStatus(422);
+        $this->withToken($this->activityToken)->getJson($url.'2026-12-31')->assertOk()->assertJsonCount(365, 'data.daily');
+        $this->withToken($this->activityToken)->getJson($url.'2027-01-01')->assertStatus(422);
         $this->withToken($this->activityToken)->getJson($url.'2025-12-31')->assertStatus(422);
         $this->withToken($this->activityToken)->getJson($url.'invalid')->assertStatus(422);
         $this->withToken($this->activityToken)->getJson(str_replace('view=analytics', 'view=other', $this->activityUrl))->assertStatus(422);
