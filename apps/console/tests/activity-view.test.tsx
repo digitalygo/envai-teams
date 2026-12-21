@@ -358,7 +358,12 @@ describe('observability dashboard and usage analysis', () => {
     const { rerender } = renderWithProviders(<ActivityView />);
     await screen.findByRole('heading', { name: 'Flusso degli eventi' });
     observationsMock.mockImplementationOnce(() => new Promise(() => {}));
-    await userEvent.click(screen.getByRole('button', { name: 'Aggiorna' }));
+    const refresh = screen.getByRole('button', { name: 'Aggiorna' });
+    expect(refresh).toHaveAttribute('title', 'Aggiorna');
+    expect(refresh).toHaveTextContent(/^$/);
+    expect(refresh.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    await userEvent.click(refresh);
+    expect(refresh).toBeDisabled();
     const signal = observationsMock.mock.calls.at(-1)?.[0].signal;
     observationsMock.mockImplementation(async ({ window, apiKeyId }) =>
       observationReport(window, apiKeyId, true),

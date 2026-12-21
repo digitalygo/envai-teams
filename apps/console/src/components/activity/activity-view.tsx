@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, ArrowUpRight } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, RefreshCw } from 'lucide-react';
 import { ActivityGroupingSelect } from '@/components/activity/activity-grouping';
 import { ActivityUsageHighlights } from '@/components/activity/activity-usage-highlights';
 import { ActivityPeriod } from '@/components/activity/activity-period';
@@ -186,8 +186,19 @@ function ActivityReport({
           {window.from} → {window.to} · {t('timezone')}
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="secondary" disabled={refreshing} onClick={refresh}>
-            {t('refresh')}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="size-11 shrink-0 rounded-md p-0 sm:size-8"
+            aria-label={t('refresh')}
+            title={t('refresh')}
+            disabled={refreshing}
+            onClick={refresh}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={refreshing ? 'size-4 motion-safe:animate-spin' : 'size-4'}
+            />
           </Button>
           {mode === 'overview' && (
             <Link

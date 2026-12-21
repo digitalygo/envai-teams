@@ -122,8 +122,20 @@ for (const width of [320, 1440]) {
       width,
     );
     const beforeRefresh = usageRequests;
-    await page.getByRole('button', { name: 'Aggiorna' }).click();
+    const urlBeforeRefresh = page.url();
+    const refresh = page.getByRole('button', { name: 'Aggiorna' });
+    await expect(refresh).toHaveText('');
+    await expect(refresh).toHaveAttribute('title', 'Aggiorna');
+    const refreshSize = width < 640 ? '44px' : '32px';
+    await expect(refresh).toHaveCSS('width', refreshSize);
+    await expect(refresh).toHaveCSS('height', refreshSize);
+    await expect(refresh).toHaveCSS('border-top-left-radius', '6px');
+    await expect(refresh).toHaveCSS('border-top-width', '0px');
+    await expect(refresh.locator('svg')).toHaveCSS('width', '16px');
+    await refresh.focus();
+    await refresh.press('Enter');
     await expect.poll(() => usageRequests).toBeGreaterThan(beforeRefresh);
+    await expect(page).toHaveURL(urlBeforeRefresh);
     await page.getByRole('switch', { name: 'Tema scuro' }).click();
     await expect(page.locator('[data-console-theme]')).toHaveAttribute(
       'data-console-theme',
