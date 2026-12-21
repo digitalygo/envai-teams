@@ -18,7 +18,7 @@ export function DataRefreshButton({
       type="button"
       variant="ghost"
       size="sm"
-      className="size-11 min-w-0 shrink-0 rounded-[6px] border-0 p-0 md:size-8"
+      className="size-11 min-w-0 shrink-0 rounded-[6px] border-0 p-0 sm:size-8"
       aria-label={label}
       title={label}
       disabled={refreshing}

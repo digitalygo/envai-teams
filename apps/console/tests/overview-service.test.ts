@@ -136,8 +136,8 @@ describe('overview report service', () => {
     expect(headerValue(request?.headers ?? {}, 'x-envai-project-id')).toBe(testProject.id);
   });
 
-  it('rejects unknown, imprecise or oversized recent call data', () => {
-    expect(recentCallsSchema.safeParse([{ ...recentCall(), cost: null }]).success).toBe(false);
+  it('accepts absent raw cost for settled calls and rejects imprecise or oversized data', () => {
+    expect(recentCallsSchema.safeParse([{ ...recentCall(), cost: null }]).success).toBe(true);
     expect(
       recentCallsSchema.safeParse([{ ...recentCall(), cost: { currency: 'USD', amount: 0.1 } }])
         .success,
