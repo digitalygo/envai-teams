@@ -95,9 +95,9 @@ final class UsageReport
         $end = $to->addDay()->startOfDay()->utc()->toDateTimeString();
 
         $invocationSql = 'SELECT i.project_id, (i.started_at AT TIME ZONE \'UTC\')::date::text AS day, i.api_key_id, chosen.currency,
-                count(*) FILTER (WHERE NOT (i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\')) AS invocation_count,
-                count(*) FILTER (WHERE NOT (i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\') AND chosen.amount IS NULL) AS unknown_invocations,
-                count(*) FILTER (WHERE i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\') AS not_submitted_invocations,
+                count(*) FILTER (WHERE NOT submission.not_submitted) AS invocation_count,
+                count(*) FILTER (WHERE NOT submission.not_submitted AND chosen.amount IS NULL) AS unknown_invocations,
+                count(*) FILTER (WHERE submission.not_submitted) AS not_submitted_invocations,
                 sum(chosen.amount) AS amount
             FROM ai_invocations i
             LEFT JOIN LATERAL (
@@ -109,6 +109,7 @@ final class UsageReport
                 ORDER BY (o.provenance = \'provider_reported\') DESC, o.observed_at DESC, o.id DESC
                 LIMIT 1
             ) chosen ON TRUE
+            CROSS JOIN LATERAL (SELECT '.InvocationSubmission::NOT_SUBMITTED_SQL.' AS not_submitted) submission
             WHERE '.$invocationScope.' AND i.started_at >= ? AND i.started_at < ?';
 
         $invocationParams = [...$invocationBindings, $start, $end];

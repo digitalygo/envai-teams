@@ -6202,6 +6202,71 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/recent-calls:
+    get:
+      operationId: getRecentProjectCalls
+      summary: Recent AI calls with known observed cost
+      description: Returns up to five project calls with an attributable cost, newest first by start time.
+        Observed provider cost takes precedence over a tariff estimate and is not the final wallet debit.
+        An observed zero is kept. Calls without a known amount and currency are omitted.
+        A verified human session with project visibility is required. No prompt or response content is returned.
+      tags:
+      - Reporting
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectHeader'
+      responses:
+        '200':
+          description: Recent AI calls with recorded cost
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 5
+                    items:
+                      type: object
+                      required: [id, started_at, model, provider, input_tokens, output_tokens, cost]
+                      properties:
+                        id:
+                          type: string
+                        started_at:
+                          type: string
+                          format: date-time
+                        model:
+                          type: string
+                          nullable: true
+                        provider:
+                          type: string
+                        input_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        output_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        cost:
+                          type: object
+                          required: [amount, currency]
+                          properties:
+                            amount:
+                              type: string
+                              description: Exact observed decimal amount.
+                            currency:
+                              type: string
+                              pattern: '^[A-Z]{3}$'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
   /projects/{project_id}/logs:
     get:
       operationId: getProjectLogs

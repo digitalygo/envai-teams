@@ -19,7 +19,7 @@ import {
   testUser,
 } from './helpers';
 import {
-  logEntry,
+  recentCall,
   overviewAgent,
   overviewAgentSecond,
   overviewTeam,
@@ -84,31 +84,29 @@ beforeEach(() => {
 });
 
 describe('ProjectOverview context', () => {
-  it('shows the confirmed project and company identity', async () => {
+  it('omits redundant context and description from the overview header', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
       usage: [usageDay()],
-      logs: [],
+      recentCalls: [],
     });
     const { container } = renderOverview();
 
     expect(
       await screen.findByRole('heading', { level: 1, name: overviewMessages.title }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(testProject.name).length).toBeGreaterThan(0);
-    expect(screen.getByText(testProject.description ?? '')).toBeInTheDocument();
+    expect(screen.queryByText(testProject.name)).not.toBeInTheDocument();
+    expect(screen.queryByText(testProject.description ?? '')).not.toBeInTheDocument();
     expect(screen.queryByText('ID progetto')).toBeNull();
     expect(screen.queryByText(testProject.id)).toBeNull();
     expect(screen.queryByText('Oggi · UTC')).toBeNull();
     expect(container.querySelector('.lucide-calendar-days')).toBeNull();
-    const breadcrumb = screen.getByRole('navigation', { name: overviewMessages.breadcrumbLabel });
-    expect(within(breadcrumb).getByText(testCompany.name)).toBeInTheDocument();
-    expect(within(breadcrumb).getByText(testProject.name)).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Contesto attivo' })).not.toBeInTheDocument();
     expect(screen.queryByText(testCompany.id)).toBeNull();
   });
 
-  it('shows the member company context and the missing description without inventing data', async () => {
+  it('keeps the overview header compact even when a member project has no description', async () => {
     navigation.searchParams = new URLSearchParams(
       `company=${secondaryCompany.id}&project=${secondaryProject.id}`,
     );
@@ -121,9 +119,8 @@ describe('ProjectOverview context', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: overviewMessages.title }),
     ).toBeInTheDocument();
-    expect(screen.getByText(overviewMessages.project.noDescription)).toBeInTheDocument();
-    const breadcrumb = screen.getByRole('navigation', { name: overviewMessages.breadcrumbLabel });
-    expect(within(breadcrumb).getByText(secondaryCompany.name)).toBeInTheDocument();
+    expect(screen.queryByText('Nessuna descrizione.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Contesto attivo' })).not.toBeInTheDocument();
     expect(screen.queryByText('Membro')).toBeNull();
   });
 
@@ -180,8 +177,8 @@ describe('ProjectOverview activity', () => {
       within(tileFor(overviewMessages.activity.invocationsLabel)).getByText('3'),
     ).toBeVisible();
     expect(within(tileFor(overviewMessages.activity.turnsLabel)).getByText('2')).toBeVisible();
-    expect(screen.getByText('1 invocazione con costo sconosciuto')).toBeInTheDocument();
-    expect(screen.getByText('1 invocazione non inviata al provider')).toBeInTheDocument();
+    expect(screen.queryByText(/costo sconosciuto|tentativo non inviato/)).not.toBeInTheDocument();
+    expect(screen.queryByText(overviewMessages.activity.mediaLabel)).not.toBeInTheDocument();
   });
 
   it('keeps media money separate from invocation spend without summing currencies', async () => {
@@ -227,7 +224,7 @@ describe('ProjectOverview activity', () => {
 
     await screen.findByText(overviewMessages.activity.spendLabel);
     expect(screen.getByText(overviewMessages.activity.spendNoData)).toBeInTheDocument();
-    expect(screen.getByText('2 invocazioni con costo sconosciuto')).toBeInTheDocument();
+    expect(screen.queryByText(/costo sconosciuto/)).not.toBeInTheDocument();
     expect(within(tileFor(overviewMessages.activity.spendLabel)).queryByText('0')).toBeNull();
   });
 
@@ -265,18 +262,18 @@ describe('ProjectOverview activity', () => {
       companies: [[testCompany]],
       projects: [[testProject]],
       usage: { status: 503, data: { error: { type: 'server_error', message: 'down' } } },
-      logs: [logEntry()],
+      recentCalls: [recentCall()],
     });
     renderOverview();
 
     expect(await screen.findByText('Servizio non disponibile')).toBeInTheDocument();
-    expect(screen.getByText('turn.completed')).toBeInTheDocument();
+    expect(screen.getByText('mistralai/mistral-5-flash')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Riprova' }));
     await waitFor(() =>
       expect(mock.requests.filter((request) => request.url.endsWith('/usage')).length).toBe(2),
     );
-    expect(mock.requests.filter((request) => request.url.endsWith('/logs')).length).toBe(1);
+    expect(mock.requests.filter((request) => request.url.endsWith('/recent-calls')).length).toBe(1);
   });
 });
 
@@ -284,7 +281,7 @@ describe('ProjectOverview resources', () => {
   it('keeps enlarged resource navigation behind the existing draft guard', async () => {
     setOverviewMock({ companies: [[testCompany]], projects: [[testProject]] });
     renderOverview();
-    const link = await screen.findByRole('link', { name: overviewMessages.resources.agents });
+    const link = await screen.findByRole('link', { name: 'Agenti' });
     expect(link).toHaveClass('after:inset-0');
     const confirmLeave = vi.fn(() => false);
     const unregister = registerNavigationGuard({ pending: false, confirmLeave });
@@ -294,6 +291,17 @@ describe('ProjectOverview resources', () => {
     } finally {
       unregister();
     }
+  });
+
+  it('uses the singular resource label when there is exactly one agent', async () => {
+    setOverviewMock({
+      companies: [[testCompany]],
+      projects: [[testProject]],
+      agents: [overviewAgent],
+    });
+    renderOverview();
+    const card = await screen.findByRole('link', { name: /^Agente$/ });
+    expect(within(card.closest('li') as HTMLElement).getByText('1')).toBeVisible();
   });
 
   it('counts the real resources and links the functional sections', async () => {
@@ -307,16 +315,14 @@ describe('ProjectOverview resources', () => {
     renderOverview();
 
     await screen.findByText(overviewMessages.resources.title);
-    expect(
-      await within(resourceRowFor(overviewMessages.resources.agents)).findByText('2'),
-    ).toBeVisible();
+    expect(await within(resourceRowFor('Agenti')).findByText('2')).toBeVisible();
     expect(
       await within(resourceRowFor(overviewMessages.resources.teams)).findByText('1'),
     ).toBeVisible();
     expect(
       await within(resourceRowFor(overviewMessages.resources.workspaces)).findByText('1'),
     ).toBeVisible();
-    expect(screen.getByRole('link', { name: overviewMessages.resources.agents })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Agenti' })).toHaveAttribute(
       'href',
       `/agents?company=${testCompany.id}&project=${testProject.id}`,
     );
@@ -348,7 +354,7 @@ describe('ProjectOverview resources', () => {
       await within(resourceRowFor(overviewMessages.resources.workspaces)).findByText('1'),
     ).toBeVisible();
 
-    const retry = within(resourceRowFor(overviewMessages.resources.agents)).getByRole('button', {
+    const retry = within(resourceRowFor('Agenti')).getByRole('button', {
       name: 'Riprova',
     });
     expect(retry.closest('a')).toBeNull();
@@ -362,45 +368,53 @@ describe('ProjectOverview resources', () => {
   });
 });
 
-describe('ProjectOverview logs', () => {
-  it('renders the recent metadata rows for the bounded window', async () => {
+describe('ProjectOverview recent calls', () => {
+  it('shows recorded costs (including zero), model, provider and token counts instead of events', async () => {
     const mock = setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
-      logs: [
-        logEntry({ id: 'evt_01j5overviewevent000000a', type: 'turn.completed' }),
-        logEntry({ id: 'evt_01j5overviewevent000000b', type: 'turn.control', agent: {} }),
+      recentCalls: [
+        recentCall(),
+        recentCall({
+          id: 'ainv_zero',
+          model: null,
+          input_tokens: null,
+          cost: { amount: '0.000000000000', currency: 'EUR' },
+        }),
       ],
     });
     renderOverview();
 
-    await screen.findByText('turn.completed');
-    expect(screen.getAllByText('turn.completed')).toHaveLength(1);
-    expect(screen.getByText('turn.control')).toBeInTheDocument();
-    expect(screen.getByText('primary')).toBeInTheDocument();
-    expect(screen.getByText(overviewMessages.logs.noAgent)).toBeInTheDocument();
-    expect(screen.getAllByText(logEntry().chat_id)).toHaveLength(2);
-    const logsRequest = mock.requests.find((request) => request.url.endsWith('/logs'));
-    expect(logsRequest?.params).toMatchObject({ per_page: 5 });
+    const calls = within(
+      await screen.findByRole('table', { name: overviewMessages.calls.listLabel }),
+    );
+    expect(calls.getByText('mistralai/mistral-5-flash')).toBeInTheDocument();
+    expect(calls.getAllByText(/openrouter/i)).toHaveLength(2);
+    expect(calls.getByText('1200')).toBeVisible();
+    expect(calls.getByText('0,00076815 USD')).toBeVisible();
+    expect(calls.getByText('0 EUR')).toBeVisible();
+    expect(screen.queryByText('turn.completed')).not.toBeInTheDocument();
+    expect(mock.requests.some((request) => request.url.endsWith('/logs'))).toBe(false);
+    const callsRequest = mock.requests.find((request) => request.url.endsWith('/recent-calls'));
+    expect(headerValue(callsRequest?.headers ?? {}, 'x-envai-project-id')).toBe(testProject.id);
   });
 
-  it('shows the empty state when the window holds no registrations', async () => {
+  it('shows an honest empty state when there are no recorded costs', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
-      logs: [],
+      recentCalls: [],
     });
     renderOverview();
-
-    expect(await screen.findByText(overviewMessages.logs.empty)).toBeInTheDocument();
+    expect(await screen.findByText(overviewMessages.calls.empty)).toBeInTheDocument();
   });
 
-  it('keeps a failing logs read independent from the rest of the overview', async () => {
+  it('keeps a failing recent-calls read independent from the rest of the overview', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
       usage: [usageDay({ invocation_count: 7, completion_count: 5 })],
-      logs: { status: 503, data: { error: { type: 'server_error', message: 'down' } } },
+      recentCalls: { status: 503, data: { error: { type: 'server_error', message: 'down' } } },
     });
     renderOverview();
 
@@ -415,12 +429,12 @@ describe('ProjectOverview logs', () => {
 });
 
 describe('ProjectOverview layout', () => {
-  it('keeps KPI tiles, resources and recent logs in operational reading order', async () => {
+  it('keeps KPI tiles, resources and recent calls in operational reading order', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
       usage: [usageDay({ invocation_count: 3, completion_count: 2 })],
-      logs: [logEntry()],
+      recentCalls: [recentCall()],
       agents: [overviewAgent],
       teams: [overviewTeam],
       workspaces: [overviewWorkspace],
@@ -429,9 +443,9 @@ describe('ProjectOverview layout', () => {
 
     const spend = await screen.findByText(overviewMessages.activity.spendLabel);
     const resources = screen.getByText(overviewMessages.resources.title);
-    const logs = await screen.findByText('turn.completed');
+    const calls = await screen.findByText('mistralai/mistral-5-flash');
     expect(spend.compareDocumentPosition(resources) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(resources.compareDocumentPosition(logs) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(resources.compareDocumentPosition(calls) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(spend.closest('dl')?.className).toContain('sm:grid-cols-3');
   });
 });

@@ -1,16 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   projectLogPageSchema,
+  recentCallsSchema,
   usageReportDaySchema,
   usageReportPageSchema,
   type ProjectLogEntry,
 } from '@/lib/overview/schemas';
 import {
-  getProjectLogs,
+  getRecentCalls,
   getProjectUsage,
-  overviewLogsQueryKey,
+  recentCallsQueryKey,
   overviewUsageQueryKey,
-  overviewLogsWindowDays,
   utcDateString,
   utcDaysAgo,
   utcToday,
@@ -19,19 +19,17 @@ import { logAgentRole, summarizeUsageDay } from '@/lib/overview/summary';
 import { formatUtcDateTime } from '@/lib/format-date';
 import { headerValue } from './mock-api';
 import { setTenancyMock, testCompany, testProject } from './helpers';
-import { logEntry, reportPage, setOverviewMock, usageDay } from './overview-fixtures';
+import { logEntry, recentCall, reportPage, setOverviewMock, usageDay } from './overview-fixtures';
 
 beforeEach(() => {
   setTenancyMock();
 });
 
 describe('overview windows', () => {
-  it('formats UTC calendar days and keeps the bounded window', () => {
+  it('formats UTC calendar days', () => {
     expect(utcToday()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(utcDateString(new Date('2026-10-22T23:59:59Z'))).toBe('2026-10-22');
     expect(utcDaysAgo(0)).toBe(utcToday());
-    expect(overviewLogsWindowDays).toBe(7);
-    expect(utcDaysAgo(overviewLogsWindowDays - 1) <= utcToday()).toBe(true);
   });
 
   it('formats report timestamps in UTC and rejects invalid values', () => {
@@ -50,7 +48,13 @@ describe('overview windows', () => {
       '2026-10-22',
       '2026-10-22',
     ]);
-    expect(overviewLogsQueryKey(scope, '2026-10-16', '2026-10-22')).toContain('logs');
+    expect(recentCallsQueryKey(scope)).toEqual([
+      'management',
+      testCompany.id,
+      testProject.id,
+      'overview',
+      'recent-calls',
+    ]);
   });
 });
 
@@ -116,41 +120,43 @@ describe('overview report service', () => {
     expect(headerValue(request?.headers ?? {}, 'x-envai-project-id')).toBe(testProject.id);
   });
 
-  it('reads the recent logs with the bounded window and unwrapped entries', async () => {
+  it('reads the five-call view with an explicit project header and typed decimals', async () => {
     const mock = setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
-      logs: [logEntry({ type: 'turn.control' }), logEntry({ id: 'evt_01j5overviewevent000000b' })],
+      recentCalls: [
+        recentCall(),
+        recentCall({ id: 'ainv_zero', cost: { currency: 'USD', amount: '0.000000000000' } }),
+      ],
     });
 
-    const entries = await getProjectLogs({
-      projectId: testProject.id,
-      from: '2026-10-16',
-      to: '2026-10-22',
-      perPage: 5,
-    });
-
-    expect(entries.map((entry) => entry.type)).toEqual(['turn.control', 'turn.completed']);
-    const request = mock.requests.find((entry) => entry.url.endsWith('/logs'));
-    expect(request?.params).toEqual({ from: '2026-10-16', to: '2026-10-22', per_page: 5 });
+    const entries = await getRecentCalls({ projectId: testProject.id });
+    expect(entries.map((entry) => entry.cost.amount)).toEqual(['0.000768150000', '0.000000000000']);
+    const request = mock.requests.find((entry) => entry.url.endsWith('/recent-calls'));
     expect(headerValue(request?.headers ?? {}, 'x-envai-project-id')).toBe(testProject.id);
+  });
+
+  it('rejects unknown, imprecise or oversized recent call data', () => {
+    expect(recentCallsSchema.safeParse([{ ...recentCall(), cost: null }]).success).toBe(false);
+    expect(
+      recentCallsSchema.safeParse([{ ...recentCall(), cost: { currency: 'USD', amount: 0.1 } }])
+        .success,
+    ).toBe(false);
+    expect(recentCallsSchema.safeParse(Array.from({ length: 6 }, () => recentCall())).success).toBe(
+      false,
+    );
   });
 
   it('surfaces report failures as api errors', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
-      logs: { status: 503, data: { error: { type: 'server_error', message: 'down' } } },
+      recentCalls: { status: 503, data: { error: { type: 'server_error', message: 'down' } } },
     });
 
-    await expect(
-      getProjectLogs({
-        projectId: testProject.id,
-        from: '2026-10-16',
-        to: '2026-10-22',
-        perPage: 5,
-      }),
-    ).rejects.toMatchObject({ kind: 'unavailable' });
+    await expect(getRecentCalls({ projectId: testProject.id })).rejects.toMatchObject({
+      kind: 'unavailable',
+    });
   });
 });
 

@@ -19,18 +19,18 @@ import { Button } from '@/components/ui/button';
 import type { Agent } from '@/lib/agents/schemas';
 import { agentsQueryKey, listAgents } from '@/lib/agents/service';
 import type { ApiError } from '@/lib/api/errors';
+import { moneyInputFromAmount } from '@/lib/billing/money';
 import { formatUtcDateTime } from '@/lib/format-date';
-import type { MoneyLine, ProjectLogEntry, UsageReportDay } from '@/lib/overview/schemas';
+import { formatTokens, providerName } from '@/lib/models/directory';
+import type { MoneyLine, RecentCall, UsageReportDay } from '@/lib/overview/schemas';
 import {
-  getProjectLogs,
   getProjectUsage,
-  overviewLogsQueryKey,
-  overviewLogsWindowDays,
+  getRecentCalls,
   overviewUsageQueryKey,
-  utcDaysAgo,
+  recentCallsQueryKey,
   utcToday,
 } from '@/lib/overview/service';
-import { logAgentRole, summarizeUsageDay, type UsageDaySummary } from '@/lib/overview/summary';
+import { summarizeUsageDay, type UsageDaySummary } from '@/lib/overview/summary';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 import type { Team } from '@/lib/teams/schemas';
@@ -107,16 +107,6 @@ function ActivitySection({
           </dt>
           <dd className="flex flex-col gap-1">
             <MoneyLines lines={summary.spend} emptyLabel={t('activity.spendNoData')} />
-            {summary.unknownInvocations > 0 && (
-              <p className="text-xs font-medium text-accent">
-                {t('activity.spendUnknown', { count: summary.unknownInvocations })}
-              </p>
-            )}
-            {summary.notSubmittedInvocations > 0 && (
-              <p className="text-xs text-ink-muted">
-                {t('activity.spendNotSubmitted', { count: summary.notSubmittedInvocations })}
-              </p>
-            )}
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-5 shadow-[0_1px_2px_rgba(35,37,29,0.03)]">
@@ -148,22 +138,24 @@ function ActivitySection({
           </dd>
         </div>
       </dl>
-      <section className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border bg-surface px-5 py-3">
-        <h3 className="text-sm font-medium text-ink">{t('activity.mediaLabel')}</h3>
-        <MoneyLines lines={summary.mediaSpend} emptyLabel={t('activity.mediaNoData')} />
-        {summary.mediaUnknownObservations > 0 && (
-          <p className="text-xs font-medium text-accent">
-            {t('activity.mediaUnknownCost', { count: summary.mediaUnknownObservations })}
-          </p>
-        )}
-        {summary.mediaUnknownCurrencyObservations > 0 && (
-          <p className="text-xs font-medium text-accent">
-            {t('activity.mediaUnknownCurrency', {
-              count: summary.mediaUnknownCurrencyObservations,
-            })}
-          </p>
-        )}
-      </section>
+      {summary.mediaSpend.length > 0 && (
+        <section className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border bg-surface px-5 py-3">
+          <h3 className="text-sm font-medium text-ink">{t('activity.mediaLabel')}</h3>
+          <MoneyLines lines={summary.mediaSpend} emptyLabel={t('activity.mediaNoData')} />
+          {summary.mediaUnknownObservations > 0 && (
+            <p className="text-xs font-medium text-accent">
+              {t('activity.mediaUnknownCost', { count: summary.mediaUnknownObservations })}
+            </p>
+          )}
+          {summary.mediaUnknownCurrencyObservations > 0 && (
+            <p className="text-xs font-medium text-accent">
+              {t('activity.mediaUnknownCurrency', {
+                count: summary.mediaUnknownCurrencyObservations,
+              })}
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -226,13 +218,15 @@ function ResourceCountCard({
   );
 }
 
-function LogsSection({
+const recentCallColumns = ['when', 'model', 'provider', 'input', 'output', 'cost'] as const;
+
+function RecentCallsSection({
   entries,
   pending,
   error,
   onRetry,
 }: {
-  entries: readonly ProjectLogEntry[];
+  entries: readonly RecentCall[];
   pending: boolean;
   error: ApiError | null;
   onRetry: () => void;
@@ -240,67 +234,68 @@ function LogsSection({
   const t = useTranslations('overview');
 
   if (pending) {
-    return <ResourceState variant="loading" compact title={t('logs.loading')} />;
+    return <ResourceState variant="loading" compact title={t('calls.loading')} />;
   }
   if (error !== null) {
     return <SectionErrorState error={error} onRetry={onRetry} />;
   }
   if (entries.length === 0) {
-    return <ResourceState variant="empty" compact title={t('logs.empty')} />;
+    return <ResourceState variant="empty" compact title={t('calls.empty')} />;
   }
 
   return (
     <table
       role="table"
-      className="block w-full table-fixed border-collapse overflow-hidden rounded-xl bg-surface ring-1 ring-border sm:table"
+      className="block w-full table-fixed border-collapse overflow-hidden rounded-xl bg-surface ring-1 ring-border lg:table"
     >
-      <caption className="sr-only">{t('logs.listLabel')}</caption>
-      <thead className="hidden sm:table-header-group">
+      <caption className="sr-only">{t('calls.listLabel')}</caption>
+      <thead className="hidden lg:table-header-group">
         <tr className="border-b border-border bg-surface-muted/60 text-left text-xs text-ink-muted">
-          <th scope="col" className="px-3 py-2 font-medium">
-            {t('logs.columns.when')}
-          </th>
-          <th scope="col" className="px-3 py-2 font-medium">
-            {t('logs.columns.event')}
-          </th>
-          <th scope="col" className="px-3 py-2 font-medium">
-            {t('logs.columns.chat')}
-          </th>
-          <th scope="col" className="px-3 py-2 font-medium">
-            {t('logs.columns.agent')}
-          </th>
+          {recentCallColumns.map((column) => (
+            <th
+              key={column}
+              scope="col"
+              className={
+                column === 'model' ? 'w-1/4 px-3 py-2 font-medium' : 'px-3 py-2 font-medium'
+              }
+            >
+              {t(`calls.columns.${column}`)}
+            </th>
+          ))}
         </tr>
       </thead>
-      <tbody role="rowgroup" className="block sm:table-row-group">
-        {entries.map((entry) => (
-          <tr
-            key={entry.id}
-            role="row"
-            className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border p-4 align-top last:border-b-0 sm:table-row sm:p-0"
-          >
-            <td
-              role="cell"
-              className="text-xs leading-relaxed break-words text-ink-muted sm:px-4 sm:py-3"
+      <tbody role="rowgroup" className="block lg:table-row-group">
+        {entries.map((entry) => {
+          const values = {
+            when: formatUtcDateTime(entry.started_at),
+            model: entry.model,
+            provider: providerName(entry.provider),
+            input: formatTokens(entry.input_tokens),
+            output: formatTokens(entry.output_tokens),
+            cost:
+              moneyInputFromAmount(entry.cost.amount).replace('.', ',') + ' ' + entry.cost.currency,
+          };
+          return (
+            <tr
+              key={entry.id}
+              role="row"
+              className="grid grid-cols-2 gap-x-4 gap-y-3 border-b border-border p-4 align-top last:border-b-0 lg:table-row lg:p-0"
             >
-              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.when')}</span>
-              {formatUtcDateTime(entry.ts)}
-            </td>
-            <td role="cell" className="text-sm font-medium break-words text-ink sm:px-4 sm:py-3">
-              <span className="mb-1 block text-xs font-medium text-ink-muted sm:hidden">
-                {t('logs.columns.event')}
-              </span>
-              {entry.type}
-            </td>
-            <td role="cell" className="text-xs break-all text-ink-muted sm:px-4 sm:py-3">
-              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.chat')}</span>
-              <span className="font-mono">{entry.chat_id}</span>
-            </td>
-            <td role="cell" className="text-xs break-words text-ink-muted sm:px-4 sm:py-3">
-              <span className="mb-1 block font-medium sm:hidden">{t('logs.columns.agent')}</span>
-              {logAgentRole(entry) ?? t('logs.noAgent')}
-            </td>
-          </tr>
-        ))}
+              {recentCallColumns.map((column) => (
+                <td
+                  key={column}
+                  role="cell"
+                  className="min-w-0 text-xs leading-relaxed wrap-break-word text-ink lg:px-3 lg:py-3"
+                >
+                  <span className="mb-1 block font-medium text-ink-muted lg:hidden">
+                    {t(`calls.columns.${column}`)}
+                  </span>
+                  <span className="tabular-nums">{values[column] ?? t('calls.missing')}</span>
+                </td>
+              ))}
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -311,7 +306,6 @@ export function ProjectOverview() {
   const tActivity = useTranslations('activity');
   const { company, project, scope, hrefFor } = useProjectContext();
   const today = useMemo(() => utcToday(), []);
-  const logsFrom = useMemo(() => utcDaysAgo(overviewLogsWindowDays - 1), []);
 
   const usageQuery = useQuery<UsageReportDay[], ApiError>({
     queryKey: scope !== null ? overviewUsageQueryKey(scope, today, today) : idleQueryKey('usage'),
@@ -326,16 +320,9 @@ export function ProjectOverview() {
     enabled: scope !== null,
   });
 
-  const logsQuery = useQuery<ProjectLogEntry[], ApiError>({
-    queryKey: scope !== null ? overviewLogsQueryKey(scope, logsFrom, today) : idleQueryKey('logs'),
-    queryFn: ({ signal }) =>
-      getProjectLogs({
-        projectId: scope?.projectId ?? '',
-        from: logsFrom,
-        to: today,
-        perPage: 5,
-        signal,
-      }),
+  const recentCallsQuery = useQuery<RecentCall[], ApiError>({
+    queryKey: scope !== null ? recentCallsQueryKey(scope) : idleQueryKey('recent-calls'),
+    queryFn: ({ signal }) => getRecentCalls({ projectId: scope?.projectId ?? '', signal }),
     enabled: scope !== null,
   });
 
@@ -367,7 +354,7 @@ export function ProjectOverview() {
   const resourceRows = [
     {
       href: hrefFor('/agents'),
-      label: t('resources.agents'),
+      label: t('resources.agents', { count: agentsQuery.data?.length ?? 0 }),
       icon: Bot,
       count: agentsQuery.data?.length ?? null,
       pending: agentsQuery.isPending,
@@ -397,19 +384,9 @@ export function ProjectOverview() {
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-2">
-        <nav aria-label={t('breadcrumbLabel')}>
-          <ol className="flex flex-wrap items-center gap-2 text-xs break-words text-ink-muted">
-            <li className="min-w-0 break-all">{company.name}</li>
-            <li aria-hidden="true">/</li>
-            <li className="min-w-0 font-medium break-all text-ink">{project.name}</li>
-          </ol>
-        </nav>
         <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
           {t('title')}
         </h1>
-        <p className="text-sm leading-relaxed break-words text-ink-muted">
-          {project.description ?? t('project.noDescription')}
-        </p>
       </header>
 
       <section aria-labelledby="overview-activity-title" className="flex flex-col gap-3">
@@ -443,15 +420,15 @@ export function ProjectOverview() {
         </ul>
       </section>
 
-      <section aria-labelledby="overview-logs-title" className="flex flex-col gap-3">
-        <h2 id="overview-logs-title" className="text-base font-semibold text-ink">
-          {t('logs.title')}
+      <section aria-labelledby="overview-calls-title" className="flex flex-col gap-3">
+        <h2 id="overview-calls-title" className="text-base font-semibold text-ink">
+          {t('calls.title')}
         </h2>
-        <LogsSection
-          entries={logsQuery.data ?? []}
-          pending={logsQuery.isPending}
-          error={logsQuery.error}
-          onRetry={() => void logsQuery.refetch()}
+        <RecentCallsSection
+          entries={recentCallsQuery.data ?? []}
+          pending={recentCallsQuery.isPending}
+          error={recentCallsQuery.error}
+          onRetry={() => void recentCallsQuery.refetch()}
         />
       </section>
     </div>

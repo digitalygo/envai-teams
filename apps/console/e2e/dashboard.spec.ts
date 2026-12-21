@@ -62,14 +62,12 @@ test.describe('management shell', () => {
     await page.goto('/console/dashboard/');
 
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
-    await expect(page.getByText(demoProject.description ?? '')).toBeVisible();
+    await expect(page.getByText(demoProject.description ?? '')).toHaveCount(0);
     await expect(page.getByText('ID progetto')).toHaveCount(0);
     await expect(page.getByText(demoProject.id)).toHaveCount(0);
     await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
     await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
-    const breadcrumb = page.getByRole('navigation', { name: 'Contesto attivo' });
-    await expect(breadcrumb.getByText(demoCompany.name)).toBeVisible();
-    await expect(breadcrumb.getByText(demoProject.name)).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Contesto attivo' })).toHaveCount(0);
     await expect(page.getByText(demoCompany.id)).toHaveCount(0);
     const sidebar = page.getByRole('navigation', { name: 'Sezioni della console' });
     await expect(sidebar.getByRole('link', { name: 'Panoramica' })).toHaveAttribute(
@@ -160,11 +158,10 @@ test.describe('overview desktop layout', () => {
 
     for (const label of [
       'Spesa osservata',
-      'Invocazioni',
+      'Chiamate AI',
       'Turni registrati',
-      'Costi media',
       'Risorse',
-      'Registrazioni recenti',
+      'Chiamate recenti',
     ]) {
       const block = page.getByText(label, { exact: true });
       await expect(block).toBeVisible();
@@ -172,6 +169,25 @@ test.describe('overview desktop layout', () => {
       expect((box?.y ?? Infinity) + (box?.height ?? Infinity)).toBeLessThanOrEqual(1000);
     }
   });
+});
+
+test('shows actual recent-call columns in the responsive overview without exposing events', async ({
+  page,
+}) => {
+  const requests: LoggedRequest[] = [];
+  await mockAuthApi(page, { requests, user: demoUser });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/console/dashboard/');
+  const calls = page.getByRole('region', { name: 'Chiamate recenti' });
+  await expect(calls.getByText('mistralai/mistral-5-flash')).toBeVisible();
+  await expect(calls.getByText('0,00076815 USD')).toBeVisible();
+  await expect(page.getByText('turn.completed')).toHaveCount(0);
+  expect(requestsTo(requests, '/recent-calls')[0]?.headers['x-envai-project-id']).toBe(
+    demoProject.id,
+  );
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
 });
 
 test('opens a resource from the full card target and retains the project scope', async ({

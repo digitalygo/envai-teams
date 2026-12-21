@@ -85,6 +85,21 @@ export const projectLogEntrySchema = z.object({
 
 export type ProjectLogEntry = z.infer<typeof projectLogEntrySchema>;
 
+export const recentCallSchema = z.object({
+  id: z.string().min(1),
+  started_at: z.iso.datetime({ offset: true }),
+  model: z.string().nullable(),
+  provider: z.string().min(1),
+  input_tokens: z.number().int().nonnegative().nullable(),
+  output_tokens: z.number().int().nonnegative().nullable(),
+  cost: z.object({
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    amount: z.string().regex(/^[0-9]+(?:\.[0-9]{1,12})?$/),
+  }),
+});
+export type RecentCall = z.infer<typeof recentCallSchema>;
+export const recentCallsSchema = z.array(recentCallSchema).max(5);
+
 export const usageReportPageSchema = laravelPageSchema(usageReportDaySchema);
 
 export const projectLogPageSchema = laravelPageSchema(projectLogEntrySchema);

@@ -11,11 +11,11 @@ use Tests\Support\InteractsWithTenancy;
 
 uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
 
-function insertUnpricedInvocation($project, $workspace, ApiKey $key, string $day = '-1 day'): void
+function insertUnpricedInvocation($project, $workspace, ApiKey $key, string $day = '-1 day', array $attributes = []): string
 {
     $id = 'ainv_'.Str::ulid();
 
-    DB::table('ai_invocations')->insert([
+    DB::table('ai_invocations')->insert(array_replace([
         'id' => $id,
         'attempt_id' => 'iat_'.$id,
         'logical_request_id' => 'lr_'.$id,
@@ -32,7 +32,9 @@ function insertUnpricedInvocation($project, $workspace, ApiKey $key, string $day
         'started_at' => CarbonImmutable::parse($day),
         'created_at' => CarbonImmutable::parse($day),
         'updated_at' => CarbonImmutable::parse($day),
-    ]);
+    ], $attributes));
+
+    return $id;
 }
 
 function insertNotSubmittedInvocation($project, $workspace, ApiKey $key): void
@@ -90,6 +92,55 @@ describe('Project usage endpoint', function (): void {
             ])
             ->and($yesterday['unknown_invocations'])->toBe(1)
             ->and($yesterday['completion_count'])->toBe(1);
+    });
+
+    it('excludes pre-provider billing refusals without hiding real calls with incomplete reports', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        $day = now()->subDay()->toDateString();
+        $denied = insertUnpricedInvocation($project, $workspace, $key, $day, [
+            'status' => 'failed',
+            'error_code' => 'billing_denied',
+        ]);
+        DB::table('usage_cost_observations')->insert([
+            'id' => 'ucob_'.Str::ulid(),
+            'invocation_id' => $denied,
+            'observation_key' => 'response',
+            'payload_hash' => hash('sha256', $denied),
+            'provenance' => 'unknown',
+            'reason' => 'provider_cost_missing',
+            'observed_at' => $day,
+            'created_at' => $day,
+            'updated_at' => $day,
+        ]);
+        insertUnpricedInvocation($project, $workspace, $key, $day, [
+            'status' => 'outcome_unknown',
+            'error_code' => 'provider_outcome_unknown',
+        ]);
+        insertUnpricedInvocation($project, $workspace, $key, $day, [
+            'status' => 'failed',
+            'error_code' => 'billing_denied',
+            'provider_request_id' => 'provider-issued-request-id',
+        ]);
+        insertUnpricedInvocation($project, $workspace, $key, $day, ['status' => 'cancelled']);
+        [$priced] = $this->seedInvocation($project, $workspace, $key, 'USD', '0.012345678901', 'provider_reported', $day);
+        DB::table('ai_invocations')->where('id', $priced)->update([
+            'status' => 'failed',
+            'error_code' => 'billing_denied',
+        ]);
+
+        $row = $this->withToken($token)
+            ->getJson('/api/v1/projects/'.$project->getKey().'/usage?from='.$day.'&to='.$day)
+            ->assertOk()
+            ->json('data.0');
+
+        expect($row['invocation_count'])->toBe(4)
+            ->and($row['unknown_invocations'])->toBe(3)
+            ->and($row['not_submitted_invocations'])->toBe(1)
+            ->and($row['totals'])->toBe([['currency' => 'USD', 'amount' => '0.012345678901']])
+            ->and($row['by_api_key'][0]['invocation_count'])->toBe(4)
+            ->and($row['by_api_key'][0]['not_submitted_invocations'])->toBe(1);
     });
 
     it('separates media aggregate money from the unknown currency bucket', function (): void {

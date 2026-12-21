@@ -51,6 +51,7 @@ const providers: Record<string, string> = {
   moonshotai: 'Moonshot AI',
   nvidia: 'NVIDIA',
   openai: 'OpenAI',
+  openrouter: 'OpenRouter',
   qwen: 'Qwen',
   tencent: 'Tencent',
   thinkingmachines: 'Thinking Machines',

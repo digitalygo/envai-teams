@@ -543,6 +543,28 @@ export async function mockManagementApi(
     await fulfill(route, { status: 200, body: reportEnvelope([demoUsageDay()]) });
   });
 
+  await page.route(/\/api\/v1\/projects\/[^/]+\/recent-calls(\?.*)?$/, async (route) => {
+    if (requests !== undefined) {
+      logRequest(route.request(), requests);
+    }
+    await fulfill(route, {
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'ainv_demo',
+            started_at: '2026-03-08T10:15:00Z',
+            model: 'mistralai/mistral-5-flash',
+            provider: 'openrouter',
+            input_tokens: 1200,
+            output_tokens: 42,
+            cost: { amount: '0.000768150000', currency: 'USD' },
+          },
+        ],
+      },
+    });
+  });
+
   await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {
     if (requests !== undefined) {
       logRequest(route.request(), requests);
