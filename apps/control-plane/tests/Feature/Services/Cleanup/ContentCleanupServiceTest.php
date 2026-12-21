@@ -11,6 +11,8 @@ use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Models\Project;
 use App\Models\ProjectSkill;
+use App\Models\WikiOperation;
+use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Cleanup\CleanupException;
@@ -32,6 +34,7 @@ use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
 use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
+use Tests\Support\WikiFixtures;
 
 uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
 
@@ -471,6 +474,63 @@ describe('Content cleanup durability', function (): void {
 
         expect($projectIntent->status)->toBe(ContentCleanupIntent::STATUS_PENDING)
             ->and($projectIntent->last_error_code)->toBe('cleanup_media_pending');
+    });
+
+    it('purges completed Wiki file attempts before deleting their workspace operations', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace] = $this->conversation($project);
+        [$otherWorkspace] = $this->conversation($project);
+        Storage::fake('wiki-test');
+
+        $indexedAttempt = function (Workspace $owner): array {
+            $source = WikiFixtures::source($owner, ['lifecycle' => 'raw', 'indexing_status' => 'processed']);
+            Storage::disk('wiki-test')->put($source->storage_key, 'text');
+            $operation = WikiFixtures::operation($owner);
+            WikiFixtures::assign($operation, $source)->update(['status' => 'succeeded']);
+            $operation->update(['status' => 'completed', 'finished_at' => now()]);
+            $attemptId = 'wfa_'.Str::ulid();
+            DB::table('wiki_file_attempts')->insert([
+                'id' => $attemptId,
+                'operation_id' => $operation->id,
+                'file_id' => $source->id,
+                'phase' => 'inbox',
+                'model' => 'configured-primary',
+                'fence' => 1,
+                'status' => 'completed',
+                'lease_expires_at' => now()->subMinute(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return [$source, $operation, $attemptId];
+        };
+
+        [$source, $operation, $attemptId] = $indexedAttempt($workspace);
+        [$otherSource, $otherOperation, $otherAttemptId] = $indexedAttempt($otherWorkspace);
+        new FakeFilesystemHttpFake(directories: [
+            '/workspaces/'.$workspace->getKey(),
+            '/workspaces/'.$otherWorkspace->getKey(),
+        ]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+        $this->processCleanup();
+
+        $intent = ContentCleanupIntent::query()->where('workspace_id', $workspace->getKey())->sole();
+        expect($intent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($intent->last_error_code)->toBeNull()
+            ->and(DB::table('wiki_file_attempts')->where('id', $attemptId)->exists())->toBeFalse()
+            ->and(WikiOperation::query()->whereKey($operation->id)->exists())->toBeFalse()
+            ->and(WikiSource::query()->whereKey($source->id)->exists())->toBeFalse()
+            ->and(DB::table('wiki_file_attempts')->where('id', $otherAttemptId)->exists())->toBeTrue()
+            ->and(WikiOperation::query()->whereKey($otherOperation->id)->exists())->toBeTrue()
+            ->and(WikiSource::query()->whereKey($otherSource->id)->exists())->toBeTrue();
+        Storage::disk('wiki-test')->assertMissing($source->storage_key);
+        Storage::disk('wiki-test')->assertExists($otherSource->storage_key);
     });
 
     it('removes managed filesystem documents with confirmed delete receipts', function (): void {

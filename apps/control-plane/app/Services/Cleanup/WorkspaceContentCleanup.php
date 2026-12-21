@@ -470,6 +470,7 @@ final class WorkspaceContentCleanup
         WikiWebhookEvent::query()->where('workspace_id', $workspaceId)->delete();
         WikiClassification::query()->whereIn('operation_id', $operationIds)->delete();
         WikiOperationFile::query()->where('workspace_id', $workspaceId)->delete();
+        DB::table('wiki_file_attempts')->whereIn('operation_id', $operationIds)->delete();
         WikiOperation::query()->where('workspace_id', $workspaceId)->delete();
         WikiCategoryEntry::query()->where('workspace_id', $workspaceId)->delete();
         WikiCategory::query()->where('workspace_id', $workspaceId)->delete();
