@@ -50,6 +50,19 @@ test.describe('account page', () => {
     await page.goto(`/console/account/?company=${demoCompany.id}`);
     await expect(page.getByText('Amministrazione aziendale', { exact: true })).toBeVisible();
     await expect(page.getByText(`Sei amministratore di ${demoCompany.name}.`)).toBeVisible();
+    const activeBadges = page.getByText('Attiva', { exact: true });
+    await expect(activeBadges).toHaveCount(2);
+    const verifiedColors = await page.getByText('Verificata', { exact: true }).evaluate((badge) => {
+      const { color, backgroundColor } = getComputedStyle(badge);
+      return [color, backgroundColor];
+    });
+    const activeColors = await activeBadges.evaluateAll((badges) =>
+      badges.map((badge) => {
+        const { color, backgroundColor } = getComputedStyle(badge);
+        return [color, backgroundColor];
+      }),
+    );
+    expect(activeColors).toEqual([verifiedColors, verifiedColors]);
     await expect(page.getByText('Amministrazione globale')).toHaveCount(0);
   });
 

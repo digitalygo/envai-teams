@@ -98,7 +98,9 @@ describe('DashboardGate', () => {
     expect(
       screen.getByText(dashboardMessages.status.emailVerification.unverifiedHint),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(dashboardMessages.status.session.active)).toHaveLength(2);
+    const activeBadges = screen.getAllByText(dashboardMessages.status.session.active);
+    expect(activeBadges).toHaveLength(2);
+    for (const badge of activeBadges) expect(badge).toHaveClass('text-success', 'bg-success-soft');
     expect(screen.getByText(dashboardMessages.status.globalAdmin.hint)).toBeInTheDocument();
   });
 

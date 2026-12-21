@@ -13,7 +13,7 @@ type StatusCardProps = {
   title: string;
   badge: {
     label: string;
-    variant: 'success' | 'neutral' | 'accent';
+    variant: 'success' | 'neutral';
     icon: LucideIcon;
   };
   hint: string;
@@ -92,7 +92,7 @@ export function StatusCards({ user, companyAdminName }: StatusCardsProps) {
         <StatusCard
           icon={KeyRound}
           title={t(`status.${adminKind}.title`)}
-          badge={{ label: t(`status.${adminKind}.active`), variant: 'accent', icon: CircleCheck }}
+          badge={{ label: t(`status.${adminKind}.active`), variant: 'success', icon: CircleCheck }}
           hint={
             adminKind === 'globalAdmin'
               ? t('status.globalAdmin.hint')
