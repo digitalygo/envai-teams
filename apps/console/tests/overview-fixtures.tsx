@@ -133,6 +133,7 @@ export function recentCall(overrides: Partial<RecentCall> = {}): RecentCall {
     input_tokens: 1200,
     output_tokens: 42,
     cost: { currency: 'USD', amount: '0.000768150000' },
+    customer_cost: { currency: 'EUR', amount: '0.0007' },
     ...overrides,
   };
 }

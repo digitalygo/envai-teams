@@ -65,9 +65,9 @@ function MoneyLines({ lines, emptyLabel }: { lines: readonly MoneyLine[]; emptyL
       {lines.map((line) => (
         <li key={line.currency} className="flex flex-wrap items-baseline gap-2">
           <span className="text-2xl font-semibold tracking-tight break-all text-ink tabular-nums">
-            {line.amount}
+            {moneyInputFromAmount(line.amount).replace('.', ',')}
           </span>
-          <span className="text-sm font-medium text-ink-muted">{line.currency}</span>
+          <span className="text-sm font-medium text-ink-muted">€</span>
         </li>
       ))}
     </ul>
@@ -272,8 +272,9 @@ function RecentCallsSection({
             provider: providerName(entry.provider),
             input: formatTokens(entry.input_tokens),
             output: formatTokens(entry.output_tokens),
-            cost:
-              moneyInputFromAmount(entry.cost.amount).replace('.', ',') + ' ' + entry.cost.currency,
+            cost: entry.customer_cost
+              ? `${moneyInputFromAmount(entry.customer_cost.amount).replace('.', ',')} €`
+              : null,
           };
           return (
             <tr

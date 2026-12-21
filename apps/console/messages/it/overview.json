@@ -2,7 +2,7 @@
   "title": "Panoramica",
   "activity": {
     "title": "Attività di oggi",
-    "spendLabel": "Spesa osservata",
+    "spendLabel": "Spesa",
     "spendNoData": "Costi non disponibili per oggi.",
     "mediaLabel": "Costi media",
     "mediaNoData": "Costi media non disponibili per oggi.",
@@ -35,7 +35,7 @@
       "provider": "Provider",
       "input": "Token in",
       "output": "Token out",
-      "cost": "Costo osservato"
+      "cost": "Addebito"
     },
     "empty": "Nessuna chiamata recente con costo registrato.",
     "loading": "Caricamento delle chiamate recenti…",
@@ -43,7 +43,7 @@
   },
   "callHistory": {
     "title": "Chiamate",
-    "subtitle": "Le chiamate inviate nel progetto. Il costo osservato non è l’addebito a saldo.",
+    "subtitle": "Le chiamate inviate nel progetto e i relativi addebiti in euro.",
     "viewAll": "Vedi tutte le chiamate",
     "table": "Storico delle chiamate del progetto",
     "models": "Modello",
@@ -59,6 +59,8 @@
     "more": "Carica altre chiamate",
     "retryMore": "Riprova a caricare altre chiamate",
     "tokens": "Token in / out",
+    "inputCache": "Token di input dalla cache",
+    "cacheValue": "Cache in: {value}",
     "details": "Dettaglio chiamata",
     "openCall": "Dettaglio chiamata: {model}, {when}",
     "status": "Esito",

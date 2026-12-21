@@ -1,11 +1,11 @@
 'use client';
 
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { RefreshCw } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityPeriod } from '@/components/activity/activity-period';
+import { DataRefreshButton } from '@/components/data-refresh-button';
 import { MultiSelect, multiSelectOptions } from '@/components/multi-select';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
@@ -36,8 +36,8 @@ import type { TenancyScope } from '@/lib/tenancy/query-keys';
 const columns = ['when', 'model', 'provider', 'tokens', 'cost'] as const;
 
 function cost(item: CallHistoryRow): string | null {
-  return item.cost
-    ? `${moneyInputFromAmount(item.cost.amount).replace('.', ',')} ${item.cost.currency}`
+  return item.customer_cost
+    ? `${moneyInputFromAmount(item.customer_cost.amount).replace('.', ',')} €`
     : null;
 }
 
@@ -48,6 +48,7 @@ function CallDetails({ call, onClose }: { call: CallHistoryRow; onClose: () => v
     [t('columns.when'), formatUtcDateTime(call.started_at)],
     [t('columns.provider'), providerName(call.provider)],
     [t('columns.input'), formatTokens(call.input_tokens)],
+    [h('inputCache'), formatTokens(call.cached_input_tokens)],
     [t('columns.output'), formatTokens(call.output_tokens)],
     [t('columns.cost'), cost(call)],
     [h('key'), call.api_key_label],
@@ -129,10 +130,19 @@ function CallsTable({
               </button>
             ),
             provider: providerName(row.provider),
-            tokens:
-              row.input_tokens === null && row.output_tokens === null
-                ? null
-                : `${formatTokens(row.input_tokens) ?? t('missing')} / ${formatTokens(row.output_tokens) ?? t('missing')}`,
+            tokens: (
+              <>
+                <span>
+                  {formatTokens(row.input_tokens) ?? t('missing')} /{' '}
+                  {formatTokens(row.output_tokens) ?? t('missing')}
+                </span>
+                <span className="block text-ink-muted">
+                  {h('cacheValue', {
+                    value: formatTokens(row.cached_input_tokens) ?? t('missing'),
+                  })}
+                </span>
+              </>
+            ),
             cost: cost(row),
           };
           return (
@@ -166,11 +176,13 @@ function CallReport({
   window,
   filters,
   onApply,
+  onPeriod,
 }: {
   scope: TenancyScope;
   window: ActivityWindow;
   filters: CallFilters;
   onApply: (filters: CallFilters) => void;
+  onPeriod: (period: ActivityWindow) => void;
 }) {
   const h = useTranslations('overview.callHistory');
   const t = useTranslations('overview.calls');
@@ -247,17 +259,19 @@ function CallReport({
   ] as const;
   return (
     <>
-      <div className="flex items-center justify-end">
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={calls.isFetching || options.isFetching || apiKeys.isFetching}
-          onClick={() => void Promise.all([calls.refetch(), options.refetch(), apiKeys.refetch()])}
-        >
-          <RefreshCw aria-hidden="true" className="size-4" />
-          {h('refresh')}
-        </Button>
-      </div>
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <CallHeading />
+        <div className="flex items-center gap-2">
+          <DataRefreshButton
+            label={h('refresh')}
+            refreshing={calls.isFetching || options.isFetching || apiKeys.isFetching}
+            onRefresh={() =>
+              void Promise.all([calls.refetch(), options.refetch(), apiKeys.refetch()])
+            }
+          />
+          <ActivityPeriod window={window} onApply={onPeriod} />
+        </div>
+      </header>
       <form
         aria-label={h('filterForm')}
         className="grid items-end gap-3 rounded-xl border border-border bg-surface p-4 sm:grid-cols-2 xl:grid-cols-4"
@@ -341,6 +355,16 @@ function CallReport({
   );
 }
 
+function CallHeading() {
+  const h = useTranslations('overview.callHistory');
+  return (
+    <div>
+      <h1 className="text-[1.75rem] font-semibold tracking-tight">{h('title')}</h1>
+      <p className="text-sm text-ink-muted">{h('subtitle')}</p>
+    </div>
+  );
+}
+
 export function CallHistory() {
   const h = useTranslations('overview.callHistory');
   const params = useSearchParams();
@@ -360,18 +384,6 @@ export function CallHistory() {
   }
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-[1.75rem] font-semibold tracking-tight">{h('title')}</h1>
-          <p className="text-sm text-ink-muted">{h('subtitle')}</p>
-        </div>
-        {window && (
-          <ActivityPeriod
-            window={window}
-            onApply={(next) => navigate(next, filters ?? emptyCallFilters())}
-          />
-        )}
-      </header>
       {window && filters ? (
         <CallReport
           key={JSON.stringify(callHistoryQueryKey(scope, window, filters))}
@@ -379,17 +391,21 @@ export function CallHistory() {
           window={window}
           filters={filters}
           onApply={(next) => navigate(window, next)}
+          onPeriod={(next) => navigate(next, filters)}
         />
       ) : (
-        <ResourceState
-          variant="error"
-          title={h('invalid')}
-          action={{
-            label: h('reset'),
-            onClick: () =>
-              navigate(window ?? { from: utcDaysAgo(29), to: utcToday() }, emptyCallFilters()),
-          }}
-        />
+        <>
+          <CallHeading />
+          <ResourceState
+            variant="error"
+            title={h('invalid')}
+            action={{
+              label: h('reset'),
+              onClick: () =>
+                navigate(window ?? { from: utcDaysAgo(29), to: utcToday() }, emptyCallFilters()),
+            }}
+          />
+        </>
       )}
     </div>
   );

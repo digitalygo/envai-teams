@@ -149,12 +149,13 @@ describe('ProjectOverview context', () => {
 });
 
 describe('ProjectOverview activity', () => {
-  it('shows the observed spend per currency with invocations and turns for the UTC day', async () => {
+  it('shows only the settled EUR spend with calls and turns for the UTC day', async () => {
     setOverviewMock({
       companies: [[testCompany]],
       projects: [[testProject]],
       usage: [
         usageDay({
+          customer_cost: { currency: 'EUR', amount: '0.110000000000' },
           totals: [
             { currency: 'EUR', amount: '0.100000000000' },
             { currency: 'USD', amount: '1.250000000000' },
@@ -169,10 +170,10 @@ describe('ProjectOverview activity', () => {
     renderOverview();
 
     await screen.findByText(overviewMessages.activity.spendLabel);
-    expect(screen.getByText('0.100000000000')).toBeInTheDocument();
-    expect(screen.getByText('1.250000000000')).toBeInTheDocument();
-    expect(screen.getAllByText('EUR')).toHaveLength(1);
-    expect(screen.getAllByText('USD')).toHaveLength(1);
+    expect(screen.getByText('0,11')).toBeInTheDocument();
+    expect(screen.queryByText('1.250000000000')).not.toBeInTheDocument();
+    expect(screen.getByText('€')).toBeInTheDocument();
+    expect(screen.queryByText('USD')).not.toBeInTheDocument();
     expect(
       within(tileFor(overviewMessages.activity.invocationsLabel)).getByText('3'),
     ).toBeVisible();
@@ -187,9 +188,11 @@ describe('ProjectOverview activity', () => {
       projects: [[testProject]],
       usage: [
         usageDay({
+          customer_cost: { currency: 'EUR', amount: '1.000000000000' },
           totals: [{ currency: 'EUR', amount: '1.000000000000' }],
           invocation_count: 1,
           media: {
+            customer_cost: { currency: 'EUR', amount: '2.200000000000' },
             totals: [{ currency: 'USD', amount: '2.500000000000' }],
             priced_observations: 2,
             unknown_observations: 1,
@@ -206,10 +209,10 @@ describe('ProjectOverview activity', () => {
     const mediaBlock = screen
       .getByText(overviewMessages.activity.mediaLabel)
       .closest('section') as HTMLElement;
-    expect(within(spendTile).getByText('1.000000000000')).toBeVisible();
+    expect(within(spendTile).getByText('1')).toBeVisible();
     expect(within(spendTile).queryByText('2.500000000000')).toBeNull();
-    expect(within(mediaBlock).getByText('2.500000000000')).toBeVisible();
-    expect(screen.getAllByText('2.500000000000')).toHaveLength(1);
+    expect(within(mediaBlock).getByText('2,2')).toBeVisible();
+    expect(screen.getAllByText('2,2')).toHaveLength(1);
     expect(screen.getByText('1 osservazione media senza costo')).toBeInTheDocument();
     expect(screen.getByText('1 osservazione media con valuta sconosciuta')).toBeInTheDocument();
   });
@@ -380,6 +383,7 @@ describe('ProjectOverview recent calls', () => {
           model: null,
           input_tokens: null,
           cost: { amount: '0.000000000000', currency: 'EUR' },
+          customer_cost: { amount: '0.000000000000', currency: 'EUR' },
         }),
       ],
     });
@@ -391,8 +395,8 @@ describe('ProjectOverview recent calls', () => {
     expect(calls.getByText('mistralai/mistral-5-flash')).toBeInTheDocument();
     expect(calls.getAllByText(/openrouter/i)).toHaveLength(2);
     expect(calls.getByText('1200')).toBeVisible();
-    expect(calls.getByText('0,00076815 USD')).toBeVisible();
-    expect(calls.getByText('0 EUR')).toBeVisible();
+    expect(calls.getByText('0,0007 €')).toBeVisible();
+    expect(calls.getByText('0 €')).toBeVisible();
     expect(screen.queryByText('turn.completed')).not.toBeInTheDocument();
     expect(mock.requests.some((request) => request.url.endsWith('/logs'))).toBe(false);
     const callsRequest = mock.requests.find((request) => request.url.endsWith('/recent-calls'));

@@ -157,7 +157,7 @@ test.describe('overview desktop layout', () => {
     await page.goto('/console/dashboard/');
 
     for (const label of [
-      'Spesa osservata',
+      'Spesa',
       'Chiamate AI',
       'Turni registrati',
       'Risorse',
@@ -180,7 +180,7 @@ test('shows actual recent-call columns in the responsive overview without exposi
   await page.goto('/console/dashboard/');
   const calls = page.getByRole('region', { name: 'Chiamate recenti' });
   await expect(calls.getByText('mistralai/mistral-5-flash')).toBeVisible();
-  await expect(calls.getByText('0,00076815 USD')).toBeVisible();
+  await expect(calls.getByText('0,0007 €')).toBeVisible();
   await expect(page.getByText('turn.completed')).toHaveCount(0);
   expect(requestsTo(requests, '/recent-calls')[0]?.headers['x-envai-project-id']).toBe(
     demoProject.id,

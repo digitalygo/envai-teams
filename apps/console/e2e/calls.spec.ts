@@ -13,6 +13,8 @@ test('opens the call history, fills a second page, shares filters and shows a sc
     provider: index === 1 ? 'mistral' : 'openrouter',
     input_tokens: 1200,
     output_tokens: 42,
+    cached_input_tokens: index === 0 ? null : index === 1 ? 0 : 800,
+    customer_cost: index === 0 ? null : { currency: 'EUR', amount: index === 1 ? '0' : '0.0007' },
     cost:
       index === 0
         ? null
@@ -53,13 +55,26 @@ test('opens the call history, fills a second page, shares filters and shows a sc
   await expect(page.getByRole('heading', { name: 'Chiamate', exact: true })).toBeVisible();
   const table = page.getByRole('table', { name: 'Storico delle chiamate del progetto' });
   await expect(table.getByRole('row')).toHaveCount(31);
-  await expect(table.getByText('0 USD', { exact: true })).toBeVisible();
+  await expect(table.getByText('0 €', { exact: true })).toBeVisible();
+  await expect(table.getByText(/USD/)).toHaveCount(0);
+  await expect(table.getByText('Cache in: 0', { exact: true })).toBeVisible();
+  await expect(table.getByText('Cache in: 800', { exact: true }).first()).toBeVisible();
+  await expect(table.getByText('Cache in: –', { exact: true })).toBeVisible();
   await expect(
     table.getByRole('row').filter({ hasText: 'lab/unknown' }).getByText('–', { exact: true }),
   ).toBeVisible();
   await table.getByRole('button', { name: /lab\/demo-29,/ }).scrollIntoViewIfNeeded();
   await expect(table.getByRole('button', { name: /lab\/next,/ })).toBeVisible();
   expect(pages).toBe(2);
+  const refresh = page.getByRole('button', { name: 'Aggiorna dati', exact: true });
+  const date = page.getByRole('button', { name: /Ultimi 30 giorni/ });
+  await expect(refresh).toHaveText('');
+  const refreshBounds = await refresh.boundingBox();
+  const dateBounds = await date.boundingBox();
+  expect(refreshBounds?.width).toBe(32);
+  expect((refreshBounds?.x ?? Infinity) + (refreshBounds?.width ?? Infinity)).toBeLessThan(
+    dateBounds?.x ?? 0,
+  );
 
   const filters = page.getByRole('form', { name: 'Filtra le chiamate' });
   await filters.getByRole('button', { name: /Modello/ }).click();

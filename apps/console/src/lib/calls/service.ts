@@ -7,6 +7,7 @@ import { managementQueryKey, type TenancyScope } from '@/lib/tenancy/query-keys'
 
 const callSchema = recentCallSchema.extend({
   cost: recentCallSchema.shape.cost.nullable(),
+  cached_input_tokens: z.number().int().nonnegative().nullish().catch(null),
   status: z.enum(['completed', 'failed', 'cancelled', 'other']),
   error_code: z.string().nullable(),
   duration_ms: z.number().int().nonnegative().nullable(),

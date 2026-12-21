@@ -161,8 +161,9 @@ describe('overview report service', () => {
 });
 
 describe('overview summary', () => {
-  it('selects observed values without aggregating money across currencies or sources', () => {
+  it('selects only customer EUR amounts without mixing sources', () => {
     const day = usageDay({
+      customer_cost: { currency: 'EUR', amount: '0.09' },
       totals: [
         { currency: 'EUR', amount: '0.100000000000' },
         { currency: 'USD', amount: '1.250000000000' },
@@ -172,6 +173,7 @@ describe('overview summary', () => {
       not_submitted_invocations: 2,
       completion_count: 4,
       media: {
+        customer_cost: { currency: 'EUR', amount: '2.12' },
         totals: [{ currency: 'USD', amount: '2.500000000000' }],
         priced_observations: 2,
         unknown_observations: 1,
@@ -182,8 +184,8 @@ describe('overview summary', () => {
 
     const summary = summarizeUsageDay(day);
 
-    expect(summary.spend).toEqual(day.totals);
-    expect(summary.mediaSpend).toEqual(day.media.totals);
+    expect(summary.spend).toEqual([day.customer_cost]);
+    expect(summary.mediaSpend).toEqual([day.media.customer_cost]);
     expect(summary.invocations).toBe(3);
     expect(summary.unknownInvocations).toBe(1);
     expect(summary.notSubmittedInvocations).toBe(2);
