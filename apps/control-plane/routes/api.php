@@ -71,7 +71,6 @@ use App\Actions\v1\Image\Models as ImageModels;
 use App\Actions\v1\Image\Upload as ImageUpload;
 use App\Actions\v1\Invitation\AcceptInvitationAction;
 use App\Actions\v1\Invitation\ResolveInvitationAction;
-use App\Actions\v1\Model\GetPublicOpenRouterEndpointsAction;
 use App\Actions\v1\Model\IndexModelAction;
 use App\Actions\v1\Project\DeleteProjectAction;
 use App\Actions\v1\Project\GetProjectAction;
@@ -336,9 +335,7 @@ Route::group(['prefix' => 'v1'], function () {
 
     Route::group(['prefix' => 'models', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context:optional', 'verified.human']], function () {
         Route::get('/', IndexModelAction::class);
-        Route::get('/{author}/{slug}/endpoints', GetPublicOpenRouterEndpointsAction::class)
-            ->where(['author' => '[a-zA-Z0-9_.-]+', 'slug' => '[a-zA-Z0-9_.-]+'])
-            ->middleware('throttle:30,1');
+
     });
 
     Route::group(['prefix' => 'api-keys', 'middleware' => ['human.session', 'human.bearer', 'auth:web', 'human.session.integrity', 'verified.human', 'human.csrf', 'project.context', 'project.live']], function () {
