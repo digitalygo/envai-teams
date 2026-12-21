@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useFormatter, useTranslations } from 'next-intl';
 import { useState } from 'react';
 import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { Badge } from '@/components/ui/badge';
@@ -73,6 +73,7 @@ export function ModelDetailDialog({
   onClose: () => void;
 }) {
   const t = useTranslations('models');
+  const format = useFormatter();
   const { status, author, routing } = useModelSummary();
   const [copyResult, setCopyResult] = useState<'copied' | 'copyFailed' | null>(null);
   const fields = [
@@ -83,6 +84,7 @@ export function ModelDetailDialog({
     [t('features.openWeights'), status(capabilityValue(model, 'openWeights'))],
   ];
   const estimate = model.cost_estimate;
+  const cacheRead = model.observed_cache_read;
   const hasPercentiles =
     estimate != null &&
     [estimate.aggregate, ...Object.values(estimate.by_reasoning)].some(
@@ -169,6 +171,27 @@ export function ModelDetailDialog({
           <p className="text-ink-muted">{t('noPrices')}</p>
         )}
       </section>
+      {cacheRead != null && (
+        <section className="space-y-1 border-t border-border pt-4 text-sm">
+          <h3 className="font-medium">{t('cacheRead.title')}</h3>
+          <p className="font-medium tabular-nums">
+            {cacheRead.percentage > 0 && cacheRead.percentage < 0.01
+              ? t('cacheRead.belowMinimum', {
+                  minimum: format.number(0.0001, { style: 'percent', maximumFractionDigits: 2 }),
+                })
+              : format.number(cacheRead.percentage / 100, {
+                  style: 'percent',
+                  maximumFractionDigits: 2,
+                })}
+          </p>
+          <p className="text-ink-muted">
+            {t('cacheRead.context', {
+              count: cacheRead.measured_calls,
+              days: cacheRead.window_days,
+            })}
+          </p>
+        </section>
+      )}
       <section className="space-y-1 border-t border-border pt-4 text-sm">
         <h3 className="font-medium">{t('routing')}</h3>
         <p className="wrap-break-word text-ink-muted">{routing(model)}</p>

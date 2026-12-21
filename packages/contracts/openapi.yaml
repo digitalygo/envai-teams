@@ -2968,9 +2968,9 @@ paths:
       description: 'Returns the global LLM model catalog with team entries and the platform defaults per role.
         LLM entries report `deprecated`, `selectable` and `sunset_at` and carry the informational OpenRouter metadata synchronized
         from the upstream catalog; models unavailable upstream and models past sunset never appear, deprecated models
-        appear with `deprecated: true`. The catalog itself is platform level and never project scoped; team entries
-        are filtered to the teams of the caller project when the request carries a project context. The optional
-        project header is accepted here and nowhere else changes the catalog rows. `selectable` is technical guidance for llm
+        appear with `deprecated: true`. The LLM catalog list is platform level; team entries and optional
+        `observed_cache_read` statistics are scoped to the caller project when the request carries a project context.
+        Without project context, no project cache statistics are returned. `selectable` is technical guidance for llm
         entries only, never permission, filtering or client-list membership; `owned_by` remains the model vendor, not the
         execution adapter. The response is a top-level
         `{object, data, defaults}` object without a data wrapper.
@@ -14463,6 +14463,26 @@ components:
           - $ref: '#/components/schemas/LlmModelCostEstimate'
           - type: 'null'
           description: Historical per-request estimate in EUR, or null when the estimate service is unavailable.
+        observed_cache_read:
+          type: object
+          description: Project-only cache-read share for the requested model on completed OpenRouter calls in the last rolling 30 UTC days, based on call start time.
+            Weighted by total input tokens including the tokens read from cache. Only calls with positive total
+            input and an explicit, consistent cache-read counter are measured. Omitted without measurements or
+            project scope. Zero means the measured calls served no input tokens from cache.
+          required: [percentage, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times the total measured cache-read tokens divided by the total measured input tokens.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of completed calls included in the calculation.
+            window_days:
+              type: integer
+              const: 30
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:

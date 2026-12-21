@@ -2,7 +2,7 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelDirectory, ModelsView } from '@/components/models/models-view';
-import type { ModelCatalogEntry } from '@/lib/agents/schemas';
+import { modelCatalogEntrySchema, type ModelCatalogEntry } from '@/lib/agents/schemas';
 import { renderWithProviders, testProject } from './helpers';
 
 const mocks = vi.hoisted(() => ({
@@ -127,6 +127,46 @@ describe('ModelDirectory', () => {
     await user.click(screen.getByRole('button', { name: 'Svuota selezione' }));
     expect(screen.getByRole('button', { name: 'Confronta' })).toBeDisabled();
   });
+
+  it.each([
+    { percentage: 20.25, expected: '20,25%' },
+    { percentage: 0, expected: '0%' },
+    { percentage: 0.001, expected: 'Meno di 0,01%' },
+  ])(
+    'shows a measured cache-read share ($percentage) without changing prices',
+    async ({ percentage, expected }) => {
+      const user = userEvent.setup();
+      const model = modelCatalogEntrySchema.parse({
+        ...suite[0],
+        observed_cache_read: { percentage, measured_calls: 2, window_days: 30 },
+      });
+      renderWithProviders(<ModelDirectory entries={[model]} />);
+      await user.click(table().getByRole('button', { name: 'Dettagli di Vision tools' }));
+
+      const detail = within(screen.getByRole('dialog', { name: 'Vision tools' }));
+      expect(
+        detail.getByRole('heading', { name: 'Token di input letti dalla cache' }),
+      ).toBeVisible();
+      expect(detail.getByText(expected, { exact: true })).toBeVisible();
+      const statement = detail.getByText(/negli ultimi 30 giorni/);
+      expect(statement).toHaveTextContent('2 chiamate con dati');
+      expect(detail.getByRole('heading', { name: 'Tariffe per 1 milione di token' })).toBeVisible();
+    },
+  );
+
+  it.each([undefined, null, { percentage: 0, measured_calls: 0, window_days: 30 }])(
+    'omits cache percentages when the API did not measure any calls (%j)',
+    async (observed_cache_read) => {
+      const user = userEvent.setup();
+      const model = modelCatalogEntrySchema.parse({ ...suite[0], observed_cache_read });
+      renderWithProviders(<ModelDirectory entries={[model]} />);
+      await user.click(table().getByRole('button', { name: 'Dettagli di Vision tools' }));
+      const detail = within(screen.getByRole('dialog', { name: 'Vision tools' }));
+      expect(
+        detail.queryByRole('heading', { name: 'Token di input letti dalla cache' }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it('shows available percentiles separately from token rates and switches reasoning scope', async () => {
     const user = userEvent.setup();

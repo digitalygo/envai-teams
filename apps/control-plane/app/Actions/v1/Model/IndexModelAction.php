@@ -11,6 +11,7 @@ use App\Models\ModelDefault;
 use App\Models\Team;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\ModelCostEstimateService;
+use App\Services\ModelCatalog\ModelCacheReadStatistics;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -20,7 +21,10 @@ final class IndexModelAction
 {
     use AsAction;
 
-    public function __construct(private readonly ModelCostEstimateService $modelCosts) {}
+    public function __construct(
+        private readonly ModelCostEstimateService $modelCosts,
+        private readonly ModelCacheReadStatistics $cacheReads,
+    ) {}
 
     /**
      * @return array<string, mixed>
@@ -35,10 +39,14 @@ final class IndexModelAction
 
         $data = [];
         $estimates = $models->isEmpty() ? [] : $this->estimates();
+        $projectId = $context->projectIdOrNull();
+        $cacheReads = $models->isNotEmpty() && $projectId !== null
+            ? $this->cacheReads->forProject($projectId)
+            : [];
 
         foreach ($models as $model) {
             $rates = $model->catalog_metadata['rates_per_million'] ?? [];
-            $data[] = [
+            $entry = [
                 'id' => $model->getKey(),
                 'object' => 'model',
                 'created' => $model->released_at?->getTimestamp(),
@@ -68,12 +76,18 @@ final class IndexModelAction
                 'is_moderated' => $model->is_moderated,
                 'synced_at' => $model->synced_at?->toISOString(),
             ];
+
+            if (isset($cacheReads[$model->getKey()])) {
+                $entry['observed_cache_read'] = $cacheReads[$model->getKey()];
+            }
+
+            $data[] = $entry;
         }
 
-        $teams = $context->projectIdOrNull() === null
+        $teams = $projectId === null
             ? collect()
             : Team::query()
-                ->where('project_id', $context->projectId())
+                ->where('project_id', $projectId)
                 ->orderBy('created_at')
                 ->orderBy('id')
                 ->get();

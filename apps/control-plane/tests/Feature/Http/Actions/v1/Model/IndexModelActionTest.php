@@ -102,6 +102,72 @@ describe('Index Model endpoint', function (): void {
             ->toBeInstanceOf(stdClass::class);
     });
 
+    it('reports the weighted share of explicit cache reads only for valid measured calls in the project', function (): void {
+        $tenant = $this->billingMedianTenant();
+        $other = $this->billingMedianTenant();
+        [, $token] = $this->projectKey($tenant['project']);
+        $model = LlmModel::factory()->create(['id' => 'vendor/cached']);
+        $missed = LlmModel::factory()->create(['id' => 'vendor/missed']);
+        $unmeasured = LlmModel::factory()->create(['id' => 'vendor/unmeasured']);
+
+        $record = function (array $scope, LlmModel $model, array $usage, array $options = []): void {
+            $this->billingMedianInvocation($scope, $model->getKey(), [
+                'provider' => $options['provider'] ?? 'openrouter',
+                'status' => $options['status'] ?? 'completed',
+                'observations' => [],
+            ])->update([
+                'usage' => $usage,
+                'started_at' => $options['started_at'] ?? now()->subHour(),
+            ]);
+        };
+
+        // Weighted ratio: 80/(100 + 300) = 20%, not the average of request percentages.
+        $record($tenant, $model, ['input_tokens' => 100, 'cached_read_tokens' => 80, 'cached_write_tokens' => 20]);
+        $record($tenant, $model, ['input_tokens' => 300, 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 10_000]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => null]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => -1]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_001]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 1.5]);
+        $record($tenant, $model, ['input_tokens' => '10000', 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 0, 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['status' => 'failed']);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['provider' => 'anthropic']);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['started_at' => now()->subDays(31)]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['started_at' => now()->addHour()]);
+        $record($other, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000]);
+        $record($tenant, $missed, ['input_tokens' => 350, 'cached_read_tokens' => 0]);
+        $record($tenant, $unmeasured, ['input_tokens' => 350, 'cached_write_tokens' => 150]);
+
+        $this->withToken($token)->getJson('/api/v1/models')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonPath('data.0.observed_cache_read', [
+                'percentage' => 20,
+                'measured_calls' => 2,
+                'window_days' => 30,
+            ])
+            ->assertJsonPath('data.1.id', $missed->getKey())
+            ->assertJsonPath('data.1.observed_cache_read.percentage', 0)
+            ->assertJsonPath('data.2.id', $unmeasured->getKey())
+            ->assertJsonMissingPath('data.2.observed_cache_read');
+    });
+
+    it('never exposes project cache measurements in the catalog without project context', function (): void {
+        $user = User::factory()->create();
+        $tenant = $this->billingMedianTenant();
+        $model = LlmModel::factory()->create(['id' => 'vendor/cached']);
+        $this->billingMedianInvocation($tenant, $model->getKey(), ['observations' => []])->update([
+            'usage' => ['input_tokens' => 100, 'cached_read_tokens' => 50],
+            'started_at' => now()->subHour(),
+        ]);
+
+        $this->actingAs($user)->getJson('/api/v1/models')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonMissingPath('data.0.observed_cache_read');
+    });
+
     it('lists project teams with their ids among the catalog entries', function (): void {
         $user = User::factory()->create();
         $project = $this->projectFor($user);

@@ -57,6 +57,12 @@ export const modelCostEstimateSchema = z.object({
 
 export type ModelCostEstimate = z.infer<typeof modelCostEstimateSchema>;
 
+const modelCacheReadSchema = z.object({
+  percentage: z.number().min(0).max(100),
+  measured_calls: z.number().int().positive(),
+  window_days: z.number().int().positive(),
+});
+
 export const modelCatalogEntrySchema = z.looseObject({
   id: z.string().min(1),
   type: z.string(),
@@ -80,6 +86,7 @@ export const modelCatalogEntrySchema = z.looseObject({
   open_weights: z.boolean().nullish().catch(null),
   deprecated: z.boolean().nullish(),
   cost_estimate: modelCostEstimateSchema.nullish().catch(null),
+  observed_cache_read: modelCacheReadSchema.nullish().catch(null),
 });
 
 export type ModelCatalogEntry = z.infer<typeof modelCatalogEntrySchema>;

@@ -58,6 +58,11 @@
     "input_cache_write_1h": "Scrittura cache (1 h)"
   },
   "noPrices": "Tariffe non riportate nel catalogo.",
+  "cacheRead": {
+    "title": "Token di input letti dalla cache",
+    "belowMinimum": "Meno di {minimum}",
+    "context": "Quota misurata sulle chiamate OpenRouter completate nel progetto negli ultimi {days} giorni. {count, plural, one {# chiamata con dati} other {# chiamate con dati}}."
+  },
   "status": {
     "yes": "Sì",
     "no": "No",
