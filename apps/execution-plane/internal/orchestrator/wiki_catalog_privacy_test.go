@@ -1,0 +1,97 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+)
+
+func newWikiCatalogPrivacyTurn(t *testing.T) *pii.Turn {
+	t.Helper()
+	service, err := pii.NewService(diagnosticNumericRewriteAnalyzer{}, newPrivacyTestStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_1", WorkspaceID: "wsp_1", ChatID: "cht_1"}, pii.Claim{TurnID: "cmpl_1", APIKeyID: "key_1", Token: "claim_1", Fence: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+func TestWikiCatalogControlArgumentsStayLocal(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	for _, tc := range []struct {
+		name      string
+		original  string
+		local     string
+		projected string
+	}{
+		{"wiki_get_category_index", `{"from":123,"to":123456,"catalog_revision":0,"category_id":"category","type":"raw"}`, `{"catalog_revision":0,"category_id":"category","from":123,"to":123456,"type":"raw"}`, `{"category_id":"category","type":"raw"}`},
+		{"wiki_query_category_index", `{"category_id":"category","catalog_revision":123456,"query":"123"}`, `{"catalog_revision":123456,"category_id":"category","query":"[AMOUNT_1]"}`, `{"category_id":"category","query":"[AMOUNT_1]"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proposal := ToolCall{Name: tc.name, Arguments: tc.original}
+			calls, err := prepareToolDispatch(ctx, turn, []ToolCall{proposal})
+			if err != nil || len(calls) != 1 || calls[0].Arguments != tc.local {
+				t.Fatalf("local dispatch = %v, %v; want %s", calls, err, tc.local)
+			}
+			historyTurn := newWikiCatalogPrivacyTurn(t)
+			protected, err := ProtectMessage(pii.WithTurn(context.Background(), historyTurn), historyTurn, Message{Role: "assistant", ToolCalls: []ToolCall{proposal}})
+			if err != nil || len(protected.ToolCalls) != 1 || protected.ToolCalls[0].Arguments != tc.projected {
+				t.Fatalf("provider history = %+v, %v; want %s", protected, err, tc.projected)
+			}
+			event, err := ProtectEvent(ctx, turn, Event{Type: EventAgentToolStart, Payload: map[string]any{
+				"tool_name": tc.name, "args": parsedArgsOrEmpty(calls[0].Arguments),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, err := json.Marshal(event.Payload["args"])
+			if err != nil || string(args) != tc.projected {
+				t.Fatalf("event args = %s, %v; want %s", args, err, tc.projected)
+			}
+		})
+	}
+}
+
+func TestWikiCatalogControlArgumentsRejectInvalidAndUnrelatedValues(t *testing.T) {
+	for _, tc := range []ToolCall{
+		{Name: "wiki_get_category_index", Arguments: `{"from":0}`},
+		{Name: "wiki_get_category_index", Arguments: `{"to":1.5}`},
+		{Name: "wiki_get_category_index", Arguments: `{"from":"123"}`},
+		{Name: "wiki_get_category_index", Arguments: `{"from":9223372036854775808}`},
+		{Name: "wiki_get_category_index", Arguments: `{"to":9007199254740992}`},
+		{Name: "wiki_query_category_index", Arguments: `{"catalog_revision":-1}`},
+		{Name: "wiki_query_category_index", Arguments: `{"catalog_revision":null}`},
+		{Name: "wiki_query_category_index", Arguments: `{"from":123}`},
+		{Name: "wiki_get_category_index", Arguments: `{"other":{"from":123}}`},
+		{Name: "wiki_read_source", Arguments: `{"from":123}`},
+	} {
+		turn := newWikiCatalogPrivacyTurn(t)
+		calls, err := prepareToolDispatch(pii.WithTurn(context.Background(), turn), turn, []ToolCall{tc})
+		if !errors.Is(err, ErrPrivacyBoundary) || len(calls) != 0 {
+			t.Errorf("%s %s = %v, %v; want privacy rejection", tc.Name, tc.Arguments, calls, err)
+		}
+	}
+}
+
+func TestWikiReadContentRemainsProtected(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	protected, err := protectWikiReadResult(context.Background(), turn, map[string]any{
+		"path":    "raw/synthetic.pdf",
+		"content": "123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(protected)
+	if err != nil || strings.Contains(string(content), "123") || !strings.Contains(string(content), "[AMOUNT_1]") {
+		t.Fatalf("unexpected Wiki read projection: %s, %v", content, err)
+	}
+}

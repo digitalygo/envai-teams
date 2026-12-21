@@ -25,6 +25,8 @@ set -o pipefail
 
 When managed Wiki is available and the orchestrator can read the workspace, a read-only Wiki lookup agent is automatically available for foreground delegation. It locates relevant Sources and Pages; the orchestrator uses `read(path)` on their exact paths. Without managed Wiki, there is no legacy namespace fallback. The console displays managed Wiki artifacts as **Pages**. Their existing `/wiki/artifacts` paths and API contracts remain unchanged; ordinary chat artifacts are still under `/artifact`.
 
+In an anonymized turn, Wiki catalog pagination and revision numbers are validated as integers and used unchanged for internal catalog requests. Those input fields are omitted from replayed model tool calls and protected tool-start events. Free-text searches and the contents returned by source reads still go through privacy protection.
+
 ### Workspace skills and the orchestrator
 
 The built-in `create_skills` guide covers adding a file, revising it in place, verifying the result, and deleting an explicitly authorized file. The orchestrator uses `read`, `list`, `stat`, `write` and `delete_file` on the virtual workspace directly by default. This is not access to the host filesystem or Sprite. These tools still respect the workspace's managed namespaces; artifact deletion through `delete_file` preserves the separate artifact event protocol.

@@ -88,6 +88,21 @@ func isNativeListing(name string) bool {
 	return false
 }
 
+func hasWikiCatalogControlFields(tool string) bool {
+	return tool == "wiki_get_category_index" || tool == "wiki_query_category_index"
+}
+
+func wikiCatalogControlMinimum(tool, field string) (int64, bool) {
+	switch field {
+	case "catalog_revision":
+		return 0, hasWikiCatalogControlFields(tool)
+	case "from", "to":
+		return 1, tool == "wiki_get_category_index"
+	default:
+		return 0, false
+	}
+}
+
 func isWikiRead(name string) bool {
 	return name == "wiki_read_source" || name == "wiki_read_artifact"
 }

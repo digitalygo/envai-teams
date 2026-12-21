@@ -425,7 +425,7 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	}
 	startedAt := time.Now()
 	diagnostic := newPrivacyArgumentsDiagnostic()
-	outbound, detail, err := protectToolCallArgumentsDetailed(ctx, turn, call, diagnostic)
+	outbound, detail, err := protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, true)
 	if err != nil {
 		logToolDispatchProtectionFailure(ctx, turn, err, detail, diagnostic, time.Since(startedAt))
 		boundaryErr := PrivacyBoundaryError(err)
@@ -455,6 +455,10 @@ func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall
 }
 
 func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic) (ToolCall, string, error) {
+	return protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, false)
+}
+
+func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic, localDispatch bool) (ToolCall, string, error) {
 	if strings.TrimSpace(call.Arguments) == "" {
 		return ToolCall{}, "empty_arguments", pii.ErrUnsupportedJSON
 	}
@@ -477,7 +481,7 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 			useApprovedMark = false
 		}
 	}
-	if useApprovedMark || hasNativeFilePath(call.Name) {
+	if useApprovedMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
 		privacyNextPosition(diagnostic)
 		protectedObject := make(map[string]any, len(object))
 		keys := make([]string, 0, len(object))
@@ -487,6 +491,19 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 		sort.Strings(keys)
 		for _, key := range keys {
 			keyPosition := privacyNextPosition(diagnostic)
+			if minimum, control := wikiCatalogControlMinimum(call.Name, key); control {
+				valuePosition := privacyNextPosition(diagnostic)
+				number, ok := object[key].(json.Number)
+				value, err := number.Int64()
+				if !ok || err != nil || value < minimum || value > 1<<53-1 {
+					markPrivacyRejection(diagnostic, valuePosition, 1)
+					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+				}
+				if localDispatch {
+					protectedObject[key] = number
+				}
+				continue
+			}
 			if (useApprovedMark && isApprovedPagingField(call.Name, key)) || isNativeFilePath(call.Name, key) {
 				if isNativeFilePath(call.Name, key) {
 					path, ok := object[key].(string)
@@ -511,7 +528,8 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 					markPrivacyRejection(diagnostic, keyPosition, 1)
 					return ToolCall{}, detail, err
 				}
-				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && isNativeFilePath(call.Name, protectedKey)) {
+				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
+				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl)) {
 					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
 				}
 			}
@@ -1428,9 +1446,12 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 		}
 		if event.Type == EventAgentToolStart && key == "args" {
 			name, _ := event.Payload["tool_name"].(string)
-			if args, ok := value.(map[string]any); ok && hasNativeFilePath(name) {
+			if args, ok := value.(map[string]any); ok && (hasNativeFilePath(name) || hasWikiCatalogControlFields(name)) {
 				out := make(map[string]any, len(args))
 				for _, k := range sortedSchemaKeys(args) {
+					if _, control := wikiCatalogControlMinimum(name, k); control {
+						continue
+					}
 					v := args[k]
 					if isNativeFilePath(name, k) {
 						if _, ok := v.(string); !ok {
@@ -1443,7 +1464,8 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 					if err != nil {
 						return Event{}, err
 					}
-					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) {
+					_, catalogControl := wikiCatalogControlMinimum(name, protectedKey)
+					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) || catalogControl {
 						return Event{}, pii.ErrUnsupportedJSON
 					}
 					protected, err := protectDataValue(ctx, turn, v)
