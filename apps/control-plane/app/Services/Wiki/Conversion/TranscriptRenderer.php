@@ -6,7 +6,7 @@ namespace App\Services\Wiki\Conversion;
 
 final class TranscriptRenderer
 {
-    public function convert(array $transcript, array $audioMetadata = []): ConvertedDocument
+    public function convert(array $transcript, array $audioMetadata = [], string $requestedModel = ElevenLabsProvider::MODEL): ConvertedDocument
     {
         if (! is_string($transcript['text'] ?? null) || preg_match('//u', $transcript['text']) !== 1 || isset($transcript['transcripts'])) {
             throw new ConversionException('invalid_transcript_response');
@@ -50,6 +50,6 @@ final class TranscriptRenderer
             throw new ConversionException('invalid_provider_duration');
         }
 
-        return new ConvertedDocument($path, [...$audioMetadata, 'converter' => 'elevenlabs_scribe', 'version' => '1', 'complete' => true, 'requested_model' => 'scribe_v2', 'resolved_model' => $transcript['model_id'] ?? null, 'language_code' => $transcript['language_code'] ?? null, 'language_probability' => $transcript['language_probability'] ?? null, 'word_count' => count($words), 'speaker_scope' => 'provider_request', 'text_empty' => $transcript['text'] === ''], $duration === null ? [] : ['audio_duration_secs' => (string) $duration, 'duration_provenance' => 'provider_reported']);
+        return new ConvertedDocument($path, [...$audioMetadata, 'converter' => 'elevenlabs_scribe', 'version' => '1', 'complete' => true, 'requested_model' => $requestedModel, 'resolved_model' => $transcript['model_id'] ?? null, 'language_code' => $transcript['language_code'] ?? null, 'language_probability' => $transcript['language_probability'] ?? null, 'word_count' => count($words), 'speaker_scope' => 'provider_request', 'text_empty' => $transcript['text'] === ''], $duration === null ? [] : ['audio_duration_secs' => (string) $duration, 'duration_provenance' => 'provider_reported']);
     }
 }

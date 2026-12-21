@@ -14,6 +14,7 @@ use App\Services\Wiki\WikiException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
@@ -171,6 +172,22 @@ it('rejects changed upload replay unsupported formats missing key and byte overf
     $this->withHeader('Idempotency-Key', 'stable')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('x.txt', 'two')])->assertConflict();
     config(['wiki.max_upload_bytes' => 2]);
     $this->withHeader('Idempotency-Key', 'large')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('x.txt', 'three')])->assertStatus(413);
+});
+
+it('uses the larger limit only for a Wiki audio conversion upload', function (): void {
+    config(['wiki.max_upload_bytes' => 100]);
+    $path = tempnam(sys_get_temp_dir(), 'wiki-audio-limit-');
+    try {
+        (new Process(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.25', '-c:a', 'libmp3lame', '-f', 'mp3', '-y', $path]))->mustRun();
+        $url = $this->base.'/files/sources';
+        $this->withHeader('Idempotency-Key', 'large-audio-conversion')->post($url, ['file' => new UploadedFile($path, 'voice.mp3', 'audio/mpeg', null, true)])
+            ->assertAccepted()
+            ->assertJsonPath('data.conversion.status', 'queued');
+        $this->withHeader('Idempotency-Key', 'large-original-only')->post($url, ['file' => new UploadedFile($path, 'voice.mp3', 'audio/mpeg', null, true), 'processing' => 'original'])
+            ->assertStatus(413);
+    } finally {
+        unlink($path);
+    }
 });
 
 it('accepts only the durable obligation when a synchronous queue is misconfigured', function (): void {

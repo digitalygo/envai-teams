@@ -382,7 +382,7 @@ Lo staging dei soli originali si attiva con `WIKI_ORIGINAL_SOURCES_ENABLED=true`
 | `WIKI_ELEVENLABS_ACCOUNT_ID` | No | vuoto | Account ElevenLabs |
 | `WIKI_ELEVENLABS_WEBHOOK_ID` | No | vuoto | ID webhook |
 | `WIKI_ELEVENLABS_WEBHOOK_SECRET` | Sì | vuoto | Segreto webhook |
-| `WIKI_ELEVENLABS_MAX_AUDIO_BYTES` | No | `1000000000` | Audio massimo in byte |
+| `WIKI_ELEVENLABS_MAX_AUDIO_BYTES` | No | `3000000000` | Audio massimo in byte |
 | `WIKI_ELEVENLABS_MAX_AUDIO_SECONDS` | No | `36000` | Audio massimo in secondi |
 | `WIKI_ELEVENLABS_ENABLE_LOGGING` | No | `true` | Logging lato provider |
 | `WIKI_CALLBACK_MAX_BYTES` | No | `8388608` | Dimensione massima dei callback |

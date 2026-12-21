@@ -13,7 +13,7 @@ final class ConversionCostEvidence
         if (! isset($usage[$unit]) || ! is_numeric($usage[$unit])) {
             return [...$unknown, 'reason' => 'provider_units_unavailable'];
         }
-        $tariffModel = $resolvedModel ?? ($provider === 'elevenlabs' ? 'scribe_v2' : null);
+        $tariffModel = $resolvedModel ?? ($provider === 'elevenlabs' ? ElevenLabsProvider::LEGACY_MODEL : null);
         if ($tariff === null || ! function_exists('bcmul') || ($tariff['provider_account'] ?? null) !== $providerAccount || ($tariff['model'] ?? null) !== $tariffModel || ($tariff['unit'] ?? null) !== $unit || empty($tariff['id']) || empty($tariff['version']) || preg_match('/^[A-Z]{3}$/D', $tariff['currency'] ?? '') !== 1) {
             return $unknown;
         }

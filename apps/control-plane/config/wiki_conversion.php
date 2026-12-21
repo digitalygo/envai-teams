@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use App\Services\Wiki\Conversion\ElevenLabsProvider;
+
 return [
     'claim_seconds' => 600,
     'max_technical_attempts' => 3,
@@ -46,17 +48,17 @@ return [
         'webhook_id' => env('WIKI_ELEVENLABS_WEBHOOK_ID'),
         'webhook_secret' => env('WIKI_ELEVENLABS_WEBHOOK_SECRET'),
         'signature_tolerance_seconds' => 1800,
-        'max_audio_bytes' => (int) env('WIKI_ELEVENLABS_MAX_AUDIO_BYTES', 1000000000),
+        'max_audio_bytes' => (int) env('WIKI_ELEVENLABS_MAX_AUDIO_BYTES', 3_000_000_000),
         'max_audio_seconds' => (float) env('WIKI_ELEVENLABS_MAX_AUDIO_SECONDS', 36000),
         'enable_logging' => (bool) env('WIKI_ELEVENLABS_ENABLE_LOGGING', true),
         'tariff' => [
-            'id' => 'elevenlabs-scribe-v2-file',
-            'version' => 'scribe-v2-file-2026-11-v1',
+            'id' => 'elevenlabs-scribe-v3-file',
+            'version' => 'scribe-v3-file-2026-12-v1',
             'provider_account' => env('WIKI_ELEVENLABS_ACCOUNT_ID'),
-            'model' => 'scribe_v2',
+            'model' => ElevenLabsProvider::MODEL,
             'unit' => 'audio_duration_secs',
             'currency' => 'USD',
-            'unit_price' => '0.22',
+            'unit_price' => '0.20',
             'price_unit_denominator' => '3600',
             'minimum_units' => '0',
             'rounding_step' => '0.000000000001',

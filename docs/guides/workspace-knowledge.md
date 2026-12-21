@@ -189,8 +189,8 @@ Supported source formats depend on operator configuration:
 
 - Native converters handle Markdown (`.md`), plain text (`.txt`), CSV (`.csv`), and Excel workbooks (`.xlsx`).
 - PDF (`.pdf`) and Word (`.docx`) conversion uses `mistral-ocr-latest` and requires verified Mistral OCR credentials and `pdfinfo` on the server.
-- Audio (`.mp3` and audio-only extraction from `.mp4`) uses the asynchronous ElevenLabs `scribe_v2` API (`POST /api/v1/wiki/providers/elevenlabs/callback`) and requires verified ElevenLabs credentials, webhook configuration, `ffmpeg`, and `ffprobe`.
-- The maximum upload size in the contract is `1,000,000,000` bytes (1 GB) inclusive, subject to reverse-proxy upload limits and upstream provider submission caps (such as the default 50 MB OCR document limit before account verification). Standalone images, legacy `.doc`/`.xls`, `.xlsm`, and `.pptx` are rejected.
+- Audio (`.mp3` and audio-only extraction from `.mp4`) uses the asynchronous ElevenLabs `scribe_v3` API (`POST /api/v1/wiki/providers/elevenlabs/callback`) and requires verified ElevenLabs credentials, webhook configuration, `ffmpeg`, and `ffprobe`.
+- The maximum upload size is 3 GB for MP3/MP4 submitted for conversion and 1 GB for other supported originals, inclusive, subject to reverse-proxy upload limits and upstream provider submission caps (such as the default 50 MB OCR document limit before account verification). Standalone images, legacy `.doc`/`.xls`, `.xlsm`, and `.pptx` are rejected.
 
 ### Poll conversion status and download the original source
 

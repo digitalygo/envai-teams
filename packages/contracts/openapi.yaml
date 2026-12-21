@@ -3861,7 +3861,7 @@ paths:
                 type: integer
                 const: 30
         '413':
-          description: Original exceeds 1,000,000,000 bytes
+          description: Original exceeds the limit for its format and processing mode
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
         '400':
@@ -3878,7 +3878,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Original up to 1,000,000,000 bytes inclusive; MD TXT CSV XLSX PDF DOCX MP3 MP4 only.
+                  description: MP3/MP4 with conversion up to 3,000,000,000 bytes inclusive; all other supported originals up to 1,000,000,000 bytes inclusive. Supported formats are MD TXT CSV XLSX PDF DOCX MP3 MP4.
                     MP4 audio only.
                 processing:
                   type: string

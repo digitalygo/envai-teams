@@ -71,6 +71,17 @@
 		}
 	}
 
+	@wiki_source_upload {
+		method POST
+		path_regexp wiki_source_upload ^/api/v1/workspaces/[^/]+/files/sources/?$
+	}
+	handle @wiki_source_upload {
+		request_body {
+			max_size 3001000000
+		}
+		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
+	}
+
 	@control_plane path /api/v1/api-keys* /api/v1/agents* /api/v1/teams* /api/v1/workspaces* /api/v1/tools* /api/v1/models* /api/v1/memory* /api/v1/wiki* /api/v1/internal/wiki* /api/v1/skills* /api/v1/images* /.well-known/jwks.json /.well-known/wiki-webhook-jwks.json
 	handle @control_plane {
 		reverse_proxy {$CONTROL_UPSTREAM:control-plane:80}
