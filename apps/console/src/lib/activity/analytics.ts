@@ -33,18 +33,21 @@ export function activityChartSeries(
   grouping: ActivityGrouping = 'day',
 ) {
   const buckets = activityBuckets(days, grouping);
-  const values = buckets.map((bucket) => {
-    const value =
-      grouping === 'day'
-        ? activityMetricValue(bucket.days[0]!, metric, currency)
-        : activityBucketValue(bucket.days, metric, currency);
-    const [whole = '', fraction = ''] = (value ?? '0').split('.');
-    return {
+  return scaledActivityPoints(
+    buckets.map((bucket) => ({
       date: bucket.label,
-      value,
-      units: BigInt(`${whole}${fraction}`),
-      scale: fraction.length,
-    };
+      value:
+        grouping === 'day'
+          ? activityMetricValue(bucket.days[0]!, metric, currency)
+          : activityBucketValue(bucket.days, metric, currency),
+    })),
+  );
+}
+
+export function scaledActivityPoints(points: readonly { date: string; value: string | null }[]) {
+  const values = points.map(({ date, value }) => {
+    const [whole = '', fraction = ''] = (value ?? '0').split('.');
+    return { date, value, units: BigInt(`${whole}${fraction}`), scale: fraction.length };
   });
   const scale = Math.max(0, ...values.map((value) => value.scale));
   const normalized = values.map((value) => value.units * 10n ** BigInt(scale - value.scale));

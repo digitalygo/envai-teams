@@ -1,30 +1,62 @@
 import { expect, test } from '@playwright/test';
 import { observationReport } from '../tests/observability-fixtures';
-import { demoLogEntry, demoProject, demoUsageDay, demoUser, mockAuthApi } from './support';
+import { demoLogEntry, demoProject, demoUser, mockAuthApi } from './support';
 
 for (const width of [320, 1440]) {
   test(`activity drilldown, refresh and theme at ${width}px`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width, height: 900 });
     await mockAuthApi(page, { requests: [], user: demoUser });
+    const keyId = 'key_01AAAAAAAAAAAAAAAAAAAAAAAA';
     let usageRequests = 0;
-    await page.route(/\/api\/v1\/projects\/[^/]+\/usage(\?.*)?$/, async (route) => {
-      usageRequests += 1;
-      const params = new URL(route.request().url()).searchParams;
-      expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
-      const from = Date.parse(`${params.get('from')}T00:00:00Z`);
-      const to = Date.parse(`${params.get('to')}T00:00:00Z`);
-      const days = Array.from({ length: (to - from) / 86400000 + 1 }, (_, index) =>
-        demoUsageDay({ date: new Date(from + index * 86400000).toISOString().slice(0, 10) }),
-      );
+    const analytics = { filters: new URLSearchParams() };
+    let eventRequests = 0;
+    await page.route(/\/api\/v1\/api-keys(?:\?.*)?$/, async (route) => {
       await route.fulfill({
         json: {
-          data: days,
-          meta: { current_page: 1, last_page: 1, per_page: 90, total: days.length },
+          data: [
+            {
+              id: keyId,
+              project_id: demoProject.id,
+              created_by_user_id: null,
+              name: 'Produzione',
+              scopes: ['completions:write'],
+              created_at: '2026-10-22T00:00:00Z',
+              expires_at: null,
+              revoked_at: null,
+            },
+          ],
         },
       });
     });
+    await page.route(/\/api\/v1\/projects\/[^/]+\/calls(\?.*)?$/, async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
+      if (params.get('view') === 'filters') {
+        await route.fulfill({ json: { data: { models: ['lab/demo'], providers: ['deepseek'] } } });
+        return;
+      }
+      expect(params.get('view')).toBe('analytics');
+      usageRequests += 1;
+      analytics.filters = params;
+      const from = params.get('from')!;
+      const to = params.get('to')!;
+      const start = Date.parse(`${from}T00:00:00Z`);
+      const end = Date.parse(`${to}T00:00:00Z`);
+      const daily = Array.from({ length: (end - start) / 86400000 + 1 }, (_, index) => ({
+        date: new Date(start + index * 86400000).toISOString().slice(0, 10),
+        call_count: 2,
+        input_tokens: 17,
+        output_tokens: 8,
+        measured_input_calls: 2,
+        measured_output_calls: 2,
+        charged_calls: 1,
+        customer_cost: { currency: 'EUR', amount: '0.012500000000' },
+      }));
+      await route.fulfill({ json: { window: { from, to, timezone: 'UTC' }, daily } });
+    });
     await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {
+      eventRequests++;
       const params = new URL(route.request().url()).searchParams;
       if (params.get('view') === 'filters') {
         expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
@@ -81,24 +113,28 @@ for (const width of [320, 1440]) {
     await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
     await expect(page).toHaveURL(/from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}/);
     const period = new URL(page.url()).searchParams;
-    await expect(page.getByRole('heading', { name: 'Flusso degli eventi' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toBeVisible();
-    await page
-      .getByRole('group', { name: 'Flusso degli eventi', exact: true })
-      .getByRole('button')
-      .first()
-      .click();
-    await expect(page.getByRole('heading', { name: /Grafici di dettaglio del/ })).toBeVisible();
-    await page.getByRole('link', { name: /^agent.tool.start:/ }).click();
-    await expect(page).toHaveURL(/type=agent.tool.start/);
-    await page.goBack();
-    await expect(page.getByRole('heading', { name: /Grafici di dettaglio del/ })).toBeVisible();
-    await page.getByRole('button', { name: 'Mostra tutto il periodo' }).click();
+    await expect(page.getByRole('heading', { name: 'Flusso degli eventi' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Chiamate AI', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Token osservati', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Spesa osservata', exact: true })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Produzione' })).toHaveCount(1);
+    await page.getByLabel('Filtra per chiave API').selectOption(keyId);
+    await page.locator('#activity-filter-models').click();
+    await page.getByRole('checkbox', { name: 'lab/demo' }).check();
+    await page.keyboard.press('Escape');
+    await page.locator('#activity-filter-providers').click();
+    await page.getByRole('checkbox', { name: 'DeepSeek' }).check();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Applica filtri' }).click();
+    await expect.poll(() => analytics.filters.get('api_key_ids[0]')).toBe(keyId);
+    expect(analytics.filters.get('models[0]')).toBe('lab/demo');
+    expect(analytics.filters.get('providers[0]')).toBe('deepseek');
     await page.getByLabel('Raggruppa grafici per').selectOption('week');
     await expect(page).toHaveURL(/group=week/);
     await expect(
       page
-        .getByRole('group', { name: 'Flusso degli eventi', exact: true })
+        .getByRole('group', { name: 'Andamento nel periodo · Chiamate AI', exact: true })
         .getByRole('button', { name: / – / })
         .first(),
     ).toBeVisible();
@@ -106,17 +142,17 @@ for (const width of [320, 1440]) {
       'href',
       /metric=spend.*group=week/,
     );
-    await page.getByRole('link', { name: 'Analizza Invocazioni' }).click();
+    await page.getByRole('link', { name: 'Analizza Chiamate AI' }).click();
     await expect(page).toHaveURL(/\/activity\/explore/);
     await expect(page.getByRole('heading', { name: 'Analisi consumi' })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('from')).toBe(period.get('from'));
     expect(new URL(page.url()).searchParams.get('to')).toBe(period.get('to'));
     await expect(
-      page.getByRole('group', { name: 'Andamento nel periodo · Invocazioni' }),
+      page.getByRole('group', { name: 'Andamento nel periodo · Chiamate AI' }),
     ).toBeVisible();
     await page.getByLabel('Raggruppa grafici per').selectOption('day');
     await expect(
-      page.getByRole('group', { name: 'Andamento giornaliero · Invocazioni' }),
+      page.getByRole('group', { name: 'Andamento giornaliero · Chiamate AI' }),
     ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,
@@ -145,14 +181,18 @@ for (const width of [320, 1440]) {
       'background-color',
       'rgb(255, 255, 255)',
     );
-    await page.getByLabel('Misura del grafico').selectOption('turns');
     await page
-      .getByRole('group', { name: 'Andamento giornaliero · Turni registrati' })
+      .getByRole('group', { name: 'Andamento giornaliero · Chiamate AI' })
       .getByRole('button')
       .first()
       .click();
-    await expect(page.getByRole('heading', { name: /Riepilogo del 20/ })).toBeVisible();
-    await page.getByRole('link', { name: 'Apri eventi correlati' }).click();
+    await expect(page.getByRole('button', { name: /Mostra tutto il periodo/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Apri chiamate' })).toHaveAttribute(
+      'href',
+      /api_key_ids/,
+    );
+    expect(eventRequests).toBe(0);
+    await page.goto(`/console/events/?from=${period.get('from')}&to=${period.get('to')}`);
     await expect(page.getByRole('heading', { name: 'Eventi', exact: true })).toBeVisible();
     await expect(page.getByText('turn.completed', { exact: true })).toBeVisible();
     const eventRow = page.getByRole('row', { name: /^Apri dettagli/ }).first();
