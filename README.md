@@ -2,6 +2,9 @@
 
 Envai Teams is an HTTP and Server-Sent Events (SSE) API platform for configuring and running coordinated teams of large language model agents. The monorepo pairs a Laravel 13 control plane (`apps/control-plane/`, PHP 8.5) with a Go 1.26 execution gateway (`apps/execution-plane/`) backed by PostgreSQL and Redis. Configuration and CRUD requests go to the control plane, while Agent Team Protocol v3 (ATP v3) turn execution and event streams are served directly by the Go gateway without passing through PHP.
 
+> [!WARNING]
+> The [PII anonymization service](docs/guides/pii-anonymization.md) is a work in progress and is not yet reliable enough for production use. We recommend using it only in test environments with synthetic data. Do not rely on it to protect real personal data.
+
 ## Choose your starting path
 
 Pick the entry guide that matches how you are accessing Envai Teams. Both paths set the same shell variables (`BASE_URL` and `ENVAI_API_KEY`) and feed a single shared API tutorial:
