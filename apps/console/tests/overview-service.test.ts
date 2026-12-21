@@ -131,7 +131,10 @@ describe('overview report service', () => {
     });
 
     const entries = await getRecentCalls({ projectId: testProject.id });
-    expect(entries.map((entry) => entry.cost?.amount)).toEqual(['0.000768150000', '0.000000000000']);
+    expect(entries.map((entry) => entry.cost?.amount)).toEqual([
+      '0.000768150000',
+      '0.000000000000',
+    ]);
     const request = mock.requests.find((entry) => entry.url.endsWith('/recent-calls'));
     expect(headerValue(request?.headers ?? {}, 'x-envai-project-id')).toBe(testProject.id);
   });

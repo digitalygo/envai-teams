@@ -569,14 +569,6 @@ export function ImageDraftEditor({
                     className="rounded-md border border-border bg-surface px-2.5 py-1 text-xs"
                   >
                     <span className="font-medium">{pc.label}</span>
-                    {pc.average_price.amount !== null && pc.average_price.currency !== null && (
-                      <span className="ml-1.5 font-mono text-ink-muted tabular-nums">
-                        ~{pc.average_price.amount}{' '}
-                        {pc.average_price.currency.trim().toUpperCase() === 'USD'
-                          ? 'EUR'
-                          : pc.average_price.currency}
-                      </span>
-                    )}
                   </li>
                 ))}
               </ul>

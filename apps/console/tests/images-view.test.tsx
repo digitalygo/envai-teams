@@ -88,7 +88,7 @@ const liveRow: ImageHistoryRow = {
   queue_ms: 2000,
   run_ms: 8000,
   total_ms: 10000,
-  cost: { amount: '0.067000', currency: 'USD' },
+  cost: { amount: '0.067000', currency: 'EUR' },
 };
 
 const expiredInProgressRow: ImageHistoryRow = {
@@ -374,7 +374,7 @@ describe('ImagesView', () => {
       id: 'igr_expiring_in_page',
       status: 'processing',
       expires_at: exactExpiry,
-      cost: { amount: '0.050000', currency: 'USD' },
+      cost: { amount: '0.050000', currency: 'EUR' },
     };
 
     listMock.mockResolvedValue({
@@ -1716,55 +1716,55 @@ describe('ImagesView', () => {
     unregister();
   });
 
-  it('displays USD 1:1, native EUR, and sub-cent costs in EUR across table and both drawer surfaces while keeping unsupported currency unavailable', async () => {
+  it('shows only observed EUR costs across the table and both drawer surfaces', async () => {
     const user = userEvent.setup();
     const eurSubCentRow: ImageHistoryRow = {
       ...liveRow,
       id: 'igr_01j5eursubcent00000000000',
       cost: { amount: '0.000125', currency: 'EUR' },
     };
-    const unsupportedCurrencyRow: ImageHistoryRow = {
+    const usdRow: ImageHistoryRow = {
+      ...liveRow,
+      id: 'igr_01j5usd00000000000000000',
+      cost: { amount: '0.084000', currency: 'USD' },
+    };
+    const gbpRow: ImageHistoryRow = {
       ...liveRow,
       id: 'igr_01j5gbpunsupported00000000',
       cost: { amount: '0.050000', currency: 'GBP' },
     };
+    const rows = [liveRow, eurSubCentRow, usdRow, gbpRow];
 
     listMock.mockResolvedValue({
-      data: [liveRow, eurSubCentRow, unsupportedCurrencyRow],
+      data: rows,
       meta: { next_cursor: null },
     });
-    historyMock.mockImplementation(async (_scope, id) => {
-      if (id === eurSubCentRow.id) {
-        return eurSubCentRow;
-      }
-      if (id === unsupportedCurrencyRow.id) {
-        return unsupportedCurrencyRow;
-      }
-      return liveRow;
-    });
+    historyMock.mockImplementation(
+      async (_scope, id) => rows.find((row) => row.id === id) ?? liveRow,
+    );
 
     renderWithProviders(<ImagesView />);
 
     const table = await screen.findByRole('table');
+    expect(within(table).getByRole('columnheader', { name: 'Costo rilevato' })).toBeInTheDocument();
     expect(within(table).getByText('0.07 EUR')).toBeInTheDocument();
     expect(within(table).getByText('< 0.01 EUR')).toBeInTheDocument();
-    expect(within(table).queryByText('0.067000 USD')).not.toBeInTheDocument();
-    expect(within(table).queryByText('0.050000 GBP')).not.toBeInTheDocument();
-    expect(within(table).queryByText('0.05 EUR')).not.toBeInTheDocument();
+    expect(within(table).queryByText(/0\.084|0\.08 EUR|0\.050|0\.05 EUR/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: `Apri dettagli di ${eurSubCentRow.id}` }));
     const eurDialog = await screen.findByRole('dialog');
     await within(eurDialog).findByText('Riepilogo');
+    expect(within(eurDialog).getAllByText('Costo rilevato')).toHaveLength(2);
     expect(within(eurDialog).getAllByText('< 0.01 EUR')).toHaveLength(2);
     await user.click(within(eurDialog).getByRole('button', { name: 'Chiudi dettaglio' }));
 
-    await user.click(
-      screen.getByRole('button', { name: `Apri dettagli di ${unsupportedCurrencyRow.id}` }),
-    );
-    const gbpDialog = await screen.findByRole('dialog');
-    await within(gbpDialog).findByText('Riepilogo');
-    expect(within(gbpDialog).queryByText('0.05 EUR')).not.toBeInTheDocument();
-    expect(within(gbpDialog).queryByText('0.050000 GBP')).not.toBeInTheDocument();
+    for (const row of [usdRow, gbpRow]) {
+      await user.click(screen.getByRole('button', { name: `Apri dettagli di ${row.id}` }));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByText('Riepilogo');
+      expect(within(dialog).queryByText(/\b(?:USD|EUR|GBP)\b/)).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Chiudi dettaglio' }));
+    }
   });
 
   it('parses 200 priced status with decimal string cost_usd, fetches same-origin artifact, and renders WebP preview', async () => {

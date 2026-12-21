@@ -25,7 +25,7 @@ test.describe('Immagini e generatore', () => {
       queue_ms: 2000,
       run_ms: 8000,
       total_ms: 10000,
-      cost: { amount: '0.067000', currency: 'USD' },
+      cost: { amount: '0.067000', currency: 'EUR' },
     };
 
     const rows = [
@@ -179,8 +179,8 @@ test.describe('Immagini e generatore', () => {
     await expect(page).toHaveTitle('Envai Teams');
     await expect(page.getByText('Invio reale disabilitato in questo ambiente')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Genera immagine' })).toBeDisabled();
-    await expect(page.getByText('~0.064833 EUR')).toBeVisible();
-    await expect(page.getByText(/0\.064833\s*USD/)).toHaveCount(0);
+    await expect(page.getByText('1K', { exact: true })).toBeVisible();
+    await expect(page.getByText(/0\.064833/)).toHaveCount(0);
   });
 
   test('layout mobile senza overflow orizzontale su /console/images/', async ({ page }) => {
