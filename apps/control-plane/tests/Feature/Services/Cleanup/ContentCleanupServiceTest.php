@@ -11,6 +11,8 @@ use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
 use App\Models\Project;
 use App\Models\ProjectSkill;
+use App\Models\WikiOperation;
+use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Cleanup\CleanupException;
@@ -32,6 +34,7 @@ use Illuminate\Support\Str;
 use Tests\Support\FakeFilesystemHttpFake;
 use Tests\Support\InteractsWithContentCleanup;
 use Tests\Support\InteractsWithTenancy;
+use Tests\Support\WikiFixtures;
 
 uses(InteractsWithTenancy::class, InteractsWithContentCleanup::class);
 
@@ -473,6 +476,63 @@ describe('Content cleanup durability', function (): void {
             ->and($projectIntent->last_error_code)->toBe('cleanup_media_pending');
     });
 
+    it('purges completed Wiki file attempts before deleting their workspace operations', function (): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace] = $this->conversation($project);
+        [$otherWorkspace] = $this->conversation($project);
+        Storage::fake('wiki-test');
+
+        $indexedAttempt = function (Workspace $owner): array {
+            $source = WikiFixtures::source($owner, ['lifecycle' => 'raw', 'indexing_status' => 'processed']);
+            Storage::disk('wiki-test')->put($source->storage_key, 'text');
+            $operation = WikiFixtures::operation($owner);
+            WikiFixtures::assign($operation, $source)->update(['status' => 'succeeded']);
+            $operation->update(['status' => 'completed', 'finished_at' => now()]);
+            $attemptId = 'wfa_'.Str::ulid();
+            DB::table('wiki_file_attempts')->insert([
+                'id' => $attemptId,
+                'operation_id' => $operation->id,
+                'file_id' => $source->id,
+                'phase' => 'inbox',
+                'model' => 'configured-primary',
+                'fence' => 1,
+                'status' => 'completed',
+                'lease_expires_at' => now()->subMinute(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return [$source, $operation, $attemptId];
+        };
+
+        [$source, $operation, $attemptId] = $indexedAttempt($workspace);
+        [$otherSource, $otherOperation, $otherAttemptId] = $indexedAttempt($otherWorkspace);
+        new FakeFilesystemHttpFake(directories: [
+            '/workspaces/'.$workspace->getKey(),
+            '/workspaces/'.$otherWorkspace->getKey(),
+        ]);
+        config(['envai.fake_filesystem.api_url' => 'http://vfs.test']);
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+        $this->processCleanup();
+
+        $intent = ContentCleanupIntent::query()->where('workspace_id', $workspace->getKey())->sole();
+        expect($intent->status)->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($intent->last_error_code)->toBeNull()
+            ->and(DB::table('wiki_file_attempts')->where('id', $attemptId)->exists())->toBeFalse()
+            ->and(WikiOperation::query()->whereKey($operation->id)->exists())->toBeFalse()
+            ->and(WikiSource::query()->whereKey($source->id)->exists())->toBeFalse()
+            ->and(DB::table('wiki_file_attempts')->where('id', $otherAttemptId)->exists())->toBeTrue()
+            ->and(WikiOperation::query()->whereKey($otherOperation->id)->exists())->toBeTrue()
+            ->and(WikiSource::query()->whereKey($otherSource->id)->exists())->toBeTrue();
+        Storage::disk('wiki-test')->assertMissing($source->storage_key);
+        Storage::disk('wiki-test')->assertExists($otherSource->storage_key);
+    });
+
     it('removes managed filesystem documents with confirmed delete receipts', function (): void {
         $company = $this->createCompany();
         $admin = $this->companyAdmin($company);
@@ -552,6 +612,104 @@ describe('Content cleanup durability', function (): void {
             ->and($mutations[0]['operation'])->toBe('delete')
             ->and($entries)->toBe([]);
     });
+
+    it('accepts a protected empty shell only after independently proving that both filesystem views are empty', function (string $variant, bool $completed, ?string $failure): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace] = $this->conversation($project);
+        $root = '/workspaces/'.$workspace->getKey();
+        $children = ['artifact', ' notes.md '];
+        $inventoryCalls = 0;
+        $listCalls = 0;
+        $deletions = [];
+
+        config([
+            'envai.fake_filesystem.api_url' => 'http://vfs.test',
+            'wiki.ffs.base_url' => 'http://managed.test',
+            'wiki.ffs.service_token' => $variant === 'no credentials' ? '' : 'managed-token',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(function (ClientRequest $request) use ($root, $variant, &$children, &$inventoryCalls, &$listCalls, &$deletions) {
+            $endpoint = (string) parse_url($request->url(), PHP_URL_PATH);
+
+            if (str_ends_with($endpoint, '/v1/filesystem/commands/rm')) {
+                $path = $request['path'];
+                expect($request['recursive'])->toBeTrue();
+                $deletions[] = $path;
+
+                if ($path === $root) {
+                    return Http::response(['response' => $variant === 'unknown denial'
+                        ? 'unexpected managed namespace access denied'
+                        : 'managed namespace access denied']);
+                }
+
+                expect($path)->toBeIn([$root.'/artifact', $root.'/ notes.md ']);
+                if ($variant !== 'raw residue') {
+                    $children = array_values(array_filter($children, fn (string $name): bool => $root.'/'.$name !== $path));
+                }
+
+                return Http::response(['response' => '']);
+            }
+
+            if (str_ends_with($endpoint, '/v1/filesystem/commands/ls')) {
+                $listCalls++;
+                expect($request['path'])->toBe($root);
+
+                return Http::response([
+                    'response' => $variant === 'ambiguous raw list' ? "artifact\n../elsewhere" : implode("\n", $children),
+                    'truncated' => $variant === 'truncated raw list',
+                ]);
+            }
+
+            if (str_ends_with($endpoint, '/inventory')) {
+                $inventoryCalls++;
+
+                if ($variant === 'unknown managed scope') {
+                    return Http::response(['error' => ['code' => 'not_found']], 404);
+                }
+
+                return Http::response([
+                    'entries' => $variant === 'malformed managed inventory' ? null : [],
+                    'inventory_revision' => 1,
+                    'total_count' => $variant === 'inconsistent managed inventory' ? 1 : 0,
+                    'is_complete' => true,
+                    'next_cursor' => null,
+                ]);
+            }
+
+            throw new RuntimeException('Unexpected cleanup request: '.$endpoint);
+        });
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+
+        $intent = ContentCleanupIntent::query()->sole();
+        expect($intent->status)->toBe($completed ? ContentCleanupIntent::STATUS_COMPLETED : ContentCleanupIntent::STATUS_PENDING)
+            ->and($intent->last_error_code)->toBe($failure);
+
+        if ($completed) {
+            expect($deletions)->toBe([$root, $root.'/artifact', $root.'/ notes.md '])
+                ->and($listCalls)->toBe(2)
+                ->and($inventoryCalls)->toBe(2)
+                ->and($children)->toBe([]);
+        }
+
+        if (in_array($variant, ['unknown denial', 'no credentials', 'ambiguous raw list', 'truncated raw list'], true)) {
+            expect($deletions)->toBe([$root])->and($inventoryCalls)->toBe(0);
+        }
+    })->with([
+        ['confirmed empty views', true, null],
+        ['no credentials', false, 'cleanup_storage_unavailable'],
+        ['unknown denial', false, 'cleanup_storage_unknown'],
+        ['ambiguous raw list', false, 'cleanup_storage_unknown'],
+        ['truncated raw list', false, 'cleanup_storage_unknown'],
+        ['raw residue', false, 'cleanup_residual_content'],
+        ['unknown managed scope', false, 'cleanup_storage_unknown'],
+        ['malformed managed inventory', false, 'cleanup_storage_unknown'],
+        ['inconsistent managed inventory', false, 'cleanup_storage_unconfirmed'],
+    ]);
 
     it('permits terminal metadata reconciliation after the workspace and project are cut', function (): void {
         $company = $this->createCompany();
@@ -1239,14 +1397,14 @@ describe('PII dictionary cleanup', function (): void {
 
         expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
             ->toThrow(CleanupException::class, 'cleanup_residual_content')
-            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey(), false))
             ->toThrow(CleanupException::class, 'cleanup_residual_content');
 
         DB::table('pii_dictionary_turns')->where('turn_id', $turnId)->delete();
 
         expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
             ->toThrow(CleanupException::class, 'cleanup_residual_content')
-            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey(), false))
             ->toThrow(CleanupException::class, 'cleanup_residual_content');
     });
 });

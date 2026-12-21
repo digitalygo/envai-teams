@@ -12,6 +12,7 @@ enum FakeFilesystemFailure
     case Unavailable;
     case MalformedResponse;
     case Truncated;
+    case ManagedNamespace;
 
     public function description(): string
     {
@@ -22,6 +23,7 @@ enum FakeFilesystemFailure
             self::Unavailable => 'the file service is unavailable',
             self::MalformedResponse => 'the file service returned an invalid response',
             self::Truncated => 'the file is too large to read',
+            self::ManagedNamespace => 'the path contains a protected managed namespace',
         };
     }
 }
