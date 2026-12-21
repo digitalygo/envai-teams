@@ -2432,7 +2432,9 @@ paths:
         409 with type `file_conflict`. Content must be non empty, valid UTF-8, at most 1048576 bytes and at most
         1000 lines; `/MEMORY.md` is additionally capped at 12000 characters. The root `/` and the protected `/wiki`
         and `/skills` paths are accepted as existing directories only, so create answers 409 for them. Protected
-        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. A missing
+        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. Skill definitions
+        at `/skills/<title>` or `/skills/<title>/SKILL.md` require a non-blank string description in their YAML frontmatter.
+        A missing
         workspace answers 404 with type `not_found`.
 
         '
@@ -2474,7 +2476,8 @@ paths:
       description: 'Overwrites the content of an existing file. The response is the 200 descriptor without `content`.
         A missing file answers 404 with type `file_not_found`; targeting a directory answers 409 with type `file_conflict`.
         Content validation matches create: non empty, valid UTF-8, at most 1048576 bytes and 1000 lines, and 12000
-        characters for `/MEMORY.md`. A missing workspace answers 404 with type `not_found`.
+        characters for `/MEMORY.md`. A legacy skill remains readable, but updating a skill definition requires a
+        non-blank string description in its YAML frontmatter. A missing workspace answers 404 with type `not_found`.
 
         '
       tags:
@@ -5944,7 +5947,7 @@ paths:
     post:
       operationId: createProjectSkill
       summary: Create a project skill
-      description: Creates a shared project skill. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
+      description: Creates a shared project skill with a non-blank description. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
       tags:
       - Project skills
       x-youtrack-issue: ENVAS-83
@@ -13006,7 +13009,7 @@ components:
           - string
           - 'null'
           maxLength: 65535
-          description: Nullable free-text description without NUL bytes
+          description: Free-text description without NUL bytes; null is retained in reads of legacy records.
         content:
           type: string
           minLength: 1
@@ -13039,7 +13042,7 @@ components:
             $ref: '#/components/schemas/ProjectSkill'
     ProjectSkillCreateRequest:
       type: object
-      description: Project skill payload. `name` and Markdown `content` are required. Ownership and audit fields cannot be supplied.
+      description: Project skill payload. `name`, a non-blank `description`, and Markdown `content` are required. Ownership and audit fields cannot be supplied.
       additionalProperties: true
       not:
         anyOf:
@@ -13061,6 +13064,7 @@ components:
           - updated_at
       required:
       - name
+      - description
       - content
       properties:
         name:
@@ -13080,11 +13084,10 @@ components:
             - create_skills
           example: incident_response
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
@@ -13096,7 +13099,7 @@ components:
         content: "# Incident response\n\nEscalate after triage.\n"
     ProjectSkillUpdateRequest:
       type: object
-      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. Leading and trailing Markdown whitespace is preserved.
+      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. An omitted `description` preserves an existing non-blank value. Legacy skills without one require a non-blank `description` before updating. Leading and trailing Markdown whitespace is preserved.
       additionalProperties: true
       not:
         anyOf:
@@ -13133,11 +13136,10 @@ components:
             - write_wiki
             - create_skills
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
