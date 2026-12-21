@@ -1,3 +1,5 @@
+import { hasWorkspaceSkillDescription, isWorkspaceSkillDefinition } from './skill-frontmatter';
+
 export const maxFilePathBytes = 1024;
 export const maxFileSegmentBytes = 255;
 export const maxFileContentBytes = 1024 * 1024;
@@ -15,7 +17,12 @@ export type FilePathError =
   | 'tooLong'
   | 'segmentTooLong';
 export type FileContentError =
-  'empty' | 'invalidUtf8' | 'tooManyBytes' | 'tooManyLines' | 'memoryTooLong';
+  | 'empty'
+  | 'invalidUtf8'
+  | 'tooManyBytes'
+  | 'tooManyLines'
+  | 'memoryTooLong'
+  | 'skillDescriptionRequired';
 
 export function validateFilePath(path: string, allowRoot = true): FilePathError | null {
   if (path === '/') {
@@ -115,6 +122,9 @@ export function fileContentError(path: string, content: string): FileContentErro
   if (path === '/MEMORY.md' && [...content].length > maxMemoryCodePoints) {
     return 'memoryTooLong';
   }
+  if (isWorkspaceSkillDefinition(path) && !hasWorkspaceSkillDescription(content)) {
+    return 'skillDescriptionRequired';
+  }
   return null;
 }
 
@@ -134,15 +144,21 @@ export function isPlainTextFile(file: { name: string; mime_type: string | null }
 }
 
 export function skillFilePath(name: string): string | null {
-  const slug = name.trim().toLowerCase().replace(/\s+/gu, '-');
+  const slug = skillSlug(name);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(slug)) {
     return null;
   }
   return `/skills/${slug}/SKILL.md`;
 }
 
-export function skillFileTemplate(name: string): string {
-  return `# ${name.trim()}\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n`;
+function skillSlug(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/gu, '-');
+}
+
+export function skillFileTemplate(name: string, description: string): string {
+  const title = JSON.stringify(skillSlug(name));
+  const summary = JSON.stringify(description);
+  return `---\nname: ${title}\ndescription: ${summary}\n---\n\n# ${name.trim()}\n`;
 }
 
 export function memoryFileTemplate(): string {

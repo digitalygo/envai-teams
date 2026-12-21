@@ -242,7 +242,10 @@ describe('filesystem explorer', () => {
 
     expect(await screen.findByRole('button', { name: /Pages/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /artifacts/ })).not.toBeInTheDocument();
-    await user.type(screen.getByRole('textbox', { name: 'Cerca nella cartella corrente' }), 'pages');
+    await user.type(
+      screen.getByRole('textbox', { name: 'Cerca nella cartella corrente' }),
+      'pages',
+    );
     expect(screen.queryByRole('button', { name: /raw/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Pages/ }));
     expect(view.onNavigatePath).toHaveBeenCalledWith('/wiki/artifacts');
@@ -254,13 +257,14 @@ describe('filesystem explorer', () => {
   });
 
   it('keeps the names of generic artifact and folders outside the Wiki', async () => {
-    vi.mocked(readWorkspaceFile).mockResolvedValueOnce(
+    vi.mocked(readWorkspaceFile).mockResolvedValue(
       directory('/', [directory('/artifact'), directory('/artifacts')]),
     );
     renderExplorer('/');
 
-    expect(await screen.findByRole('button', { name: /^artifact / })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^artifacts / })).toBeInTheDocument();
+    const names = within(await screen.findByRole('list'));
+    expect(names.getByText('artifact', { exact: true })).toBeVisible();
+    expect(names.getByText('artifacts', { exact: true })).toBeVisible();
     expect(screen.queryByRole('button', { name: /Pages/ })).not.toBeInTheDocument();
   });
 
@@ -515,12 +519,15 @@ describe('filesystem explorer', () => {
     expect(screen.getByRole('navigation', { name: 'Percorso del workspace' })).toBeInTheDocument();
   });
 
-  it('creates a skill under the workspace skills folder with a readable Markdown template', async () => {
+  it('requires a workspace skill description and writes it as YAML frontmatter', async () => {
     const user = userEvent.setup();
     renderExplorer('/skills', skillsDirectory);
     await user.click(await screen.findByRole('button', { name: 'Crea skill' }));
     await user.type(screen.getByLabelText('Nome della skill'), 'Review guide');
     expect(screen.getByText(/# Review guide/)).toBeInTheDocument();
+    expect(submitButton('Crea skill')).toBeDisabled();
+    expect(createWorkspaceFile).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText('Descrizione della skill'), 'Usala per la revisione.');
     await user.click(submitButton('Crea skill'));
 
     await waitFor(() =>
@@ -528,8 +535,34 @@ describe('filesystem explorer', () => {
         projectId: scope.projectId,
         workspaceId: 'wsp-a',
         path: '/skills/review-guide/SKILL.md',
-        content: '# Review guide\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n',
+        content:
+          '---\nname: "review-guide"\ndescription: "Usala per la revisione."\n---\n\n# Review guide\n',
       }),
+    );
+  });
+
+  it('keeps an existing undescribed workspace skill readable and blocks edits that omit YAML description', async () => {
+    const path = '/skills/review-guide/SKILL.md';
+    const legacy = textFile(path, '# Guida senza descrizione\n');
+    vi.mocked(readWorkspaceFile).mockResolvedValue(legacy);
+    const user = userEvent.setup();
+    renderExplorer(path, legacy);
+    const editor = await screen.findByRole('textbox', { name: 'Contenuto del file' });
+    expect(editor).toHaveValue(legacy.content);
+    expect(editor).toHaveAttribute('aria-invalid', 'true');
+    await user.type(editor, 'Bozza');
+    const save = screen.getByRole('button', { name: 'Salva file' });
+    expect(save).toBeDisabled();
+    expect(updateWorkspaceFile).not.toHaveBeenCalled();
+    const repaired = '---\ndescription: Quando rivedi un documento.\n---\n\n# Guida\n';
+    await user.clear(editor);
+    fireEvent.change(editor, { target: { value: repaired } });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    await waitFor(() =>
+      expect(updateWorkspaceFile).toHaveBeenCalledWith(
+        expect.objectContaining({ path, content: repaired }),
+      ),
     );
   });
 

@@ -204,8 +204,15 @@ test.describe('project skill management', () => {
       page.getByRole('heading', { level: 1, name: 'Nuova skill di progetto' }),
     ).toBeVisible();
     await page.getByLabel('Nome', { exact: true }).fill('field-manual');
-    await page.getByLabel('Descrizione').fill('Guida condivisa');
     await page.getByLabel('Contenuto Markdown').fill('# Manuale\n\nTesto preservato.  \n');
+    await page.getByLabel('Descrizione').fill('   ');
+    await page.getByRole('button', { name: 'Crea skill', exact: true }).click();
+    await expect(page.getByText('Inserisci una descrizione della skill.')).toBeVisible();
+    await expect(page.getByLabel('Descrizione')).toBeFocused();
+    expect(
+      requests.some((request) => request.method === 'POST' && request.url.includes('/skills')),
+    ).toBe(false);
+    await page.getByLabel('Descrizione').fill('Guida condivisa');
     await page.getByRole('button', { name: 'Crea skill', exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`skill=skl_01j6demonewguide000000000b`));
     await expect(page.getByLabel('Nome', { exact: true })).toHaveValue('field-manual');
@@ -240,6 +247,79 @@ test.describe('project skill management', () => {
     expect(requests.some((request) => /\/atp\/v3|\/completions|\/chats/.test(request.url))).toBe(
       false,
     );
+  });
+
+  test('persists a new description on a legacy skill and only warns while the draft is unsaved', async ({
+    page,
+  }) => {
+    const requests: LoggedRequest[] = [];
+    const legacy = { ...existingSkill, description: null };
+    await mockAuthApi(page, { requests, user: demoUser });
+    await mockProjectSkillApi(page, requests, [legacy]);
+    let failNextSave = true;
+    const url = `/console/skills/?company=${demoCompany.id}&project=${demoProject.id}&skill=${legacy.id}`;
+    await page.route(/\/api\/v1\/projects\/[^/]+\/skills\/[^/?]+$/, async (route) => {
+      if (route.request().method() === 'PUT' && failNextSave) {
+        failNextSave = false;
+        await route.fulfill({ status: 503, json: { error: { type: 'unavailable' } } });
+        return;
+      }
+      await route.fallback();
+    });
+
+    await page.goto(url);
+    const description = page.getByLabel('Descrizione');
+    const value = 'Usala per verificare le modifiche a un documento.';
+    await expect(description).toHaveValue('');
+    await expect(description).toHaveAttribute('aria-required', 'true');
+    await description.fill(value);
+    const save = page.getByRole('button', { name: 'Salva modifiche' });
+    const firstWrite = page.waitForResponse(
+      (response) => response.request().method() === 'PUT' && response.url().endsWith(legacy.id),
+    );
+    await save.click();
+    expect((await firstWrite).status()).toBe(503);
+    await expect(save).toBeEnabled();
+    await expect(description).toHaveValue(value);
+    await expect(page.getByText('Modifiche salvate.')).toHaveCount(0);
+
+    const warning = page.waitForEvent('dialog');
+    const leave = page.getByRole('link', { name: 'Torna alle skill di progetto' }).click();
+    const dialog = await warning;
+    expect(dialog.message()).toContain('Le modifiche non salvate andranno perse');
+    await dialog.dismiss();
+    await leave;
+    await expect(page).toHaveURL(url);
+
+    const write = page.waitForResponse(
+      (response) => response.request().method() === 'PUT' && response.url().endsWith(legacy.id),
+    );
+    await save.click();
+    const saved = await write;
+    expect(saved.status()).toBe(200);
+    expect(saved.request().postDataJSON()).toEqual({ description: value });
+    expect((await saved.json()).data.description).toBe(value);
+    await expect(page.getByRole('status').filter({ hasText: 'Modifiche salvate.' })).toBeVisible();
+
+    const unexpected: string[] = [];
+    page.on('dialog', async (popup) => {
+      unexpected.push(popup.message());
+      await popup.accept();
+    });
+    await page.getByRole('link', { name: 'Torna alle skill di progetto' }).click();
+    await expect(page.getByRole('heading', { name: 'Skill di progetto', level: 1 })).toBeVisible();
+    expect(unexpected).toEqual([]);
+
+    const reload = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname.endsWith(`/skills/${legacy.id}`),
+    );
+    await page.goto(url);
+    const read = await reload;
+    expect(read.status()).toBe(200);
+    expect((await read.json()).data.description).toBe(value);
+    await expect(description).toHaveValue(value);
   });
 
   test('blocks dirty project changes, preserves navigation scope, then loads the selected project', async ({

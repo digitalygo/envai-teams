@@ -46,6 +46,7 @@
   },
   "editor": {
     "label": "Contenuto del file",
+    "skillHint": "Nell’intestazione YAML all’inizio del file, usa description per spiegare cosa fa la skill e quando usarla.",
     "readOnly": "Questo formato non è disponibile nell'editor. Scarica il file per aprirlo con un'applicazione adatta.",
     "unsaved": "Modifiche non salvate",
     "saved": "Nessuna modifica da salvare"
@@ -65,6 +66,8 @@
     },
     "path": "Percorso del file",
     "skillName": "Nome della skill",
+    "skillDescription": "Descrizione della skill",
+    "skillDescriptionHint": "Obbligatoria. Spiega in breve cosa fa la skill e quando usarla.",
     "content": "Contenuto iniziale",
     "template": "Modello Markdown"
   },
@@ -79,6 +82,7 @@
     "invalidCreatePath": "Inserisci un percorso assoluto valido senza segmenti riservati o caratteri di controllo.",
     "managedWikiCreatePath": "La Wiki è gestita dal servizio di indicizzazione. Per creare un file manualmente, usa un percorso come /notes/README.md.",
     "invalidSkillName": "Usa lettere e numeri separati da trattini.",
+    "invalidSkillDescription": "Inserisci una descrizione breve e non vuota.",
     "api": {
       "unauthenticated": "La sessione non è valida. Accedi di nuovo.",
       "emailNotVerified": "Verifica l'indirizzo email prima di modificare i file del progetto.",
@@ -109,6 +113,7 @@
       "tooManyBytes": "Il contenuto supera il limite di 1 MiB.",
       "tooManyLines": "Il contenuto supera il limite di 1000 righe.",
       "memoryTooLong": "Il file della memoria supera il limite di 12000 caratteri Unicode.",
+      "skillDescriptionRequired": "Aggiungi una descrizione non vuota (description) all’intestazione YAML della skill, racchiusa tra due righe con ---.",
       "invalidCreateContent": "Il contenuto deve essere valido e rispettare i limiti del servizio."
     }
   }
