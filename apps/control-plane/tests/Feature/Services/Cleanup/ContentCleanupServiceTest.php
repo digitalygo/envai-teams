@@ -613,6 +613,104 @@ describe('Content cleanup durability', function (): void {
             ->and($entries)->toBe([]);
     });
 
+    it('accepts a protected empty shell only after independently proving that both filesystem views are empty', function (string $variant, bool $completed, ?string $failure): void {
+        $company = $this->createCompany();
+        $admin = $this->companyAdmin($company);
+        $project = $this->createProject($company);
+        [$workspace] = $this->conversation($project);
+        $root = '/workspaces/'.$workspace->getKey();
+        $children = ['artifact', ' notes.md '];
+        $inventoryCalls = 0;
+        $listCalls = 0;
+        $deletions = [];
+
+        config([
+            'envai.fake_filesystem.api_url' => 'http://vfs.test',
+            'wiki.ffs.base_url' => 'http://managed.test',
+            'wiki.ffs.service_token' => $variant === 'no credentials' ? '' : 'managed-token',
+        ]);
+        Http::preventStrayRequests();
+        Http::fake(function (ClientRequest $request) use ($root, $variant, &$children, &$inventoryCalls, &$listCalls, &$deletions) {
+            $endpoint = (string) parse_url($request->url(), PHP_URL_PATH);
+
+            if (str_ends_with($endpoint, '/v1/filesystem/commands/rm')) {
+                $path = $request['path'];
+                expect($request['recursive'])->toBeTrue();
+                $deletions[] = $path;
+
+                if ($path === $root) {
+                    return Http::response(['response' => $variant === 'unknown denial'
+                        ? 'unexpected managed namespace access denied'
+                        : 'managed namespace access denied']);
+                }
+
+                expect($path)->toBeIn([$root.'/artifact', $root.'/ notes.md ']);
+                if ($variant !== 'raw residue') {
+                    $children = array_values(array_filter($children, fn (string $name): bool => $root.'/'.$name !== $path));
+                }
+
+                return Http::response(['response' => '']);
+            }
+
+            if (str_ends_with($endpoint, '/v1/filesystem/commands/ls')) {
+                $listCalls++;
+                expect($request['path'])->toBe($root);
+
+                return Http::response([
+                    'response' => $variant === 'ambiguous raw list' ? "artifact\n../elsewhere" : implode("\n", $children),
+                    'truncated' => $variant === 'truncated raw list',
+                ]);
+            }
+
+            if (str_ends_with($endpoint, '/inventory')) {
+                $inventoryCalls++;
+
+                if ($variant === 'unknown managed scope') {
+                    return Http::response(['error' => ['code' => 'not_found']], 404);
+                }
+
+                return Http::response([
+                    'entries' => $variant === 'malformed managed inventory' ? null : [],
+                    'inventory_revision' => 1,
+                    'total_count' => $variant === 'inconsistent managed inventory' ? 1 : 0,
+                    'is_complete' => true,
+                    'next_cursor' => null,
+                ]);
+            }
+
+            throw new RuntimeException('Unexpected cleanup request: '.$endpoint);
+        });
+
+        $this->actingAs($admin)
+            ->deleteJson('/api/v1/workspaces/'.$workspace->getKey())
+            ->assertOk();
+
+        $intent = ContentCleanupIntent::query()->sole();
+        expect($intent->status)->toBe($completed ? ContentCleanupIntent::STATUS_COMPLETED : ContentCleanupIntent::STATUS_PENDING)
+            ->and($intent->last_error_code)->toBe($failure);
+
+        if ($completed) {
+            expect($deletions)->toBe([$root, $root.'/artifact', $root.'/ notes.md '])
+                ->and($listCalls)->toBe(2)
+                ->and($inventoryCalls)->toBe(2)
+                ->and($children)->toBe([]);
+        }
+
+        if (in_array($variant, ['unknown denial', 'no credentials', 'ambiguous raw list', 'truncated raw list'], true)) {
+            expect($deletions)->toBe([$root])->and($inventoryCalls)->toBe(0);
+        }
+    })->with([
+        ['confirmed empty views', true, null],
+        ['no credentials', false, 'cleanup_storage_unavailable'],
+        ['unknown denial', false, 'cleanup_storage_unknown'],
+        ['ambiguous raw list', false, 'cleanup_storage_unknown'],
+        ['truncated raw list', false, 'cleanup_storage_unknown'],
+        ['raw residue', false, 'cleanup_residual_content'],
+        ['unknown managed scope', false, 'cleanup_storage_unknown'],
+        ['malformed managed inventory', false, 'cleanup_storage_unknown'],
+        ['inconsistent managed inventory', false, 'cleanup_storage_unconfirmed'],
+    ]);
+
     it('permits terminal metadata reconciliation after the workspace and project are cut', function (): void {
         $company = $this->createCompany();
         $project = $this->createProject($company);
