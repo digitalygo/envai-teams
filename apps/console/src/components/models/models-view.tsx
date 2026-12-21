@@ -1,7 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { Info } from 'lucide-react';
+import { Info, RefreshCw } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -356,16 +356,34 @@ export function ModelsView() {
 
   return (
     <section className="min-w-0 space-y-5">
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t('title')}</h1>
-        <p className="text-sm text-ink-muted">{t('description')}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2">
+          <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t('title')}</h1>
+          <p className="text-sm text-ink-muted">{t('description')}</p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          <RefreshCw aria-hidden="true" className="size-4" />
+          {t('refresh')}
+        </Button>
       </div>
-      {query.isPending ? (
-        <ResourceState variant="loading" title={t('loading')} />
+      {query.data ? (
+        <>
+          {query.isError && (
+            <p role="status" className="text-sm text-ink-muted">
+              {t('refreshError')}
+            </p>
+          )}
+          <ModelDirectory key={scope.projectId} entries={query.data.data} />
+        </>
       ) : query.isError ? (
         <ResourceErrorState error={query.error} onRetry={() => void query.refetch()} />
       ) : (
-        <ModelDirectory key={scope.projectId} entries={query.data.data} />
+        <ResourceState variant="loading" title={t('loading')} />
       )}
     </section>
   );

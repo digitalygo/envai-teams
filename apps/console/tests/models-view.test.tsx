@@ -1,4 +1,4 @@
-import { act, screen, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelDirectory, ModelsView } from '@/components/models/models-view';
@@ -297,6 +297,29 @@ describe('ModelsView', () => {
       projectId: mocks.scope?.projectId,
       signal: expect.any(AbortSignal),
     });
+  });
+
+  it('refreshes only catalog data and preserves the active search on failure and success', async () => {
+    const user = userEvent.setup();
+    mocks.list
+      .mockResolvedValueOnce({ object: 'list', data: suite, defaults: {} })
+      .mockRejectedValueOnce({ kind: 'network' })
+      .mockResolvedValueOnce({ object: 'list', data: suite, defaults: {} });
+    renderWithProviders(<ModelsView />);
+    await screen.findByText('3 modelli');
+    const search = screen.getByRole('searchbox');
+    await user.type(search, 'Vision tools');
+    await user.click(screen.getByRole('button', { name: 'Aggiorna dati' }));
+    expect(await screen.findByText(/^Aggiornamento non riuscito/)).toHaveAttribute(
+      'role',
+      'status',
+    );
+    expect(search).toHaveValue('Vision tools');
+    expect(table().getByRole('button', { name: /^Vision tools$/ })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Aggiorna dati' }));
+    await waitFor(() => expect(screen.queryByText(/^Aggiornamento non riuscito/)).toBeNull());
+    expect(search).toHaveValue('Vision tools');
+    expect(mocks.list).toHaveBeenCalledTimes(3);
   });
 
   it('does not request the catalog before project selection', () => {

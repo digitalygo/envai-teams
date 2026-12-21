@@ -4,6 +4,8 @@
   "list": "Modelli disponibili",
   "missing": "–",
   "loading": "Caricamento dei modelli",
+  "refresh": "Aggiorna dati",
+  "refreshError": "Aggiornamento non riuscito. Stai vedendo gli ultimi dati disponibili.",
   "empty": "Nessun modello disponibile",
   "noMatches": "Nessun modello corrispondente",
   "noMatchesHelp": "Cambia la ricerca o azzera i filtri.",
