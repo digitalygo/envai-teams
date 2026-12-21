@@ -65,7 +65,7 @@ func TestArtifactMutationLifecycleThroughModelLoop(t *testing.T) {
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"first"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "w2", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"second"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "r1", Name: "read", Arguments: `{"path":"/artifact/report.md"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/report.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/artifact/report.md"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "w3", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"third"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "r2", Name: "read", Arguments: `{"path":"/artifact/report.md"}`}),
 		respondUsage("finished", 1, 1),
@@ -99,7 +99,7 @@ func TestArtifactMutationLifecycleThroughModelLoop(t *testing.T) {
 	}
 	foundDeleteTool := false
 	for _, tool := range childCalls[0].tools {
-		if tool.Name == "delete_artifact" {
+		if tool.Name == "delete_file" {
 			foundDeleteTool = true
 		}
 	}
@@ -124,7 +124,7 @@ func TestArtifactMutationDeniedWithoutWrite(t *testing.T) {
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/new.md","content":"nope"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/existing.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/artifact/existing.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -189,10 +189,10 @@ func TestArtifactDeleteOutOfScopeThroughModelLoop(t *testing.T) {
 		respondUsage("", 1, 1, ToolCall{ID: "delegate-writer", Name: "delegate_task", Arguments: `{"description":"Scoped","prompt":"Try deletes","subagent_type":"writer"}`}),
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/wiki/page.md"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d2", Name: "delete_artifact", Arguments: `{"path":"/artifact"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d3", Name: "delete_artifact", Arguments: `{"path":"/artifact/../wiki/page.md"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d4", Name: "delete_artifact", Arguments: `{"path":"/artifact/missing.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/wiki/raw/page.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d2", Name: "delete_file", Arguments: `{"path":"/artifact"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d3", Name: "delete_file", Arguments: `{"path":"/artifact/../wiki/page.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d4", Name: "delete_file", Arguments: `{"path":"/artifact/missing.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -214,7 +214,7 @@ func TestArtifactDeleteOutOfScopeThroughModelLoop(t *testing.T) {
 	if len(childCalls) != 5 {
 		t.Fatalf("child calls %d, want 5", len(childCalls))
 	}
-	for i, want := range []string{"artifact_path_invalid", "artifact_path_invalid", "artifact_path_invalid", "artifact_not_found"} {
+	for i, want := range []string{"read_only", "read_only", "invalid_path", "artifact_not_found"} {
 		if !containsToolError(childCalls[i+1].messages, want) {
 			t.Fatalf("delete %d error = %+v, want %s", i+1, childCalls[i+1].messages, want)
 		}
@@ -358,7 +358,7 @@ func TestArtifactMutationOldFFSThroughModelLoop(t *testing.T) {
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"first"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/report.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/artifact/report.md"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "r1", Name: "read", Arguments: `{"path":"/artifact/report.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
@@ -428,7 +428,7 @@ func TestArtifactMutationManualRegisterCoexists(t *testing.T) {
 	}, []providerHandler{
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"report"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "reg1", Name: "register_artifact", Arguments: `{"path":"/artifact/report.md"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/report.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/artifact/report.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -494,7 +494,7 @@ func TestArtifactMutationDetachedThroughModelLoop(t *testing.T) {
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/detached.md","content":"detached"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/detached.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_file", Arguments: `{"path":"/artifact/detached.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -575,7 +575,7 @@ func TestArtifactMutationAbsentScopeNoEmission(t *testing.T) {
 	var events []Event
 	st := &turnState{ctx: ctx, fs: fs, sink: EventSinkFunc(func(_ context.Context, e Event) error { events = append(events, e); return nil })}
 	agent := &AgentRef{InstanceID: "ag_01J5ABCDEFGHJKMNPQRSTVWXYZ", Name: "writer", Role: "member"}
-	if _, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/existing.md"}`}, true); err != nil || !failed {
+	if _, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/existing.md"}`}, true); err != nil || !failed {
 		t.Fatalf("absent scope delete failed=%v err=%v, want tool failure", failed, err)
 	}
 	if len(eventsOfType(events, artifactMutationEventType)) != 0 {
@@ -603,7 +603,7 @@ func TestArtifactDeleteUnsupportedFilesystemFailsClosed(t *testing.T) {
 	var events []Event
 	st := &turnState{ctx: ctx, fs: fs, req: CompletionRequest{ProjectID: "prj_1", WorkspaceID: "wsp_1"}, sink: EventSinkFunc(func(_ context.Context, e Event) error { events = append(events, e); return nil })}
 	agent := &AgentRef{InstanceID: "ag_01J5ABCDEFGHJKMNPQRSTVWXYZ", Name: "writer", Role: "member"}
-	content, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true)
+	content, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true)
 	if err != nil || !failed || !strings.Contains(content, "artifact_error") {
 		t.Fatalf("unsupported delete = %q failed=%v err=%v", content, failed, err)
 	}
@@ -781,13 +781,13 @@ func TestDeleteArtifactExplicitParentAndChildDeny(t *testing.T) {
 	}{
 		{
 			name:        "parent explicit deny",
-			parentPerms: PermissionSet{"read": true, "write": true, deleteArtifactToolName: false},
+			parentPerms: PermissionSet{"read": true, "write": true, deleteWorkspaceFileToolName: false},
 			childPerms:  PermissionSet{"read": true, "write": true},
 		},
 		{
 			name:        "child explicit deny",
 			parentPerms: PermissionSet{"read": true, "write": true},
-			childPerms:  PermissionSet{"read": true, "write": true, deleteArtifactToolName: false},
+			childPerms:  PermissionSet{"read": true, "write": true, deleteWorkspaceFileToolName: false},
 		},
 	}
 
@@ -803,7 +803,7 @@ func TestDeleteArtifactExplicitParentAndChildDeny(t *testing.T) {
 				respondUsage("", 1, 1, ToolCall{ID: "delegate-writer", Name: "delegate_task", Arguments: `{"description":"Delete","prompt":"Try delete","subagent_type":"writer"}`}),
 				respondUsage("done", 1, 1),
 			}, []providerHandler{
-				respondUsage("", 1, 1, ToolCall{ID: "del-1", Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/keep.md"}`}),
+				respondUsage("", 1, 1, ToolCall{ID: "del-1", Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/keep.md"}`}),
 				respondUsage("denied", 1, 1),
 			})
 			runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -814,8 +814,8 @@ func TestDeleteArtifactExplicitParentAndChildDeny(t *testing.T) {
 			}
 			for _, call := range provider.ChildCalls() {
 				for _, tool := range call.tools {
-					if tool.Name == deleteArtifactToolName {
-						t.Errorf("child advertised %s despite explicit deny", deleteArtifactToolName)
+					if tool.Name == deleteWorkspaceFileToolName {
+						t.Errorf("child advertised %s despite explicit deny", deleteWorkspaceFileToolName)
 					}
 				}
 			}
@@ -854,7 +854,7 @@ func TestArtifactMemoryNoEventsAndDeleteFails(t *testing.T) {
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/mem.md","content":"hello"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/mem.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/mem.md"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)

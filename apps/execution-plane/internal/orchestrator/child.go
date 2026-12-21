@@ -311,15 +311,6 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
-				if tc.Name == deleteArtifactToolName {
-					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
-					if err != nil {
-						return "", err
-					}
-					child.addToolCall()
-					history = append(history, approvedToolResultMessage(originalCall, output))
-					continue
-				}
 				if child.st.req.PrivacyTurn != nil && !internalResolved {
 					resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
 					if resolveErr != nil {
@@ -327,6 +318,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", PrivacyBoundaryError(resolveErr)
 					}
 					toolCall = resolved
+				}
+				if isArtifactDeleteCall(toolCall) {
+					output, _, err := runDeleteArtifactToTarget(ctx, child.st, child.agent, tc, toolCall, deleteArtifactAllowed(child.derived, member.Agent))
+					if err != nil {
+						return "", err
+					}
+					child.addToolCall()
+					history = append(history, approvedToolResultMessage(originalCall, output))
+					continue
 				}
 				callID := NewCallID()
 				if err := child.st.emit(EventAgentToolStart, child.agent, map[string]any{

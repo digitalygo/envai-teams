@@ -22,7 +22,7 @@ func skillReadTool() Tool {
 
 func (rt *Runtime) executeParentWorkspaceTool(st *turnState, tc ToolCall) toolResult {
 	ref := orchestratorRef(st.team, st.parentInstanceID)
-	if tc.Name == "write" && st.ctx.Err() == nil && (st.lifecycle == nil || !st.lifecycle.isClosed()) && allowedWorkspaceFileTool(st.parentWorkspacePermissions(), tc.Name) {
+	if (tc.Name == "write" || tc.Name == deleteWorkspaceFileToolName) && st.ctx.Err() == nil && (st.lifecycle == nil || !st.lifecycle.isClosed()) && allowedWorkspaceFileTool(st.parentWorkspacePermissions(), tc.Name) {
 		internal := tc
 		if st.req.PrivacyTurn != nil {
 			resolved, err := resolveLocalToolReferences(st.req.PrivacyTurn, tc)
@@ -32,8 +32,15 @@ func (rt *Runtime) executeParentWorkspaceTool(st *turnState, tc ToolCall) toolRe
 			}
 			internal = resolved
 		}
-		if isArtifactWriteCall(internal) {
-			content, failed, err := runArtifactWriteToTarget(st.ctx, st, ref, tc, internal, true)
+		if isArtifactWriteCall(internal) || isArtifactDeleteCall(internal) {
+			var content string
+			var failed bool
+			var err error
+			if tc.Name == deleteWorkspaceFileToolName {
+				content, failed, err = runDeleteArtifactToTarget(st.ctx, st, ref, tc, internal, deleteArtifactAllowed(st.parentWorkspacePermissions(), st.team.Orchestrator))
+			} else {
+				content, failed, err = runArtifactWriteToTarget(st.ctx, st, ref, tc, internal, true)
+			}
 			if err != nil {
 				return toolResult{content: StructuredToolError("stream_error", sanitizeError(err)), isError: true}
 			}

@@ -274,6 +274,7 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"cron":                            true,
 	"delegate_task":                   true,
 	"delete_artifact":                 true,
+	"delete_file":                     true,
 	"exa_contents":                    true,
 	"exa_search":                      true,
 	"execute":                         true,

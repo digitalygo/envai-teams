@@ -17,7 +17,7 @@ Every agent definition requires a `mode` field (`"primary"` or `"subagent"`):
 
 | Mode | Purpose | Built-in server tools |
 | --- | --- | --- |
-| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (only when the resolved team has an eligible subagent) and `set_chat_title` |
+| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (with an eligible subagent), `set_chat_title`, and the utilities below |
 | `subagent` | Specialist member on a team (`members[]`). Executes a focused task delegated by the orchestrator and returns its final output to the parent loop. | Never receives `delegate_task` (at default depth `1`) or `set_chat_title` |
 
 Agent definitions never expose a `MAX_TOKENS` setting. Context compaction thresholds and loop iteration limits are enforced per turn by the execution plane, not per agent definition.
@@ -81,6 +81,12 @@ For a delegated subagent (`ResolveMemberModel`), the gateway checks candidates i
 3. Platform default for the `"subagent"` role (`defaults.subagent` in `GET /api/v1/models`)
 
 If no root orchestrator candidate is available and no valid platform default exists, the turn fails with code `model_resolution_failed`. If a delegated child's model cannot be resolved, the `delegate_task` call returns a structured tool error to the orchestrator, which can continue the turn (for example by choosing another member or answering itself) instead of the whole turn failing. See [Models reference](../reference/models.md) for catalog filtering and deprecation rules.
+
+## Orchestrator utilities
+
+The orchestrator can use `execute`, `exa_search`, `exa_contents`, `calculator`, and `convert_units` directly, even on a team without subagents. They are enabled by default for the orchestrator; set the corresponding existing permission (`execute`, `websearch`, `webfetch`, `calculator`, or `unit_converter`) to `false` to disable each one. The default does not grant subagents any new permissions.
+
+Each orchestrator `execute` call uses a fresh, isolated Sprite and does not share its files with later calls, subagents, or the workspace. Exa and Sprite require configured credentials and retain the platform's existing billing and usage checks. Calculator and unit conversion are local computations.
 
 ## Tool permissions: built-in intersection versus client tools
 

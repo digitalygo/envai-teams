@@ -159,6 +159,12 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			}
 			results[i] = toolResult{content: StructuredToolError("permission_denied", deleteArtifactToolName+" is not permitted for this agent"), isError: true}
 			st.lifecycle.addRootToolCall()
+		case "execute", "exa_search", "exa_contents", "calculator", "convert_units":
+			result, err := rt.executeParentUtilityTool(st, tc)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = result
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
@@ -669,6 +675,9 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 	derived := subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
 	for _, name := range []string{deleteArtifactToolName, deleteWorkspaceFileToolName} {
 		if v, ok := st.perms[name]; ok && !v {
+			derived[name] = false
+		}
+		if v, ok := member.Agent.Permissions[name]; ok && !v {
 			derived[name] = false
 		}
 	}

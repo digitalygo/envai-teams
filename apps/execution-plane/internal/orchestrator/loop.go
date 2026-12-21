@@ -164,6 +164,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if workspacePerms.Allowed("read") {
 			tools = append(tools, skillReadTool())
 		}
+		tools = append(tools, st.parentUtilityTools()...)
 		if st.exposeClientTools() {
 			for _, def := range st.parentClientTools {
 				if st.permitsRelayClientTool(def.Name) {

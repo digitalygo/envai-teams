@@ -70,7 +70,7 @@ func workspaceFileTools(derived subagent.PermissionSet) []Tool {
 	}
 	if allowedWorkspaceFileTool(derived, deleteWorkspaceFileToolName) {
 		tools = append(tools, Tool{Kind: ToolKindKnowledge, Name: deleteWorkspaceFileToolName,
-			Description: "Deletes one file in the workspace filesystem. Directories, managed wiki and artifacts are not supported. Use only for a deletion the user authorized.",
+			Description: "Deletes one file in the workspace filesystem, including files under /artifact. Directories and managed Wiki files are not supported. Use only for a deletion the user authorized.",
 			Parameters: map[string]any{"type": "object", "additionalProperties": false, "required": []string{"path"},
 				"properties": map[string]any{"path": map[string]any{"type": "string", "description": "Absolute workspace path of the file to delete"}}}})
 	}

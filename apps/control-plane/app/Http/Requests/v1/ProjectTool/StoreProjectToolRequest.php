@@ -18,6 +18,7 @@ final class StoreProjectToolRequest extends FormRequest
         'list',
         'stat',
         'write',
+        'delete_file',
         'execute',
         'wiki_read',
         'wiki_ls',

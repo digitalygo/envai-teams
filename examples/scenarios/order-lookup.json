@@ -12,7 +12,7 @@
             {
               "expect": {
                 "model": "scenario/scripted",
-                "tools": ["delegate_task", "set_chat_title", "read", "list", "stat", "write", "delete_file", "skill_read"],
+                "tools": ["delegate_task", "set_chat_title", "read", "list", "stat", "write", "delete_file", "skill_read", "execute", "exa_search", "exa_contents", "calculator", "convert_units"],
                 "messages": [{ "role": "user", "equals": "Where is order ORD-1001?" }]
               },
               "tool_calls": [

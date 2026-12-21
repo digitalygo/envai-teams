@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
 func TestArtifactPathHelpers(t *testing.T) {
@@ -41,7 +42,8 @@ func TestDeleteArtifactArguments(t *testing.T) {
 	if err != nil || p != "/artifact/a.txt" {
 		t.Fatalf("deleteArtifactArguments = %q, %v", p, err)
 	}
-	if deleteArtifactTool().Name != deleteArtifactToolName || deleteArtifactTool().Kind != ToolKindServer {
+	tools := workspaceFileTools(subagent.PermissionSet{"write": true})
+	if tools[len(tools)-1].Name != deleteWorkspaceFileToolName || tools[len(tools)-1].Kind != ToolKindKnowledge {
 		t.Fatal("delete tool definition")
 	}
 }
@@ -223,25 +225,25 @@ func TestRunDeleteArtifactBranches(t *testing.T) {
 		return &turnState{ctx: ctx, fs: fs, req: CompletionRequest{ProjectID: "prj_1", WorkspaceID: "wsp_1"}, sink: EventSinkFunc(func(_ context.Context, e Event) error { return nil })}
 	}
 	st := newState(fakesystem.NewMemory("wsp_1"))
-	if _, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, false); err != nil || !failed {
+	if _, failed, err := runDeleteArtifact(ctx, st, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, false); err != nil || !failed {
 		t.Fatal("denied branch")
 	}
 	stNil := newState(nil)
-	if content, failed, err := runDeleteArtifact(ctx, stNil, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_unavailable") {
+	if content, failed, err := runDeleteArtifact(ctx, stNil, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_unavailable") {
 		t.Fatalf("nil fs branch = %q failed=%v err=%v", content, failed, err)
 	}
 	stBad, _ := func() (*turnState, struct{}) {
 		s := newState(badReceiptFS{Filesystem: fakesystem.NewMemory("wsp_1"), receipt: fakesystem.MutationReceipt{Kind: "deleted", Path: "/artifact/other.txt", FileID: strings.Repeat("a", 64)}})
 		return s, struct{}{}
 	}()
-	if content, failed, err := runDeleteArtifact(ctx, stBad, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_error") {
+	if content, failed, err := runDeleteArtifact(ctx, stBad, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_error") {
 		t.Fatalf("bad receipt branch = %q failed=%v err=%v", content, failed, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	stCancel := newState(fakesystem.NewMemory("wsp_1"))
 	stCancel.ctx = canceled
-	if _, _, err := runDeleteArtifact(canceled, stCancel, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err == nil {
+	if _, _, err := runDeleteArtifact(canceled, stCancel, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err == nil {
 		t.Fatal("canceled branch")
 	}
 	stFail := newState(fakesystem.NewMemory("wsp_1"))
@@ -251,11 +253,11 @@ func TestRunDeleteArtifactBranches(t *testing.T) {
 		}
 		return nil
 	})
-	if _, _, err := runDeleteArtifact(ctx, stFail, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err == nil {
+	if _, _, err := runDeleteArtifact(ctx, stFail, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/a.txt"}`}, true); err == nil {
 		t.Fatal("sink failure branch")
 	}
 	stDir := newState(badReceiptFS{Filesystem: fakesystem.NewMemory("wsp_1"), delErr: fakesystem.ErrNotADirectory})
-	if content, failed, err := runDeleteArtifact(ctx, stDir, agent, ToolCall{Name: deleteArtifactToolName, Arguments: `{"path":"/artifact/dir"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_not_found") {
+	if content, failed, err := runDeleteArtifact(ctx, stDir, agent, ToolCall{Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/dir"}`}, true); err != nil || !failed || !strings.Contains(content, "artifact_not_found") {
 		t.Fatalf("directory branch = %q failed=%v err=%v", content, failed, err)
 	}
 }

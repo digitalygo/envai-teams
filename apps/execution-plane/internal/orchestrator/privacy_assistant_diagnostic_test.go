@@ -789,6 +789,7 @@ func TestClassifyPrivacyToolCall(t *testing.T) {
 		{name: "calculator vetted offered", toolName: "calculator", offered: []Tool{{Name: "calculator", Kind: ToolKindServer}}, wantName: "calculator", wantCat: ToolKindServer},
 		{name: "execute vetted offered", toolName: "execute", offered: []Tool{{Name: "execute", Kind: ToolKindCode}}, wantName: "execute", wantCat: ToolKindCode},
 		{name: "delete artifact vetted offered", toolName: "delete_artifact", offered: []Tool{{Name: "delete_artifact", Kind: ToolKindServer}}, wantName: "delete_artifact", wantCat: ToolKindServer},
+		{name: "delete file vetted offered", toolName: "delete_file", offered: []Tool{{Name: "delete_file", Kind: ToolKindKnowledge}}, wantName: "delete_file", wantCat: ToolKindKnowledge},
 		{name: "vetted not offered", toolName: "calculator", wantName: "unavailable", wantCat: "unknown"},
 		{name: "vetted offered mismatched kind", toolName: "calculator", offered: []Tool{{Name: "calculator", Kind: ToolKindClient}}, wantName: "calculator", wantCat: ToolKindClient},
 		{name: "vetted offered invalid kind", toolName: "read", offered: []Tool{{Name: "read", Kind: "SECRET_KIND_XYZ"}}, wantName: "unavailable", wantCat: "unknown"},

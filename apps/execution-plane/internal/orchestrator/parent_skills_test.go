@@ -138,10 +138,10 @@ func TestExecuteTurnRootSkillToolsDirectAccess(t *testing.T) {
 	if len(provider.ChildCalls()) != 0 {
 		t.Fatalf("child provider calls = %d, want 0 (no delegation)", len(provider.ChildCalls()))
 	}
-	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read" {
-		t.Fatalf("root tools = [%s], want delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read", got)
+	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read, execute, exa_search, exa_contents, calculator, convert_units" {
+		t.Fatalf("root tools = [%s], want delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read, execute, exa_search, exa_contents, calculator, convert_units", got)
 	}
-	for _, forbidden := range []string{"skill_write", "wiki_read", "wiki_write", "execute", "exa_search", "cron"} {
+	for _, forbidden := range []string{"skill_write", "wiki_read", "wiki_write", "cron"} {
 		for _, name := range offered {
 			if name == forbidden {
 				t.Errorf("root catalog exposes forbidden tool %q", forbidden)
@@ -359,7 +359,6 @@ func TestRootWorkspaceToolsDoNotUnlockLegacyTools(t *testing.T) {
 		{ID: "stat", Name: "stat", Arguments: `{"path":"/skills"}`},
 		{ID: "wiki-read", Name: "wiki_read", Arguments: `{"page":"x"}`},
 		{ID: "wiki-write", Name: "wiki_write", Arguments: `{"page":"x","content":"x"}`},
-		{ID: "execute", Name: "execute", Arguments: `{"code":"x","language":"python"}`},
 	})
 	runtime := NewRuntime(rootSkillResolver(team), provider, subagent.Config{SubagentDepth: 1})
 	filesystem := &countingFilesystem{base: rootSkillMemory(t)}
@@ -367,10 +366,10 @@ func TestRootWorkspaceToolsDoNotUnlockLegacyTools(t *testing.T) {
 
 	completion := runRootSkillTurn(t, runtime, filesystem, "cht_root_write", buffer)
 
-	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read" {
-		t.Fatalf("root tools = [%s], want only the approved native read-only skill tools", got)
+	if got := strings.Join(offered, ", "); got != "delegate_task, set_chat_title, read, list, stat, write, delete_file, skill_read, execute, exa_search, exa_contents, calculator, convert_units" {
+		t.Fatalf("root tools = [%s], want workspace and utility tools only", got)
 	}
-	for _, id := range []string{"skill-write", "wiki-read", "wiki-write", "execute"} {
+	for _, id := range []string{"skill-write", "wiki-read", "wiki-write"} {
 		if !strings.Contains(results[id], `"error":"unknown_tool"`) {
 			t.Errorf("call %s result = %q, want unknown_tool", id, results[id])
 		}

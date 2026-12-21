@@ -23,7 +23,7 @@ Rules:
 6. With background=true you will be notified with "Background task completed" when it finishes; do not poll.
 7. When delegating to explore, use research-focused prompts; do not ask it to make changes.
 8. ` + orchestratorFakeFilesystemRule + `
-9. You can't run code directly: you have no interpreter. If the task needs code execution, delegate to a subagent that exposes the execute tool (runs on a Sprite).
+9. Use execute when available to run code in a fresh isolated Sprite for each call. If the task needs a persistent sandbox, or requires code execution and your execute tool is unavailable, delegate to an authorized subagent when possible.
 
 You may delegate only to: {{member_names}}.`
 
@@ -35,7 +35,7 @@ Tool:
 Rules:
 1. Answer the user directly using your own tools. No subagent is available on this team.
 2. ` + orchestratorFakeFilesystemRule + `
-3. You can't run code directly: you have no interpreter and no subagent is available to run it. If the task needs code execution, explain that limitation in your final answer.`
+3. Use execute when available to run code in a fresh isolated Sprite for each call. If execution is unavailable and the task needs it, explain the limitation.`
 )
 
 const subagentSystemPrompt = `You are subagent {{name}} ({{role}}). You receive a task from the orchestrator and reply with a single final message.

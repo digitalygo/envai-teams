@@ -22,11 +22,11 @@ set -o pipefail
 
 ### Workspace skills and the orchestrator
 
-The built-in `create_skills` guide covers adding a file, revising it in place, verifying the result, and deleting an explicitly authorized file. The orchestrator uses `read`, `list`, `stat`, `write` and `delete_file` on the virtual workspace directly by default. This is not access to the host filesystem or Sprite. These tools still respect the workspace's managed namespaces; artifact deletion uses its separate tool and protocol.
+The built-in `create_skills` guide covers adding a file, revising it in place, verifying the result, and deleting an explicitly authorized file. The orchestrator uses `read`, `list`, `stat`, `write` and `delete_file` on the virtual workspace directly by default. This is not access to the host filesystem or Sprite. These tools still respect the workspace's managed namespaces; artifact deletion through `delete_file` preserves the separate artifact event protocol.
 
 In the agent editor’s **Permissions** JSON, set `"write_skills": false` on the orchestrator to forbid skill edits without disabling ordinary workspace writes, `"write": false` to forbid both workspace writes and deletions, or `"delete_file": false` to disable file deletion. Existing explicit read, list and stat denials also apply. The orchestrator's default does not grant subagents any additional permissions: a subagent still requires its derived `write` permission and `can_write_skills` to mutate skills. The catalog reflects the changes on the next turn.
 
-`delete_file` is non-recursive and has no undo. It cannot delete protected built-in/project skills, managed Wiki objects, directories, or artifacts. A remote filesystem must support `rm_file` with a valid mutation receipt; no legacy removal fallback is attempted.
+`delete_file` is non-recursive and has no undo. It cannot delete protected built-in/project skills, managed Wiki objects, or directories. A remote filesystem must support `rm_file` with a valid mutation receipt; no legacy removal fallback is attempted.
 
 > [!warning]
 > Durable workspace files require the fake filesystem HTTP service (`FAKESYSTEM_API_URL`) to be configured by the service operator:

@@ -75,6 +75,10 @@ var toolKindRegistry = map[string]string{
 	skillReadToolName:           ToolKindKnowledge,
 	deleteWorkspaceFileToolName: ToolKindKnowledge,
 	"cron":                      ToolKindServer,
+	"calculator":                ToolKindServer,
+	"convert_units":             ToolKindServer,
+	"exa_search":                ToolKindServer,
+	"exa_contents":              ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -131,32 +135,9 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	if derived.Allowed("register_artifact") && assignedNativeTool(def, "register_artifact") {
 		tools = append(tools, registerArtifactTool())
 	}
-	workspacePerms := make(subagent.PermissionSet, len(derived)+1)
-	for name, allowed := range derived {
-		workspacePerms[name] = allowed
-	}
-	if _, set := workspacePerms[deleteWorkspaceFileToolName]; !set {
-		workspacePerms[deleteWorkspaceFileToolName] = def.CanWriteSkills
-	}
-	tools = append(tools, workspaceFileTools(workspacePerms)...)
-	if deleteArtifactAllowed(derived, def) && !hasClientTool(clientTools, deleteArtifactToolName) {
-		tools = append(tools, deleteArtifactTool())
-	}
+	tools = append(tools, workspaceFileTools(derived)...)
 	if derived.Allowed("execute") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindCode,
-			Name:        "execute",
-			Description: "Runs code in an isolated Sprite sandbox that persists for this whole session: files written in one execute call (e.g. under /tmp) are visible in later execute calls of the same session, and the sandbox is destroyed when the task ends. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"code", "language"},
-				"properties": map[string]any{
-					"code":     map[string]any{"type": "string", "description": "Source code to run"},
-					"language": map[string]any{"type": "string", "description": "Runtime: python, javascript, bash or go"},
-					"timeout":  map[string]any{"type": "integer", "description": "Optional timeout in seconds"},
-				},
-			},
-		})
+		tools = append(tools, sandboxExecutionTool(childSpriteExecutionDescription))
 	}
 	if derived.Allowed("read") {
 		tools = append(tools, Tool{
@@ -201,38 +182,7 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	if derived.Allowed("read") {
 		tools = append(tools, skillReadTool())
 	}
-	if derived.Allowed("websearch") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "exa_search",
-			Description: "Searches for current or external information on the web via the Exa search API (paid). Supports filters by category, publication date and domains, per-result highlights, full text and summaries. Default: 10 results with relevance highlights. Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
-			Parameters:  exaSearchToolParams,
-		})
-	}
-	if derived.Allowed("webfetch") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "exa_contents",
-			Description: "Fetches the text and highlights of 1-10 HTTPS URLs via the Exa Contents API (paid). Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
-			Parameters:  exaContentsToolParams,
-		})
-	}
-	if derived.Allowed("calculator") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "calculator",
-			Description: "Reliably evaluates math expressions: arithmetic (+ - * / % ^), parentheses, unary signs, the constants pi and e, and the functions abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Results use IEEE 754 double precision and may show floating-point rounding: do not use it for exact financial calculations.",
-			Parameters:  calculatorToolParams,
-		})
-	}
-	if derived.Allowed("unit_converter") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "convert_units",
-			Description: "Converts a value between units of measure: data size, length, mass, temperature, volume, area, time, speed, data-transfer rate, energy, power, pressure and angle.",
-			Parameters:  convertUnitsToolParams,
-		})
-	}
+	tools = append(tools, serverUtilityTools(derived.Allowed)...)
 	if derived.Allowed(cronToolName) && nativeToolEnabled(def) {
 		tools = append(tools, CronTool())
 	}

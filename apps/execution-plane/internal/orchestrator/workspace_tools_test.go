@@ -139,3 +139,31 @@ func TestOrchestratorArtifactWritePreservesMutationEvent(t *testing.T) {
 		t.Fatalf("artifact = %q, %v", data, err)
 	}
 }
+
+func TestOrchestratorDeletesArtifactWithUnifiedTool(t *testing.T) {
+	producer := &mutationModelProducer{files: map[string]string{}, ids: map[string]string{}}
+	fs := mutationModelRemote(t, producer)
+	file := "/artifact/report.md"
+	var offered []string
+	var results map[string]string
+	provider := rootSkillProvider(&offered, &results, []ToolCall{
+		workspaceCall("write", "write", map[string]string{"path": file, "content": "report"}),
+		workspaceCall("delete", deleteWorkspaceFileToolName, map[string]string{"path": file}),
+	})
+	rt := NewRuntime(rootSkillResolver(rootSkillTeam(nil)), provider, subagent.Config{SubagentDepth: 1})
+	buffer := &EventBuffer{}
+	runRootSkillTurn(t, rt, fs, "cht_root_artifact_delete", buffer)
+	if !slices.Contains(offered, deleteWorkspaceFileToolName) || slices.Contains(offered, deleteArtifactToolName) {
+		t.Fatalf("unexpected root tools: %v", offered)
+	}
+	if results["write"] != "" || results["delete"] != "" {
+		t.Fatalf("write/delete: %#v", results)
+	}
+	evs := mutationEvents(buffer.Events())
+	if len(evs) != 2 || evs[0].Payload["operation"] != "created" || evs[1].Payload["operation"] != "deleted" || evs[0].Payload["artifact_id"] != evs[1].Payload["artifact_id"] {
+		t.Fatalf("artifact event continuity: %+v", evs)
+	}
+	if _, err := fs.Read(context.Background(), file); !errors.Is(err, fakesystem.ErrNotFound) {
+		t.Fatalf("file still present: %v", err)
+	}
+}
