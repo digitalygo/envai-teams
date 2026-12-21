@@ -19,7 +19,7 @@ func WikiTools(role string) []Tool {
 		Properties        map[string]any
 	}{
 		{"wiki_list_categories", "List current database catalog categories; no AI call.", nil, nil},
-		{"wiki_get_category_index", "Get exact deterministic catalog entries, type raw/artifact or both. Use all:true or inclusive 1-based from/to. Supply catalog_revision when continuing; restart on revision change. No AI call.", []string{"category_id"}, map[string]any{"category_id": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "from": map[string]any{"type": "integer", "minimum": 1}, "to": map[string]any{"type": "integer", "minimum": 1}, "all": map[string]any{"type": "boolean"}, "catalog_revision": map[string]any{"type": "integer"}}},
+		{"wiki_get_category_index", "Get exact deterministic catalog entries. Use type raw or artifact; omit type to include both. Use all:true or inclusive 1-based from/to, never both. Supply catalog_revision when continuing; restart on revision change. No AI call.", []string{"category_id"}, map[string]any{"category_id": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "from": map[string]any{"type": "integer", "minimum": 1}, "to": map[string]any{"type": "integer", "minimum": 1}, "all": map[string]any{"type": "boolean"}, "catalog_revision": map[string]any{"type": "integer"}}},
 		{"wiki_query_category_index", "Use Decisions to score relevance. Results are probabilistic and may be incomplete; GET remains available to inspect excluded entries.", []string{"category_id", "query"}, map[string]any{"category_id": stringSchema(), "query": stringSchema(), "type": stringSchema(), "catalog_revision": map[string]any{"type": "integer"}}},
 		{"wiki_read_source", "Read complete immutable RAW after checking current lifecycle and ownership. Withdrawn sources cannot be reread by retrieval.", nil, map[string]any{"file_id": stringSchema(), "path": stringSchema()}},
 		{"wiki_create_category_with_raw", "Create category and first RAW reference atomically; inbox only. entry_description must be the assignment summary_description verbatim.", []string{"file_id", "name", "description", "entry_description"}, stringsSchema("file_id", "name", "description", "entry_description")},
@@ -84,6 +84,27 @@ func isNativeListing(name string) bool {
 	switch name {
 	case "list", "wiki_list_categories", "wiki_get_category_index":
 		return true
+	}
+	return false
+}
+
+func isReadOnlyWikiTool(name string) bool {
+	switch name {
+	case "wiki_list_categories", "wiki_get_category_index", "wiki_query_category_index", "wiki_search_artifacts", "wiki_read_source", "wiki_read_artifact":
+		return true
+	default:
+		return false
+	}
+}
+
+func isOfferedReadOnlyWikiTool(name string, tools []Tool) bool {
+	if !isReadOnlyWikiTool(name) {
+		return false
+	}
+	for _, tool := range tools {
+		if tool.Name == name && tool.Kind == ToolKindKnowledge {
+			return true
+		}
 	}
 	return false
 }

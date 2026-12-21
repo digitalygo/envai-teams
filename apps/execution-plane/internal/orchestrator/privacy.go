@@ -227,7 +227,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 		rejection.detail = detail
 		return Message{}, rejection, err
 	}
-	if approvedResultProvenanceValid(ctx, turn, message) {
+	if (message.Role == "tool" && message.wikiCorrelationID != "" && message.ToolCallID == message.wikiCorrelationID) || approvedResultProvenanceValid(ctx, turn, message) {
 		if detail, err = validateOpaqueCorrelationToken(message.ToolCallID); err != nil {
 			rejection.field = "tool_call_id"
 			rejection.detail = detail
@@ -252,7 +252,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			}
 			seenCallIDs[call.ID] = struct{}{}
 		}
-		if approvedCallProvenanceValid(ctx, turn, call) {
+		if (call.wikiCorrelationID != "" && call.ID == call.wikiCorrelationID && isReadOnlyWikiTool(call.Name)) || approvedCallProvenanceValid(ctx, turn, call) {
 			if detail, err = validateOpaqueCorrelationToken(call.ID); err != nil {
 				rejection.field = "tool_call_id"
 				rejection.detail = detail
@@ -382,6 +382,17 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			rejection.field = "tool_call_arguments"
 			rejection.detail = "json_not_object"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+		}
+		if turn != nil && isOfferedReadOnlyWikiTool(call.Name, offeredTools) {
+			correlation, err := mintApprovedCorrelationToken()
+			if err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, err
+			}
+			call.ID = correlation
+			call.wikiCorrelationID = correlation
+			validatedCalls[index] = call
 		}
 	}
 	message.ToolCalls = validatedCalls
@@ -567,6 +578,9 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 		"write":                     {"path"},
 		deleteWorkspaceFileToolName: {"path"},
 		"skill_read":                {"title", "name"},
+		"wiki_get_category_index":   {"category_id"},
+		"wiki_query_category_index": {"category_id"},
+		"wiki_read_artifact":        {"artifact_id"},
 		"wiki_read_source":          {"file_id", "path"},
 		"wiki_confirm_inbox_file":   {"path"},
 	}[call.Name]
@@ -1098,6 +1112,9 @@ func approvedResultProvenanceValid(ctx context.Context, turn *pii.Turn, message 
 
 func approvedToolResultMessage(call ToolCall, content string) Message {
 	message := Message{Role: "tool", Content: content, ToolCallID: call.ID}
+	if call.wikiCorrelationID != "" && call.wikiCorrelationID == call.ID && isReadOnlyWikiTool(call.Name) {
+		message.wikiCorrelationID = call.ID
+	}
 	if call.approvedMark != nil {
 		message.approvedResultMark = &approvedToolResultMark{projectID: call.approvedMark.projectID, turnID: call.approvedMark.turnID, correlationID: call.approvedMark.correlationID, toolName: call.approvedMark.toolName}
 	}

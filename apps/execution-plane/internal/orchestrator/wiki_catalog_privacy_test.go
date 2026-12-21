@@ -135,3 +135,45 @@ func TestWikiCatalogDispatchDiagnosticNamesOnlyKnownTools(t *testing.T) {
 		t.Fatalf("unexpected dispatch diagnostic: %s", output)
 	}
 }
+
+func TestWikiCorrelationDoesNotFeedProviderIDToPII(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	originalID := "123"
+	proposal := ToolCall{ID: originalID, Name: "wiki_get_category_index", Arguments: `{"category_id":"category","from":123}`}
+	assistant := AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{proposal}}
+	for _, tools := range [][]Tool{nil, {{Name: proposal.Name, Kind: ToolKindClient}}} {
+		message, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, tools, assistant)
+		if err != nil || len(message.ToolCalls) != 1 || message.ToolCalls[0].ID != originalID || message.ToolCalls[0].wikiCorrelationID != "" {
+			t.Fatalf("unoffered call changed: %+v, %v", message, err)
+		}
+	}
+	message, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, WikiTools("retrieval"), assistant)
+	if err != nil || len(message.ToolCalls) != 1 {
+		t.Fatalf("native call validation = %+v, %v", message, err)
+	}
+	call := message.ToolCalls[0]
+	if call.ID == originalID || call.ID != call.wikiCorrelationID || call.Arguments != proposal.Arguments {
+		t.Fatalf("native call correlation or argument mismatch: %+v", call)
+	}
+	calls, err := prepareToolDispatch(ctx, turn, []ToolCall{call})
+	if err != nil || len(calls) != 1 || !strings.Contains(calls[0].Arguments, `"from":123`) {
+		t.Fatalf("dispatch = %+v, %v", calls, err)
+	}
+	result := approvedToolResultMessage(call, "123")
+	provider := &privacyProvider{turn: turn}
+	protected, _, err := provider.protectRequest(ctx, []Message{{Role: "assistant", ToolCalls: []ToolCall{call}}, result}, WikiTools("retrieval"))
+	if err != nil || len(protected) != 2 || protected[0].ToolCalls[0].ID != protected[1].ToolCallID ||
+		strings.Contains(protected[0].ToolCalls[0].Arguments, "123") || protected[1].Content != "[AMOUNT_1]" {
+		t.Fatalf("protected request = %+v, %v", protected, err)
+	}
+}
+
+func TestWikiCorrelationDoesNotTrustMatchingCallerStrings(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	_, err := ProtectMessage(ctx, turn, Message{Role: "tool", ToolCallID: "123", Content: "ordinary result", wikiCorrelationID: "ctok_mismatched"})
+	if !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("invalid provenance accepted: %v", err)
+	}
+}

@@ -22,6 +22,7 @@ type Message struct {
 	// the provider wire format serializes it as tool_call_id.
 	ToolCallID         string
 	approvedResultMark *approvedToolResultMark
+	wikiCorrelationID  string
 	// PIIPreparedTail is the length of the already-protected attachment frame
 	// appended by the chat runtime. It is never accepted on the client wire.
 	PIIPreparedTail       int  `json:"-"`
@@ -35,10 +36,11 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID           string
-	Name         string
-	Arguments    string
-	approvedMark *approvedToolCallMark
+	ID                string
+	Name              string
+	Arguments         string
+	approvedMark      *approvedToolCallMark
+	wikiCorrelationID string
 }
 
 type approvedToolCallMark struct {

@@ -34,8 +34,7 @@ func (st *turnState) addWikiLookup() {
 func wikiLookupTools() []Tool {
 	var out []Tool
 	for _, tool := range WikiTools("retrieval") {
-		switch tool.Name {
-		case "wiki_list_categories", "wiki_get_category_index", "wiki_query_category_index", "wiki_search_artifacts", "wiki_read_source", "wiki_read_artifact":
+		if isReadOnlyWikiTool(tool.Name) {
 			out = append(out, tool)
 		}
 	}
