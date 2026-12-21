@@ -76,7 +76,7 @@ test('opens the project model directory from the sidebar and appends results as 
   const providers = page.getByRole('dialog').getByRole('region', { name: 'Provider' });
   await expect(providers.getByText('DeepSeek')).toHaveCount(2);
   await expect(providers.getByText('OpenRouter', { exact: true })).toBeVisible();
-  await expect(providers.getByText('Vincoli del catalogo')).toBeVisible();
+  await expect(providers.getByText('Vincoli del catalogo', { exact: true })).toBeVisible();
   await expect(
     providers.getByText(/non garantisce disponibilità per il tuo account/),
   ).toBeVisible();
