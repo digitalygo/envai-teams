@@ -164,8 +164,9 @@ func privacyProviderError(ctx context.Context, err error) error {
 func (p *privacyProvider) protectRequest(ctx context.Context, messages []Message, tools []Tool) ([]Message, []Tool, error) {
 	protectedMessages := make([]Message, len(messages))
 	for index, message := range messages {
-		protected, err := ProtectMessage(ctx, p.turn, message)
+		protected, rejection, err := protectMessageDetailed(ctx, p.turn, message, tools, true)
 		if err != nil {
+			logPrivacyRequestMessageFailure(ctx, p.turn, message.Role, rejection)
 			return nil, nil, err
 		}
 		protectedMessages[index] = protected

@@ -232,6 +232,25 @@ func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, messag
 	return protected, err
 }
 
+func logPrivacyRequestMessageFailure(ctx context.Context, turn *pii.Turn, role string, rejection privacyRejection) {
+	switch role {
+	case "system", "user", "assistant", "tool":
+	default:
+		role = "unknown"
+	}
+	field := "unspecified"
+	switch rejection.field {
+	case "content", "tool_call_id", "tool_call_name", "tool_call_arguments":
+		field = rejection.field
+	}
+	toolName := "unavailable"
+	if fixedPrivacyToolAllowlist[rejection.toolName] {
+		toolName = rejection.toolName
+	}
+	kind := privacyRejectedKind(rejection.detail, rejection.numericKind)
+	log.Printf("pii_request_message_rejected role=%s rejected_field=%s rejected_kind=%s tool_name=%s turn_correlation=%s", role, field, kind, toolName, privacyTurnCorrelation(ctx, turn))
+}
+
 func logPrivacyProtectionRequestSuccess(ctx context.Context, turn *pii.Turn, duration time.Duration) {
 	log.Printf("pii_protection_succeeded stage=request outcome=succeeded duration_ms=%d turn_correlation=%s", privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn))
 }

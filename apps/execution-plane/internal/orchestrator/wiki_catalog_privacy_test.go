@@ -95,3 +95,25 @@ func TestWikiReadContentRemainsProtected(t *testing.T) {
 		t.Fatalf("unexpected Wiki read projection: %s, %v", content, err)
 	}
 }
+
+func TestWikiCatalogHistoryRejectionLogsOnlySafeMetadata(t *testing.T) {
+	logs := captureAssistantDiagnosticLog(t)
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	provider := &privacyProvider{turn: turn}
+	_, _, err := provider.protectRequest(ctx, []Message{{
+		Role: "assistant",
+		ToolCalls: []ToolCall{{
+			ID:        "synthetic-identifier-never-log",
+			Name:      "wiki_get_category_index",
+			Arguments: `{"from":"synthetic-argument-never-log"}`,
+		}},
+	}}, WikiTools("retrieval"))
+	if !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("privacy rejection = %v", err)
+	}
+	output := logs.String()
+	if !strings.Contains(output, "role=assistant rejected_field=tool_call_arguments rejected_kind=unsupported_json tool_name=wiki_get_category_index") || strings.Contains(output, "never-log") {
+		t.Fatalf("unexpected privacy diagnostic: %s", output)
+	}
+}
