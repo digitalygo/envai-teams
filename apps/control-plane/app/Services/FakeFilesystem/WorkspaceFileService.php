@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\FakeFilesystem;
 
+use App\Rules\WorkspaceSkillContent;
 use App\Services\FakeFilesystem\Data\WorkspaceFileData;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
@@ -55,6 +56,7 @@ final class WorkspaceFileService
     public function create(string $workspaceId, string $path, string $content): void
     {
         $this->rejectManagedMutationPath($path);
+        WorkspaceSkillContent::requireDescription($path, $content);
         $this->ensureNotExisting($workspaceId, $path);
 
         $parent = dirname($path);
@@ -75,6 +77,7 @@ final class WorkspaceFileService
             $this->throwConflict('update');
         }
 
+        WorkspaceSkillContent::requireDescription($path, $content);
         $this->client->writeFile($workspaceId, $path, $content, true);
     }
 

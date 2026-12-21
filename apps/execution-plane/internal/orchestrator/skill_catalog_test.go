@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
 )
 
 func TestSkillCatalogUsesMetadataWithoutInjectingBodies(t *testing.T) {
@@ -103,5 +104,44 @@ func TestGenericWritePreservesWorkspaceSkillPermissions(t *testing.T) {
 	}
 	if len(fs.Snapshot()) != 0 {
 		t.Fatal("rejected skill write mutated workspace")
+	}
+}
+
+func TestAgentSkillWriteRequiresDescriptionButReadsLegacyBody(t *testing.T) {
+	const target = "/skills/legacy"
+	const legacy = "# Older skill"
+	fs := fakesystem.NewMemory("skills")
+	if err := fs.Preseed(map[string][]byte{target: []byte(legacy)}); err != nil {
+		t.Fatal(err)
+	}
+	rt := &Runtime{}
+	ctx := context.Background()
+	read := workspaceCall("read", skillReadToolName, map[string]string{"title": "legacy"})
+	result, _, failed, _ := rt.executeAgentTool(ctx, fs, nil, read, true)
+	if failed || result != legacy {
+		t.Fatalf("legacy read = %q, error %v", result, failed)
+	}
+	write := workspaceCall("write", "write", map[string]string{"path": target, "content": "# Edit without description"})
+	result, _, failed, _ = rt.executeAgentTool(ctx, fs, nil, write, true)
+	if !failed || !strings.Contains(result, "invalid_skill_description") {
+		t.Fatalf("legacy edit without description = %q, error %v", result, failed)
+	}
+	result, _, failed, _ = rt.executeAgentTool(ctx, fs, nil, read, true)
+	if failed || result != legacy {
+		t.Fatalf("rejected write changed legacy content: %q, error %v", result, failed)
+	}
+	const updated = "\xef\xbb\xbf---\ndescription: |-\n  Read this\n  ---\n  and this.\n---\n# Updated"
+	write = workspaceCall("correct", "write", map[string]string{"path": target, "content": updated})
+	result, _, failed, _ = rt.executeAgentTool(ctx, fs, nil, write, true)
+	if failed || result != "" {
+		t.Fatalf("corrected skill write = %q, error %v", result, failed)
+	}
+	if description := collectSkillCatalog(ctx, fs, nil); !strings.Contains(skillCatalogPrompt(true, description), "Read this --- and this.") {
+		t.Fatalf("accepted description missing from catalog: %+v", description)
+	}
+	for _, skill := range skills.List() {
+		if !fakesystem.ValidSkillDescription(skill.Description) {
+			t.Errorf("built-in %q lacks a valid description", skill.Name)
+		}
 	}
 }

@@ -396,6 +396,7 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 	team.Members[0].Agent.CanWriteSkills = true
 	resolver.team = team
 	resolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
+	updatedSkill := "---\ndescription: When updating workspace skills.\n---\nworkspace updated"
 	provider := newFakeProvider(
 		[]providerHandler{
 			respondUsage("", 1, 1, delegateCall("delegate", "Edit skills", "Try project and workspace writes", "researcher", "", false)),
@@ -405,7 +406,7 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 			respondUsage("", 1, 1,
 				ToolCall{ID: "write-project", Name: "write", Arguments: `{"path":"/skills/guide","content":"generic overwrite"}`},
 				ToolCall{ID: "skill-write-project", Name: "skill_write", Arguments: `{"title":"guide","content":"dedicated overwrite"}`},
-				ToolCall{ID: "write-workspace", Name: "write", Arguments: `{"path":"/skills/workspace-only","content":"workspace updated"}`},
+				workspaceCall("write-workspace", "write", map[string]string{"path": "/skills/workspace-only", "content": updatedSkill}),
 			),
 			func(_ context.Context, call providerCall) (ProviderResponse, error) {
 				results := toolResultsByCallID(call)
@@ -452,7 +453,7 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 	if _, found := snapshot["/skills/guide"]; found {
 		t.Fatal("project skill was copied into workspace filesystem")
 	}
-	if string(snapshot["/skills/workspace-only"]) != "workspace updated" {
+	if string(snapshot["/skills/workspace-only"]) != updatedSkill {
 		t.Errorf("workspace skill = %q, want updated workspace content", snapshot["/skills/workspace-only"])
 	}
 }

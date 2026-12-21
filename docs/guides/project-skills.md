@@ -27,7 +27,7 @@ Key runtime rules:
 | Field | Constraints |
 | --- | --- |
 | `name` | Required on `POST`, optional on `PUT`. 1 to 64 ASCII characters matching `^[a-z][a-z0-9_-]{0,63}$`. Must be unique within the project (`(project_id, name)`) and must not be one of the eight reserved built-in names (`filesystem`, `read_wiki`, `read_skills`, `memory`, `execute`, `server_tools`, `write_wiki`, `create_skills`). |
-| `description` | Optional and nullable on `POST` and `PUT`. Up to 65,535 Unicode characters with no NUL (`\0`) bytes. |
+| `description` | Required and non-blank on `POST`. On `PUT`, omit it only if the stored description is already non-blank; a legacy skill must receive a description before it can be saved. Valid UTF-8, up to 65,535 characters, without NUL (`\0`) bytes. |
 | `content` | Required on `POST`, optional (non-null when present) on `PUT`. Valid UTF-8 Markdown up to 65,535 Unicode characters with at least one non-whitespace character and no NUL (`\0`) bytes. Leading, trailing, and internal whitespace and line breaks are preserved verbatim. |
 | Prohibited body fields | `id`, `project_id`, `created_by_user_id`, `user_id`, `workspace_id`, `company_id`, `created_at`, and `updated_at` use Laravel `prohibited` validation: non-empty values are rejected with `422 Unprocessable Entity`, while null or empty values are ignored because store and update actions both whitelist only `name`, `description`, and `content`. Creation alone assigns `project_id` and nullable `created_by_user_id` from the trusted `ProjectContext`; updates never change either. |
 
@@ -98,7 +98,7 @@ If `{skill_id}` does not exist or belongs to another project, the endpoint retur
 
 ### 4. Update a project skill (`PUT /api/v1/projects/{project_id}/skills/{skill_id}`)
 
-`PUT` accepts partial updates (`name`, `description`, and `content` are each optional when updating):
+`PUT` accepts partial updates. Omit `description` to keep a valid existing description. Legacy skills can still be read; to update one without a description, supply it alongside any other changes:
 
 ```bash
 jq -n '{
@@ -136,7 +136,7 @@ unset ENVAI_API_KEY
 Signed-in users with project access can manage shared project skills in the web console at `/console/skills/?company=<cmp_id>&project=<prj_id>` (**Skill di progetto** in the sidebar):
 
 - Search skills by name, description, or Markdown content, or click **Crea skill** (`?skill=new`) to open the creation form.
-- Edit the skill name, optional description, and plain-text Markdown content in a `<Textarea>` (the console never renders skill Markdown as raw HTML and preserves whitespace).
+- Edit the skill name, required description, and plain-text Markdown content in a `<Textarea>` (the console never renders skill Markdown as raw HTML and preserves whitespace).
 - Badges (`Sola lettura per gli agenti`) indicate that agents read the skill without write access, while authorized human sessions can edit or delete it with confirmation.
 - Unsaved drafts and in-flight saves or deletes are guarded against accidental navigation or scope switching.
 

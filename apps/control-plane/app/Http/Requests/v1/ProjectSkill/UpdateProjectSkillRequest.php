@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\ProjectSkill;
 
 use App\Models\ProjectSkill;
+use App\Rules\SkillDescription;
 use App\Services\Tenancy\ProjectContext;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
@@ -37,17 +38,7 @@ final class UpdateProjectSkillRequest extends FormRequest
                     ->where('project_id', app(ProjectContext::class)->projectId())
                     ->ignore($this->route('skill_id'), 'id'),
             ],
-            'description' => [
-                'sometimes',
-                'nullable',
-                'string',
-                'max:65535',
-                static function (string $attribute, mixed $value, Closure $fail): void {
-                    if (is_string($value) && str_contains($value, "\0")) {
-                        $fail('The :attribute must not contain NUL bytes.');
-                    }
-                },
-            ],
+            'description' => ['sometimes', 'required', new SkillDescription],
             'content' => [
                 'sometimes',
                 'required',

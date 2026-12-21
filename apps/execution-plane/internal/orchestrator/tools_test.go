@@ -293,9 +293,8 @@ func TestExecuteSubagentToolSkills(t *testing.T) {
 	fs := fakesystem.NewMemory("wsp_1")
 	rt := &Runtime{}
 
-	content, _, isError, _ := rt.executeAgentTool(ctx, fs, nil, ToolCall{
-		Name: "write", Arguments: `{"path":"/skills/search.md","content":"cerca"}`,
-	}, true)
+	want := "---\ndescription: Find relevant information.\n---\ncerca"
+	content, _, isError, _ := rt.executeAgentTool(ctx, fs, nil, workspaceCall("write", "write", map[string]string{"path": "/skills/search.md", "content": want}), true)
 	if isError || content != "" {
 		t.Fatalf("authorized workspace write = %q, error=%v", content, isError)
 	}
@@ -307,8 +306,8 @@ func TestExecuteSubagentToolSkills(t *testing.T) {
 	if isError {
 		t.Fatalf("skill_read errored: %s", content)
 	}
-	if content != "cerca" {
-		t.Errorf("skill_read content = %q, want cerca", content)
+	if content != want {
+		t.Errorf("skill_read content = %q, want %q", content, want)
 	}
 
 }

@@ -73,6 +73,41 @@ describe('Create workspace file endpoint', function (): void {
         ]);
     });
 
+    it('requires a non-blank YAML string description when creating a skill file', function (): void {
+        [$user, $workspace] = WikiFixtures::humanTenant();
+        $prefix = '/workspaces/'.$workspace->getKey();
+        $fake = new FakeFilesystemHttpFake([], [$prefix]);
+        $url = "/api/v1/workspaces/{$workspace->getKey()}/files";
+
+        foreach ([
+            '# No frontmatter',
+            "---\ndescription: incomplete",
+            "---\nname: no-description\n---",
+            "---\ndescription: \"\u{00a0}\u{200B}\u{2003}\"\n---",
+            "---\ndescription: 123\n---",
+            "---\ndescription: [one, two]\n---",
+            "---\ndescription: first\ndescription: second\n---",
+            "---\nname: &label Example\ndescription: *label\n---",
+            "---\ndescription: !custom example\n---",
+            "---\ndescription: ".str_repeat('x', 8192)."\n---",
+        ] as $invalid) {
+            $this->actingAs($user)->postJson($url, ['path' => '/skills/new/SKILL.md', 'content' => $invalid])
+                ->assertUnprocessable()->assertJsonStructure(['error' => ['details' => ['content']]]);
+        }
+        $fake->assertCommandNotSent('write_file');
+
+        $valid = "\xef\xbb\xbf---\r\nname: review\r\ndescription: |-\r\n  Verify releases\r\n  ---\r\n  after building\r\n---\r\n# Review";
+        $this->actingAs($user)->postJson($url, ['path' => '/skills/new/SKILL.md', 'content' => $valid])->assertCreated();
+        $fake->assertCommandSent('write_file', [
+            'path' => $prefix.'/skills/new/SKILL.md',
+            'content_text' => $valid,
+            'overwrite' => false,
+        ]);
+
+        $this->actingAs($user)->postJson($url, ['path' => '/skills/old-layout.md', 'content' => '# Missing'])->assertUnprocessable();
+        $this->actingAs($user)->postJson($url, ['path' => '/skills/old-layout.md', 'content' => "---\ndescription: Helps with checkout.\n---\n# Save"])->assertCreated();
+    });
+
     it('creates MEMORY.md without a parent mkdir', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();

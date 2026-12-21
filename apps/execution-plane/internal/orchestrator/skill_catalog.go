@@ -61,14 +61,14 @@ func collectSkillCatalog(ctx context.Context, fs fakesystem.Filesystem, projects
 }
 
 func skillDescription(body []byte) string {
-	first, rest, ok := bytes.Cut(body, []byte("\n"))
+	first, rest, ok := bytes.Cut(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")), []byte("\n"))
 	if !ok || string(bytes.TrimSpace(first)) != "---" {
 		return ""
 	}
 	var header []byte
 	for len(rest) > 0 && len(header) < 8192 {
 		line, next, _ := bytes.Cut(rest, []byte("\n"))
-		if string(bytes.TrimSpace(line)) == "---" {
+		if string(bytes.TrimRight(bytes.TrimSuffix(line, []byte("\r")), " \t")) == "---" {
 			var meta struct {
 				Description string `yaml:"description"`
 			}

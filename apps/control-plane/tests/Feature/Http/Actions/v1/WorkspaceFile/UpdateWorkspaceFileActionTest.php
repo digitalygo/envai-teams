@@ -54,6 +54,28 @@ describe('Update workspace file endpoint', function (): void {
             ->assertJsonPath('data.content', 'new');
     });
 
+    it('keeps a legacy workspace skill readable but requires a description on save', function (): void {
+        [$user, $workspace] = WikiFixtures::humanTenant();
+        $prefix = '/workspaces/'.$workspace->getKey();
+        $path = '/skills/legacy.md';
+        $fake = new FakeFilesystemHttpFake([$prefix.$path => '# Legacy'], [$prefix, $prefix.'/skills']);
+        $url = "/api/v1/workspaces/{$workspace->getKey()}/files";
+        $this->actingAs($user)->getJson($url.'?path='.$path)->assertOk()
+            ->assertJsonPath('data.content', '# Legacy');
+
+        $this->putJson($url, ['path' => $path, 'content' => '# Missing description'])
+            ->assertUnprocessable()->assertJsonStructure(['error' => ['details' => ['content']]]);
+        $fake->assertCommandNotSent('write_file');
+
+        $valid = "---\ndescription: Use for upgrades.\n---\n# Repaired";
+        $this->putJson($url, ['path' => $path, 'content' => $valid])->assertOk();
+        $fake->assertCommandSent('write_file', [
+            'path' => $prefix.$path,
+            'content_text' => $valid,
+            'overwrite' => true,
+        ]);
+    });
+
     it('updates MEMORY.md within the cap', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();

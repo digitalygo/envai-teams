@@ -11,7 +11,7 @@ func TestRemoteWorkspaceFileRemovalUsesScopedReceipt(t *testing.T) {
 	producer := newMutationFakeProducer()
 	remote := mutationRemote(t, producer)
 	file := "/skills/example/SKILL.md"
-	if err := remote.Write(ctx, file, []byte("example")); err != nil {
+	if err := remote.Write(ctx, file, []byte("---\ndescription: Used in the removal test.\n---\nexample")); err != nil {
 		t.Fatal(err)
 	}
 	for _, invalid := range []string{"/skills", "/", "/artifact/skip", "/wiki/raw/skip", "/skills/../../workspaces/other/skip", "relative", "/skills/bad\\name"} {
@@ -31,7 +31,7 @@ func TestRemoteWorkspaceFileRemovalUsesScopedReceipt(t *testing.T) {
 	if err := remote.RemoveWorkspaceFile(ctx, file); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing file error: %v", err)
 	}
-	if err := remote.Write(ctx, file, []byte("example")); err != nil {
+	if err := remote.Write(ctx, file, []byte("---\ndescription: Used in the removal test.\n---\nexample")); err != nil {
 		t.Fatal(err)
 	}
 	producer.mode = "badpath"

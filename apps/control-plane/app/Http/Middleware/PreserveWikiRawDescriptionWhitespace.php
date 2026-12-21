@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Rules\WorkspaceSkillContent;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -25,6 +26,18 @@ final class PreserveWikiRawDescriptionWhitespace
         }
 
         if ($this->isProjectSkillRequest($request)) {
+            $payload = json_decode($request->getContent(), true);
+
+            if (is_array($payload)) {
+                $request->merge(array_intersect_key($payload, array_flip(['content', 'description'])));
+            }
+
+            return $next($request);
+        }
+
+        if (in_array($request->method(), ['POST', 'PUT'], true)
+            && preg_match('/\Aapi\/v1\/workspaces\/[^\/]+\/files\z/D', $request->path()) === 1
+            && WorkspaceSkillContent::isDefinitionPath($request->input('path'))) {
             $payload = json_decode($request->getContent(), true);
 
             if (is_array($payload) && array_key_exists('content', $payload)) {

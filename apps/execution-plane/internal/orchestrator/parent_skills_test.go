@@ -352,7 +352,7 @@ func TestRootWorkspaceToolsDoNotUnlockLegacyTools(t *testing.T) {
 	var offered []string
 	var results map[string]string
 	provider := rootSkillProvider(&offered, &results, []ToolCall{
-		{ID: "write", Name: "write", Arguments: `{"path":"/skills/shared","content":"overwrite"}`},
+		workspaceCall("write", "write", map[string]string{"path": "/skills/shared", "content": "---\ndescription: Used in the root workspace test.\n---\noverwrite"}),
 		{ID: "skill-write", Name: "skill_write", Arguments: `{"title":"shared","content":"overwrite"}`},
 		{ID: "read", Name: "read", Arguments: `{"path":"/MEMORY.md"}`},
 		{ID: "list", Name: "list", Arguments: `{"path":"/skills"}`},

@@ -210,6 +210,14 @@ func (rt *Runtime) executeAgentTool(ctx context.Context, fs fakesystem.Filesyste
 		if denied, blocked := workspaceSkillWriteDenied(path, canWriteSkills); blocked {
 			return denied, kind, true, nil
 		}
+		if title, _ := fakesystem.WorkspaceSkillTitle(path); title != "" {
+			if projects, ok := fs.(interface{ IsProjectSkill(string) bool }); ok && projects.IsProjectSkill(title) {
+				return writeFileError(path, fakesystem.ErrReadOnly), kind, true, nil
+			}
+		}
+		if err := fakesystem.ValidateWorkspaceSkillWrite(path, []byte(content)); err != nil {
+			return StructuredToolError("invalid_skill_description", err.Error()), kind, true, nil
+		}
 		if err := fs.Write(ctx, path, []byte(content)); err != nil {
 			return writeFileError(path, err), kind, true, nil
 		}
