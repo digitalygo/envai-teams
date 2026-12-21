@@ -148,12 +148,15 @@ describe('FullStatus', () => {
 
 describe('BrandMark', () => {
   it('renders the product identity in both tones', () => {
-    const { rerender } = renderWithProviders(<BrandMark />);
+    const { container, rerender } = renderWithProviders(<BrandMark />);
     expect(screen.getByText(commonMessages.brand.name)).toBeInTheDocument();
-    expect(screen.getByText('E')).toHaveClass('text-accent-mark-contrast');
+    expect(container.querySelector('img')).toHaveAttribute('src', '/console/brand/envai-logo.svg');
+    expect(container.querySelector('img')).toHaveAttribute('alt', '');
+    expect(screen.getByText(commonMessages.brand.product)).toHaveClass('text-ink-muted');
 
     rerender(<BrandMark tone="dark" />);
-    expect(screen.getByText(commonMessages.brand.product)).toBeInTheDocument();
+    expect(container.querySelector('img')).toHaveAttribute('src', '/console/brand/envai-logo.svg');
+    expect(screen.getByText(commonMessages.brand.product)).toHaveClass('text-page/75');
   });
 });
 

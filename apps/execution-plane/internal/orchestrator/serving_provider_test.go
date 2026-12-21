@@ -27,12 +27,18 @@ func TestServingProviderRecordedFromActualSelectedEndpoint(t *testing.T) {
 					t.Error("did not request routing metadata")
 				}
 				if !scenario.stream {
-					fmt.Fprintf(w, `{"id":"req","choices":[{"message":{"content":"ok"}}],%s}`, metadata)
+					if _, err := fmt.Fprintf(w, `{"id":"req","choices":[{"message":{"content":"ok"}}],%s}`, metadata); err != nil {
+						t.Errorf("write mock OpenRouter response: %v", err)
+					}
 					return
 				}
-				fmt.Fprintf(w, "data: {\"id\":\"req\",%s,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n", metadata)
+				if _, err := fmt.Fprintf(w, "data: {\"id\":\"req\",%s,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n", metadata); err != nil {
+					t.Errorf("write mock OpenRouter response: %v", err)
+				}
 				if scenario.finish {
-					fmt.Fprint(w, "data: [DONE]\n\n")
+					if _, err := fmt.Fprint(w, "data: [DONE]\n\n"); err != nil {
+						t.Errorf("write mock OpenRouter response: %v", err)
+					}
 				}
 			}))
 			defer server.Close()
