@@ -1,5 +1,4 @@
 import re
-import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -17,14 +16,7 @@ WORKFLOW_FILES = (
     "release.yml",
     "trigger-build.yml",
 )
-SMOKE_WORKFLOW_FILES = ("self-hosted-runner-smoke.yml",)
 PROTECTED_SECURITY_WORKFLOW_FILES = ("dev-candidate-publish.yml", "weekly-vulnerability-monitoring.yml")
-SMOKE_WORKFLOW = SMOKE_WORKFLOW_FILES[0]
-SMOKE_RUNNER_GROUP = "ci-contabo"
-SMOKE_RUNNER_NAME = "ci-contabo-01"
-SMOKE_RUNNER_LABELS = ("self-hosted", "Linux", "X64", "ci-contabo")
-SMOKE_SUCCESS_MARKER = "self-hosted runner smoke test passed"
-BASH = shutil.which("bash") or "/bin/bash"
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
     "console-ci.yml": 1,
@@ -226,25 +218,6 @@ def job_names(text: str) -> list[str]:
     return re.findall(r"(?m)^  ([a-z0-9_-]+):$", workflow_section(text, "jobs"))
 
 
-def workflow_run_script(text: str) -> str:
-    job_block = extract_job_block(text, "smoke-test")
-    lines = job_block.splitlines()
-    for index, line in enumerate(lines):
-        if line.strip() != "run: |":
-            continue
-        run_indent = len(line) - len(line.lstrip(" "))
-        script_lines: list[str] = []
-        for script_line in lines[index + 1:]:
-            if script_line.strip() == "":
-                script_lines.append("")
-                continue
-            if len(script_line) - len(script_line.lstrip(" ")) <= run_indent:
-                break
-            script_lines.append(script_line)
-        return textwrap.dedent("\n".join(script_lines)).strip("\n") + "\n"
-    raise ValueError("run block not found")
-
-
 class TestRunnerLabels(unittest.TestCase):
     def test_all_workflow_jobs_pin_ubuntu_24_04(self):
         total = 0
@@ -253,7 +226,12 @@ class TestRunnerLabels(unittest.TestCase):
             labels = runner_labels(read_workflow(name))
             self.assertEqual(RUNNER_LABEL_COUNTS[name], len(labels), name)
             total += len(labels)
-        self.assertEqual(15, total)
+        for name in PROTECTED_SECURITY_WORKFLOW_FILES:
+            path = WORKFLOWS_DIR / name
+            self.assertEqual([], runner_violations(path), name)
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"self-hosted|ci-contabo")
+            total += len(runner_labels(read_workflow(name)))
+        self.assertEqual(18, total)
 
     def test_no_workflow_uses_ubuntu_latest(self):
         for name in WORKFLOW_FILES:
@@ -261,249 +239,7 @@ class TestRunnerLabels(unittest.TestCase):
 
     def test_workflow_directory_contains_only_the_owned_files(self):
         discovered = sorted(path.name for path in WORKFLOWS_DIR.glob("*.yml"))
-        self.assertEqual(sorted(WORKFLOW_FILES + SMOKE_WORKFLOW_FILES + PROTECTED_SECURITY_WORKFLOW_FILES), discovered)
-
-
-class TestSelfHostedRunnerSmokeWorkflowContract(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.text = read_workflow(SMOKE_WORKFLOW)
-        cls.job = extract_job_block(cls.text, "smoke-test")
-
-    def test_workflow_is_manual_dispatch_only(self):
-        self.assertEqual("on:\n  workflow_dispatch:", workflow_section(self.text, "on"))
-        self.assertNotRegex(
-            self.text,
-            r"(?m)^  (?:push|pull_request|schedule|workflow_call|repository_dispatch|workflow_run):",
-        )
-
-    def test_workflow_denies_all_token_permissions(self):
-        self.assertEqual("permissions: {}", workflow_section(self.text, "permissions"))
-        self.assertEqual(1, len(re.findall(r"(?m)^\s*permissions:", self.text)))
-        self.assertNotIn("token", self.text.lower())
-
-    def test_workflow_has_one_job_on_exact_runner_group_and_labels(self):
-        self.assertEqual(["smoke-test"], job_names(self.text))
-        self.assertEqual(1, self.text.count("runs-on:"))
-        expected_runner = "\n".join(
-            (
-                "    runs-on:",
-                f"      group: {SMOKE_RUNNER_GROUP}",
-                "      labels:",
-                *(f"        - {label}" for label in SMOKE_RUNNER_LABELS),
-            )
-        )
-        self.assertIn(expected_runner, self.job)
-
-    def test_workflow_is_bounded_and_does_not_cancel_other_runs(self):
-        self.assertEqual(
-            "\n".join(
-                (
-                    "concurrency:",
-                    "  group: self-hosted-runner-smoke-test",
-                    "  cancel-in-progress: false",
-                )
-            ),
-            workflow_section(self.text, "concurrency"),
-        )
-        timeouts = re.findall(r"(?m)^    timeout-minutes:\s*(\d+)$", self.job)
-        self.assertEqual(1, len(timeouts))
-        self.assertLessEqual(int(timeouts[0]), 3)
-
-    def test_workflow_has_no_actions_secrets_or_dangerous_configuration(self):
-        for token in (
-            "uses:",
-            "checkout",
-            "secrets",
-            "token",
-            "container:",
-            "services:",
-            "environment:",
-            "needs:",
-            "env:",
-            "defaults:",
-            "sudo",
-            "docker",
-            "apt-get",
-            "apt ",
-            "dnf ",
-            "yum ",
-            "apk ",
-            "curl",
-            "wget",
-            "pip install",
-            "npm install",
-            "composer",
-            "go install",
-            "go build",
-            "go test",
-            "git clone",
-            "git fetch",
-            "git pull",
-            "ssh",
-            "scp",
-            "deploy",
-            "make ",
-            "build",
-            "install",
-        ):
-            self.assertNotIn(token, self.text.lower())
-        self.assertNotIn("${{", self.text)
-        self.assertNotIn("$GITHUB_WORKSPACE", self.text)
-        self.assertNotIn("github.workspace", self.text)
-
-    def test_workflow_run_step_is_fixed_bash_and_ends_with_success_marker(self):
-        script = workflow_run_script(self.text)
-        self.assertEqual(1, self.job.count("      - name:"))
-        self.assertEqual(1, self.job.count("run: |"))
-        self.assertIn("set -euo pipefail", script)
-        self.assertIn(SMOKE_SUCCESS_MARKER, script)
-        self.assertEqual(f'echo "{SMOKE_SUCCESS_MARKER}"', script.rstrip().splitlines()[-1])
-        for expected in (
-            "required_runner_name=ci-contabo-01",
-            "runner_name=${RUNNER_NAME:-}",
-            'if [[ "${kernel_name}" != "Linux" ]]',
-            'if [[ "${machine}" != "x86_64" ]]',
-            'if [[ "${runner_user}" != "github-runner" ]]',
-            'if [[ "${runner_uid}" == "0" ]]',
-            "git_version=$(git --version 2>&1)",
-            "python_version=$(python3 --version 2>&1)",
-        ):
-            self.assertIn(expected, script)
-        for forbidden in (
-            "printenv",
-            "hostname",
-            "systemctl",
-            "journalctl",
-            "ps aux",
-            "ps -",
-            "cat /etc",
-            "env\n",
-            "id\n",
-        ):
-            self.assertNotIn(forbidden, script)
-
-
-class TestSelfHostedRunnerSmokeExecution(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.script = workflow_run_script(read_workflow(SMOKE_WORKFLOW))
-
-    def setUp(self):
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary_directory.cleanup)
-        self.bin_directory = Path(self.temporary_directory.name)
-        self.install_commands()
-
-    def write_command(self, name: str, body: str) -> None:
-        command = self.bin_directory / name
-        command.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-        command.chmod(0o755)
-
-    def install_commands(self) -> None:
-        self.write_command(
-            "uname",
-            """case "$1" in
-  -s) printf '%s\\n' "${FIXTURE_UNAME_S:-Linux}" ;;
-  -m) printf '%s\\n' "${FIXTURE_UNAME_M:-x86_64}" ;;
-  *) exit 2 ;;
-esac""",
-        )
-        self.write_command(
-            "id",
-            """case "$1" in
-  -un) printf '%s\\n' "${FIXTURE_USER:-github-runner}" ;;
-  -u) printf '%s\\n' "${FIXTURE_UID:-1001}" ;;
-  *) exit 2 ;;
-esac""",
-        )
-        self.write_command("git", """printf '%s\\n' 'git version 2.47.3'""")
-        self.write_command("python3", """printf '%s\\n' 'Python 3.14.7'""")
-
-    def run_script(self, overrides: dict[str, str | None] | None = None):
-        environment = {
-            "PATH": str(self.bin_directory),
-            "RUNNER_NAME": SMOKE_RUNNER_NAME,
-        }
-        for name, value in (overrides or {}).items():
-            if value is None:
-                environment.pop(name, None)
-            else:
-                environment[name] = value
-        return subprocess.run(
-            [BASH, "-c", self.script],
-            capture_output=True,
-            text=True,
-            env=environment,
-            timeout=10,
-            check=False,
-        )
-
-    def assert_failed_closed(
-        self,
-        result: subprocess.CompletedProcess[str],
-        expected_error: str | None = None,
-    ) -> None:
-        self.assertNotEqual(0, result.returncode, result.stderr)
-        self.assertNotIn(SMOKE_SUCCESS_MARKER, result.stdout)
-        if expected_error is not None:
-            self.assertIn(expected_error, result.stderr)
-
-    def test_actual_inline_script_passes_with_expected_identity(self):
-        result = self.run_script()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn(SMOKE_SUCCESS_MARKER, result.stdout)
-        self.assertEqual(SMOKE_SUCCESS_MARKER, result.stdout.rstrip().splitlines()[-1])
-        self.assertIn(f"runner name: {SMOKE_RUNNER_NAME}", result.stdout)
-        self.assertIn("kernel: Linux", result.stdout)
-        self.assertIn("machine: x86_64", result.stdout)
-        self.assertIn("service user: github-runner", result.stdout)
-        self.assertIn("service uid: 1001", result.stdout)
-        self.assertIn("git version 2.47.3", result.stdout)
-        self.assertIn("Python 3.14.7", result.stdout)
-
-    def test_actual_inline_script_rejects_wrong_runner_name(self):
-        result = self.run_script({"RUNNER_NAME": "ci-contabo-02"})
-        self.assert_failed_closed(result, "unexpected runner name")
-
-    def test_actual_inline_script_rejects_unset_or_empty_runner_name(self):
-        for runner_name in (None, ""):
-            with self.subTest(runner_name=runner_name):
-                result = self.run_script({"RUNNER_NAME": runner_name})
-                self.assert_failed_closed(result, "RUNNER_NAME is not set")
-
-    def test_actual_inline_script_rejects_wrong_operating_system(self):
-        result = self.run_script({"FIXTURE_UNAME_S": "Darwin"})
-        self.assert_failed_closed(result, "unexpected kernel")
-
-    def test_actual_inline_script_rejects_wrong_architecture(self):
-        result = self.run_script({"FIXTURE_UNAME_M": "aarch64"})
-        self.assert_failed_closed(result, "unexpected architecture")
-
-    def test_actual_inline_script_rejects_wrong_service_user(self):
-        result = self.run_script({"FIXTURE_USER": "root"})
-        self.assert_failed_closed(result, "unexpected service user")
-
-    def test_actual_inline_script_rejects_root_user_id(self):
-        result = self.run_script({"FIXTURE_UID": "0"})
-        self.assert_failed_closed(result, "service user must not be root")
-
-    def test_actual_inline_script_fails_closed_when_tools_are_missing_or_failing(self):
-        scenarios = (
-            ("git", None),
-            ("python3", "exit 9"),
-            ("uname", None),
-            ("id", "exit 7"),
-        )
-        for command, replacement in scenarios:
-            with self.subTest(command=command):
-                self.install_commands()
-                if replacement is None:
-                    (self.bin_directory / command).unlink()
-                else:
-                    self.write_command(command, replacement)
-                result = self.run_script()
-                self.assert_failed_closed(result)
+        self.assertEqual(sorted(WORKFLOW_FILES + PROTECTED_SECURITY_WORKFLOW_FILES), discovered)
 
 
 class TestSetupGoCache(unittest.TestCase):

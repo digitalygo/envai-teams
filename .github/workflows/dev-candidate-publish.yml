@@ -12,9 +12,7 @@ concurrency:
 jobs:
   build:
     if: github.repository == 'digitalygo/envai-teams' && github.ref == 'refs/heads/dev' && github.ref_protected
-    runs-on:
-      group: ci-contabo
-      labels: [self-hosted, Linux, X64, ci-contabo]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -36,9 +34,9 @@ jobs:
         run: |
           set -euo pipefail
           for tool in docker python3; do
-            command -v "$tool" >/dev/null || { echo "::error::ci-contabo is missing $tool"; exit 1; }
+            command -v "$tool" >/dev/null || { echo "::error::GitHub-hosted Ubuntu runner is missing $tool"; exit 1; }
           done
-          docker info >/dev/null || { echo "::error::Docker engine is not available on ci-contabo"; exit 1; }
+          docker info >/dev/null || { echo "::error::Docker engine is not available on the GitHub-hosted Ubuntu runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
@@ -149,9 +147,7 @@ jobs:
   promote:
     needs: build
     if: github.repository == 'digitalygo/envai-teams' && github.ref == 'refs/heads/dev' && github.ref_protected
-    runs-on:
-      group: ci-contabo
-      labels: [self-hosted, Linux, X64, ci-contabo]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -161,9 +157,9 @@ jobs:
         run: |
           set -euo pipefail
           for tool in docker python3; do
-            command -v "$tool" >/dev/null || { echo "::error::ci-contabo is missing $tool"; exit 1; }
+            command -v "$tool" >/dev/null || { echo "::error::GitHub-hosted Ubuntu runner is missing $tool"; exit 1; }
           done
-          docker info >/dev/null || { echo "::error::Docker engine is not available on ci-contabo"; exit 1; }
+          docker info >/dev/null || { echo "::error::Docker engine is not available on the GitHub-hosted Ubuntu runner"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
