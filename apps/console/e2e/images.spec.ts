@@ -137,13 +137,13 @@ test.describe('Immagini e generatore', () => {
       });
     });
 
-    const svgFavicon = await request.get('/console/icon.svg');
-    expect(svgFavicon.status()).toBe(200);
-    const icoFavicon = await request.get('/console/favicon.ico');
-    expect(icoFavicon.status()).toBe(200);
-
     await page.goto('/console/images/');
     await expect(page).toHaveTitle('Envai Teams');
+
+    const faviconPath = '/console/brand/favicon.ico';
+    await expect(page.locator('head link[rel="icon"]')).toHaveAttribute('href', faviconPath);
+    const favicon = await request.get(faviconPath);
+    expect(favicon.status()).toBe(200);
 
     await expect(page.getByRole('heading', { name: 'Immagini' })).toBeVisible();
     await expect(page.getByText(primaryRow.id)).toBeVisible();
