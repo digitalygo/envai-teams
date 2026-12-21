@@ -2,6 +2,7 @@
 
 import { useTranslations } from 'next-intl';
 import { FileText, Folder, Plus, Search } from 'lucide-react';
+import { workspaceEntryLabel } from '@/lib/filesystem/paths';
 import type { WorkspaceFile } from '@/lib/filesystem/schemas';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
@@ -92,7 +93,7 @@ export function DirectoryListing({
                   <FileText aria-hidden="true" className="size-4 shrink-0 text-ink-muted" />
                 )}
                 <span className="min-w-0 flex-1 break-words text-sm font-medium text-ink">
-                  {entry.name}
+                  {workspaceEntryLabel(entry.path, entry.name, t('wikiPages'))}
                 </span>
                 <span className="shrink-0 text-xs text-ink-muted">
                   {entry.type === 'directory' ? t('types.folder') : t('types.file')}

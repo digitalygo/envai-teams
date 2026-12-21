@@ -23,7 +23,7 @@ func workspaceRemovalPath(p string) (string, error) {
 	if err != nil || strings.ContainsAny(p, "\\\x00\r\n") {
 		return "", ErrInvalidPath
 	}
-	if clean == "/" || clean == SkillsDir || clean == WikiDir || clean == ArtifactDir || IsManagedNamespace(clean) {
+	if clean == "/" || clean == SkillsDir || clean == ArtifactDir || isWorkspaceWikiPath(clean) {
 		return "", ErrReadOnly
 	}
 	if IsArtifactDescendant(clean) {

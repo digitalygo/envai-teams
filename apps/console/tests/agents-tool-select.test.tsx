@@ -66,7 +66,14 @@ describe('toolSelectOptions', () => {
     const options = toolSelectOptions({ projectTools: [], storedEntries: [] });
     expect(options.map((option) => option.value)).toEqual([...builtinToolNames]);
     expect(options.map((option) => option.value)).toEqual(
-      expect.arrayContaining(['read', 'execute', 'wiki_write', 'skill_read', 'exa_search', 'cron']),
+      expect.arrayContaining([
+        'read',
+        'execute',
+        'delete_file',
+        'skill_read',
+        'exa_search',
+        'cron',
+      ]),
     );
   });
 
@@ -76,23 +83,38 @@ describe('toolSelectOptions', () => {
       'list',
       'stat',
       'write',
+      'delete_file',
       'execute',
-      'wiki_read',
-      'wiki_ls',
-      'wiki_write',
       'skill_read',
-      'skill_list',
-      'skill_write',
       'exa_search',
       'exa_contents',
       'calculator',
       'convert_units',
       'cron',
+      'generate_image',
+      'register_artifact',
       'delegate_task',
       'set_chat_title',
     ];
     const options = toolSelectOptions({ projectTools: [], storedEntries: [] });
     expect(options).toEqual(expectedBuiltinTools.map((value) => ({ value, label: value })));
+  });
+
+  it('does not reoffer retired tools from stored preferences', () => {
+    const storedEntries = [
+      { name: 'wiki_read' },
+      { name: 'wiki_ls' },
+      { name: 'wiki_write' },
+      { name: 'skill_list' },
+      { name: 'skill_write' },
+      { name: 'delete_artifact' },
+      { name: 'read' },
+    ];
+    expect(
+      toolSelectOptions({ projectTools: [], storedEntries }).map((option) => option.value),
+    ).toEqual([...builtinToolNames]);
+    expect(selectedToolNames(storedEntries)).toEqual(['read']);
+    expect(reconcileToolEntries(storedEntries, ['wiki_read', 'read'])).toEqual([{ name: 'read' }]);
   });
 
   it('keeps stored unknown names and server project tools and drops client project tools', () => {

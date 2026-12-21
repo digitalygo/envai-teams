@@ -55,17 +55,17 @@ func TestBuildSubagentToolsGating(t *testing.T) {
 		def     AgentDefinition
 		want    string
 	}{
-		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_file, execute, wiki_read, wiki_ls, wiki_write, skill_read"},
-		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, wiki_read, skill_read"},
-		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, delete_file, execute, wiki_write"},
-		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_file, wiki_read, wiki_ls, wiki_write, skill_read"},
+		{"all tools", full, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_file, execute, skill_read"},
+		{"read only", subagent.PermissionSet{"read": true}, AgentDefinition{}, "read, skill_read"},
+		{"write and execute", subagent.PermissionSet{"write": true, "execute": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "write, delete_file, execute"},
+		{"no code", subagent.PermissionSet{"read": true, "list": true, "stat": true, "write": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, list, stat, write, delete_file, skill_read"},
 		{"false values denied", subagent.PermissionSet{"read": false, "execute": true}, AgentDefinition{}, "execute"},
 		{"empty set", subagent.PermissionSet{}, AgentDefinition{}, ""},
 		{"nil set", nil, AgentDefinition{}, ""},
 		{"write perm without knowledge flag", subagent.PermissionSet{"write": true}, AgentDefinition{}, "write, delete_file"},
-		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, delete_file, wiki_write"},
+		{"write perm with knowledge only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteKnowledge: true}, "write, delete_file"},
 		{"write perm with skills only", subagent.PermissionSet{"write": true}, AgentDefinition{CanWriteSkills: true}, "write, delete_file"},
-		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, wiki_read, skill_read"},
+		{"read perm flags do not unlock write tools", subagent.PermissionSet{"read": true}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, "read, skill_read"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,14 +89,13 @@ func TestBuildSubagentToolsKinds(t *testing.T) {
 	tools := buildSubagentTools(nil, nil, subagent.PermissionSet{
 		"read": true, "list": true, "stat": true, "write": true, "execute": true,
 	}, AgentDefinition{CanWriteKnowledge: true, CanWriteSkills: true}, nil)
-	if len(tools) != 10 {
-		t.Fatalf("tool count = %d, want 10", len(tools))
+	if len(tools) != 7 {
+		t.Fatalf("tool count = %d, want 7", len(tools))
 	}
 	wantKinds := map[string]string{
 		"read": ToolKindKnowledge, "list": ToolKindKnowledge,
 		"stat": ToolKindKnowledge, "write": ToolKindKnowledge,
-		"execute":   ToolKindCode,
-		"wiki_read": ToolKindKnowledge, "wiki_ls": ToolKindKnowledge, "wiki_write": ToolKindKnowledge,
+		"execute":    ToolKindCode,
 		"skill_read": ToolKindKnowledge, "delete_file": ToolKindKnowledge,
 	}
 	for i, tool := range tools {
@@ -288,55 +287,13 @@ func TestExecuteSubagentToolKnowledge(t *testing.T) {
 // tools against an in-memory filesystem: writes land under the canonical
 // /wiki and /skills prefixes, reads return the content and lists enumerate
 // the pages, plus the argument and nil-filesystem error paths.
-func TestExecuteSubagentToolWikiSkills(t *testing.T) {
+func TestExecuteSubagentToolSkills(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fs := fakesystem.NewMemory("wsp_1")
 	rt := &Runtime{}
 
-	// wiki_write -> canonical /wiki path.
-	content, kind, isError, usage := rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_write", Arguments: `{"page":"alpha.md","content":"alpha"}`,
-	})
-	if isError {
-		t.Fatalf("wiki_write errored: %s", content)
-	}
-	if content != "" {
-		t.Errorf("wiki_write content = %q, want empty (POSIX write_file)", content)
-	}
-	if kind != ToolKindKnowledge {
-		t.Errorf("wiki_write kind = %q, want knowledge", kind)
-	}
-	if usage != nil {
-		t.Errorf("wiki_write usage = %v, want nil", usage)
-	}
-
-	// wiki_read round trip via the canonical prefix.
-	content, kind, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_read", Arguments: `{"page":"alpha.md"}`,
-	})
-	if isError {
-		t.Fatalf("wiki_read errored: %s", content)
-	}
-	if content != "alpha" {
-		t.Errorf("wiki_read content = %q, want alpha", content)
-	}
-	if kind != ToolKindKnowledge {
-		t.Errorf("wiki_read kind = %q, want knowledge", kind)
-	}
-
-	// wiki_ls enumerates the pages.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_ls", Arguments: `{}`,
-	})
-	if isError {
-		t.Fatalf("wiki_ls errored: %s", content)
-	}
-	if content != "alpha.md" {
-		t.Errorf("wiki_ls content = %q, want alpha.md", content)
-	}
-
-	content, _, isError, _ = rt.executeAgentTool(ctx, fs, nil, ToolCall{
+	content, _, isError, _ := rt.executeAgentTool(ctx, fs, nil, ToolCall{
 		Name: "write", Arguments: `{"path":"/skills/search.md","content":"cerca"}`,
 	}, true)
 	if isError || content != "" {
@@ -354,25 +311,6 @@ func TestExecuteSubagentToolWikiSkills(t *testing.T) {
 		t.Errorf("skill_read content = %q, want cerca", content)
 	}
 
-	// A missing /wiki directory reports the POSIX ls error.
-	empty := fakesystem.NewMemory("wsp_2")
-	content, _, isError, _ = rt.executeSubagentTool(ctx, empty, nil, ToolCall{Name: "wiki_ls", Arguments: `{}`})
-	if !isError || !strings.Contains(content, "No such file or directory") {
-		t.Fatalf("wiki_ls (missing dir) = %q (isError=%v), want ls: cannot access error", content, isError)
-	}
-	// read of a missing page maps the sentinel to not_found.
-	content, kind, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_read", Arguments: `{"page":"missing.md"}`,
-	})
-	if !isError {
-		t.Fatal("wiki_read of missing page: want error")
-	}
-	if !strings.Contains(content, "No such file or directory") {
-		t.Errorf("wiki_read missing error = %q, want No such file or directory", content)
-	}
-	if kind != ToolKindKnowledge {
-		t.Errorf("wiki_read missing kind = %q, want knowledge", kind)
-	}
 }
 
 // TestExecuteSubagentToolHardcodedSkills covers the readonly, in-code
@@ -436,34 +374,18 @@ func TestExecuteSubagentToolHardcodedSkills(t *testing.T) {
 	}
 }
 
-func TestExecuteSubagentToolWikiSkillsInvalidArgs(t *testing.T) {
+func TestExecuteSubagentToolSkillsInvalidArgs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fs := fakesystem.NewMemory("wsp_1")
 	rt := &Runtime{}
 
-	// Missing page.
-	content, _, isError, _ := rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_read", Arguments: `{}`,
-	})
-	if !isError || !strings.Contains(content, "page is required") {
-		t.Errorf("wiki_read missing page error = %q, want page is required", content)
-	}
-
 	// Missing name.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
+	content, _, isError, _ := rt.executeSubagentTool(ctx, fs, nil, ToolCall{
 		Name: "skill_read", Arguments: `{}`,
 	})
 	if !isError || !strings.Contains(content, "title is required") {
 		t.Errorf("skill_read missing name error = %q, want title is required", content)
-	}
-
-	// wiki_write without content.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_write", Arguments: `{"page":"a.md"}`,
-	})
-	if !isError || !strings.Contains(content, "content is required") {
-		t.Errorf("wiki_write missing content error = %q, want content is required", content)
 	}
 
 	// skill_write without content.
@@ -474,27 +396,6 @@ func TestExecuteSubagentToolWikiSkillsInvalidArgs(t *testing.T) {
 		t.Errorf("retired skill_write error = %q, want unknown_tool", content)
 	}
 
-	// Empty content is rejected too.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, fs, nil, ToolCall{
-		Name: "wiki_write", Arguments: `{"page":"a.md","content":""}`,
-	})
-	if !isError || !strings.Contains(content, "content is required") {
-		t.Errorf("wiki_write empty content error = %q, want content is required", content)
-	}
-
-	// nil filesystem reports not configured for the dedicated tools.
-	content, _, isError, _ = rt.executeSubagentTool(ctx, nil, nil, ToolCall{
-		Name: "wiki_read", Arguments: `{"page":"a.md"}`,
-	})
-	if !isError || !strings.Contains(content, "filesystem not configured") {
-		t.Errorf("nil fs wiki_read error = %q, want filesystem not configured", content)
-	}
-	content, _, isError, _ = rt.executeSubagentTool(ctx, nil, nil, ToolCall{
-		Name: "wiki_ls", Arguments: `{}`,
-	})
-	if !isError || !strings.Contains(content, "filesystem not configured") {
-		t.Errorf("nil fs wiki_ls error = %q, want filesystem not configured", content)
-	}
 	content, _, isError, _ = rt.executeSubagentTool(ctx, nil, nil, ToolCall{
 		Name: "skill_list", Arguments: `{}`,
 	})
@@ -779,15 +680,15 @@ func TestChildKnowledgeToolEndToEnd(t *testing.T) {
 		t.Fatalf("child call count = %d, want 2 (tool turn + final)", len(childCalls))
 	}
 	childTools := childCalls[0].tools
-	if len(childTools) != 3 {
-		t.Fatalf("child tools = %+v, want [read wiki_read skill_read]", childTools)
+	if len(childTools) != 2 {
+		t.Fatalf("child tools = %+v, want [read skill_read]", childTools)
 	}
 	gotNames := make([]string, len(childTools))
 	for i, tool := range childTools {
 		gotNames[i] = tool.Name
 	}
-	if joined := strings.Join(gotNames, ", "); joined != "read, wiki_read, skill_read" {
-		t.Errorf("child tools = [%s], want [read, wiki_read, skill_read]", joined)
+	if joined := strings.Join(gotNames, ", "); joined != "read, skill_read" {
+		t.Errorf("child tools = [%s], want [read, skill_read]", joined)
 	}
 	toolMsgs := toolMessages(childCalls[1])
 	if len(toolMsgs) != 1 || !strings.Contains(toolMsgs[0].Content, "memory content") {

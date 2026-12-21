@@ -294,10 +294,8 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"wiki_delete_artifact":            true,
 	"wiki_get_category_index":         true,
 	"wiki_list_categories":            true,
-	"wiki_ls":                         true,
 	"wiki_mutation_status":            true,
 	"wiki_query_category_index":       true,
-	"wiki_read":                       true,
 	"wiki_read_artifact":              true,
 	"wiki_read_source":                true,
 	"wiki_remove_artifact_reference":  true,
@@ -305,7 +303,6 @@ var fixedPrivacyToolAllowlist = map[string]bool{
 	"wiki_search_artifacts":           true,
 	"wiki_update_artifact":            true,
 	"wiki_upsert_raw_reference":       true,
-	"wiki_write":                      true,
 	"write":                           true,
 }
 

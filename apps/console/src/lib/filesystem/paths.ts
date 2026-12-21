@@ -81,6 +81,10 @@ export function childFilePath(directoryPath: string, name: string): string {
   return validateFilePath(path, false) === null ? path : '';
 }
 
+export function workspaceEntryLabel(path: string, name: string, wikiPagesLabel: string): string {
+  return path === '/wiki/artifacts' ? wikiPagesLabel : name;
+}
+
 export function filePathBreadcrumbs(path: string): Array<{ label: string; path: string }> {
   const breadcrumbs = [{ label: '/', path: '/' }];
   if (path === '/') {

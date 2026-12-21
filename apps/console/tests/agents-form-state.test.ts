@@ -225,8 +225,8 @@ describe('agentUpdatePayload', () => {
 
 describe('tool entry helpers', () => {
   it('renames an entry while keeping its extra properties', () => {
-    const renamed = renameToolEntry(testAgentPrimary.tools_enabled, 1, 'wiki_ls');
-    expect(renamed[1]).toEqual({ name: 'wiki_ls', source: 'kept' });
+    const renamed = renameToolEntry(testAgentPrimary.tools_enabled, 1, 'wiki_list_categories');
+    expect(renamed[1]).toEqual({ name: 'wiki_list_categories', source: 'kept' });
     expect(renamed[0]).toEqual({ name: 'read' });
   });
 

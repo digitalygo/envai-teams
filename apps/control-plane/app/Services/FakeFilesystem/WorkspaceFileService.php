@@ -24,7 +24,7 @@ final class WorkspaceFileService
 
     public function index(string $workspaceId, string $path): array
     {
-        if ($this->isManagedReadPath($path)) {
+        if ($this->isWikiPath($path)) {
             return $this->managedReader()->index($workspaceId, $path);
         }
 
@@ -80,17 +80,17 @@ final class WorkspaceFileService
 
     public function destroy(string $workspaceId, string $path, bool $recursive): void
     {
-        $this->rejectManagedMutationPath($path);
         if ($path === '/' || $path === '/wiki' || $path === '/skills') {
             $this->throwConflict('destroy');
         }
+        $this->rejectManagedMutationPath($path);
 
         $this->client->delete($workspaceId, $path, $recursive);
     }
 
     public function download(string $workspaceId, string $path): array
     {
-        if ($this->isManagedReadPath($path)) {
+        if ($this->isWikiPath($path)) {
             return $this->managedReader()->download($workspaceId, $path);
         }
 
@@ -175,9 +175,6 @@ final class WorkspaceFileService
         $entries = [];
 
         foreach ($names as $name) {
-            if ($prefix === '/wiki' && in_array($name, ['inbox', 'raw', 'outbox', 'artifacts'], true)) {
-                continue;
-            }
             $entries[] = WorkspaceFileData::fromMetadata(
                 $this->client->metadata($workspaceId, $prefix.'/'.$name),
             );
@@ -188,9 +185,9 @@ final class WorkspaceFileService
         return $entries;
     }
 
-    private function isManagedReadPath(string $path): bool
+    private function isWikiPath(string $path): bool
     {
-        return $path === '/wiki' || preg_match('#^/wiki/(inbox|raw|outbox|artifacts)(/|$)#', $path) === 1;
+        return $path === '/wiki' || str_starts_with($path, '/wiki/');
     }
 
     private function managedReader(): ManagedWorkspaceFileReader
@@ -200,7 +197,7 @@ final class WorkspaceFileService
 
     private function rejectManagedMutationPath(string $path): void
     {
-        if (preg_match('#^/wiki/(inbox|raw|outbox|artifacts)(/|$)#', $path)) {
+        if ($this->isWikiPath($path)) {
             throw new WikiException('managed_wiki_namespace', 403);
         }
     }

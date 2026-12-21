@@ -232,6 +232,38 @@ describe('filesystem explorer', () => {
     expect(view.onNavigatePath).toHaveBeenCalledWith('/page.html');
   });
 
+  it('shows managed Wiki Pages without changing the workspace path', async () => {
+    const user = userEvent.setup();
+    const pages = directory('/wiki/artifacts');
+    vi.mocked(readWorkspaceFile).mockResolvedValueOnce(
+      directory('/wiki', [pages, directory('/wiki/raw')]),
+    );
+    const view = renderExplorer('/wiki');
+
+    expect(await screen.findByRole('button', { name: /Pages/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /artifacts/ })).not.toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: 'Cerca nella cartella corrente' }), 'pages');
+    expect(screen.queryByRole('button', { name: /raw/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Pages/ }));
+    expect(view.onNavigatePath).toHaveBeenCalledWith('/wiki/artifacts');
+    view.unmount();
+
+    renderExplorer('/wiki/artifacts');
+    const breadcrumbs = screen.getByRole('navigation', { name: 'Percorso del workspace' });
+    expect(within(breadcrumbs).getByRole('button', { name: 'Pages' })).toBeDisabled();
+  });
+
+  it('keeps the names of generic artifact and folders outside the Wiki', async () => {
+    vi.mocked(readWorkspaceFile).mockResolvedValueOnce(
+      directory('/', [directory('/artifact'), directory('/artifacts')]),
+    );
+    renderExplorer('/');
+
+    expect(await screen.findByRole('button', { name: /^artifact / })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^artifacts / })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Pages/ })).not.toBeInTheDocument();
+  });
+
   it('sorts folders before files in the current directory', async () => {
     const entries: NonNullable<WorkspaceFile['entries']> = [
       {

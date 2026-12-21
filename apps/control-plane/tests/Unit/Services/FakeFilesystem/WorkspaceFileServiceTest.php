@@ -121,16 +121,36 @@ describe('index', function (): void {
     });
 });
 
+it('never falls back to unmanaged Wiki files', function (): void {
+    config()->set('wiki.enabled', false);
+    Http::fake();
+    $service = vfsService();
+    $path = '/wiki/legacy.md';
+
+    foreach ([
+        fn () => $service->index('wsp_1', $path),
+        fn () => $service->download('wsp_1', $path),
+        fn () => $service->create('wsp_1', $path, 'old'),
+        fn () => $service->update('wsp_1', $path, 'new'),
+        fn () => $service->destroy('wsp_1', $path, false),
+        fn () => $service->convertToPdf('wsp_1', $path),
+    ] as $call) {
+        expect($call)->toThrow(\App\Services\Wiki\WikiException::class);
+    }
+
+    Http::assertNothingSent();
+});
+
 describe('create', function (): void {
     it('creates the parent directory and writes without overwrite', function (): void {
         $fake = new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
 
-        vfsService()->create('wsp_1', '/wiki/guide.md', 'hello');
+        vfsService()->create('wsp_1', '/docs/guide.md', 'hello');
 
-        $fake->assertCommandSent('get_file_metadata', ['path' => '/workspaces/wsp_1/wiki/guide.md']);
-        $fake->assertCommandSent('mkdir', ['path' => '/workspaces/wsp_1/wiki', 'parents' => true]);
+        $fake->assertCommandSent('get_file_metadata', ['path' => '/workspaces/wsp_1/docs/guide.md']);
+        $fake->assertCommandSent('mkdir', ['path' => '/workspaces/wsp_1/docs', 'parents' => true]);
         $fake->assertCommandSent('write_file', [
-            'path' => '/workspaces/wsp_1/wiki/guide.md',
+            'path' => '/workspaces/wsp_1/docs/guide.md',
             'content_text' => 'hello',
             'overwrite' => false,
         ]);
@@ -150,18 +170,18 @@ describe('create', function (): void {
     });
 
     it('maps an existing file to conflict', function (): void {
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->create('wsp_1', '/wiki/guide.md', 'hello'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->create('wsp_1', '/docs/guide.md', 'hello'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
         $fake->assertCommandNotSent('write_file');
     });
 
     it('maps an existing directory to conflict', function (): void {
-        $fake = new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->create('wsp_1', '/wiki', 'hello'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->create('wsp_1', '/docs', 'hello'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
         $fake->assertCommandNotSent('write_file');
@@ -170,12 +190,12 @@ describe('create', function (): void {
 
 describe('update', function (): void {
     it('overwrites an existing file', function (): void {
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        vfsService()->update('wsp_1', '/wiki/guide.md', 'new');
+        vfsService()->update('wsp_1', '/docs/guide.md', 'new');
 
         $fake->assertCommandSent('write_file', [
-            'path' => '/workspaces/wsp_1/wiki/guide.md',
+            'path' => '/workspaces/wsp_1/docs/guide.md',
             'content_text' => 'new',
             'overwrite' => true,
         ]);
@@ -184,15 +204,15 @@ describe('update', function (): void {
     it('maps a missing file to not found', function (): void {
         new FakeFilesystemHttpFake([], ['/workspaces/wsp_1']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->update('wsp_1', '/wiki/guide.md', 'new'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->update('wsp_1', '/docs/guide.md', 'new'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::NotFound);
     });
 
     it('maps a directory to conflict', function (): void {
-        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        new FakeFilesystemHttpFake([], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->update('wsp_1', '/wiki', 'new'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->update('wsp_1', '/docs', 'new'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
     });
@@ -200,11 +220,11 @@ describe('update', function (): void {
 
 describe('destroy', function (): void {
     it('deletes a file without recursion', function (): void {
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => 'old'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        vfsService()->destroy('wsp_1', '/wiki/guide.md', false);
+        vfsService()->destroy('wsp_1', '/docs/guide.md', false);
 
-        $fake->assertCommandSent('rm', ['path' => '/workspaces/wsp_1/wiki/guide.md', 'recursive' => false]);
+        $fake->assertCommandSent('rm', ['path' => '/workspaces/wsp_1/docs/guide.md', 'recursive' => false]);
     });
 
     it('forbids deleting protected roots', function (string $path): void {
@@ -227,15 +247,15 @@ describe('destroy', function (): void {
 
 describe('download', function (): void {
     it('returns the file content and descriptor', function (): void {
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => 'hello'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => 'hello'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
 
-        $result = vfsService()->download('wsp_1', '/wiki/guide.md');
+        $result = vfsService()->download('wsp_1', '/docs/guide.md');
 
         expect($result['content'])->toBe('hello');
         expect($result['descriptor']->name)->toBe('guide.md');
         expect($result['descriptor']->mimeType)->toBe('text/markdown');
         expect($result['contentType'])->toBe('text/markdown');
-        $fake->assertBinaryRequested('/workspaces/wsp_1/wiki/guide.md');
+        $fake->assertBinaryRequested('/workspaces/wsp_1/docs/guide.md');
         $fake->assertCommandNotSent('read_file');
     });
 
@@ -268,20 +288,20 @@ describe('download', function (): void {
 describe('convertToPdf', function (): void {
     it('converts a markdown file through the fake filesystem and cleans up', function (): void {
         $fake = new FakeFilesystemHttpFake(
-            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+            ['/workspaces/wsp_1/docs/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
         );
 
-        $result = vfsService()->convertToPdf('wsp_1', '/wiki/guide.md');
+        $result = vfsService()->convertToPdf('wsp_1', '/docs/guide.md');
 
         expect($result['content'])->toBe("%PDF-1.7\n% fake pdf");
         expect($result['name'])->toBe('guide.pdf');
 
         $payloads = $fake->payloads('convert_file');
         expect($payloads)->toHaveCount(1);
-        expect($payloads[0]['source'])->toBe('/workspaces/wsp_1/wiki/guide.md');
+        expect($payloads[0]['source'])->toBe('/workspaces/wsp_1/docs/guide.md');
         expect($payloads[0]['overwrite'])->toBeFalse();
-        expect($payloads[0]['destination'])->toStartWith('/workspaces/wsp_1/wiki/.guide-');
+        expect($payloads[0]['destination'])->toStartWith('/workspaces/wsp_1/docs/.guide-');
         expect($payloads[0]['destination'])->toEndWith('.pdf');
 
         $destination = $payloads[0]['destination'];
@@ -301,12 +321,12 @@ describe('convertToPdf', function (): void {
 
     it('retries once with a fresh random destination when the first convert conflicts', function (): void {
         $fake = new FakeFilesystemHttpFake(
-            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+            ['/workspaces/wsp_1/docs/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
         );
         $fake->convertFileConflicts = 1;
 
-        $result = vfsService()->convertToPdf('wsp_1', '/wiki/guide.md');
+        $result = vfsService()->convertToPdf('wsp_1', '/docs/guide.md');
 
         expect($result['content'])->toBe("%PDF-1.7\n% fake pdf");
         expect($result['name'])->toBe('guide.pdf');
@@ -316,7 +336,7 @@ describe('convertToPdf', function (): void {
         expect($payloads[0]['overwrite'])->toBeFalse();
         expect($payloads[1]['overwrite'])->toBeFalse();
         expect($payloads[0]['destination'])->not->toBe($payloads[1]['destination']);
-        expect($payloads[1]['destination'])->toStartWith('/workspaces/wsp_1/wiki/.guide-');
+        expect($payloads[1]['destination'])->toStartWith('/workspaces/wsp_1/docs/.guide-');
         expect($payloads[1]['destination'])->toEndWith('.pdf');
 
         $fake->assertBinaryRequested($payloads[1]['destination']);
@@ -325,12 +345,12 @@ describe('convertToPdf', function (): void {
 
     it('propagates a second convert conflict', function (): void {
         $fake = new FakeFilesystemHttpFake(
-            ['/workspaces/wsp_1/wiki/guide.md' => '# Guide'],
-            ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki'],
+            ['/workspaces/wsp_1/docs/guide.md' => '# Guide'],
+            ['/workspaces/wsp_1', '/workspaces/wsp_1/docs'],
         );
         $fake->convertFileConflicts = 2;
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/docs/guide.md'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Conflict);
 
@@ -366,30 +386,30 @@ describe('convertToPdf', function (): void {
     });
 
     it('fails with truncated when the converter output is not a pdf', function (): void {
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
         $fake->pdfFixture = 'not a pdf at all';
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/docs/guide.md'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
     });
 
     it('fails with truncated when the pdf output exceeds the binary cap', function (): void {
         config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
         $fake->pdfFixture = str_repeat('%PDF-1.7', 40);
 
-        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'));
+        $e = expectFakeFilesystemFailure(fn () => vfsService()->convertToPdf('wsp_1', '/docs/guide.md'));
 
         expect($e->failure())->toBe(FakeFilesystemFailure::Truncated);
     });
 
     it('cleans up the temporary destination when the output is oversized', function (): void {
         config()->set('envai.fake_filesystem.limits.max_binary_bytes', 32);
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
         $fake->pdfFixture = str_repeat('%PDF-1.7', 40);
 
-        expect(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'))->toThrow(FakeFilesystemException::class);
+        expect(fn () => vfsService()->convertToPdf('wsp_1', '/docs/guide.md'))->toThrow(FakeFilesystemException::class);
 
         $destination = $fake->payloads('convert_file')[0]['destination'];
         $fake->assertCommandSent('rm', ['path' => $destination, 'recursive' => false]);
@@ -397,11 +417,11 @@ describe('convertToPdf', function (): void {
 
     it('logs a warning when the cleanup delete fails', function (): void {
         Log::spy();
-        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/wiki/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/wiki']);
+        $fake = new FakeFilesystemHttpFake(['/workspaces/wsp_1/docs/guide.md' => '# Guide'], ['/workspaces/wsp_1', '/workspaces/wsp_1/docs']);
         $fake->conversionError = 'unsupported format pair';
         $fake->deleteError = 'permission denied';
 
-        expect(fn () => vfsService()->convertToPdf('wsp_1', '/wiki/guide.md'))
+        expect(fn () => vfsService()->convertToPdf('wsp_1', '/docs/guide.md'))
             ->toThrow(function (FakeFilesystemException $e): void {
                 expect($e->failure())->toBe(FakeFilesystemFailure::Unavailable);
             });

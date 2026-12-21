@@ -93,13 +93,10 @@ class TestContractNegotiation(unittest.TestCase):
         self.assertEqual(
             props["tool"]["enum"],
             [
-                "wiki_ls",
-                "wiki_read",
                 "wiki_list_categories",
                 "wiki_get_category_index",
                 "wiki_search_artifacts",
                 "wiki_read_artifact",
-                "list",
                 "calculator",
                 "exa_search",
                 "delegate_task",

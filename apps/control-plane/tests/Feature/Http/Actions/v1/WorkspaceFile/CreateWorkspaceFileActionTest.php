@@ -12,19 +12,19 @@ beforeEach(function (): void {
 });
 
 describe('Create workspace file endpoint', function (): void {
-    it('creates a wiki page and returns the descriptor without content', function (): void {
+    it('creates a workspace file and returns the descriptor without content', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $fake = new FakeFilesystemHttpFake([], [$prefix]);
 
         $response = $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '# Guide',
         ]);
 
         $response
             ->assertStatus(201)
-            ->assertJsonPath('data.path', 'wiki/guide.md')
+            ->assertJsonPath('data.path', 'docs/guide.md')
             ->assertJsonPath('data.name', 'guide.md')
             ->assertJsonPath('data.type', 'file')
             ->assertJsonPath('data.size', strlen('# Guide'))
@@ -33,11 +33,11 @@ describe('Create workspace file endpoint', function (): void {
             ->assertJsonMissingPath('data.entries');
 
         $fake->assertCommandSent('write_file', [
-            'path' => $prefix.'/wiki/guide.md',
+            'path' => $prefix.'/docs/guide.md',
             'content_text' => '# Guide',
             'overwrite' => false,
         ]);
-        $fake->assertCommandSent('mkdir', ['path' => $prefix.'/wiki', 'parents' => true]);
+        $fake->assertCommandSent('mkdir', ['path' => $prefix.'/docs', 'parents' => true]);
     });
 
     it('round-trips a created file through index', function (): void {
@@ -46,11 +46,11 @@ describe('Create workspace file endpoint', function (): void {
         $fake = new FakeFilesystemHttpFake([], [$prefix]);
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '# Guide',
         ])->assertStatus(201);
 
-        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md")
+        $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md")
             ->assertOk()
             ->assertJsonPath('data.content', '# Guide');
     });
@@ -120,7 +120,7 @@ describe('Create workspace file endpoint', function (): void {
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/long.md',
+            'path' => '/docs/long.md',
             'content' => str_repeat('a', 12001),
         ])->assertStatus(201);
     });
@@ -128,10 +128,10 @@ describe('Create workspace file endpoint', function (): void {
     it('maps a duplicate create to 409', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => 'old'], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([$prefix.'/docs/guide.md' => 'old'], [$prefix, $prefix.'/docs']);
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => 'new',
         ])
             ->assertStatus(409)
@@ -145,13 +145,13 @@ describe('Create workspace file endpoint', function (): void {
         new FakeFilesystemHttpFake([], ['/workspaces/'.$workspace->getKey()]);
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
         ])
             ->assertStatus(422)
             ->assertJsonPath('error.type', 'validation_error');
 
         $this->actingAs($user)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '',
         ])
             ->assertStatus(422)
@@ -192,7 +192,7 @@ describe('Create workspace file endpoint', function (): void {
         new FakeFilesystemHttpFake;
 
         $this->postJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files', [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '# Guide',
         ])
             ->assertStatus(401)
@@ -218,7 +218,7 @@ describe('Create workspace file endpoint', function (): void {
         $fake = new FakeFilesystemHttpFake;
 
         $this->actingAs($intruder)->postJson("/api/v1/workspaces/{$workspace->getKey()}/files", [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '# Guide',
         ])
             ->assertNotFound()
@@ -233,7 +233,7 @@ describe('Create workspace file endpoint', function (): void {
         $fake = new FakeFilesystemHttpFake;
 
         $this->actingAs($user)->postJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files', [
-            'path' => '/wiki/guide.md',
+            'path' => '/docs/guide.md',
             'content' => '# Guide',
         ])
             ->assertNotFound()

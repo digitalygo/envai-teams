@@ -455,7 +455,7 @@ func TestArtifactMutationManualRegisterCoexists(t *testing.T) {
 	}
 }
 
-func TestArtifactMutationWikiWriteNoEvent(t *testing.T) {
+func TestRetiredWikiWriteDoesNotMutateOrEmitArtifactEvent(t *testing.T) {
 	ctx := context.Background()
 	fs := fakesystem.NewMemory("wsp_1")
 	writer := member("writer", PermissionSet{"read": true, "write": true})
@@ -477,8 +477,12 @@ func TestArtifactMutationWikiWriteNoEvent(t *testing.T) {
 	if len(mutationEvents(buffer.Events())) != 0 {
 		t.Fatalf("wiki write emitted mutation: %+v", mutationEvents(buffer.Events()))
 	}
-	if data, err := fs.Read(ctx, "/wiki/page.md"); err != nil || string(data) != "wiki" {
-		t.Fatalf("wiki write = %q, %v", data, err)
+	if data, err := fs.Read(ctx, "/wiki/page.md"); !errors.Is(err, fakesystem.ErrNotFound) {
+		t.Fatalf("retired wiki write changed backing data = %q, %v", data, err)
+	}
+	calls := provider.ChildCalls()
+	if len(calls) != 2 || !strings.Contains(toolResultsByCallID(calls[1])["w1"], "forbidden_tool") {
+		t.Fatalf("retired tool did not return authorization error: %+v", calls)
 	}
 }
 

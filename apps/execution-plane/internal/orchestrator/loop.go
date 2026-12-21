@@ -314,6 +314,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
+	if name := st.wikiLookupName(); name != "" {
+		systemPrompt += "\nFor questions about workspace Wiki content, use delegate_task in the foreground with subagent_type " + name + " to find relevant sources or Pages. Ask it for exact /wiki/raw or /wiki/artifacts paths. Use read(path) to inspect those paths before relying on them."
+	}
 	workspacePerms := st.parentWorkspacePermissions()
 	systemPrompt += skillCatalogPrompt(workspacePerms.Allowed("read"), st.skillCatalog)
 	if st.fs != nil && workspacePerms.Allowed("read") && workspacePerms.Allowed("write") && st.parentCanWriteSkills() {

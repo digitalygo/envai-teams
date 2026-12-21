@@ -648,6 +648,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 	st.perms = rootPermissions(team.Orchestrator)
+	st.addWikiLookup()
 	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces

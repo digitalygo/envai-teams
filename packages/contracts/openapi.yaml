@@ -897,8 +897,8 @@ paths:
         `local_first_operations` on `GET /atp/v3/capabilities` when `native-tasks-v1` is requested; requests without
         `native-tasks-v1` fail with `422 native_tasks_required`). Allows a local-first client that already holds the
         conversation to invoke one explicit, whitelisted server operation per request: read-only knowledge and utility
-        tools (`wiki_ls`, `wiki_read`, `wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`,
-        `wiki_read_artifact`, `list` restricted to `/wiki` or a directory under `/wiki`, `calculator`, `exa_search`
+        tools (`wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`, `wiki_read_artifact`,
+        `calculator`, `exa_search`
         with a single `query` argument) or foreground `delegate_task` (`background` false/omitted, `task_id` and
         `scheduling` empty/omitted). Raw command execution (`execute`), raw file reads and writes, URL fetching
         (`exa_contents`), background or scheduled delegation, and writes of any kind are rejected (`422
@@ -7675,13 +7675,10 @@ components:
           type: string
           minLength: 1
           enum:
-          - wiki_ls
-          - wiki_read
           - wiki_list_categories
           - wiki_get_category_index
           - wiki_search_artifacts
           - wiki_read_artifact
-          - list
           - calculator
           - exa_search
           - delegate_task

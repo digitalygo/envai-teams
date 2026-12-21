@@ -128,6 +128,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 				results[i] = depthFailureResult(err, a.Background)
 				continue
 			}
+			if a.Background && a.SubagentType == st.wikiLookupName() {
+				results[i] = toolResult{content: StructuredToolError("invalid_args", "Wiki lookup requires foreground delegation"), isError: true}
+				continue
+			}
 			if a.Background {
 				results[i] = rt.startBackgroundDelegate(st, a)
 				continue
@@ -307,6 +311,12 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 			derived = st.derivePermissions(member)
 			projectChild = true
 		}
+	case member.wikiLookup && st.isPlanTurn():
+		clientProvider = st.planChildProvider()
+		if clientProvider == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = st.model
 	case hasPlan:
 		clientProvider = st.planChildProvider()
 		if clientProvider == nil {
@@ -660,6 +670,9 @@ func (st *turnState) subagentByType(name string) (Member, bool) {
 }
 
 func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
+	if member.wikiLookup {
+		return subagent.PermissionSet{"read": true}
+	}
 	child := childPermissions(member.Agent)
 	if len(member.Agent.Permissions) == 0 {
 		child = PermissionSet(subagent.ExplorePermissionSet())

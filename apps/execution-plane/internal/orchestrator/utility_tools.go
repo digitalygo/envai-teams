@@ -6,7 +6,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
-const childSpriteExecutionDescription = "Runs code in an isolated Sprite sandbox that persists for this whole session: files written in one execute call (e.g. under /tmp) are visible in later execute calls of the same session, and the sandbox is destroyed when the task ends. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute."
+const childSpriteExecutionDescription = "Runs code in an isolated Sprite sandbox that persists for this whole session: files written in one execute call (e.g. under /tmp) are visible in later execute calls of the same session, and the sandbox is destroyed when the task ends. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the workspace tools or managed Wiki tools when available, not execute."
 const parentSpriteExecutionDescription = "Runs code in a fresh isolated Sprite sandbox for this call only. Files are discarded when the call finishes and do not appear in the workspace; use workspace filesystem tools for workspace files."
 
 func sandboxExecutionTool(description string) Tool {

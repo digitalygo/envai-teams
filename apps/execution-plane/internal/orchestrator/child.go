@@ -44,7 +44,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	// The code executor is resolved once per child and used for both tool
 	// building and tool execution, so every execute call of this session
 	// shares the same Sprite sandbox.
-	ce := rt.CodeExecutor()
+	var ce CodeExecutor
+	if !member.wikiLookup {
+		ce = rt.CodeExecutor()
+	}
 	sessionActive := false
 	var sessionIntent usage.Intent
 	var sessionReservation billing.Reservation
@@ -91,6 +94,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	hasAttachments := false
 	childFiles := make([]Message, 0)
 	for _, message := range child.st.req.Messages {
+		if member.wikiLookup {
+			break
+		}
 		if message.Attachment && len(message.Files) == 0 {
 			hasAttachments = true
 			prompt += "\n\nAttached source context:\n" + message.Content
@@ -147,6 +153,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			}
 			tools = append(tools, tool)
 		}
+	}
+	if member.wikiLookup {
+		history[0].Content = member.Agent.SystemPrompt
+		tools = wikiLookupTools()
 	}
 	allowedTools := map[string]bool{}
 	for _, tool := range tools {

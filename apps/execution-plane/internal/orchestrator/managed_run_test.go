@@ -362,17 +362,21 @@ func TestWikiDispatchErrorsAreStructured(t *testing.T) {
 	}
 }
 
-func TestLegacyKnowledgeToolsCannotTraverseIntoManagedRAW(t *testing.T) {
+func TestRetiredWikiToolsAndSkillTraversalCannotAccessManagedRAW(t *testing.T) {
 	fs := fakesystem.NewMemory("workspace")
 	if err := fs.Write(context.Background(), "/wiki/raw/source.md", []byte("protected")); err != nil {
 		t.Fatal(err)
 	}
 	rt := &Runtime{}
-	for _, name := range []string{"wiki_read", "wiki_write", "skill_read"} {
+	for _, name := range []string{"wiki_read", "wiki_write", "wiki_ls", "skill_read"} {
 		for _, path := range []string{"../wiki/raw/source.md", "/wiki/raw/source.md", `..\wiki\raw\source.md`} {
 			args, _ := json.Marshal(map[string]any{"page": path, "title": path, "content": "overwritten"})
 			result, _, failed, _ := rt.executeSubagentTool(context.Background(), fs, nil, ToolCall{Name: name, Arguments: string(args)})
-			if !failed || !strings.Contains(result, "invalid_path") {
+			want := "invalid_path"
+			if name != "skill_read" {
+				want = "unknown_tool"
+			}
+			if !failed || !strings.Contains(result, want) {
 				t.Fatal(name, path, result)
 			}
 		}

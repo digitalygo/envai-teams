@@ -596,14 +596,14 @@ func TestSubagentFilesystemLookupResolvesOnlyKnownLocalReferences(t *testing.T) 
 	if err = filesystem.EnsureWorkspace(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err = filesystem.Write(context.Background(), "/wiki/alice@example.test/report.md", []byte("private report")); err != nil {
+	if err = filesystem.Write(context.Background(), "/artifact/alice@example.test/report.md", []byte("private report")); err != nil {
 		t.Fatal(err)
 	}
 	delegate := func(context.Context, providerCall) (ProviderResponse, error) {
 		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "delegate_1", Name: "delegate_task", Arguments: `{"description":"Read report","prompt":"Read [EMAIL_1] report","subagent_type":"researcher"}`}}}}, nil
 	}
 	read := func(context.Context, providerCall) (ProviderResponse, error) {
-		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/wiki/[EMAIL_1]/report.md"}`}}}}, nil
+		return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "read_1", Name: "read", Arguments: `{"path":"/artifact/[EMAIL_1]/report.md"}`}}}}, nil
 	}
 	provider := newFakeProvider([]providerHandler{delegate, respond("Report read")}, []providerHandler{read, respond("Found the report")})
 	resolver := &fakeResolver{team: testTeam(PermissionSet{"read": true}, member("researcher", PermissionSet{"read": true})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}
@@ -622,7 +622,7 @@ func TestSubagentFilesystemLookupResolvesOnlyKnownLocalReferences(t *testing.T) 
 	for _, event := range events.Events() {
 		if event.Type == EventAgentToolStart && event.Payload["tool_name"] == "read" {
 			args := event.Payload["args"].(map[string]any)
-			if args["path"] != "/wiki/[EMAIL_1]/report.md" {
+			if args["path"] != "/artifact/[EMAIL_1]/report.md" {
 				t.Fatalf("wire path was deanonymized: %+v", args)
 			}
 			started = true

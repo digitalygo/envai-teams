@@ -15,6 +15,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 // ATP tool kind discriminators (docs/agent-team-protocol.md §10): the family
@@ -69,9 +70,6 @@ var toolKindRegistry = map[string]string{
 	"stat":                      ToolKindKnowledge,
 	"write":                     ToolKindKnowledge,
 	"execute":                   ToolKindCode,
-	"wiki_read":                 ToolKindKnowledge,
-	"wiki_ls":                   ToolKindKnowledge,
-	"wiki_write":                ToolKindKnowledge,
 	skillReadToolName:           ToolKindKnowledge,
 	deleteWorkspaceFileToolName: ToolKindKnowledge,
 	"cron":                      ToolKindServer,
@@ -123,8 +121,7 @@ func toolErrCode(err error, fallback string) string {
 // search/fetch, calculator, unit converter) and finally the client tools
 // the agent is authorized for (after all built-ins, in
 // external_tools_enabled order). Every tool is included only when derived
-// grants its permission; wiki_write additionally requires
-// def.CanWriteKnowledge. fs and ce may be nil, in
+// grants its permission. fs and ce may be nil, in
 // which case the corresponding tools still execute and report "not
 // configured" at call time.
 func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition, clientTools []clienttools.Definition) []Tool {
@@ -138,46 +135,6 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	tools = append(tools, workspaceFileTools(derived)...)
 	if derived.Allowed("execute") {
 		tools = append(tools, sandboxExecutionTool(childSpriteExecutionDescription))
-	}
-	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_read",
-			Description: "Reads the content of the page /wiki/{page}. Use as page the exact name returned by wiki_ls.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"page"},
-				"properties": map[string]any{
-					"page": map[string]any{"type": "string", "description": "Name of the wiki page to read"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_ls",
-			Description: "Lists the NAMES of the wiki pages in /wiki, one per line (like ls). Each name is the page identifier to use with wiki_read/wiki_write and may contain spaces or colons. If the directory does not exist it returns 'No such file or directory' (no pages yet).",
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		})
-	}
-	if derived.Allowed("write") && def.CanWriteKnowledge {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_write",
-			Description: "Creates or overwrites a wiki page in /wiki. No need to explore first: pass page and content directly.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"page", "content"},
-				"properties": map[string]any{
-					"page":    map[string]any{"type": "string", "description": "Name of the wiki page to write"},
-					"content": map[string]any{"type": "string", "description": "Markdown content of the page"},
-				},
-			},
-		})
 	}
 	if derived.Allowed("read") {
 		tools = append(tools, skillReadTool())
@@ -223,16 +180,19 @@ func (rt *Runtime) executeAgentTool(ctx context.Context, fs fakesystem.Filesyste
 	kind = kindForTool(tc.Name)
 	switch tc.Name {
 	case "read":
-		path, ok := stringArg(args, "path")
-		if !ok || path == "" {
+		filePath, ok := stringArg(args, "path")
+		if !ok || filePath == "" {
 			return StructuredToolError("invalid_args", "path is required"), kind, true, nil
 		}
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
-		data, err := fs.Read(ctx, path)
+		data, err := fs.Read(ctx, filePath)
 		if err != nil {
-			return readFileError(path, err), kind, true, nil
+			return readFileError(filePath, err), kind, true, nil
+		}
+		if rt.wikiService() != nil && strings.HasPrefix(path.Clean(filePath), "/wiki/") {
+			return wiki.ProjectModelText(string(data)), kind, false, nil
 		}
 		return string(data), kind, false, nil
 	case "write":
@@ -283,52 +243,6 @@ func (rt *Runtime) executeAgentTool(ctx context.Context, fs fakesystem.Filesyste
 			return statError(path, err), kind, true, nil
 		}
 		return statText(info), kind, false, nil
-	case "wiki_read":
-		page, ok := stringArg(args, "page")
-		if !ok || page == "" {
-			return StructuredToolError("invalid_args", "page is required"), kind, true, nil
-		}
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		if _, err := fakesystem.ManagedPath(page); err != nil {
-			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
-		}
-		pagePath := path.Join(fakesystem.WikiDir, page)
-		data, err := fs.Read(ctx, pagePath)
-		if err != nil {
-			return readFileError(pagePath, err), kind, true, nil
-		}
-		return string(data), kind, false, nil
-	case "wiki_ls":
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		entries, err := fs.List(ctx, fakesystem.WikiDir)
-		if err != nil {
-			return lsError(fakesystem.WikiDir, err), kind, true, nil
-		}
-		return joinEntries(entries), kind, false, nil
-	case "wiki_write":
-		page, ok := stringArg(args, "page")
-		if !ok || page == "" {
-			return StructuredToolError("invalid_args", "page is required"), kind, true, nil
-		}
-		content, ok := stringArg(args, "content")
-		if !ok || content == "" {
-			return StructuredToolError("invalid_args", "content is required"), kind, true, nil
-		}
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		if _, err := fakesystem.ManagedPath(page); err != nil {
-			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
-		}
-		pagePath := path.Join(fakesystem.WikiDir, page)
-		if err := fs.Write(ctx, pagePath, []byte(content)); err != nil {
-			return writeFileError(pagePath, err), kind, true, nil
-		}
-		return "", kind, false, nil
 	case skillReadToolName:
 		title, ok := stringArg(args, "title")
 		if !ok || title == "" {

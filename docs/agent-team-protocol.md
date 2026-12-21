@@ -1333,16 +1333,15 @@ non-whitelisted requests answer `422 invalid_local_operation` (or `422 unknown_a
 have no provider calls and no side effects. Source or model expectation mismatches fail closed with `409 local_operation_conflict`.
 
 The whitelist contains only read-only operations plus foreground delegation:
-`wiki_ls`, `wiki_read`, `wiki_list_categories`, `wiki_get_category_index`,
-`wiki_search_artifacts`, `wiki_read_artifact`, `list` restricted to `/wiki` or
-a directory under `/wiki`, `calculator`, `exa_search` restricted to a single
+`wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`,
+`wiki_read_artifact`, `calculator`, `exa_search` restricted to a single
 `query` argument, and `delegate_task` in foreground with an exact
 `subagent_type` naming a member of the team bound to the chat and an exact
 `prompt`. Raw command execution, raw file reads and writes, URL fetching,
 background or scheduled delegation, task updates, and writes of any kind are
 rejected. Direct tools are gated by the bound orchestrator permissions
 (`list`, `read`, `calculator`, `websearch`); delegated children keep the
-existing native parent and child permission intersection.
+existing native parent and child permission intersection. Wiki operations require the managed Wiki service.
 
 No model runs for the initiating side of a local operation. The server
 admission, target and key reauthorization, and the normal journalled chat turn

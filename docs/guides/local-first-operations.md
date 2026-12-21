@@ -38,7 +38,7 @@ Send a strict JSON object (no unknown top-level fields, no duplicate keys, bound
 
 Only read-only knowledge/utility tools and foreground delegation are allowed:
 
-- **Wiki and knowledge reads**: `wiki_ls`, `wiki_read` (`page`), `wiki_list_categories`, `wiki_get_category_index` (`category_id`, optional `type`, `from`, `to`, `all`, `catalog_revision`), `wiki_search_artifacts` (`query`, `cursor`), `wiki_read_artifact` (`artifact_id`), and `list` restricted to `/wiki` or a directory under `/wiki`.
+- **Managed Wiki reads**: `wiki_list_categories`, `wiki_get_category_index` (`category_id`, optional `type`, `from`, `to`, `all`, `catalog_revision`), `wiki_search_artifacts` (`query`, `cursor`), and `wiki_read_artifact` (`artifact_id`). Requires the managed Wiki service.
 - **Utility and search tools**: `calculator` (`expression`) and `exa_search` (restricted to a single `query` argument; billable).
 - **Foreground delegation**: `delegate_task` with `prompt`, `subagent_type`, optional `description`, and `background` false/omitted, `task_id` empty/omitted, and `scheduling` empty/omitted.
 

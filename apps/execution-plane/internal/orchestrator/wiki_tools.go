@@ -82,7 +82,7 @@ func (st *turnState) wikiActor() wiki.Actor {
 }
 func isNativeListing(name string) bool {
 	switch name {
-	case "list", "wiki_ls", "wiki_list_categories", "wiki_get_category_index":
+	case "list", "wiki_list_categories", "wiki_get_category_index":
 		return true
 	}
 	return false

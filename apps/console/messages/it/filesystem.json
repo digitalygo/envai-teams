@@ -1,6 +1,7 @@
 {
   "title": "File del workspace",
   "description": "Modifica solo file testuali. I contenuti HTML, Markdown e SVG restano testo e non vengono eseguiti o visualizzati come anteprima.",
+  "wikiPages": "Pages",
   "leaveWarning": "La bozza del file non è salvata. Vuoi lasciarla?",
   "breadcrumbs": {
     "label": "Percorso del workspace"

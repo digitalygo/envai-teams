@@ -441,14 +441,12 @@ func isNativeFilePath(name, key string) bool {
 	switch name {
 	case "read", "list", "stat", "wiki_read_source":
 		return key == "path"
-	case "wiki_read":
-		return key == "page"
 	}
 	return false
 }
 
 func hasNativeFilePath(name string) bool {
-	return isNativeFilePath(name, "path") || isNativeFilePath(name, "page")
+	return isNativeFilePath(name, "path")
 }
 
 func protectToolCallArguments(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
@@ -549,8 +547,6 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 		"stat":                      {"path"},
 		"write":                     {"path"},
 		deleteWorkspaceFileToolName: {"path"},
-		"wiki_read":                 {"page"},
-		"wiki_write":                {"page"},
 		"skill_read":                {"title", "name"},
 		"wiki_read_source":          {"file_id", "path"},
 		"wiki_confirm_inbox_file":   {"path"},

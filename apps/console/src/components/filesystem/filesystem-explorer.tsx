@@ -29,6 +29,7 @@ import {
   skillFileTemplate,
   validateFilePath,
   validateWorkspaceCreatePath,
+  workspaceEntryLabel,
   type FileContentError,
   type FilePathError,
 } from '@/lib/filesystem/paths';
@@ -296,13 +297,20 @@ export function FilesystemExplorer({
     () => ({ dirty, pending, confirmLeave: draftGuard.confirmLeave }),
     [dirty, pending, draftGuard],
   );
+  const wikiPagesLabel = t('wikiPages');
   const entries = useMemo(() => sortEntries(file?.entries), [file?.entries]);
   const visibleEntries = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('it');
     return query === ''
       ? entries
-      : entries.filter((entry) => entry.name.toLocaleLowerCase('it').includes(query));
-  }, [entries, search]);
+      : entries.filter(
+          (entry) =>
+            entry.name.toLocaleLowerCase('it').includes(query) ||
+            workspaceEntryLabel(entry.path, entry.name, wikiPagesLabel)
+              .toLocaleLowerCase('it')
+              .includes(query),
+        );
+  }, [entries, search, wikiPagesLabel]);
   const contentError =
     currentEditor === null || pathError !== null
       ? null
@@ -526,7 +534,7 @@ export function FilesystemExplorer({
                 className="rounded-sm text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 disabled={pending || index === breadcrumbs.length - 1}
               >
-                {crumb.label}
+                {workspaceEntryLabel(crumb.path, crumb.label, wikiPagesLabel)}
               </button>
             </span>
           ))}
