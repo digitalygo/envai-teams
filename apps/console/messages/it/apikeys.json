@@ -13,11 +13,15 @@
     "nameHint": "Obbligatorio, fino a 255 caratteri.",
     "namePlaceholder": "per esempio ci-deploy",
     "expiration": "Scadenza",
+    "expirationPlaceholder": "Seleziona scadenza",
     "expirationHint": "Dopo la scadenza la chiave smette di funzionare.",
     "expirationOptions": {
       "1h": "1 ora",
+      "1d": "1 giorno",
+      "7d": "7 giorni",
       "30d": "30 giorni",
       "90d": "90 giorni",
+      "180d": "180 giorni",
       "1y": "1 anno",
       "never": "Nessuna scadenza"
     },
@@ -55,6 +59,7 @@
     "errors": {
       "nameRequired": "Inserisci un nome per la chiave.",
       "nameTooLong": "Il nome non può superare i 255 caratteri.",
+      "expirationRequired": "Seleziona una scadenza o Nessuna scadenza.",
       "summary": "Correggi i campi evidenziati prima di salvare."
     }
   },

@@ -304,7 +304,8 @@ describe('ApiKeysView list', () => {
     expect(screen.getByText(apikeysMessages.list.state.active)).toBeInTheDocument();
     expect(screen.getByText(apikeysMessages.list.state.expired)).toBeInTheDocument();
     expect(screen.getByText(apikeysMessages.list.state.revoked)).toBeInTheDocument();
-    expect(screen.getAllByText('completions:write')).toHaveLength(3);
+    expect(screen.queryByText('completions:write')).not.toBeInTheDocument();
+    expect(screen.queryByText(apikeysMessages.list.scopeColumn)).not.toBeInTheDocument();
     expect(screen.getByText(activeKey.id)).toBeInTheDocument();
 
     const revokeButtons = screen.getAllByRole('button', { name: revokeLabelFor(activeKey.name) });
@@ -410,7 +411,7 @@ describe('ApiKeysView create dialog', () => {
     expect(mockedCreate).not.toHaveBeenCalled();
   });
 
-  it('offers the one-hour preset and keeps the thirty-day default', async () => {
+  it('offers all eight presets in order and requires an explicit selection', async () => {
     const user = userEvent.setup();
     mockedlistApiKeys.mockResolvedValue([]);
     mockedCreate.mockImplementation(createSuccess());
@@ -418,14 +419,24 @@ describe('ApiKeysView create dialog', () => {
 
     await openCreateDialog(user);
     const expiration = screen.getByLabelText(apikeysMessages.create.expiration);
-    expect(expiration).toHaveValue('30d');
+    expect(expiration).toHaveValue('');
+    expect(
+      within(expiration)
+        .getAllByRole('option')
+        .map((option) => (option as HTMLOptionElement).value),
+    ).toEqual(['', '1h', '1d', '7d', '30d', '90d', '180d', '1y', 'never']);
     expect(
       within(expiration).getByRole('option', {
-        name: apikeysMessages.create.expirationOptions['1h'],
+        name: apikeysMessages.create.expirationPlaceholder,
       }),
-    ).toBeInTheDocument();
+    ).toBeDisabled();
+    expect(expiration).toBeRequired();
 
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chat-orario');
+    await user.click(createSubmitButton());
+    expect(screen.getByText(apikeysMessages.create.errors.expirationRequired)).toBeInTheDocument();
+    expect(expiration).toHaveFocus();
+    expect(mockedCreate).not.toHaveBeenCalled();
     await user.selectOptions(expiration, '1h');
     await user.click(createSubmitButton());
 
@@ -460,6 +471,7 @@ describe('ApiKeysView create dialog', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'duplicata');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
 
     const submit = createSubmitButton();
     fireEvent.click(submit);
@@ -488,6 +500,7 @@ describe('ApiKeysView create dialog', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'in-corso');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     const dialog = createDialog();
@@ -533,6 +546,7 @@ describe('ApiKeysView create dialog', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
@@ -556,6 +570,7 @@ describe('ApiKeysView create dialog', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     act(() => {
@@ -599,6 +614,7 @@ describe('ApiKeysView create form', () => {
     await screen.findByText(apikeysMessages.list.emptyTitle);
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), '🚀'.repeat(256));
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     expect(screen.getByText(apikeysMessages.create.errors.nameTooLong)).toBeInTheDocument();
@@ -615,6 +631,7 @@ describe('ApiKeysView create form', () => {
     await screen.findByText(apikeysMessages.list.emptyTitle);
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     const pendingButton = within(createDialog()).getByRole('button', {
@@ -646,6 +663,7 @@ describe('ApiKeysView create form', () => {
     await screen.findByText(apikeysMessages.list.emptyTitle);
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'duplicata');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     expect(await screen.findByText('Nome già presente.')).toBeInTheDocument();
@@ -661,6 +679,7 @@ describe('ApiKeysView create form', () => {
     await screen.findByText(apikeysMessages.list.emptyTitle);
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     expect(await screen.findByText('Connessione assente')).toBeInTheDocument();
@@ -682,6 +701,7 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     const tokenInput = await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
@@ -721,8 +741,9 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'impostata');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     fireEvent.change(screen.getByLabelText(apikeysMessages.create.expiration), {
-      target: { value: '7d' },
+      target: { value: '5d' },
     });
     await user.click(createSubmitButton());
 
@@ -742,6 +763,7 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
@@ -771,6 +793,7 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
@@ -794,6 +817,7 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
@@ -823,6 +847,7 @@ describe('ApiKeysView token reveal', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     await screen.findByDisplayValue(syntheticToken);
 
@@ -955,6 +980,7 @@ describe('ApiKeysView revoke', () => {
     await screen.findByRole('button', { name: revokeLabelFor(activeKey.name) });
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(screen.getByRole('button', { name: revokeLabelFor(activeKey.name) }));
     await user.click(
       within(revokeDialog()).getByRole('button', {
@@ -984,6 +1010,7 @@ describe('ApiKeysView revoke', () => {
     });
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     expect(revokeButton).toBeDisabled();
@@ -1175,6 +1202,7 @@ describe('ApiKeysView identity transitions', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     view.unmount();
 
@@ -1197,6 +1225,7 @@ describe('ApiKeysView identity transitions', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
     view.unmount();
 
@@ -1228,6 +1257,7 @@ describe('ApiKeysView identity transitions', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     navigation.searchParams = new URLSearchParams(
@@ -1302,6 +1332,9 @@ describe('ApiKeysView identity transitions', () => {
         fireEvent.change(screen.getByLabelText(apikeysMessages.create.name), {
           target: { value: 'nuova-chiave' },
         });
+        fireEvent.change(screen.getByLabelText(apikeysMessages.create.expiration), {
+          target: { value: '30d' },
+        });
         fireEvent.click(createSubmitButton());
       });
       expect(mockedCreate).toHaveBeenCalledTimes(1);
@@ -1346,6 +1379,7 @@ describe('ApiKeysView identity transitions', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     currentUser = switchedUser;
@@ -1384,6 +1418,7 @@ describe('ApiKeysView identity transitions', () => {
     await screen.findByText('ci-deploy');
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     await waitFor(() => expect(queryClient.getQueryData(apiKeysQueryKey(scope))).toBeUndefined());
@@ -1418,6 +1453,7 @@ describe('ApiKeysView navigation guard', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'nuova-chiave');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     expect(confirmNavigationLeave()).toBe(false);
@@ -1448,6 +1484,7 @@ describe('ApiKeysView initial key limit', () => {
     expect(limitAmountLabel()).toBeInTheDocument();
     expect(screen.getByLabelText(apikeysMessages.create.limit.resetMode)).toHaveValue('none');
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-zero');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '0');
     await user.click(createSubmitButton());
 
@@ -1471,6 +1508,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-libera');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.selectOptions(limitResetModeLabel(), 'calendar');
     await user.selectOptions(limitResetModeLabel(), 'none');
     await user.click(createSubmitButton());
@@ -1491,6 +1529,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-ciclo');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '25,50');
     await user.selectOptions(limitResetModeLabel(), 'calendar');
     await user.selectOptions(screen.getByLabelText(apikeysMessages.create.limit.unit), 'week');
@@ -1533,6 +1572,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'non-valida');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '9,12345678901234');
     await user.click(createSubmitButton());
 
@@ -1585,6 +1625,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'con-limiti');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '10');
     await user.selectOptions(limitResetModeLabel(), 'calendar');
     fireEvent.change(screen.getByLabelText(apikeysMessages.create.limit.every), {
@@ -1615,6 +1656,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-limite');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '10');
     await user.click(createSubmitButton());
 
@@ -1636,6 +1678,7 @@ describe('ApiKeysView initial key limit', () => {
     expect(screen.queryByLabelText(apikeysMessages.create.limit.amount)).toBeNull();
     expect(screen.queryByRole('group', { name: apikeysMessages.create.limit.title })).toBeNull();
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-utente');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.click(createSubmitButton());
 
     await screen.findByLabelText(apikeysMessages.reveal.tokenLabel);
@@ -1668,6 +1711,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-caduta');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '5');
     act(() => {
       view.queryClient.setQueryData(managementQueryKey(null, 'companies'), [
@@ -1697,6 +1741,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-creata');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '5');
     await user.click(createSubmitButton());
     act(() => {
@@ -1741,6 +1786,7 @@ describe('ApiKeysView initial key limit', () => {
 
     await openCreateDialog(user);
     await user.type(screen.getByLabelText(apikeysMessages.create.name), 'chiave-stantia');
+    await user.selectOptions(screen.getByLabelText(apikeysMessages.create.expiration), '30d');
     await user.type(limitAmountLabel(), '5');
     await user.click(createSubmitButton());
 

@@ -103,7 +103,7 @@ See [Authentication reference](authentication.md) for token format, claims, and 
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Verified session + CSRF | Create a project API key (`1h`, `30d`, `90d`, `1y`, or `never`); returns one-time `data.token`. |
+| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Verified session + CSRF | Create a project API key (`1h`, `1d`, `7d`, `30d`, `90d`, `180d`, `1y`, or `never`); returns one-time `data.token`. |
 | `GET` | `/api/v1/api-keys` | `listApiKeys` | Control | Verified session | List API key metadata for the project in `X-Envai-Project-Id` (never returns `token`). |
 | `DELETE` | `/api/v1/api-keys/{key_id}` | `deleteApiKey` | Control | Verified session + CSRF | Revoke a project API key (`204 No Content`). |
 

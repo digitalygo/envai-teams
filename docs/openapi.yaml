@@ -14356,15 +14356,16 @@ components:
             - completions:write
         expires_at:
           type: string
-          description: 'Expiration window, default `30d`: `1h` (one hour), `30d` (30 days), `90d` (90 days),
-            `1y` (one year), `never` (no expiry, valid until revocation).
-
-            '
+          description: 'Expiration window, default `30d` when omitted: `1h`, `1d`, `7d`, `30d`,
+            `90d`, `180d`, `1y`, or `never` (no expiration).'
           default: 30d
           enum:
           - 1h
+          - 1d
+          - 7d
           - 30d
           - 90d
+          - 180d
           - 1y
           - never
         spend_limit:

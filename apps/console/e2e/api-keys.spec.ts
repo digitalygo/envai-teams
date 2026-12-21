@@ -98,6 +98,8 @@ async function openCreateDialog(page: Page): Promise<void> {
 }
 
 async function submitCreate(page: Page): Promise<void> {
+  const expiry = page.getByLabel('Scadenza');
+  if ((await expiry.inputValue()) === '') await expiry.selectOption('30d');
   await createDialog(page).getByRole('button', { name: 'Crea e mostra il token' }).click();
 }
 
@@ -111,7 +113,8 @@ test.describe('api keys management', () => {
 
     await openApiKeys(page);
     await expect(page.getByText('chiave-demo')).toBeVisible();
-    await expect(page.getByText('completions:write').first()).toBeVisible();
+    await expect(page.getByText('Ambito', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('completions:write', { exact: true })).toHaveCount(0);
 
     await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('chiave-nuova');
@@ -319,7 +322,9 @@ test.describe('api keys management', () => {
 
     await openApiKeys(page);
     await openCreateDialog(page);
-    await expect(page.getByLabel('Scadenza')).toHaveValue('30d');
+    await expect(page.getByLabel('Scadenza')).toHaveValue('');
+    await expect(page.getByRole('option', { name: 'Seleziona scadenza' })).toBeDisabled();
+    await expect(page.getByRole('option', { name: '180 giorni', exact: true })).toHaveCount(1);
     await page.getByLabel('Nome della chiave').fill('chiave-oraria');
     await page.getByLabel('Scadenza').selectOption('1h');
     await submitCreate(page);

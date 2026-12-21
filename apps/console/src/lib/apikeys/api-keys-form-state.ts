@@ -10,17 +10,17 @@ import type { ApiKeyCreateBody, ApiKeyExpiration, ApiKeySpendLimit } from './sch
 
 export type ApiKeyFormState = {
   name: string;
-  expiresAt: ApiKeyExpiration;
+  expiresAt: ApiKeyExpiration | '';
 };
 
 export const emptyApiKeyFormState: ApiKeyFormState = {
   name: '',
-  expiresAt: '30d',
+  expiresAt: '',
 };
 
 export const maxApiKeyNameCodepoints = 255;
 
-export type ApiKeyFormIssue = 'nameRequired' | 'nameTooLong';
+export type ApiKeyFormIssue = 'nameRequired' | 'nameTooLong' | 'expirationRequired';
 
 export function isApiKeyFormDirty(state: ApiKeyFormState): boolean {
   return (
@@ -40,11 +40,14 @@ export function apiKeyFormIssues(state: ApiKeyFormState): ApiKeyFormIssue[] {
   if (codePointLength(state.name) > maxApiKeyNameCodepoints) {
     issues.push('nameTooLong');
   }
+  if (state.expiresAt === '') {
+    issues.push('expirationRequired');
+  }
   return issues;
 }
 
 export function apiKeyCreatePayload(
-  state: ApiKeyFormState,
+  state: ApiKeyFormState & { expiresAt: ApiKeyExpiration },
   limit?: SpendLimitFormState,
 ): ApiKeyCreateBody {
   const payload: ApiKeyCreateBody = { name: state.name, expires_at: state.expiresAt };

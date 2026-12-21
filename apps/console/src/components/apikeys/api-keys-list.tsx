@@ -175,10 +175,12 @@ export function ApiKeysList({
                     <dt className="text-ink-muted">{t('idColumn')}</dt>
                     <dd className="font-mono text-xs break-all">{key.id}</dd>
                   </div>
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <dt className="text-ink-muted">{t('scopeColumn')}</dt>
-                    <dd className="font-mono text-xs break-all">{key.scopes.join(', ')}</dd>
-                  </div>
+                  {key.scopes.some((scope) => scope !== 'completions:write') && (
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <dt className="text-ink-muted">{t('scopeColumn')}</dt>
+                      <dd className="font-mono text-xs break-all">{key.scopes.join(', ')}</dd>
+                    </div>
+                  )}
                   <div className="flex flex-col gap-0.5">
                     <dt className="text-ink-muted">{t('createdColumn')}</dt>
                     <dd>{formatUtcDateTime(key.created_at) ?? key.created_at}</dd>
