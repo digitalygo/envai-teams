@@ -25,7 +25,7 @@ final class ProjectCallsRequest extends FormRequest
         $list = ['sometimes', 'array', 'list', 'min:1', 'max:50', $notFacets];
 
         return [
-            'view' => ['sometimes', 'in:filters'],
+            'view' => ['sometimes', 'in:filters,analytics'],
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
             'models' => $list,
@@ -34,7 +34,7 @@ final class ProjectCallsRequest extends FormRequest
             'providers.*' => ['required', 'string', 'max:80', 'distinct'],
             'api_key_ids' => $list,
             'api_key_ids.*' => ['required', 'string', 'regex:'.ApiKey::prefixRegex(), 'distinct'],
-            'cursor' => ['sometimes', 'string', 'max:250', 'regex:/^[A-Za-z0-9_-]+$/D', $notFacets],
+            'cursor' => ['sometimes', 'string', 'max:250', 'regex:/^[A-Za-z0-9_-]+$/D', Rule::prohibitedIf(fn (): bool => in_array($this->input('view'), ['filters', 'analytics'], true))],
         ];
     }
 }

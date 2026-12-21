@@ -33,6 +33,10 @@ final class ProjectCallsAction
             throw new NotFoundHttpException;
         }
 
+        if (($data['view'] ?? null) === 'analytics') {
+            return response()->json($this->calls->analytics($project, $from, $to, $data));
+        }
+
         $before = isset($data['cursor']) ? $this->calls->decodeCursor($data['cursor'], $from, $to) : null;
         if (isset($data['cursor']) && $before === null) {
             throw ValidationException::withMessages(['cursor' => ['Invalid call history cursor.']]);

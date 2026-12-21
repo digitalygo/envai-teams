@@ -20,30 +20,33 @@ final class ProjectCallReport
 
     private const string MODEL_SQL = "COALESCE(NULLIF(i.resolved_model, ''), NULLIF(i.requested_model, ''))";
 
+    public function __construct(
+        private readonly ProjectCallAnalytics $analytics,
+        private readonly CustomerSpend $spend,
+    ) {}
+
     public function list(Project $project): array
     {
-        return $this->projectCalls($project, true)
+        return $this->withCustomerSpend($this->projectCalls($project), $project)
+            ->addSelect('charged.amount as customer_amount')
+            ->where(fn (Builder $query) => $query->whereNotNull('chosen.amount')->orWhereNotNull('charged.amount'))
             ->orderByDesc('i.started_at')
             ->orderByDesc('i.id')
             ->limit(self::LIMIT)
             ->get()
-            ->map($this->row(...))
+            ->map(fn (object $row): array => $this->row($row) + [
+                'customer_cost' => CustomerSpend::amount($row->customer_amount),
+            ])
             ->all();
     }
 
     public function history(Project $project, CarbonImmutable $from, CarbonImmutable $to, array $filters, ?array $before): array
     {
         $limit = 30;
-        $query = $this->window($this->projectCalls($project, false), $from, $to)
-            ->addSelect(['i.status', 'i.finished_at', 'i.error_code', 'k.name as key_label'])
+        $query = $this->withCustomerSpend($this->filteredHistory($project, $from, $to, $filters), $project)
+            ->addSelect(['i.status', 'i.finished_at', 'i.error_code', 'k.name as key_label', 'charged.amount as customer_amount'])
             ->leftJoin('api_keys as k', fn ($join) => $join
-                ->on('k.id', '=', 'i.api_key_id')->on('k.project_id', '=', 'i.project_id'))
-            ->whereNotNull('i.finished_at');
-        foreach (['models' => DB::raw(self::MODEL_SQL), 'providers' => 'i.provider', 'api_key_ids' => 'i.api_key_id'] as $name => $column) {
-            if (($filters[$name] ?? []) !== []) {
-                $query->whereIn($column, $filters[$name]);
-            }
-        }
+                ->on('k.id', '=', 'i.api_key_id')->on('k.project_id', '=', 'i.project_id'));
         if ($before !== null) {
             $query->whereRaw('(i.started_at, i.id) < (?::timestamptz, ?)', [$before['started_at'], $before['id']]);
         }
@@ -60,15 +63,43 @@ final class ProjectCallReport
                 'duration_ms' => $this->durationMs($row->started_at, $row->finished_at),
                 'error_code' => $this->errorCode($row->error_code),
                 'api_key_label' => $row->key_label,
+                'cached_input_tokens' => $this->cachedInputTokens($row),
+                'customer_cost' => CustomerSpend::amount($row->customer_amount),
             ])->all(),
             'next_cursor' => $tail === null ? null : $this->encodeCursor($tail),
         ];
     }
 
+    public function analytics(Project $project, CarbonImmutable $from, CarbonImmutable $to, array $filters): array
+    {
+        $scope = $this->withCustomerSpend($this->filteredHistory($project, $from, $to, $filters), $project);
+
+        return $this->analytics->summarize($scope, $from, $to);
+    }
+
+    private function filteredHistory(Project $project, CarbonImmutable $from, CarbonImmutable $to, array $filters): Builder
+    {
+        $query = $this->window($this->projectCalls($project), $from, $to)
+            ->whereNotNull('i.finished_at');
+        foreach (['models' => DB::raw(self::MODEL_SQL), 'providers' => 'i.provider', 'api_key_ids' => 'i.api_key_id'] as $name => $column) {
+            if (($filters[$name] ?? []) !== []) {
+                $query->whereIn($column, $filters[$name]);
+            }
+        }
+
+        return $query;
+    }
+
+    private function withCustomerSpend(Builder $query, Project $project): Builder
+    {
+        return $query->leftJoinSub($this->spend->invocationAmounts($project->getKey()), 'charged', fn ($join) => $join
+            ->on('charged.invocation_id', '=', 'i.id')->on('charged.project_id', '=', 'i.project_id'));
+    }
+
     public function filters(Project $project, CarbonImmutable $from, CarbonImmutable $to): array
     {
         // Only project-scoped filters; never return a provider account or key credential.
-        $query = $this->window($this->projectCalls($project, false), $from, $to)
+        $query = $this->window($this->projectCalls($project), $from, $to)
             ->whereNotNull('i.finished_at');
         $models = (clone $query)->select(DB::raw(self::MODEL_SQL.' AS id'))
             ->whereRaw(self::MODEL_SQL.' IS NOT NULL')->distinct()->orderBy('id')->pluck('id')->all();
@@ -129,7 +160,7 @@ final class ProjectCallReport
             : null;
     }
 
-    private function projectCalls(Project $project, bool $pricedOnly): Builder
+    private function projectCalls(Project $project): Builder
     {
         // Match UsageReport: observed provider cost wins over a tariff estimate.
         // This is not the final amount debited from the customer's wallet.
@@ -150,9 +181,10 @@ final class ProjectCallReport
         $query = DB::table('ai_invocations as i')
             ->select(['i.id', 'i.started_at', 'i.provider', 'chosen.amount', 'chosen.currency'])
             ->selectRaw(self::MODEL_SQL.' AS model')
-            ->selectRaw("i.usage->>'input_tokens' AS input_tokens, i.usage->>'output_tokens' AS output_tokens");
+            ->selectRaw("i.usage->>'input_tokens' AS input_tokens, i.usage->>'output_tokens' AS output_tokens")
+            ->selectRaw("CASE WHEN jsonb_typeof(i.usage->'cached_read_tokens') = 'number' THEN i.usage->>'cached_read_tokens' END AS cached_input_tokens");
 
-        return ($pricedOnly ? $query->joinLateral($observed, 'chosen') : $query->leftJoinLateral($observed, 'chosen'))
+        return $query->leftJoinLateral($observed, 'chosen')
             ->where('i.project_id', $project->getKey())
             ->whereRaw('NOT '.InvocationSubmission::NOT_SUBMITTED_SQL);
     }
@@ -171,6 +203,14 @@ final class ProjectCallReport
                 'currency' => (string) $row->currency,
             ],
         ];
+    }
+
+    private function cachedInputTokens(object $row): ?int
+    {
+        $cached = $this->tokenCount($row->cached_input_tokens);
+        $input = $this->tokenCount($row->input_tokens);
+
+        return $cached !== null && ($input === null || $cached <= $input) ? $cached : null;
     }
 
     private function tokenCount(mixed $value): ?int

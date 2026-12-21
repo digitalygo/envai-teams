@@ -6205,13 +6205,13 @@ paths:
   /projects/{project_id}/calls:
     get:
       operationId: getProjectCallHistory
-      summary: Project AI call history and filter choices
+      summary: Project AI call history, daily activity and filter choices
       description: Requires a verified human session with project visibility. Returns up to 30 terminal provider calls
         in the UTC window, newest first by start time and invocation ID. Use next_cursor with the same filters to read
         more. Within each indexed filter list values are ORed, while different lists are ANDed. Calls that did not
         reach the provider are excluded. Observed cost may be null or zero and is not the final wallet debit.
-        The filters view returns the available models and providers for the window without call rows. Prompts and
-        responses are not returned.
+        The filters view returns the available models and providers for the window without call rows. The analytics
+        view summarizes the same filtered calls by start date, one row per UTC day. Prompts and responses are not returned.
       tags:
       - Reporting
       security:
@@ -6225,10 +6225,10 @@ paths:
         in: query
         schema:
           type: string
-          enum: [filters]
+          enum: [filters, analytics]
       - name: cursor
         in: query
-        description: Opaque cursor from the preceding response. Not supported in the filters view.
+        description: Opaque cursor from the preceding response. Only supported for call history.
         schema:
           type: string
           maxLength: 250
@@ -6258,7 +6258,7 @@ paths:
             type: string
       responses:
         '200':
-          description: A page of project calls or the available filter choices.
+          description: A page of project calls, daily activity or the available filter choices.
           content:
             application/json:
               schema:
@@ -6274,7 +6274,7 @@ paths:
                       maxItems: 30
                       items:
                         type: object
-                        required: [id, started_at, model, provider, input_tokens, output_tokens, cost, status, duration_ms, error_code, api_key_label]
+                        required: [id, started_at, model, provider, input_tokens, output_tokens, cached_input_tokens, cost, customer_cost, status, duration_ms, error_code, api_key_label]
                         properties:
                           id:
                             type: string
@@ -6294,6 +6294,22 @@ paths:
                             type: integer
                             minimum: 0
                             nullable: true
+                          cached_input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Explicitly observed input tokens read from cache, already included in input_tokens.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Recorded customer wallet charge, separate from the observed provider cost; null if unavailable.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
                           cost:
                             type: object
                             nullable: true
@@ -6331,6 +6347,68 @@ paths:
                           type: array
                           items:
                             type: string
+                - type: object
+                  required: [window, daily]
+                  properties:
+                    window:
+                      type: object
+                      required: [from, to, timezone]
+                      properties:
+                        from:
+                          type: string
+                          format: date
+                        to:
+                          type: string
+                          format: date
+                        timezone:
+                          type: string
+                          enum: [UTC]
+                    daily:
+                      type: array
+                      items:
+                        type: object
+                        required: [date, call_count, input_tokens, output_tokens, measured_input_calls, measured_output_calls, customer_cost, charged_calls]
+                        properties:
+                          date:
+                            type: string
+                            format: date
+                          call_count:
+                            type: integer
+                            minimum: 0
+                            description: Number of terminal, recorded provider calls matching the filters; excludes known unsent requests.
+                          input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded input tokens, including cached reads; null when calls exist but none report input tokens. Zero for an empty day.
+                          output_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded output tokens; null when calls exist but none report output tokens. Zero for an empty day.
+                          measured_input_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed input token count.
+                          measured_output_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed output token count.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Sum of observed wallet charges in EUR; null if no charge was recorded.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
+                          charged_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with a recorded wallet charge.
         '401':
           $ref: '#/components/responses/UnauthenticatedError'
         '403':
