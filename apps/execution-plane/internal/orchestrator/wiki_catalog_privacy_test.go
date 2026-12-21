@@ -117,3 +117,21 @@ func TestWikiCatalogHistoryRejectionLogsOnlySafeMetadata(t *testing.T) {
 		t.Fatalf("unexpected privacy diagnostic: %s", output)
 	}
 }
+
+func TestWikiCatalogDispatchDiagnosticNamesOnlyKnownTools(t *testing.T) {
+	logs := captureAssistantDiagnosticLog(t)
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	for _, tc := range []ToolCall{
+		{Name: "wiki_get_category_index", Arguments: `{"from":false}`},
+		{Name: "synthetic-tool-name-never-log", Arguments: `{"number":123}`},
+	} {
+		if _, err := prepareToolDispatch(ctx, turn, []ToolCall{tc}); !errors.Is(err, ErrPrivacyBoundary) {
+			t.Fatalf("dispatch did not reject %s: %v", tc.Name, err)
+		}
+	}
+	output := logs.String()
+	if !strings.Contains(output, "tool_name=wiki_get_category_index") || !strings.Contains(output, "tool_name=unavailable") || strings.Contains(output, "never-log") {
+		t.Fatalf("unexpected dispatch diagnostic: %s", output)
+	}
+}

@@ -209,9 +209,12 @@ func logAssistantProtectionSuccess(rejection privacyRejection) {
 	log.Printf("pii_protection_succeeded stage=assistant_response outcome=succeeded duration_ms=%d turn_correlation=%s has_tool_calls=%t proposed_tool_calls=%d", capPrivacyDiagnosticDurationMS(rejection.durationMS), correlation, rejection.hasToolCalls, capPrivacyDiagnosticCount(rejection.proposedToolCalls))
 }
 
-func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, err error, detail string, diagnostic *privacyArgumentsDiagnostic, duration time.Duration) {
+func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, toolName string, err error, detail string, diagnostic *privacyArgumentsDiagnostic, duration time.Duration) {
+	if !fixedPrivacyToolAllowlist[toolName] {
+		toolName = "unavailable"
+	}
 	kind := privacyRejectedKind(detail, diagnostic.numericKind)
-	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn))
+	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
 }
 
 func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {

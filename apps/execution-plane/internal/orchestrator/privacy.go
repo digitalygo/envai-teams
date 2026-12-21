@@ -428,7 +428,7 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	diagnostic := newPrivacyArgumentsDiagnostic()
 	outbound, detail, err := protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, true)
 	if err != nil {
-		logToolDispatchProtectionFailure(ctx, turn, err, detail, diagnostic, time.Since(startedAt))
+		logToolDispatchProtectionFailure(ctx, turn, call.Name, err, detail, diagnostic, time.Since(startedAt))
 		boundaryErr := PrivacyBoundaryError(err)
 		if diagnostic.numericKind == "rewritten_numeric" {
 			return ToolCall{}, &rewrittenNumericToolArgument{toolName: call.Name, cause: boundaryErr}
