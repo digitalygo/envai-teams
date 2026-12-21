@@ -87,6 +87,15 @@ export const modelCatalogEntrySchema = z.looseObject({
   deprecated: z.boolean().nullish(),
   cost_estimate: modelCostEstimateSchema.nullish().catch(null),
   observed_cache_read: modelCacheReadSchema.nullish().catch(null),
+  observed_team_performance: z
+    .object({
+      window_days: z.number().int().positive(),
+      measured_turns: z.number().int().positive(),
+      duration_p50_ms: z.number().positive(),
+      duration_p95_ms: z.number().positive(),
+    })
+    .nullish()
+    .catch(null),
 });
 
 export type ModelCatalogEntry = z.infer<typeof modelCatalogEntrySchema>;

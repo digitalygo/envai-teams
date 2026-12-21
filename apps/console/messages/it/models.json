@@ -98,5 +98,19 @@
   "close": "Chiudi",
   "copyId": "Copia ID",
   "copied": "ID copiato",
-  "copyFailed": "Impossibile copiare l’ID"
+  "copyFailed": "Impossibile copiare l’ID",
+  "performance": {
+    "title": "Prestazioni",
+    "teamsTitle": "Misurate in Teams",
+    "teamsContext": "{count, plural, one {# turno completato} other {# turni completati}} del progetto negli ultimi {days} giorni. La durata include orchestrazione e strumenti.",
+    "turnP50": "Durata mediana del turno",
+    "turnP95": "Durata del turno · P95",
+    "openRouterTitle": "Riportate da OpenRouter",
+    "openRouterContext": "Ultimi 30 minuti. I token/s includono l’attesa del primo token. I dati mancanti non vengono mostrati.",
+    "ttft": "Primo token · mediana",
+    "throughput": "Velocità · mediana",
+    "uptime": "Disponibilità",
+    "seconds": "{value} s",
+    "tokensPerSecond": "{value} token/s"
+  }
 }

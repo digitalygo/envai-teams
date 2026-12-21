@@ -6,6 +6,8 @@ import {
   ModelProviderSection,
   type ModelEndpointInventory,
 } from '@/components/models/model-provider-section';
+import { ModelPerformance } from '@/components/models/model-performance';
+import type { OpenRouterEndpoint } from '@/lib/models/endpoints';
 import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -73,10 +75,12 @@ export function ModelDetailDialog({
   model,
   onClose,
   endpointInventory,
+  endpointMetrics,
 }: {
   model: ModelCatalogEntry;
   onClose: () => void;
   endpointInventory?: ModelEndpointInventory;
+  endpointMetrics?: readonly OpenRouterEndpoint[] | null;
 }) {
   const t = useTranslations('models');
   const format = useFormatter();
@@ -202,6 +206,7 @@ export function ModelDetailDialog({
         routingOnly={model.routing_only}
         endpointInventory={endpointInventory}
       />
+      <ModelPerformance observed={model.observed_team_performance} endpoints={endpointMetrics} />
       <Button className="self-end" variant="secondary" onClick={onClose}>
         {t('close')}
       </Button>

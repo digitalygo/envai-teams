@@ -27,6 +27,7 @@ import {
   toggleValue,
   type DirectoryFilters,
 } from '@/lib/models/directory';
+import { canListModelEndpoints, listModelEndpoints } from '@/lib/models/endpoints';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 
 const batchSize = 12;
@@ -171,7 +172,13 @@ function ModelCard(props: ModelRowProps) {
   );
 }
 
-export function ModelDirectory({ entries }: { entries: readonly ModelCatalogEntry[] }) {
+export function ModelDirectory({
+  entries,
+  projectId,
+}: {
+  entries: readonly ModelCatalogEntry[];
+  projectId?: string;
+}) {
   const t = useTranslations('models');
   const [filters, setFilters] = useState(emptyFilters);
   const [limit, setLimit] = useState(batchSize);
@@ -218,6 +225,14 @@ export function ModelDirectory({ entries }: { entries: readonly ModelCatalogEntr
     setFilters(next);
     setLimit(batchSize);
   };
+
+  const endpointQuery = useQuery({
+    queryKey: ['model-endpoint-inventory', projectId, detail?.id],
+    enabled: projectId !== undefined && detail !== undefined && canListModelEndpoints(detail.id),
+    queryFn: ({ signal }) => listModelEndpoints(detail?.id ?? '', projectId ?? '', signal),
+    staleTime: 120_000,
+    retry: false,
+  });
 
   const rowProps = (model: ModelCatalogEntry): ModelRowProps => ({
     model,
@@ -335,7 +350,17 @@ export function ModelDirectory({ entries }: { entries: readonly ModelCatalogEntr
         </div>
       )}
       {detail !== undefined && (
-        <ModelDetailDialog key={detail.id} model={detail} onClose={() => setDetailId(null)} />
+        <ModelDetailDialog
+          key={detail.id}
+          model={detail}
+          onClose={() => setDetailId(null)}
+          endpointInventory={
+            endpointQuery.data != null
+              ? { status: 'available', endpoints: endpointQuery.data }
+              : { status: endpointQuery.isFetching ? 'loading' : 'unavailable' }
+          }
+          endpointMetrics={endpointQuery.data}
+        />
       )}
       {comparing && compared.length >= 2 && (
         <ModelComparisonDialog models={compared} onClose={() => setComparing(false)} />
@@ -378,7 +403,11 @@ export function ModelsView() {
               {t('refreshError')}
             </p>
           )}
-          <ModelDirectory key={scope.projectId} entries={query.data.data} />
+          <ModelDirectory
+            key={scope.projectId}
+            entries={query.data.data}
+            projectId={scope.projectId}
+          />
         </>
       ) : query.isError ? (
         <ResourceErrorState error={query.error} onRetry={() => void query.refetch()} />

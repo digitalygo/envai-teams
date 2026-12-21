@@ -20,6 +20,10 @@ test('opens the project model directory from the sidebar and appends results as 
     supported_parameters: index === 0 ? ['tools', 'reasoning'] : [],
     routing_only: ['deepseek'],
     catalog_pricing: { prompt: 0.25, completion: 1 },
+    observed_team_performance:
+      index === 0
+        ? { window_days: 30, measured_turns: 2, duration_p50_ms: 900, duration_p95_ms: 1900 }
+        : undefined,
     cost_estimate:
       index === 0
         ? {
@@ -39,6 +43,26 @@ test('opens the project model directory from the sidebar and appends results as 
     expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
     await route.fulfill({
       json: { object: 'list', data: models, defaults: { orchestrator: null, subagent: null } },
+    });
+  });
+
+  let endpointLoads = 0;
+  await page.route('/api/v1/models/lab/demo-0/endpoints', async (route) => {
+    endpointLoads++;
+    expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
+    await route.fulfill({
+      json: {
+        openrouter_endpoints: [
+          {
+            tag: 'deepseek/fp8',
+            name: 'DeepSeek FP8',
+            provider_name: 'DeepSeek',
+            latency_p50_seconds: 0.25,
+            throughput_p50_tokens_per_second: 42,
+            uptime_percentage: null,
+          },
+        ],
+      },
     });
   });
 
@@ -74,7 +98,8 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(page.getByText('1 modello', { exact: true })).toBeVisible();
   await table.getByRole('button', { name: 'Dettagli di Modello prova 0' }).click();
   const providers = page.getByRole('dialog').getByRole('region', { name: 'Provider' });
-  await expect(providers.getByText('DeepSeek')).toHaveCount(2);
+  await expect(providers.getByText('DeepSeek', { exact: true })).toHaveCount(3);
+  await expect(providers.getByText('DeepSeek FP8', { exact: true })).toBeVisible();
   await expect(providers.getByText('OpenRouter', { exact: true })).toBeVisible();
   await expect(providers.getByText('Vincoli del catalogo', { exact: true })).toBeVisible();
   await expect(
@@ -86,6 +111,14 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(costs.getByText('0,00010275 €')).toBeVisible();
   await expect(costs.getByText('0,00071271 €')).toBeVisible();
   await expect(costs.getByText('0,00076815 €')).toBeVisible();
+  const performance = page.getByRole('region', { name: 'Prestazioni' });
+  await expect(performance.getByText('Misurate in Teams')).toBeVisible();
+  await expect(performance.getByText('0,9 s')).toBeVisible();
+  await expect(performance.getByText('Riportate da OpenRouter')).toBeVisible();
+  await expect(performance.getByText('0,25 s')).toBeVisible();
+  await expect(performance.getByText('42 token/s')).toBeVisible();
+  await expect(performance.getByText('Disponibilità', { exact: true })).toHaveCount(0);
+  expect(endpointLoads).toBe(1);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
