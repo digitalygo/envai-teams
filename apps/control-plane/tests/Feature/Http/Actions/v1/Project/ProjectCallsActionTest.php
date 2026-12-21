@@ -188,7 +188,10 @@ describe('Project call history', function (): void {
         $this->getJson(projectCallsUrl($project, $criteria))->assertOk()->assertJsonCount(4, 'data');
         $this->getJson(projectCallsUrl($project, ['view' => 'analytics', 'api_key_ids' => [$foreignKey->getKey()]]))->assertNotFound();
         $this->getJson(projectCallsUrl($project, ['view' => 'analytics', 'cursor' => 'not-permitted']))->assertUnprocessable();
-        $this->getJson(projectCallsUrl($project, ['view' => 'analytics', 'from' => '2026-01-01', 'to' => '2026-04-01']))->assertUnprocessable();
+        $this->getJson(projectCallsUrl($project, ['view' => 'analytics', 'from' => '2025-01-01', 'to' => '2025-12-31']))
+            ->assertOk()->assertJsonCount(365, 'daily');
+        $this->getJson(projectCallsUrl($project, ['view' => 'analytics', 'from' => '2025-01-01', 'to' => '2026-01-01']))
+            ->assertUnprocessable();
     });
 
     it('sums only settled EUR customer charges in activity and keeps the original provider cost in history', function (): void {

@@ -238,7 +238,7 @@ describe('Project usage endpoint', function (): void {
             ->assertStatus(422);
     })->with([
         'inverted' => ['from=2026-10-20&to=2026-10-01'],
-        'too long' => ['from=2026-01-01&to=2026-10-20'],
+        'too long' => ['from=2025-01-01&to=2026-01-01'],
         'bad format' => ['from=20-10-2026'],
         'zero page' => ['page=0'],
     ]);
