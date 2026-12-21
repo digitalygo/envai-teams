@@ -84,14 +84,15 @@ func TestWikiCatalogControlArgumentsRejectInvalidAndUnrelatedValues(t *testing.T
 func TestWikiReadContentRemainsProtected(t *testing.T) {
 	turn := newWikiCatalogPrivacyTurn(t)
 	protected, err := protectWikiReadResult(context.Background(), turn, map[string]any{
-		"path":    "raw/synthetic.pdf",
-		"content": "123",
+		"path":     "raw/synthetic.pdf",
+		"content":  "123",
+		"revision": json.Number("123456"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	content, err := json.Marshal(protected)
-	if err != nil || strings.Contains(string(content), "123") || !strings.Contains(string(content), "[AMOUNT_1]") {
+	if err != nil || strings.Contains(string(content), `"content":"123"`) || !strings.Contains(string(content), "[AMOUNT_1]") || !strings.Contains(string(content), `"revision":123456`) {
 		t.Fatalf("unexpected Wiki read projection: %s, %v", content, err)
 	}
 }
@@ -175,5 +176,26 @@ func TestWikiCorrelationDoesNotTrustMatchingCallerStrings(t *testing.T) {
 	_, err := ProtectMessage(ctx, turn, Message{Role: "tool", ToolCallID: "123", Content: "ordinary result", wikiCorrelationID: "ctok_mismatched"})
 	if !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("invalid provenance accepted: %v", err)
+	}
+}
+
+func TestWikiReadResultProtectsDocumentBodyButPreservesTypedCoordinates(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	row, err := decodeJSONValue(`{"artifact_id":"artifact","document":{"content":"123","revision":123456,"offset":123,"next_offset":null,"total_bytes":123456}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected, err := protectWikiReadResult(context.Background(), turn, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(protected)
+	if err != nil || string(got) != `{"artifact_id":"artifact","document":{"content":"[AMOUNT_1]","next_offset":null,"offset":123,"revision":123456,"total_bytes":123456}}` {
+		t.Fatalf("unexpected protected document: %s (%v)", got, err)
+	}
+	for _, value := range []any{json.Number("-1"), json.Number("1.2"), "123"} {
+		if _, err := protectWikiReadResult(context.Background(), turn, map[string]any{"revision": value}); !errors.Is(err, pii.ErrUnsupportedJSON) {
+			t.Errorf("malformed metadata %v was not rejected: %v", value, err)
+		}
 	}
 }

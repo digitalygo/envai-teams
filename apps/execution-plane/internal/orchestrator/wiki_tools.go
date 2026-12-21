@@ -136,8 +136,21 @@ func protectWikiReadResult(ctx context.Context, turn *pii.Turn, value any) (any,
 	out := make(map[string]any, len(row))
 	for _, k := range sortedSchemaKeys(row) {
 		v := row[k]
-		if k == "path" || k == "handle" {
-			out[k] = v // native document identifiers, not file contents
+		switch k {
+		case "path", "handle":
+			out[k] = v
+			continue
+		case "revision", "offset", "next_offset", "total_bytes":
+			if k == "next_offset" && v == nil {
+				out[k] = nil
+				continue
+			}
+			number, ok := v.(json.Number)
+			value, err := number.Int64()
+			if !ok || err != nil || value < 0 {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[k] = number
 			continue
 		}
 		var err error
