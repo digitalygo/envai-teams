@@ -110,8 +110,48 @@ for (const width of [320, 1440]) {
     expect(periodPanel).not.toBeNull();
     expect(periodPanel!.x).toBeGreaterThanOrEqual(0);
     expect(periodPanel!.x + periodPanel!.width).toBeLessThanOrEqual(width);
+    await page.getByRole('button', { name: 'Ultimi 90 giorni' }).click();
+    let previousChartBottom = Number.NEGATIVE_INFINITY;
+    for (const metric of ['Spesa osservata', 'Chiamate AI', 'Token osservati']) {
+      const chart = page.getByRole('group', { name: `Andamento giornaliero · ${metric}` });
+      await expect(chart.getByRole('button')).toHaveCount(90);
+      const geometry = await chart.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const card = element.closest('section')!.getBoundingClientRect();
+        const available = element.closest('section')!.parentElement!.getBoundingClientRect();
+        return {
+          top: bounds.top,
+          bottom: bounds.bottom,
+          cardWidth: card.width,
+          availableWidth: available.width,
+          hasOverflow:
+            element.scrollWidth > element.clientWidth ||
+            bounds.left < card.left ||
+            bounds.right > card.right,
+          allBucketsFit: Array.from(element.children).every((bucket) => {
+            const bucketBounds = bucket.getBoundingClientRect();
+            const bar = bucket.firstElementChild!.getBoundingClientRect();
+            return (
+              bucketBounds.left >= bounds.left - 1 &&
+              bucketBounds.right <= bounds.right + 1 &&
+              bar.width > 0
+            );
+          }),
+        };
+      });
+      expect(geometry.top).toBeGreaterThan(previousChartBottom);
+      expect(geometry.cardWidth).toBeCloseTo(geometry.availableWidth, 0);
+      expect(geometry.hasOverflow).toBe(false);
+      expect(geometry.allBucketsFit).toBe(true);
+      previousChartBottom = geometry.bottom;
+    }
+    await page.getByRole('button', { name: /^Periodo:/ }).click();
     await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
-    await expect(page).toHaveURL(/from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}/);
+    await expect(page).toHaveURL((url) => {
+      const from = Date.parse(url.searchParams.get('from') ?? '');
+      const to = Date.parse(url.searchParams.get('to') ?? '');
+      return to - from === 6 * 86_400_000;
+    });
     const period = new URL(page.url()).searchParams;
     await expect(page.getByRole('heading', { name: 'Flusso degli eventi' })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toHaveCount(0);

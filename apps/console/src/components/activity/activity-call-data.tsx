@@ -59,54 +59,51 @@ function ActivityCallChart({
     <section className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4">
       <h2 className="text-sm font-semibold">{title}</h2>
       {!hasValues && <p className="text-sm text-ink-muted">{t('noObservation')}</p>}
-      <div className="overflow-x-auto pb-2">
-        <div
-          role="group"
-          aria-label={`${t(grouping === 'day' ? 'chartTitle' : 'groupedChartTitle')} · ${title}`}
-          className="relative flex h-40 items-stretch gap-1 border-b border-border bg-[linear-gradient(to_top,transparent_calc(50%-1px),var(--color-border)_50%,transparent_calc(50%+1px))]"
-          style={{ minWidth: `${Math.max(180, points.length * 22)}px` }}
-        >
-          {points.map((point, index) => {
-            const bucket = buckets[index]!;
-            const selected = day !== '' && day >= bucket.from && day <= bucket.to;
-            const label = t('selectChartDay', {
-              date: point.date,
-              metric: title,
-              value: point.value === null ? t('noObservation') : displayValue(point.value, metric),
-            });
-            return (
-              <button
-                key={point.date}
-                type="button"
-                aria-label={label}
-                title={label}
-                aria-pressed={selected}
-                onClick={() => onSelect({ from: bucket.from, to: bucket.to })}
+      <div
+        role="group"
+        aria-label={`${t(grouping === 'day' ? 'chartTitle' : 'groupedChartTitle')} · ${title}`}
+        className="relative flex h-40 w-full items-stretch border-b border-border bg-[linear-gradient(to_top,transparent_calc(50%-1px),var(--color-border)_50%,transparent_calc(50%+1px))]"
+      >
+        {points.map((point, index) => {
+          const bucket = buckets[index]!;
+          const selected = day !== '' && day >= bucket.from && day <= bucket.to;
+          const label = t('selectChartDay', {
+            date: point.date,
+            metric: title,
+            value: point.value === null ? t('noObservation') : displayValue(point.value, metric),
+          });
+          return (
+            <button
+              key={point.date}
+              type="button"
+              aria-label={label}
+              title={label}
+              aria-pressed={selected}
+              onClick={() => onSelect({ from: bucket.from, to: bucket.to })}
+              className={cn(
+                'relative min-w-0 flex-1 rounded-sm hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset',
+                selected && 'bg-accent-soft ring-2 ring-accent ring-inset',
+              )}
+            >
+              <span
+                aria-hidden="true"
                 className={cn(
-                  'relative min-w-5 flex-1 rounded-sm hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset',
-                  selected && 'bg-accent-soft ring-2 ring-accent ring-inset',
+                  'pointer-events-none absolute inset-x-[min(2px,12%)] rounded-t-sm',
+                  metric === 'spend'
+                    ? 'bg-accent'
+                    : metric === 'invocations'
+                      ? 'bg-ink'
+                      : 'bg-ink-muted',
+                  day !== '' && !selected && 'opacity-50',
                 )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'pointer-events-none absolute inset-x-1 rounded-t-sm',
-                    metric === 'spend'
-                      ? 'bg-accent'
-                      : metric === 'invocations'
-                        ? 'bg-ink'
-                        : 'bg-ink-muted',
-                    day !== '' && !selected && 'opacity-50',
-                  )}
-                  style={{
-                    height: `${point.height}%`,
-                    ...(point.negative ? { top: '50%' } : { bottom: point.signed ? '50%' : '0' }),
-                  }}
-                />
-              </button>
-            );
-          })}
-        </div>
+                style={{
+                  height: `${point.height}%`,
+                  ...(point.negative ? { top: '50%' } : { bottom: point.signed ? '50%' : '0' }),
+                }}
+              />
+            </button>
+          );
+        })}
       </div>
       <div className="flex justify-between gap-2 text-xs text-ink-muted">
         <span>{days[0]?.date}</span>
@@ -180,7 +177,7 @@ export function ActivityCallData({
           );
         })}
       </section>
-      <div className={cn('grid min-w-0 gap-4', exploreMetric === undefined && 'xl:grid-cols-3')}>
+      <div className="grid min-w-0 grid-cols-1 gap-4">
         {charts.map((metric) => (
           <ActivityCallChart
             key={metric}
