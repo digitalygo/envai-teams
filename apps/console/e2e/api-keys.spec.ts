@@ -24,7 +24,7 @@ const secondaryApiKey: MockApiKey = {
   created_by_user_id: demoUser.id,
   name: 'chiave-beta',
   scopes: ['completions:write'],
-  expires_at: '2026-11-22T09:00:00.000000Z',
+  expires_at: null,
   revoked_at: null,
   created_at: '2026-10-02T09:00:00.000000Z',
 };
@@ -85,7 +85,7 @@ function deletesTo(requests: LoggedRequest[], fragment: string): LoggedRequest[]
 async function openApiKeys(page: Page): Promise<void> {
   await page.goto('/console/api-keys/');
   await expect(page.getByRole('heading', { level: 1, name: 'Chiavi API' })).toBeVisible();
-  await expect(page.getByLabel('Progetto')).toHaveValue(demoProject.id);
+  await expect(page.getByRole('combobox', { name: /Progetto/ })).toHaveValue(demoProject.id);
 }
 
 function createDialog(page: Page) {
@@ -146,6 +146,9 @@ test.describe('api keys management', () => {
     await expect(dialog).toContainText('Revocare la chiave?');
     await dialog.getByRole('button', { name: 'Revoca chiave' }).click();
 
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText('chiave-nuova', { exact: true })).toHaveCount(0);
+    await page.getByRole('switch', { name: 'Mostra revocate e scadute' }).click();
     await expect(page.getByText('Revocata')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Revoca la chiave chiave-nuova' })).toHaveCount(
       0,
@@ -155,6 +158,63 @@ test.describe('api keys management', () => {
     expect(revoked?.url).toContain(
       `/api-keys/${encodeURIComponent('key_01j5demoapikey00000000new')}`,
     );
+  });
+
+  test('shows all 11 keys on demand and places the edit icon beside the state', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1356, height: 849 });
+    const requests: LoggedRequest[] = [];
+    const apiKeys = Array.from({ length: 11 }, (_, index) => ({
+      ...demoApiKey,
+      id: `key_01j5demoapikey000000${String(index).padStart(3, '0')}`,
+      name: `chiave ${index + 1}`,
+      revoked_at: index >= 6 && index < 10 ? '2026-10-04T09:00:00Z' : null,
+      expires_at: index === 10 ? '2026-10-05T09:00:00Z' : null,
+    }));
+    await mockAuthApi(page, { requests, user: demoUser, management: { apiKeys } });
+    await stubKeySpendLimits(page, requests);
+    await openApiKeys(page);
+
+    const list = page.getByRole('list', { name: 'Chiavi API del progetto' });
+    const toggle = page.getByRole('switch', { name: 'Mostra revocate e scadute' });
+    await expect(toggle).not.toBeChecked();
+    await expect(list.getByRole('listitem')).toHaveCount(6);
+    await expect(page.getByText('6 chiavi', { exact: true })).toBeVisible();
+    await expect(list.getByText('Revocata')).toHaveCount(0);
+    await expect(list.getByText('Scaduta')).toHaveCount(0);
+
+    const card = list
+      .getByRole('listitem')
+      .filter({ has: page.getByText('chiave 1', { exact: true }) });
+    const edit = card.getByRole('button', { name: 'Limite di spesa della chiave chiave 1' });
+    const state = card.getByText('Attiva', { exact: true });
+    await expect(edit).toHaveText('');
+    await expect(edit.locator('svg')).toBeVisible();
+    const stateBox = (await state.boundingBox())!;
+    const editBox = (await edit.boundingBox())!;
+    expect(editBox.x).toBeGreaterThanOrEqual(stateBox.x + stateBox.width);
+    expect(
+      Math.abs(editBox.y + editBox.height / 2 - stateBox.y - stateBox.height / 2),
+    ).toBeLessThan(2);
+    await edit.click();
+    await expect(page.getByRole('dialog', { name: 'Limite di spesa' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(edit).toBeFocused();
+
+    await toggle.focus();
+    await toggle.press('Space');
+    await expect(toggle).toBeChecked();
+    await expect(list.getByRole('listitem')).toHaveCount(11);
+    await expect(page.getByText('11 chiavi', { exact: true })).toBeVisible();
+    await expect(list.getByText('Revocata')).toHaveCount(4);
+    await expect(list.getByText('Scaduta')).toHaveCount(1);
+    await list.getByText('chiave 11', { exact: true }).scrollIntoViewIfNeeded();
+    await expect(list.getByText('chiave 11', { exact: true })).toBeInViewport();
+
+    await page.reload();
+    await expect(toggle).not.toBeChecked();
+    await expect(list.getByRole('listitem')).toHaveCount(6);
   });
 
   test('keeps the token hidden from the page after dismissal and navigates safely', async ({
@@ -210,8 +270,8 @@ test.describe('api keys management', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByLabel('Token della chiave')).toHaveCount(0);
 
-    await page.getByLabel('Progetto').selectOption(secondaryProject.id);
-    await expect(page.getByLabel('Progetto')).toHaveValue(secondaryProject.id);
+    await page.getByRole('combobox', { name: /Progetto/ }).selectOption(secondaryProject.id);
+    await expect(page.getByRole('combobox', { name: /Progetto/ })).toHaveValue(secondaryProject.id);
     await expect(page.getByText('chiave-beta')).toBeVisible();
     await expect(page.getByText('chiave-demo')).toHaveCount(0);
     await expect(page.getByLabel('Token della chiave')).toHaveCount(0);

@@ -79,6 +79,9 @@
       "revoked": "Revocata"
     },
     "count": "{count, plural, =0 {Nessuna chiave} one {# chiave} other {# chiavi}}",
+    "showInactive": "Mostra revocate e scadute",
+    "noActiveTitle": "Nessuna chiave attiva",
+    "noActiveBody": "Mostra le chiavi revocate e scadute oppure crea una nuova chiave.",
     "limitAction": "Limite di spesa",
     "limitActionKey": "Limite di spesa della chiave {name}",
     "limitDialogTitle": "Limite di spesa",

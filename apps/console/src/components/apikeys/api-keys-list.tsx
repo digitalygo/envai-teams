@@ -1,6 +1,7 @@
 'use client';
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Pencil } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
@@ -77,6 +78,7 @@ export function ApiKeysList({
   const t = useTranslations('apikeys.list');
   const tCommon = useTranslations('apikeys');
   const queryClient = useQueryClient();
+  const [showInactive, setShowInactive] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyMetadata | null>(null);
   const [limitTarget, setLimitTarget] = useState<ApiKeyMetadata | null>(null);
   const liveIdentity = useRef({ userId, scopeKey, mounted: true });
@@ -146,11 +148,34 @@ export function ApiKeysList({
     return <ResourceState variant="empty" title={t('emptyTitle')} description={t('emptyBody')} />;
   }
 
+  const now = new Date();
+  const visibleKeys = keys
+    .map((key) => ({ key, status: apiKeyStatus(key, now) }))
+    .filter(({ status }) => showInactive || status === 'active');
+
   return (
     <div className="flex flex-col gap-4">
-      <p role="status" className="text-sm text-ink-muted">
-        {t('count', { count: keys.length })}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <p role="status" className="text-sm text-ink-muted">
+          {t('count', { count: visibleKeys.length })}
+        </p>
+        <Button
+          variant="ghost"
+          size="sm"
+          role="switch"
+          aria-checked={showInactive}
+          onClick={() => setShowInactive(!showInactive)}
+          className="group min-h-11 px-2"
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-5 w-9 shrink-0 items-center rounded-full border border-border bg-surface-muted p-0.5 group-aria-checked:bg-accent-fill"
+          >
+            <span className="size-3.5 rounded-full bg-ink-muted motion-safe:transition-transform group-aria-checked:translate-x-4 group-aria-checked:bg-accent-contrast" />
+          </span>
+          {t('showInactive')}
+        </Button>
+      </div>
 
       {revokeMutation.isError && revokeMutation.error !== null && (
         <DismissibleRevokeError
@@ -160,15 +185,28 @@ export function ApiKeysList({
         />
       )}
 
-      <ul className="flex flex-col gap-3">
-        {keys.map((key) => {
-          const status = apiKeyStatus(key);
-          return (
+      {visibleKeys.length === 0 ? (
+        <ResourceState variant="empty" title={t('noActiveTitle')} description={t('noActiveBody')} />
+      ) : (
+        <ul aria-label={t('tableLabel')} className="flex flex-col gap-3">
+          {visibleKeys.map(({ key, status }) => (
             <li key={key.id}>
               <Card className="flex flex-col gap-3 px-4 py-4 lg:px-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="min-w-0 font-medium break-all">{key.name}</p>
-                  <StatusBadge status={status} />
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 self-center font-medium break-all">{key.name}</p>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <StatusBadge status={status} />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="size-11 p-0 sm:size-8"
+                      aria-label={t('limitActionKey', { name: key.name })}
+                      title={t('limitAction')}
+                      onClick={() => setLimitTarget(key)}
+                    >
+                      <Pencil aria-hidden="true" className="size-4" />
+                    </Button>
+                  </div>
                 </div>
                 <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-0.5">
@@ -192,16 +230,8 @@ export function ApiKeysList({
                     </dd>
                   </div>
                 </dl>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    aria-label={t('limitActionKey', { name: key.name })}
-                    onClick={() => setLimitTarget(key)}
-                  >
-                    {t('limitAction')}
-                  </Button>
-                  {status === 'active' && (
+                {status === 'active' && (
+                  <div>
                     <Button
                       variant="secondary"
                       size="sm"
@@ -212,13 +242,13 @@ export function ApiKeysList({
                     >
                       {t('revoke')}
                     </Button>
-                  )}
-                </div>
+                  </div>
+                )}
               </Card>
             </li>
-          );
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
 
       <ConfirmDialog
         open={revokeTarget !== null}

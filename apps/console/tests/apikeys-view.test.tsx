@@ -126,7 +126,7 @@ const createdKey: ApiKeyMetadata = {
   created_by_user_id: testUser.id,
   name: 'nuova-chiave',
   scopes: ['completions:write'],
-  expires_at: '2026-11-22T09:00:00.000000Z',
+  expires_at: '2099-01-01T00:00:00.000000Z',
   revoked_at: null,
   created_at: '2026-10-23T09:00:00.000000Z',
 };
@@ -294,11 +294,21 @@ describe('ApiKeysView list', () => {
     });
   });
 
-  it('renders every metadata state with revoke only for active keys', async () => {
+  it('defaults to active keys and shows every metadata state on demand', async () => {
+    const user = userEvent.setup();
     mockedlistApiKeys.mockResolvedValue([activeKey, expiredKey, revokedKey]);
     renderApiKeysView();
 
     expect(await screen.findByText('ci-deploy')).toBeInTheDocument();
+    const toggle = screen.getByRole('switch', { name: apikeysMessages.list.showInactive });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByRole('status')).toHaveTextContent('1 chiave');
+    expect(screen.queryByText('export-one-shot')).not.toBeInTheDocument();
+    expect(screen.queryByText('vecchia-integrazione')).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(screen.getByRole('status')).toHaveTextContent('3 chiavi');
     expect(screen.getByText('export-one-shot')).toBeInTheDocument();
     expect(screen.getByText('vecchia-integrazione')).toBeInTheDocument();
     expect(screen.getByText(apikeysMessages.list.state.active)).toBeInTheDocument();
@@ -316,6 +326,20 @@ describe('ApiKeysView list', () => {
     expect(
       screen.queryByRole('button', { name: revokeLabelFor(revokedKey.name) }),
     ).not.toBeInTheDocument();
+  });
+
+  it('keeps the toggle available when the project only has inactive keys', async () => {
+    const user = userEvent.setup();
+    mockedlistApiKeys.mockResolvedValue([revokedKey]);
+    renderApiKeysView();
+
+    expect(await screen.findByText(apikeysMessages.list.noActiveTitle)).toBeInTheDocument();
+    const toggle = screen.getByRole('switch', { name: apikeysMessages.list.showInactive });
+    await user.click(toggle);
+    expect(screen.getByText(revokedKey.name)).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.getByText(apikeysMessages.list.noActiveTitle)).toBeInTheDocument();
+    expect(screen.queryByText(revokedKey.name)).not.toBeInTheDocument();
   });
 
   it('renders the empty state that points to the create form', async () => {
@@ -889,6 +913,9 @@ describe('ApiKeysView revoke', () => {
       keyId: activeKey.id,
     });
     await waitFor(() => expect(mockedlistApiKeys).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(apikeysMessages.list.noActiveTitle)).toBeInTheDocument();
+    expect(screen.queryByText(activeKey.name)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('switch', { name: apikeysMessages.list.showInactive }));
     expect(await screen.findByText(apikeysMessages.list.state.revoked)).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: revokeLabelFor(activeKey.name) }),
