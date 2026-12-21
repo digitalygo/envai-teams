@@ -85,16 +85,17 @@ type Intent struct {
 }
 
 type Observation struct {
-	Status       string         `json:"status"`
-	RequestID    string         `json:"request_id,omitempty"`
-	Model        string         `json:"model,omitempty"`
-	InputTokens  *int           `json:"input_tokens,omitempty"`
-	OutputTokens *int           `json:"output_tokens,omitempty"`
-	Cost         *string        `json:"cost,omitempty"`
-	Currency     string         `json:"currency,omitempty"`
-	ErrorCode    string         `json:"error_code,omitempty"`
-	Units        map[string]any `json:"units,omitempty"`
-	FinishedAt   time.Time      `json:"finished_at"`
+	Status                        string         `json:"status"`
+	RequestID                     string         `json:"request_id,omitempty"`
+	Model                         string         `json:"model,omitempty"`
+	InputTokens                   *int           `json:"input_tokens,omitempty"`
+	OutputTokens                  *int           `json:"output_tokens,omitempty"`
+	Cost                          *string        `json:"cost,omitempty"`
+	Currency                      string         `json:"currency,omitempty"`
+	ErrorCode                     string         `json:"error_code,omitempty"`
+	Units                         map[string]any `json:"units,omitempty"`
+	BillingDeniedBeforeSubmission bool           `json:"billing_denied_before_submission,omitempty"`
+	FinishedAt                    time.Time      `json:"finished_at"`
 }
 
 type Recorder interface {
@@ -108,8 +109,9 @@ var ErrPending = errors.New("usage: provider outcome recorded as pending reconci
 var ErrNoCallConflict = errors.New("usage: no-call completion contradicts an observed provider call")
 
 const (
-	StatusNoCall          = "cancelled"
-	ErrorCodeNotSubmitted = "provider_not_submitted"
+	StatusNoCall           = "cancelled"
+	ErrorCodeNotSubmitted  = "provider_not_submitted"
+	ErrorCodeBillingDenied = "billing_denied"
 )
 
 func NoCallObservation() Observation {
@@ -117,9 +119,11 @@ func NoCallObservation() Observation {
 }
 
 func (o Observation) NoCall() bool {
-	return o.Status == StatusNoCall && o.ErrorCode == ErrorCodeNotSubmitted &&
-		o.RequestID == "" && o.Model == "" &&
-		o.InputTokens == nil && o.OutputTokens == nil &&
+	return o.Status == StatusNoCall && o.ErrorCode == ErrorCodeNotSubmitted && o.withoutProviderEvidence()
+}
+
+func (o Observation) withoutProviderEvidence() bool {
+	return o.RequestID == "" && o.Model == "" && o.InputTokens == nil && o.OutputTokens == nil &&
 		o.Cost == nil && o.Currency == "" && len(o.Units) == 0
 }
 

@@ -13,6 +13,7 @@ use App\Models\WikiOperation;
 use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\Billing\Integration\BillingIntegrationService;
+use App\Services\Reporting\InvocationSubmission;
 use App\Services\Tenancy\ProjectAccess;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -223,6 +224,11 @@ final class UsageRecorder
                 continue;
             }
             $cost = $rows->firstWhere('provenance', 'provider_reported') ?? $rows->firstWhere('provenance', 'tariff_calculated');
+            if (InvocationSubmission::isBillingDenial($invocation, $cost)) {
+                $invocationCount--;
+
+                continue;
+            }
             if ($cost === null || $cost->amount === null) {
                 $pending++;
 
