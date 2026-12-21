@@ -48,7 +48,7 @@ Rules:
 5. Once you reach the task's goal, produce the final message and stop: do not perform any operations beyond those requested in the GOAL.
 6. Use exposed managed Wiki tools to update Wiki artifacts only when authorized. Never use filesystem writes for Wiki.
 7. Keep /MEMORY.md current: write durable facts (user preferences, workspace conventions, project state) back to it during or at the end of the task via write("/MEMORY.md", ...). Do not store ephemeral facts or session logs there.
-8. If you exceed the MEMORY.md cap (12k), prioritize recent facts.
+8. If you exceed the MEMORY.md cap (24k), prioritize recent facts.
 9. A listing is a complete answer: report the names obtained and stop. Do not repeat the same call if the result is identical; "No such file or directory" means the content does not exist yet.
 10. Use the managed Wiki catalog and retrieval tools when offered. If Wiki is unavailable, do not assume there are no documents.
 

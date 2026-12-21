@@ -20,7 +20,7 @@ final class WorkspaceFileService
         private readonly FakeFilesystemClient $client,
         private readonly ?ManagedWorkspaceFileReader $managedReader = null,
     ) {
-        $this->maxEntries = (int) config('envai.fake_filesystem.limits.max_entries', 500);
+        $this->maxEntries = (int) config('envai.fake_filesystem.limits.max_entries', 1000);
     }
 
     public function index(string $workspaceId, string $path): array

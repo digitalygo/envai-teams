@@ -19,14 +19,14 @@ describe('model catalog sync config', function (): void {
 
         expect($resolved['model_catalog']['repository'])->toBe('digitalygo/envai-teams-models')
             ->and($resolved['model_catalog']['ref'])->toBe('main')
-            ->and($resolved['model_catalog']['connect_timeout_seconds'])->toBe(5)
+            ->and($resolved['model_catalog']['connect_timeout_seconds'])->toBe(30)
             ->and($resolved['model_catalog']['timeout_seconds'])->toBe(30)
             ->and($resolved['model_catalog']['max_attempts'])->toBe(3)
-            ->and($resolved['model_catalog']['retry_delay_milliseconds'])->toBe(250)
+            ->and($resolved['model_catalog']['retry_delay_milliseconds'])->toBe(1000)
             ->and($resolved['model_catalog']['max_retry_after_seconds'])->toBe(30)
             ->and($resolved['model_catalog']['page_size'])->toBe(500)
-            ->and($resolved['model_catalog']['max_pages'])->toBe(20)
-            ->and($resolved['model_catalog']['shrink_threshold_percent'])->toBe(20)
+            ->and($resolved['model_catalog']['max_pages'])->toBe(50)
+            ->and($resolved['model_catalog']['shrink_threshold_percent'])->toBe(95)
             ->and($resolved['model_catalog']['lock_key'])->toBe('envai:model-catalog:openrouter-sync')
             ->and($resolved['model_catalog']['lock_seconds'])->toBe(900);
     });

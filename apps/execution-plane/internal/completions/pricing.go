@@ -19,7 +19,7 @@ func DefaultPricing() Pricing {
 	return Pricing{
 		SpriteCPUUSDPerHour:   envFloat("SPRITE_CPU_USD_PER_HOUR", 0.0385),
 		SpriteRAMUSDPerGBHour: envFloat("SPRITE_RAM_USD_PER_GB_HOUR", 0.021875),
-		ToolCallUSD:           envFloat("TOOL_CALL_USD", 0.001),
+		ToolCallUSD:           envFloat("TOOL_CALL_USD", 0),
 	}
 }
 

@@ -2,6 +2,7 @@ package fakesystem
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -26,10 +27,26 @@ type Config struct {
 // to DefaultHTTPTimeout.
 func ConfigFromEnv() Config {
 	return Config{
-		ManagedWiki: os.Getenv("WIKI_ENABLED") == "true",
+		ManagedWiki: ManagedWikiEnabledFromEnv(),
 		APIURL:      envOr("FAKESYSTEM_API_URL", ""),
 		HTTPTimeout: envDuration("FAKESYSTEM_HTTP_TIMEOUT", DefaultHTTPTimeout),
 	}
+}
+
+func ManagedWikiEnabledFromEnv() bool {
+	if enabled := strings.TrimSpace(os.Getenv("WIKI_ENABLED")); enabled != "" {
+		return enabled == "true"
+	}
+	return ManagedWikiDependenciesConfigured()
+}
+
+func ManagedWikiDependenciesConfigured() bool {
+	for _, key := range []string{"WIKI_SERVICE_TOKEN", "FAKESYSTEM_API_URL", "FAKESYSTEM_MANAGED_TOKEN", "FAKESYSTEM_OUTBOX_TOKEN", "OPENROUTER_API_KEY"} {
+		if strings.TrimSpace(os.Getenv(key)) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func envOr(key, fallback string) string {

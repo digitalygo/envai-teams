@@ -122,75 +122,52 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertIn("./vendor/bin/pint --test", workflow)
         self.assertEqual(2, workflow.count("if: always()"))
 
-    def test_wiki_execution_settings_reach_gateway(self):
+    def test_wiki_runtime_defaults_do_not_require_dotenv_assignments(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        expected = {
+        for name, local_default in {
             "WIKI_ENABLED": "false",
-            "WIKI_CONTROL_PLANE_URL": "http://control-plane",
-            "WIKI_SERVICE_TOKEN": "",
-            "FAKESYSTEM_MANAGED_TOKEN": "",
-            "FAKESYSTEM_OUTBOX_TOKEN": "",
-            "WIKI_MAINTENANCE_MODEL": "",
+            "WIKI_CONTROL_PLANE_URL": "",
             "WIKI_OPERATION_LEASE": "90s",
             "WIKI_POLL_INTERVAL": "1s",
             "WIKI_DECISIONS_MAX_INPUT_BYTES": "8388608",
             "WIKI_QUERY_THRESHOLD": "0.5",
             "OPENROUTER_ACCOUNT_ID": "default",
             "OPENROUTER_DECISIONS_URL": "https://openrouter.ai/api/alpha/decisions",
-        }
-        for name, default in expected.items():
+        }.items():
             with self.subTest(setting=name):
-                self.assertIn(f"{name}={default}\n", example)
-                self.assertIn(f'{name}: "${{{name}:-{default}}}"', compose)
+                self.assertNotRegex(example, rf"(?m)^{name}=")
+                self.assertIn(f'{name}: "${{{name}:-{local_default}}}"', compose)
+        for name in ("WIKI_SERVICE_TOKEN", "FAKESYSTEM_MANAGED_TOKEN", "FAKESYSTEM_OUTBOX_TOKEN"):
+            with self.subTest(secret=name):
+                self.assertRegex(example, rf"(?m)^{name}=$")
+                self.assertIn(f'{name}: "${{{name}:-}}"', compose)
 
-    def test_wiki_role_models_are_forwarded_without_example_values(self):
+    def test_wiki_role_model_overrides_are_forwarded_independently(self):
         compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
-        expected = {
-            "WIKI_SUPERVISOR_MODEL": "",
-            "WIKI_SUBAGENT_MODEL": "",
-            "WIKI_DECISIONS_MODEL": "openai/gpt-6-luna-decisions",
-        }
-        for name, default in expected.items():
+        names = [
+            "WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_FALLBACK_SUBAGENT_MODEL",
+            *(f"WIKI_INBOX_PROPOSER_{i}_MODEL" for i in range(1, 4)),
+        ]
+        for name in names:
             with self.subTest(setting=name):
-                self.assertIn(f'{name}: "${{{name}:-{default}}}"', gateway)
+                self.assertIn(f'{name}: "${{{name}:-}}"', gateway)
 
-    def test_inbox_proposer_models_are_explicit_and_independent_in_compose(self):
-        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-        gateway = compose.split("\n    gateway:\n", 1)[1].split("\n    gateway-dev:\n", 1)[0]
-        expected = {
-            "WIKI_INBOX_PROPOSER_1_MODEL": "openai/gpt-6-luna",
-            "WIKI_INBOX_PROPOSER_2_MODEL": "openai/gpt-6-luna",
-            "WIKI_INBOX_PROPOSER_3_MODEL": "openai/gpt-6-luna",
-        }
-        for name, model in expected.items():
-            with self.subTest(setting=name):
-                self.assertEqual(
-                    re.findall(rf"^[ \t]+{name}: ([^\n]+)$", gateway, flags=re.MULTILINE),
-                    [model],
-                )
-
+    def test_dotenv_has_only_operator_inputs_and_links_to_full_reference(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        for name in expected:
-            with self.subTest(example_setting=name):
-                self.assertIsNone(re.search(rf"^{name}\s*=", example, flags=re.MULTILINE))
-
-    def test_wiki_role_models_are_documented_without_active_example_assignments(self):
-        example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        for name in ("WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_DECISIONS_MODEL"):
-            with self.subTest(setting=name):
-                self.assertIsNotNone(re.search(rf"^#.*\b{name}\b", example, flags=re.MULTILINE))
-                self.assertIsNone(re.search(rf"^{name}\s*=", example, flags=re.MULTILINE))
-        self.assertIn("compose.yaml", example)
-        self.assertIn("apps/execution-plane/README.md", example)
-        self.assertIn("apps/execution-plane/docs/scaledown-classifier-validation.md", example)
+        assignments = dict(re.findall(r"(?m)^([A-Z][A-Z0-9_]+)=(.*)$", example))
+        self.assertTrue(assignments)
+        self.assertTrue(all(not value for value in assignments.values()))
+        self.assertIn("docs/reference/environment-variables.md", example)
+        for name in ("WIKI_SUPERVISOR_MODEL", "WIKI_SUBAGENT_MODEL", "WIKI_DECISIONS_MODEL", "APP_DEBUG", "LOG_LEVEL", "TOOL_CALL_USD"):
+            self.assertNotIn(name, assignments)
 
     def test_sensitive_provider_configuration_is_empty(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
         for name in ("MISTRAL_API_KEY", "ELEVENLABS_API_KEY", "WIKI_ELEVENLABS_WEBHOOK_SECRET", "WIKI_FFS_SERVICE_TOKEN"):
             self.assertIn(f"{name}=\n", example)
-        self.assertIn("WIKI_FFS_DOCUMENT_MAX_BYTES=67108864\n", example)
+        self.assertNotRegex(example, r"(?m)^WIKI_FFS_DOCUMENT_MAX_BYTES=")
 
     def test_manual_limit_attestations_are_absent_from_runtime(self):
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
@@ -221,7 +198,7 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
         self.assertNotIn("volumes:", gateway)
         self.assertNotIn("EXECUTION_USAGE_SPOOL_DIR", compose)
         example = (ROOT / ".env.example").read_text(encoding="utf-8")
-        self.assertIn("# EXECUTION_USAGE_REDIS_PREFIX is deployment-specific", example)
+        self.assertIn("# EXECUTION_USAGE_REDIS_PREFIX=", example)
         self.assertNotRegex(example, r"(?m)^EXECUTION_USAGE_REDIS_PREFIX=")
         redis = compose.split("\n    redis:\n", 1)[1].split("\n    mailpit:\n", 1)[0]
         self.assertIn('["redis-server", "--save", "", "--appendonly", "no"]', redis)

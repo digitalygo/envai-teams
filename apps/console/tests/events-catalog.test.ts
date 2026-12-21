@@ -156,7 +156,7 @@ describe('event type catalog service', () => {
     await expect(
       getActivityEventTypes({
         projectId: testProject.id,
-        window: { from: '2026-01-01', to: '2026-04-01' },
+        window: { from: '2026-01-01', to: '2027-01-01' },
       }),
     ).rejects.toMatchObject({ kind: 'validation' });
     await expect(

@@ -494,11 +494,11 @@ describe('filesystem explorer', () => {
     await user.click(await screen.findByRole('button', { name: 'Crea file' }));
     await user.type(screen.getByLabelText('Percorso del file'), '/notes/large.txt');
     fireEvent.change(screen.getByLabelText('Contenuto iniziale'), {
-      target: { value: 'a'.repeat(1024 * 1024 + 1) },
+      target: { value: 'a'.repeat(10 * 1024 * 1024 + 1) },
     });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Il contenuto supera il limite di 1 MiB.',
+      'Il contenuto supera il limite di 10 MiB.',
     );
     expect(submitButton('Crea file')).toBeDisabled();
     expect(createWorkspaceFile).not.toHaveBeenCalled();
@@ -796,10 +796,10 @@ describe('filesystem explorer', () => {
     vi.mocked(readWorkspaceFile).mockResolvedValue(textFile('/MEMORY.md', '# Memory\n'));
     renderExplorer('/MEMORY.md', textFile('/MEMORY.md', '# Memory\n'));
     const editor = await screen.findByRole('textbox', { name: 'Contenuto del file' });
-    fireEvent.change(editor, { target: { value: `# Memory\n${'😀'.repeat(12001)}` } });
+    fireEvent.change(editor, { target: { value: `# Memory\n${'😀'.repeat(24001)}` } });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Il file della memoria supera il limite di 12000 caratteri Unicode.',
+      'Il file della memoria supera il limite di 24000 caratteri Unicode.',
     );
     expect(screen.getByRole('button', { name: 'Salva file' })).toBeDisabled();
   });

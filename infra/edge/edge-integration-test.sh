@@ -276,7 +276,7 @@ require_eq "$(docker image inspect --format '{{index .Config.Labels "org.opencon
 require_contains "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.description"}}' "${IMAGE}")" "Envai AaaS edge" "description label"
 healthcheck="$(docker image inspect --format '{{json .Config.Healthcheck}}' "${IMAGE}")"
 require_contains "${healthcheck}" "/healthz" "healthcheck probes healthz"
-require_contains "${healthcheck}" '${EDGE_ADDRESS:-:80}' "healthcheck honors EDGE_ADDRESS"
+require_contains "${healthcheck}" '${EDGE_ADDRESS:-:8080}' "healthcheck honors EDGE_ADDRESS"
 image_env() { docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${IMAGE}" | awk -v key="$1" -F= '$1==key{sub(/^[^=]*=/,""); print; exit}'; }
 require_eq "$(image_env HOME)" "/tmp" "runtime HOME is /tmp"
 require_eq "$(image_env XDG_CONFIG_HOME)" "/config" "runtime XDG_CONFIG_HOME is /config"
@@ -475,9 +475,9 @@ docker run -d --name "${EDGE_DEFAULT}" \
     -e HOME=/tmp \
     -e XDG_CONFIG_HOME=/tmp/config \
     -e XDG_DATA_HOME=/tmp/data \
-    --publish 127.0.0.1::80 \
+    --publish 127.0.0.1::8080 \
     "${IMAGE}" >/dev/null
-DEFAULT_PORT="$(docker port "${EDGE_DEFAULT}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+DEFAULT_PORT="$(docker port "${EDGE_DEFAULT}" 8080/tcp | head -n 1 | awk -F: '{print $NF}')"
 wait_for_health "${EDGE_DEFAULT}" "${DEFAULT_PORT}"
 assert_clean_runtime_logs "${EDGE_DEFAULT}"
 require_contains "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "${EDGE_DEFAULT}")" "no-new-privileges" "default edge runs with no-new-privileges"
@@ -623,13 +623,13 @@ docker run -d --name "${EDGE_TRUSTED}" \
     --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges \
     --tmpfs /tmp:rw,noexec,nosuid,size=8m \
-    --publish 127.0.0.1::80 \
+    --publish 127.0.0.1::8080 \
     -e HOME=/tmp \
     -e XDG_CONFIG_HOME=/tmp/config \
     -e XDG_DATA_HOME=/tmp/data \
     -e "EDGE_TRUSTED_PROXIES=${PEER_IP} 203.0.113.10" \
     "${IMAGE}" >/dev/null
-TRUSTED_PORT="$(docker port "${EDGE_TRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+TRUSTED_PORT="$(docker port "${EDGE_TRUSTED}" 8080/tcp | head -n 1 | awk -F: '{print $NF}')"
 wait_for_health "${EDGE_TRUSTED}" "${TRUSTED_PORT}"
 assert_routed "${TRUSTED_PORT}" "/api/v1/models" "control"
 trusted_body="$(edge_body_with_headers "${TRUSTED_PORT}" \
@@ -661,13 +661,13 @@ docker run -d --name "${EDGE_UNTRUSTED}" \
     --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges \
     --tmpfs /tmp:rw,noexec,nosuid,size=8m \
-    --publish 127.0.0.1::80 \
+    --publish 127.0.0.1::8080 \
     -e HOME=/tmp \
     -e XDG_CONFIG_HOME=/tmp/config \
     -e XDG_DATA_HOME=/tmp/data \
     -e "EDGE_TRUSTED_PROXIES=203.0.113.10" \
     "${IMAGE}" >/dev/null
-UNTRUSTED_PORT="$(docker port "${EDGE_UNTRUSTED}" 80/tcp | head -n 1 | awk -F: '{print $NF}')"
+UNTRUSTED_PORT="$(docker port "${EDGE_UNTRUSTED}" 8080/tcp | head -n 1 | awk -F: '{print $NF}')"
 wait_for_health "${EDGE_UNTRUSTED}" "${UNTRUSTED_PORT}"
 assert_routed "${UNTRUSTED_PORT}" "/api/v1/models" "control"
 default_body="$(edge_body_with_headers "${DEFAULT_PORT}" \
@@ -823,7 +823,7 @@ case "${access_line}" in
 esac
 
 log "health and signal handling"
-require_eq "$(wait_for_healthy "${EDGE_DEFAULT}")" "healthy" "docker healthcheck reports healthy for default :80"
+require_eq "$(wait_for_healthy "${EDGE_DEFAULT}")" "healthy" "docker healthcheck reports healthy for default :8080"
 require_eq "$(wait_for_healthy "${EDGE_SWARM}")" "healthy" "docker healthcheck reports healthy for swarm :8080"
 docker stop --time 10 "${EDGE_DEFAULT}" >/dev/null
 require_eq "$(docker inspect --format '{{.State.ExitCode}}' "${EDGE_DEFAULT}")" "0" "edge exits zero on SIGTERM"

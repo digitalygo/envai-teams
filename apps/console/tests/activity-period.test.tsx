@@ -60,7 +60,7 @@ describe('compact activity period', () => {
     expect(screen.getByRole('button', { name: 'Ultimi 7 giorni' })).toHaveFocus();
     expect(within(panel).getByLabelText('Dal')).toHaveValue(period.from);
     expect(within(panel).getByLabelText('Al')).toHaveValue(period.to);
-    expect(within(panel).getByText(/Giorni inclusi · massimo 90/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Giorni inclusi · massimo 365/)).toBeInTheDocument();
     expect(screen.getByRole('form', { name: 'Periodo personalizzato' })).toBeInTheDocument();
     expect(onApply).not.toHaveBeenCalled();
   });
@@ -90,7 +90,7 @@ describe('compact activity period', () => {
     { from: '', to: '2026-10-07' },
     { from: '2026-10-01', to: '' },
     { from: '2026-10-08', to: '2026-10-07' },
-    { from: '2026-01-01', to: '2026-04-01' },
+    { from: '2026-01-01', to: '2027-01-01' },
     { from: '2026-02-30', to: '2026-03-01' },
   ])('keeps an invalid custom range open without applying: $from to $to', async (window) => {
     const onApply = vi.fn();
@@ -100,7 +100,7 @@ describe('compact activity period', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     const error = screen.getByRole('alert');
     expect(error).toHaveTextContent(
-      'Scegli date valide, in ordine, per un massimo di 90 giorni UTC.',
+      'Scegli date valide, in ordine, per un massimo di 365 giorni UTC.',
     );
     for (const label of ['Dal', 'Al']) {
       expect(screen.getByLabelText(label)).toHaveAttribute('aria-invalid', 'true');
@@ -112,7 +112,7 @@ describe('compact activity period', () => {
   });
 
   it.each([
-    { from: '2026-01-01', to: '2026-03-31' },
+    { from: '2026-01-01', to: '2026-12-31' },
     { from: '2026-10-07', to: '2026-10-07' },
     { from: '2024-02-29', to: '2024-03-01' },
   ])('applies a valid inclusive custom range once: $from to $to', async (window) => {
@@ -133,7 +133,7 @@ describe('compact activity period', () => {
     const onApply = vi.fn();
     renderWithProviders(<AppliedPeriod onApply={onApply} />);
     await openPicker();
-    setDates('2026-01-01', '2026-10-07');
+    setDates('2025-01-01', '2026-10-07');
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     expect(screen.getByRole('alert')).toBeInTheDocument();
     setDates('2026-01-01', '2026-01-03');
@@ -162,7 +162,7 @@ describe('compact activity period', () => {
       const onApply = vi.fn();
       renderWithProviders(<ActivityPeriod window={period} onApply={onApply} />);
       await openPicker();
-      setDates('2026-01-01', '2026-10-07');
+      setDates('2025-01-01', '2026-10-07');
       await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
       if (method === 'cancel') {
         await userEvent.click(screen.getByRole('button', { name: 'Annulla' }));
@@ -224,7 +224,7 @@ describe('compact activity period', () => {
     const onApply = vi.fn();
     const { rerender } = renderWithProviders(<ActivityPeriod window={period} onApply={onApply} />);
     await openPicker();
-    setDates('2026-01-01', '2026-10-07');
+    setDates('2025-01-01', '2026-10-07');
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
     rerender(
       <ActivityPeriod window={{ from: '2026-10-02', to: '2026-10-03' }} onApply={onApply} />,

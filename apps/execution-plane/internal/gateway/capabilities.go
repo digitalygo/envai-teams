@@ -2,7 +2,11 @@ package gateway
 
 import "os"
 
-import "github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+import (
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+)
 
 type CapabilitiesResponse struct {
 	ProtocolVersion           int      `json:"protocol_version"`
@@ -50,7 +54,7 @@ func Capabilities() CapabilitiesResponse {
 }
 
 func wikiOriginalSourcesAdvertised() bool {
-	return os.Getenv("WIKI_ENABLED") == "true" || os.Getenv("WIKI_ORIGINAL_SOURCES_ENABLED") == "true"
+	return fakesystem.ManagedWikiEnabledFromEnv() || os.Getenv("WIKI_ORIGINAL_SOURCES_ENABLED") == "true"
 }
 
 func CapabilitiesFor(version int) CapabilitiesResponse {
@@ -67,7 +71,7 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 			response.Families = append(response.Families, "task")
 			response.Features = append(response.Features, "detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "finite_choice_classification", "independent_jobs", "originless_deliveries", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model")
 		}
-		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+		if attachments.Enabled() {
 			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
 		}
 		if wikiOriginalSourcesAdvertised() {

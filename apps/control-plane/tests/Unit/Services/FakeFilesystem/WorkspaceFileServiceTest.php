@@ -83,7 +83,7 @@ describe('index', function (): void {
     it('caps directory listings at the configured entry limit', function (): void {
         $files = [];
 
-        for ($i = 0; $i < 600; $i++) {
+        for ($i = 0; $i < 1100; $i++) {
             $files[sprintf('/workspaces/wsp_1/docs/file-%03d.md', $i)] = 'x';
         }
 
@@ -91,8 +91,8 @@ describe('index', function (): void {
 
         $result = vfsService()->index('wsp_1', '/docs');
 
-        expect($result['entries'])->toHaveCount(500);
-        expect($fake->payloads('get_file_metadata'))->toHaveCount(501);
+        expect($result['entries'])->toHaveCount(1000);
+        expect($fake->payloads('get_file_metadata'))->toHaveCount(1001);
     });
 
     it('honors a configured entry limit override', function (): void {

@@ -860,7 +860,8 @@ func (a *api) clientInferenceReauthorize(identity auth.Identity, target auth.Cha
 }
 
 func liveClientInferenceEnabled() bool {
-	return os.Getenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED") == "true"
+	value := os.Getenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED")
+	return value == "" || value == "true"
 }
 
 func (a *api) clientInferenceLiveChat(w http.ResponseWriter, r *http.Request) {

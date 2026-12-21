@@ -25,7 +25,7 @@ return [
         'max_sheets' => 1000,
         'max_node_bytes' => 1048576,
     ],
-    'ffs_document_max_bytes' => (int) env('WIKI_FFS_DOCUMENT_MAX_BYTES', 67108864),
+    'ffs_document_max_bytes' => (int) env('WIKI_FFS_DOCUMENT_MAX_BYTES', 134217728),
     'mistral' => [
         'api_key' => env('MISTRAL_API_KEY'),
         'account_id' => env('WIKI_MISTRAL_ACCOUNT_ID'),

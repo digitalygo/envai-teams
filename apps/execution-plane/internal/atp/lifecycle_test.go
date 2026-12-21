@@ -262,7 +262,8 @@ func TestFreshRootInstancePerTurn(t *testing.T) {
 }
 
 func TestUsageAttributionSeparatesRootChildAndTurn(t *testing.T) {
-	t.Parallel()
+	// Exercise cost attribution with operator-configured nonzero tool pricing.
+	t.Setenv("TOOL_CALL_USD", "0.001")
 
 	var first sync.Once
 	parent := func(call providerCall) (orchestrator.ProviderResponse, error) {

@@ -271,12 +271,12 @@ describe('Project log multiselect filters', function (): void {
             ->assertOk()->assertExactJson(['data' => ['types' => []]]);
     });
 
-    it('enforces the hard ninety-day catalog window even when the configured limit is higher', function (): void {
-        config(['envai.reporting.max_days' => 365]);
+    it('enforces the hard 365-day catalog window even when the configured limit is higher', function (): void {
+        config(['envai.reporting.max_days' => 366]);
         $url = $this->logUrl.'?view=filters&from=2026-01-01&to=';
 
-        $this->withToken($this->logToken)->getJson($url.'2026-03-31')->assertOk();
-        $this->withToken($this->logToken)->getJson($url.'2026-04-01')->assertStatus(422);
+        $this->withToken($this->logToken)->getJson($url.'2026-12-31')->assertOk();
+        $this->withToken($this->logToken)->getJson($url.'2027-01-01')->assertStatus(422);
         $this->withToken($this->logToken)->getJson($url.'2025-12-31')->assertStatus(422);
         $this->withToken($this->logToken)->getJson($this->logUrl.'?view=filters&from=2026-10-11&to=2026-10-10')->assertStatus(422);
     });

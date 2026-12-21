@@ -64,8 +64,24 @@ describe('OpenRouter model catalog client', function (): void {
                 && str_contains($request->url(), 'limit=500')
                 && str_contains($request->url(), 'offset=0')
                 && str_contains($request->url(), 'output_modalities=all')
-                && $request->hasHeader('Authorization', 'Bearer test-key');
+                && $request->hasHeader('Authorization', 'Bearer test-key')
+                && $request->hasHeader('HTTP-Referer', 'https://envai.it')
+                && $request->hasHeader('X-OpenRouter-Title', 'envai');
         });
+    });
+
+    it('attributes the model endpoints request to Envai', function (): void {
+        Http::fake([
+            'https://openrouter.ai/api/v1/models/vendor/model/endpoints' => Http::response([
+                'data' => ['id' => 'vendor/model', 'endpoints' => [['name' => 'test endpoint']]],
+            ]),
+        ]);
+
+        expect(openRouterCatalogClient()->fetchEndpoints('vendor/model'))->toBe([['name' => 'test endpoint']]);
+
+        Http::assertSent(fn (Request $request): bool => $request->url() === 'https://openrouter.ai/api/v1/models/vendor/model/endpoints'
+            && $request->hasHeader('HTTP-Referer', 'https://envai.it')
+            && $request->hasHeader('X-OpenRouter-Title', 'envai'));
     });
 
     it('follows the next link across pages and accounts for the total count', function (): void {

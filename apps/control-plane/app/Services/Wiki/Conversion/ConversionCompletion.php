@@ -218,6 +218,6 @@ final class ConversionCompletion
 
     private function memorySafeDocumentLimit(): int
     {
-        return ConversionMemory::limit((int) config('wiki_conversion.ffs_document_max_bytes', 67108864), 16);
+        return ConversionMemory::limit((int) config('wiki_conversion.ffs_document_max_bytes', 134217728), 16);
     }
 }

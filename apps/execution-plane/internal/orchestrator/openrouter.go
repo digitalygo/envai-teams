@@ -104,6 +104,7 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
 	if intent.ID != "" {
 		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
 	}
@@ -172,6 +173,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
 	if intent.ID != "" {
 		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
 	}
@@ -453,7 +455,13 @@ func runeTruncate(s string, maxBytes int) string {
 	return s[:i]
 }
 
+type wireReasoningContinuation struct {
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
+}
+
 type wireChatMessage struct {
+	wireReasoningContinuation
 	Role       string         `json:"role"`
 	Content    any            `json:"content"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
@@ -586,6 +594,9 @@ func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileRe
 			content = parts
 		}
 		wm := wireChatMessage{Role: m.Role, Content: content, ToolCallID: m.ToolCallID}
+		if m.Role == "assistant" {
+			wm.wireReasoningContinuation = m.providerReasoning
+		}
 		for _, tc := range m.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID:   tc.ID,
@@ -708,9 +719,11 @@ type wireStreamChunk struct {
 }
 
 type wireResponseMessage struct {
-	Role      string         `json:"role"`
-	Content   *string        `json:"content"`
-	ToolCalls []wireToolCall `json:"tool_calls"`
+	wireReasoningContinuation
+	ReasoningContent json.RawMessage `json:"reasoning_content,omitempty"`
+	Role             string          `json:"role"`
+	Content          *string         `json:"content"`
+	ToolCalls        []wireToolCall  `json:"tool_calls"`
 }
 
 type wireChoice struct {
@@ -747,6 +760,13 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 		out.servingProvider = selectedServingProvider(w.RoutingMetadata)
 		m := w.Choices[0].Message
 		out.Message.Role = m.Role
+		if len(m.ReasoningDetails) > 2 && m.ReasoningDetails[0] == '[' {
+			out.Message.providerReasoning.ReasoningDetails = m.ReasoningDetails
+		} else if len(m.Reasoning) > 2 && m.Reasoning[0] == '"' {
+			out.Message.providerReasoning.Reasoning = m.Reasoning
+		} else if len(m.ReasoningContent) > 2 && m.ReasoningContent[0] == '"' {
+			out.Message.providerReasoning.Reasoning = m.ReasoningContent
+		}
 		if m.Content != nil {
 			out.Message.Content = *m.Content
 		}

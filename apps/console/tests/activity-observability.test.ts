@@ -164,9 +164,9 @@ describe('activity observability contract', () => {
     expect(data.durations.tool_execution.zero_count).toBe(1);
   });
 
-  it('accepts all 90 inclusive calendar days without inventing execution completeness', () => {
-    const data = emptyReport({ from: '2026-01-01', to: '2026-03-31' });
-    expect(activityObservabilitySchema.parse(data).daily).toHaveLength(90);
+  it('accepts all 365 inclusive calendar days without inventing execution completeness', () => {
+    const data = emptyReport({ from: '2026-01-01', to: '2026-12-31' });
+    expect(activityObservabilitySchema.parse(data).daily).toHaveLength(365);
     expect(data.coverage.execution_history_complete).toBe(false);
   });
 
@@ -274,9 +274,9 @@ describe('activity observability contract', () => {
       },
     ],
     [
-      'more than 90 days',
+      'more than 365 days',
       (data) => {
-        data.window.from = '2026-01-01';
+        data.window.from = '2025-01-01';
       },
     ],
     [
@@ -833,7 +833,7 @@ describe('activity aggregate requests', () => {
   it.each([
     { from: '2026-02-29', to: window.to },
     { from: '2026-10-24', to: window.to },
-    { from: '2026-01-01', to: '2026-04-01' },
+    { from: '2026-01-01', to: '2027-01-01' },
     { from: 'not-a-date', to: window.to },
   ])('rejects invalid request windows without making a request %j', async (invalidWindow) => {
     const mock = mockReport();

@@ -124,7 +124,7 @@ func protectedTextUsable(a *api) bool {
 	if attachments.ProtectedOCREnabled() {
 		return false
 	}
-	if os.Getenv("CHAT_ATTACHMENTS_ENABLED") != "true" {
+	if !attachments.Enabled() {
 		return false
 	}
 	if a == nil || a.piiService == nil || !a.piiService.HasFileAnalyzer() {

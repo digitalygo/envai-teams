@@ -425,7 +425,20 @@ func TestManagedNewCategoryUsesPreparedSummaryDescriptionVerbatim(t *testing.T) 
 	sourceHash := sha256.Sum256([]byte(source))
 	preparedHash := sha256.Sum256([]byte(prepared))
 	var leaderCalls, proposerCalls atomic.Int32
-	runner.Provider = managedProviderFunc(func(_ context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+	runner.SupervisorModel = "openai/gpt-6.2-sol"
+	runner.InboxProposerModels = [3]string{"meta/muse-ember-1.1", "mistralai/mistral-5-flash", "deepseek/deepseek-v4.1-flash-1214"}
+	runner.Reasoning = ManagedReasoning{Supervisor: "medium", InboxProposers: [3]string{"medium", "high", "high"}}
+	efforts := map[string]string{
+		runner.SupervisorModel:        "medium",
+		runner.InboxProposerModels[0]: "medium",
+		runner.InboxProposerModels[1]: "high",
+		runner.InboxProposerModels[2]: "high",
+	}
+	runner.Provider = managedProviderFunc(func(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+		wire, err := buildWireChatRequestWithFiles(ctx, nil, model, messages, tools, false)
+		if err != nil || wire.Reasoning == nil || wire.Reasoning.Effort != efforts[model] || wire.Provider.RequireParameters == nil || !*wire.Provider.RequireParameters {
+			t.Errorf("model %s did not receive configured effort %q: %#v, %v", model, efforts[model], wire.Reasoning, err)
+		}
 		if model == runner.SupervisorModel {
 			if len(messages) < 3 {
 				t.Errorf("leader history too short: model=%q messages=%d", model, len(messages))

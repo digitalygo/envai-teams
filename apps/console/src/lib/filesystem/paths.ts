@@ -2,9 +2,9 @@ import { hasWorkspaceSkillDescription, isWorkspaceSkillDefinition } from './skil
 
 export const maxFilePathBytes = 1024;
 export const maxFileSegmentBytes = 255;
-export const maxFileContentBytes = 1024 * 1024;
-export const maxFileContentLines = 1000;
-export const maxMemoryCodePoints = 12000;
+export const maxFileContentBytes = 10 * 1024 * 1024;
+export const maxFileContentLines = 10000;
+export const maxMemoryCodePoints = 24000;
 
 export type FilePathError =
   | 'absolute'

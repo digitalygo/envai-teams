@@ -79,14 +79,7 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	if mode == productionRouter {
 		modelRouter.SetOpenRouterCatalogRouting(store)
 	}
-	approvedProjectID, err := orchestrator.ApprovedBudgetMindProjectFromEnv()
-	if err != nil {
-		return nil, nil, err
-	}
 	rt := orchestrator.NewRuntime(store, provider, subCfg)
-	if err := rt.SetApprovedBudgetMindProjectID(approvedProjectID); err != nil {
-		return nil, nil, err
-	}
 	rt.SetChatTitleStore(store)
 	piiService, piiConfigErr := piiServiceFromEnv(pool)
 	if piiConfigErr != nil {
@@ -158,12 +151,12 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		startLocalDelegation:       defaultLocalDelegationStarter,
 	}
 	if mode == productionRouter {
-		base := os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL")
+		base := attachmentControlPlaneURL(os.Getenv("CHAT_ATTACHMENTS_CONTROL_URL"))
 		token := os.Getenv("CHAT_ATTACHMENTS_SERVICE_TOKEN")
 		if base != "" && token != "" {
 			api.messageInputs = attachments.NewClient(base, token)
 		}
-		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+		if attachments.Enabled() {
 			if api.messageInputs == nil {
 				if mgrCfg.Trace != nil {
 					mgrCfg.Trace.Close()

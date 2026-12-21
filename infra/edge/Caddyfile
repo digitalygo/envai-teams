@@ -22,7 +22,7 @@
 	}
 }
 
-{$EDGE_ADDRESS::80} {
+{$EDGE_ADDRESS::8080} {
 	log
 
 	@untrusted_proxy not remote_ip {$EDGE_TRUSTED_PROXIES}
@@ -65,7 +65,7 @@
 
 	@execution path /api/v1/chats* /api/v1/capabilities /api/v1/atp/v3/*
 	handle @execution {
-		reverse_proxy {$EXECUTION_UPSTREAM:gateway:8081} {
+		reverse_proxy {$EXECUTION_UPSTREAM:execution-plane:8081} {
 			flush_interval -1
 			stream_timeout 0
 		}

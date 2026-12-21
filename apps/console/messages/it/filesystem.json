@@ -110,9 +110,9 @@
     "content": {
       "empty": "Il contenuto non può essere vuoto.",
       "invalidUtf8": "Il contenuto deve usare caratteri Unicode validi.",
-      "tooManyBytes": "Il contenuto supera il limite di 1 MiB.",
-      "tooManyLines": "Il contenuto supera il limite di 1000 righe.",
-      "memoryTooLong": "Il file della memoria supera il limite di 12000 caratteri Unicode.",
+      "tooManyBytes": "Il contenuto supera il limite di 10 MiB.",
+      "tooManyLines": "Il contenuto supera il limite di 10000 righe.",
+      "memoryTooLong": "Il file della memoria supera il limite di 24000 caratteri Unicode.",
       "skillDescriptionRequired": "Aggiungi una descrizione non vuota (description) all’intestazione YAML della skill, racchiusa tra due righe con ---.",
       "invalidCreateContent": "Il contenuto deve essere valido e rispettare i limiti del servizio."
     }

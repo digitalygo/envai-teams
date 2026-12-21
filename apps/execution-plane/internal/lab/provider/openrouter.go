@@ -289,6 +289,7 @@ func (c *OpenRouterClient) doOnce(ctx context.Context, body []byte) (*ChatRespon
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
 
 	httpResp, err := c.http.Do(httpReq)
 	if err != nil {
@@ -392,6 +393,7 @@ func (c *OpenRouterClient) ModelsMetadata(ctx context.Context) ([]ModelInfo, err
 		return nil, fmt.Errorf("provider: build models metadata request: %w", err)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
 	httpResp, err := c.http.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("provider: models metadata request: %w", err)

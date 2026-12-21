@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -37,8 +36,6 @@ type approvedToolSpec struct {
 	selector []string
 }
 
-const approvedBudgetMindProjectEnv = "PRIVACY_APPROVED_BUDGETMIND_PROJECT_ID"
-
 var approvedProjectIDPattern = regexp.MustCompile(`^prj_[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
 func parseApprovedBudgetMindProjectID(value string) (string, error) {
@@ -46,17 +43,9 @@ func parseApprovedBudgetMindProjectID(value string) (string, error) {
 		return "", nil
 	}
 	if !approvedProjectIDPattern.MatchString(value) {
-		return "", fmt.Errorf("orchestrator: %s must be empty or a single prj_<ulid> project id", approvedBudgetMindProjectEnv)
+		return "", fmt.Errorf("orchestrator: approved project must be empty or a single prj_<ulid> project id")
 	}
 	return value, nil
-}
-
-func approvedBudgetMindProjectFromEnv() (string, error) {
-	return parseApprovedBudgetMindProjectID(strings.TrimSpace(os.Getenv(approvedBudgetMindProjectEnv)))
-}
-
-func ApprovedBudgetMindProjectFromEnv() (string, error) {
-	return approvedBudgetMindProjectFromEnv()
 }
 
 var (

@@ -105,6 +105,30 @@ func TestManagedFallbackPersistsAcrossDocuments(t *testing.T) {
 	}
 }
 
+func TestManagedOutboxUsesRoleReasoningAcrossFallback(t *testing.T) {
+	runner, _, _, _ := retryRunner(t, []int{503}, false)
+	runner.Reasoning = ManagedReasoning{Supervisor: "medium", Subagent: "high", FallbackSubagent: "max"}
+	provider := runner.Provider
+	var selected []string
+	runner.Provider = managedProviderFunc(func(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
+		wire, err := buildWireChatRequestWithFiles(ctx, nil, model, messages, tools, false)
+		if err != nil {
+			return ProviderResponse{}, err
+		}
+		if wire.Reasoning == nil {
+			t.Fatalf("missing reasoning on %s", model)
+		}
+		selected = append(selected, model+":"+wire.Reasoning.Effort)
+		return provider.Chat(ctx, model, messages, tools)
+	})
+	if err := runner.RunFile(context.Background(), managedOutboxActor(), managedOutboxFile()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(selected, ","); got != "configured-supervisor:medium,configured-primary:high,configured-fallback:max,configured-supervisor:medium" {
+		t.Fatalf("routing = %s", got)
+	}
+}
+
 func TestManagedFallbackFailureReturnsToPrimaryAfterCooldown(t *testing.T) {
 	runner, _, _, models := retryRunner(t, []int{503, 503}, false)
 	if err := runner.RunFile(context.Background(), managedOutboxActor(), managedOutboxFile()); err != nil {
