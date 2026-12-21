@@ -6,6 +6,8 @@ import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, ArrowUpRight } from 'lucide-react';
+import { ActivityGroupingSelect } from '@/components/activity/activity-grouping';
+import { ActivityUsageHighlights } from '@/components/activity/activity-usage-highlights';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import {
   ObservabilityDashboard,
@@ -29,6 +31,7 @@ import {
   type ActivityWindow,
 } from '@/lib/activity/service';
 import { readActivityMetric, activityCurrencies } from '@/lib/activity/analytics';
+import { readActivityGrouping } from '@/lib/activity/buckets';
 import { validateActivityWindow } from '@/lib/activity/summary';
 import {
   activityReportParams,
@@ -60,6 +63,7 @@ function ActivityReport({
   const apiKeyId = params.get('api_key_id') ?? '';
   const path = mode === 'explore' ? '/activity/explore' : '/activity';
   const metric = readActivityMetric(params.get('metric'));
+  const grouping = readActivityGrouping(params.get('group'));
   const requestedDay = params.get('day') ?? '';
   const day =
     validateActivityWindow(requestedDay, requestedDay) &&
@@ -73,7 +77,6 @@ function ActivityReport({
     queryFn: ({ signal }) => getActivityUsage({ projectId: scope.projectId, window, signal }),
   });
   const usage = useQuery<UsageReportDay[], ApiError>({
-    enabled: mode === 'explore',
     queryKey: activityUsageQueryKey(scope, window, apiKeyId),
     queryFn: ({ signal }) =>
       getActivityUsage({ projectId: scope.projectId, window, apiKeyId, signal }),
@@ -108,6 +111,7 @@ function ActivityReport({
       metric,
       currency,
       day,
+      group: grouping === 'day' ? '' : grouping,
       ...changes,
     };
     const query = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== ''));
@@ -116,20 +120,36 @@ function ActivityReport({
   }
 
   function refresh() {
+    void usage.refetch();
     if (mode === 'overview') {
       void observations.refetch();
       if (day !== '') void focusedObservations.refetch();
-    } else {
-      void usage.refetch();
-      if (apiKeyId !== '') void allUsage.refetch();
+    } else if (apiKeyId !== '') {
+      void allUsage.refetch();
     }
   }
 
   const visibleWindow = detailWindow;
+  const groupedParams: Record<string, string> = grouping === 'day' ? {} : { group: grouping };
+  const refreshError = [
+    usage,
+    ...(mode === 'overview' ? [observations, focusedReport] : [allUsage]),
+  ].find((report) => report.isRefetchError)?.error;
+  const refreshing =
+    usage.isFetching ||
+    (mode === 'overview'
+      ? observations.isFetching || focusedObservations.isFetching
+      : allUsage.isFetching);
+
+  function openBucket(next: ActivityWindow) {
+    navigate({ group: '', day: '' }, next);
+  }
   const reportParams = {
     ...activityReportParams(window, apiKeyId),
     metric,
     ...(currency === '' ? {} : { currency }),
+    ...groupedParams,
+    ...(day === '' ? {} : { day }),
   };
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -166,15 +186,7 @@ function ActivityReport({
           {window.from} → {window.to} · {t('timezone')}
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="secondary"
-            disabled={
-              mode === 'overview'
-                ? observations.isFetching || focusedObservations.isFetching
-                : usage.isFetching
-            }
-            onClick={refresh}
-          >
+          <Button variant="secondary" disabled={refreshing} onClick={refresh}>
             {t('refresh')}
           </Button>
           {mode === 'overview' && (
@@ -196,6 +208,23 @@ function ActivityReport({
           </Link>
         </div>
       </div>
+      {refreshError && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-2 text-sm"
+        >
+          {t('refreshFailed')}
+          <Button variant="secondary" disabled={refreshing} onClick={refresh}>
+            {t('multiRetry')}
+          </Button>
+        </div>
+      )}
+      <div className="w-full sm:w-56">
+        <ActivityGroupingSelect
+          value={grouping}
+          onChange={(value) => navigate({ group: value === 'day' ? '' : value })}
+        />
+      </div>
       {mode === 'explore' && (
         <ActivityKeyFilter
           days={allUsage.data ?? usage.data ?? []}
@@ -212,15 +241,29 @@ function ActivityReport({
             apiKeyId={apiKeyId}
             onChange={(id) => navigate({ api_key_id: id, day: '' })}
           />
+          {usage.isPending ? (
+            <ResourceState variant="loading" title={t('loading')} />
+          ) : usage.data === undefined ? (
+            <ResourceErrorState error={usage.error} onRetry={refresh} />
+          ) : (
+            <ActivityUsageHighlights
+              days={day === '' ? usage.data : usage.data.filter((entry) => entry.date === day)}
+              exploreHref={(nextMetric) =>
+                hrefFor('/activity/explore', { ...reportParams, metric: nextMetric })
+              }
+            />
+          )}
           {observations.isPending ? (
             <ResourceState variant="loading" title={t('observationLoading')} />
-          ) : observations.error !== null ? (
+          ) : observations.data === undefined ? (
             <ResourceErrorState error={observations.error} onRetry={refresh} />
           ) : (
             <>
               <ObservationVolume
                 report={observations.data}
                 selectedDay={day}
+                grouping={grouping}
+                onBucket={openBucket}
                 onSelectDay={(next) => navigate({ day: next })}
               />
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -235,11 +278,12 @@ function ActivityReport({
               </div>
               {focusedReport.isPending ? (
                 <ResourceState variant="loading" title={t('observationLoading')} />
-              ) : focusedReport.error !== null ? (
+              ) : focusedReport.data === undefined ? (
                 <ResourceErrorState error={focusedReport.error} onRetry={refresh} />
               ) : (
                 <ObservabilityDashboard
                   report={focusedReport.data}
+                  grouping={grouping}
                   eventsHref={(type) =>
                     hrefFor('/events', {
                       ...activityReportParams(detailWindow, apiKeyId),
@@ -268,7 +312,7 @@ function ActivityReport({
         </>
       ) : usage.isPending ? (
         <ResourceState variant="loading" title={t('loading')} />
-      ) : usage.error !== null ? (
+      ) : usage.data === undefined ? (
         <ResourceErrorState error={usage.error} onRetry={refresh} />
       ) : (
         <ActivitySummaryView
@@ -278,6 +322,8 @@ function ActivityReport({
           selectedDay={day}
           metric={metric}
           currency={currency}
+          grouping={grouping}
+          onBucket={openBucket}
           onChange={navigate}
         />
       )}

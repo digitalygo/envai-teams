@@ -94,11 +94,27 @@ for (const width of [320, 1440]) {
     await page.goBack();
     await expect(page.getByRole('heading', { name: /Grafici di dettaglio del/ })).toBeVisible();
     await page.getByRole('button', { name: 'Mostra tutto il periodo' }).click();
-    await page.getByRole('link', { name: 'Analizza consumi e costi' }).click();
+    await page.getByLabel('Raggruppa grafici per').selectOption('week');
+    await expect(page).toHaveURL(/group=week/);
+    await expect(
+      page
+        .getByRole('group', { name: 'Flusso degli eventi', exact: true })
+        .getByRole('button', { name: / – / })
+        .first(),
+    ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Analizza Spesa osservata' })).toHaveAttribute(
+      'href',
+      /metric=spend.*group=week/,
+    );
+    await page.getByRole('link', { name: 'Analizza Invocazioni' }).click();
     await expect(page).toHaveURL(/\/activity\/explore/);
     await expect(page.getByRole('heading', { name: 'Analisi consumi' })).toBeVisible();
     expect(new URL(page.url()).searchParams.get('from')).toBe(period.get('from'));
     expect(new URL(page.url()).searchParams.get('to')).toBe(period.get('to'));
+    await expect(
+      page.getByRole('group', { name: 'Andamento nel periodo · Invocazioni' }),
+    ).toBeVisible();
+    await page.getByLabel('Raggruppa grafici per').selectOption('day');
     await expect(
       page.getByRole('group', { name: 'Andamento giornaliero · Invocazioni' }),
     ).toBeVisible();

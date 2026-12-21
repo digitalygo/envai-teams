@@ -116,7 +116,7 @@ beforeEach(() => {
 });
 
 describe('observability dashboard and usage analysis', () => {
-  it('shows operational charts directly, uses the complete aggregate and leaves accounting separate', async () => {
+  it('shows operational charts and accounting highlights from their separate data sources', async () => {
     renderWithProviders(<ActivityView />);
     expect(await screen.findByRole('heading', { name: 'Flusso degli eventi' })).toBeInTheDocument();
     for (const title of [
@@ -132,7 +132,11 @@ describe('observability dashboard and usage analysis', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Aggregazione server di tutte le righe/)).toBeInTheDocument();
     expect(observationsMock).toHaveBeenCalledTimes(1);
-    expect(usageMock).not.toHaveBeenCalled();
+    expect(await screen.findByRole('link', { name: 'Analizza Spesa osservata' })).toHaveAttribute(
+      'href',
+      expect.stringContaining('metric=spend'),
+    );
+    expect(usageMock).toHaveBeenCalledTimes(1);
     expect(logsMock).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: 'Analizza consumi e costi' })).toHaveAttribute(
       'href',
@@ -164,6 +168,86 @@ describe('observability dashboard and usage analysis', () => {
     expect(screen.getByLabelText('ID chiave API')).toHaveValue('key_demo_web');
     await userEvent.click(screen.getByRole('button', { name: 'Mostra tutte le chiavi' }));
     await waitFor(() => expect(screen.getByLabelText('ID chiave API')).toHaveValue(''));
+  });
+
+  it('preserves project, period, key, day and grouping when drilling into a KPI', async () => {
+    navigation.params.set('api_key_id', 'key_demo_web');
+    navigation.params.set('day', '2026-10-22');
+    navigation.params.set('group', 'week');
+    const { rerender } = renderWithProviders(<ActivityView />);
+    const link = await screen.findByRole('link', { name: 'Analizza Turni registrati' });
+    expect(within(link).getByText('1')).toBeInTheDocument();
+    const target = link.getAttribute('href')!;
+    const expected = {
+      company: 'company-demo',
+      project: 'project-demo',
+      from: '2026-10-22',
+      to: '2026-10-23',
+      api_key_id: 'key_demo_web',
+      day: '2026-10-22',
+      group: 'week',
+      metric: 'turns',
+    };
+    expect(Object.fromEntries(new URLSearchParams(target.split('?')[1]))).toMatchObject(expected);
+    act(() => restoreUrl(target));
+    rerender(<ActivityView mode="explore" />);
+    expect(await screen.findByRole('heading', { name: 'Riepilogo del 2026-10-22' })).toBeVisible();
+    expect(screen.getByLabelText('Raggruppa grafici per')).toHaveValue('week');
+  });
+
+  it('combines known key/currency/window filters with client-side grouped usage and resets to days on drill-down', async () => {
+    navigation.params.set('api_key_id', 'key_demo_web');
+    navigation.params.set('metric', 'spend');
+    navigation.params.set('currency', 'USD');
+    renderWithProviders(<ActivityView mode="explore" />);
+    await screen.findByRole('button', { name: '2026-10-22 · Spesa osservata: 0.01 USD' });
+    const usageRequests = usageMock.mock.calls.length;
+    const grouping = screen.getByLabelText('Raggruppa grafici per');
+    await userEvent.selectOptions(grouping, 'week');
+    expect(
+      screen.getByRole('button', { name: '2026-10-22 – 2026-10-23 · Spesa osservata: 0.02 USD' }),
+    ).toBeVisible();
+    await userEvent.selectOptions(grouping, 'month');
+    expect(usageMock).toHaveBeenCalledTimes(usageRequests);
+    await userEvent.click(
+      screen.getByRole('button', { name: '2026-10-22 – 2026-10-23 · Spesa osservata: 0.02 USD' }),
+    );
+    expect(grouping).toHaveValue('day');
+    expect(screen.getByRole('combobox', { name: 'Filtra per chiave API' })).toHaveValue(
+      'key_demo_web',
+    );
+    expect(screen.getByLabelText('Valuta')).toHaveValue('USD');
+    expect(navigation.params.get('from')).toBe('2026-10-22');
+    expect(navigation.params.get('to')).toBe('2026-10-23');
+  });
+
+  it('groups event charts locally and keeps graphs and controls mounted on failed data refresh', async () => {
+    renderWithProviders(<ActivityView />);
+    await screen.findByRole('heading', { name: 'Flusso degli eventi' });
+    await screen.findByRole('link', { name: 'Analizza Invocazioni' });
+    const requests = observationsMock.mock.calls.length;
+    const measure = screen.getByLabelText('Mostra nel grafico');
+    await userEvent.selectOptions(measure, 'tool_start_count');
+    const grouping = screen.getByLabelText('Raggruppa grafici per');
+    await userEvent.selectOptions(grouping, 'week');
+    const bar = screen.getByRole('button', {
+      name: /^2026-10-22 – 2026-10-23 · Chiamate strumenti osservate:/,
+    });
+    expect(observationsMock).toHaveBeenCalledTimes(requests);
+    observationsMock.mockRejectedValueOnce(new ApiError('network'));
+    await userEvent.click(screen.getByRole('button', { name: 'Aggiorna' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'I dati già caricati restano visibili',
+    );
+    expect(bar).toBeVisible();
+    expect(measure).toHaveValue('tool_start_count');
+    expect(navigation.push).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Riprova' }));
+    await waitFor(() =>
+      expect(screen.queryByText(/Aggiornamento non riuscito/)).not.toBeInTheDocument(),
+    );
+    await userEvent.click(bar);
+    expect(grouping).toHaveValue('day');
   });
 
   it('honors dirty-navigation guards for usage and type drill-through links', async () => {
