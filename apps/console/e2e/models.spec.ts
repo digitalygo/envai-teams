@@ -73,7 +73,13 @@ test('opens the project model directory from the sidebar and appends results as 
   await page.getByRole('checkbox', { name: 'Tool calling' }).check();
   await expect(page.getByText('1 modello', { exact: true })).toBeVisible();
   await table.getByRole('button', { name: 'Dettagli di Modello prova 0' }).click();
-  await expect(page.getByRole('dialog').getByText('DeepSeek')).toHaveCount(2);
+  const providers = page.getByRole('dialog').getByRole('region', { name: 'Provider' });
+  await expect(providers.getByText('DeepSeek')).toHaveCount(2);
+  await expect(providers.getByText('OpenRouter', { exact: true })).toBeVisible();
+  await expect(providers.getByText('Vincoli del catalogo')).toBeVisible();
+  await expect(
+    providers.getByText(/non garantisce disponibilità per il tuo account/),
+  ).toBeVisible();
   const costs = page
     .getByRole('dialog')
     .getByRole('region', { name: 'Costo stimato per richiesta' });
@@ -90,6 +96,7 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(list.getByText('0,25', { exact: true })).toBeVisible();
   await list.getByRole('button', { name: 'Modello prova 0', exact: true }).click();
   await expect(costs.getByText('0,00076815 €')).toBeVisible();
+  await expect(providers.getByText('Gateway per le chiamate gestite')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))

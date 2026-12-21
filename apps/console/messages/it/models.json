@@ -48,6 +48,16 @@
   "laboratory": "Laboratorio",
   "release": "Data di uscita",
   "routing": "Instradamento",
+  "provider": {
+    "title": "Provider",
+    "managedGateway": "Gateway per le chiamate gestite",
+    "catalogRestrictions": "Vincoli del catalogo",
+    "endpointsHeading": "Endpoint riportati da OpenRouter",
+    "endpointsHint": "Questa lista non garantisce disponibilità per il tuo account o la singola chiamata. Le chiamate gestite rispettano i vincoli del catalogo e le altre regole di instradamento applicabili.",
+    "endpointsUnknown": "L’elenco degli endpoint non è disponibile.",
+    "endpointsLoading": "Caricamento degli endpoint…",
+    "endpointsEmpty": "OpenRouter non ha riportato endpoint per questo modello."
+  },
   "unrestricted": "Nessun vincolo sugli endpoint OpenRouter",
   "pricing": "Tariffe per 1 milione di token",
   "catalogPriceNote": "I prezzi mostrati sono indicativi. Le tariffe dei provider possono variare in base alla fascia oraria, alla lunghezza del contesto o ad altri fattori. Cerchiamo di rispettare i prezzi mostrati per quanto possibile. Il costo effettivo può quindi essere superiore al prezzo indicato, che non costituisce un limite massimo. Tariffe del catalogo per 1 milione di token. Il trattino indica un dato non disponibile.",

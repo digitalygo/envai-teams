@@ -2,6 +2,10 @@
 
 import { useFormatter, useTranslations } from 'next-intl';
 import { useState } from 'react';
+import {
+  ModelProviderSection,
+  type ModelEndpointInventory,
+} from '@/components/models/model-provider-section';
 import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -68,16 +72,17 @@ function useModelSummary() {
 export function ModelDetailDialog({
   model,
   onClose,
+  endpointInventory,
 }: {
   model: ModelCatalogEntry;
   onClose: () => void;
+  endpointInventory?: ModelEndpointInventory;
 }) {
   const t = useTranslations('models');
   const format = useFormatter();
-  const { status, author, routing } = useModelSummary();
+  const { status, author } = useModelSummary();
   const [copyResult, setCopyResult] = useState<'copied' | 'copyFailed' | null>(null);
   const fields = [
-    [t('laboratory'), author(model)],
     [t('context'), formatTokens(model.context_length)],
     [t('maxOutput'), formatTokens(model.max_completion_tokens)],
     [t('release'), formatRelease(model.created)],
@@ -192,10 +197,11 @@ export function ModelDetailDialog({
           </p>
         </section>
       )}
-      <section className="space-y-1 border-t border-border pt-4 text-sm">
-        <h3 className="font-medium">{t('routing')}</h3>
-        <p className="wrap-break-word text-ink-muted">{routing(model)}</p>
-      </section>
+      <ModelProviderSection
+        laboratory={author(model)}
+        routingOnly={model.routing_only}
+        endpointInventory={endpointInventory}
+      />
       <Button className="self-end" variant="secondary" onClick={onClose}>
         {t('close')}
       </Button>
