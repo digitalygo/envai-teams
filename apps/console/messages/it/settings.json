@@ -27,7 +27,6 @@
     },
     "deletion": {
       "title": "Elimina progetto",
-      "description": "Elimina definitivamente questo progetto e tutto ciò che contiene.",
       "action": "Elimina progetto",
       "confirmTitle": "Eliminare il progetto?",
       "confirmBody": "L'eliminazione è irreversibile.",

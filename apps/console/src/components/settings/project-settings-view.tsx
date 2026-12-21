@@ -62,6 +62,7 @@ export function ProjectSettingsView() {
         scopeId={projectId}
         allowedKeyIds={[]}
         title={t('limitTitle')}
+        editActionInHeader
       />
       {canManage && (
         <ProjectDeleteSection
