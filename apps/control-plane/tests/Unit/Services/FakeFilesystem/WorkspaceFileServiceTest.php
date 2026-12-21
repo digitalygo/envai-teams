@@ -8,6 +8,7 @@ use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
 use App\Services\FakeFilesystem\WorkspaceFileService;
 use App\Services\Wiki\ManagedWorkspaceFileReader;
+use App\Services\Wiki\WikiException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Tests\Support\FakeFilesystemHttpFake;
@@ -135,7 +136,7 @@ it('never falls back to unmanaged Wiki files', function (): void {
         fn () => $service->destroy('wsp_1', $path, false),
         fn () => $service->convertToPdf('wsp_1', $path),
     ] as $call) {
-        expect($call)->toThrow(\App\Services\Wiki\WikiException::class);
+        expect($call)->toThrow(WikiException::class);
     }
 
     Http::assertNothingSent();
