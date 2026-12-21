@@ -413,6 +413,28 @@ async function openBillingPage(
 }
 
 test.describe('billing page desktop flow', () => {
+  test('refreshes billing with a compact control and no redundant breadcrumb or writes', async ({
+    page,
+  }) => {
+    const requests: LoggedRequest[] = [];
+    await openBillingPage(page, { requests });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Fatturazione' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 2, name: 'Transazioni' })).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Transazioni' })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
+
+    const refresh = page.getByRole('button', { name: 'Aggiorna' });
+    await expect(refresh).toBeEnabled();
+    await expect(refresh).toHaveText('');
+    await expect(refresh).toHaveCSS('width', '32px');
+    await refresh.click();
+
+    await expect.poll(() => requestsTo(requests, '/billing/wallet').length).toBe(2);
+    await expect.poll(() => requestsTo(requests, '/billing/transactions').length).toBe(2);
+    expect(requests.filter((request) => request.method !== 'GET')).toHaveLength(0);
+  });
+
   test('runs the company funding flow with trusted stripe handoff', async ({ page }) => {
     const requests: LoggedRequest[] = [];
     await openBillingPage(page, { requests });

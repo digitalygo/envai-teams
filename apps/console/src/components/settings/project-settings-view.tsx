@@ -5,7 +5,6 @@ import { SpendLimitEditor } from '@/components/billing/spend-limit-editor';
 import { ProjectMembersSection } from '@/components/settings/project-members/project-members-section';
 import { ProjectDeleteSection } from '@/components/settings/project-settings/project-delete-section';
 import { ProjectMetadataSection } from '@/components/settings/project-settings/project-metadata-section';
-import { SettingsBreadcrumb } from '@/components/settings/settings-breadcrumb';
 import { sessionViewFor, useSession } from '@/lib/auth/hooks';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 
@@ -31,16 +30,13 @@ export function ProjectSettingsView() {
 
   return (
     <div className="flex flex-col gap-8">
-      <header className="flex flex-col gap-3">
-        <SettingsBreadcrumb section="project" />
-        <div className="flex flex-col gap-1">
-          <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
-            {t('title')}
-          </h1>
-          <p className="text-base leading-relaxed text-ink-muted">
-            {t('description', { name: context.project.name })}
-          </p>
-        </div>
+      <header className="flex flex-col gap-1">
+        <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
+          {t('title')}
+        </h1>
+        <p className="text-base leading-relaxed text-ink-muted">
+          {t('description', { name: context.project.name })}
+        </p>
       </header>
       <ProjectMetadataSection
         key={`project-metadata:${identity}`}

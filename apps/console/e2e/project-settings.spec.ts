@@ -44,6 +44,7 @@ test.describe('project settings', () => {
   }, testInfo) => {
     const fixture = await openProjectSettings(page);
 
+    await expect(page.getByRole('navigation', { name: 'Percorso' })).toHaveCount(0);
     const headings = page.locator('main h2');
     await expect(headings.nth(0)).toHaveText(metadata.title);
     await expect(headings.nth(1)).toHaveText(projectMembersMessages.title);
