@@ -22,7 +22,10 @@ test.describe('account page', () => {
     await expect(page.getByText(demoUser.email).first()).toBeVisible();
     await expect(page.getByText(demoUser.id)).toBeVisible();
     await expect(page.getByText('Verificata il 4 marzo 2026')).toBeVisible();
-    await expect(page.getByText('Non attiva')).toBeVisible();
+    await expect(page.getByText('Amministrazione globale')).toHaveCount(0);
+    await expect(
+      page.getByText('Profilo autenticato e stato della sessione corrente.'),
+    ).toHaveCount(0);
   });
 
   test('renders unverified accounts with the global flag only', async ({ page }) => {
@@ -33,6 +36,20 @@ test.describe('account page', () => {
     await expect(page.getByText(unverifiedUser.name).first()).toBeVisible();
     await expect(page.getByText('Non verificata')).toBeVisible();
     await expect(page.getByText('Attiva').first()).toBeVisible();
+    await expect(page.getByText('Amministrazione globale', { exact: true })).toBeVisible();
+  });
+
+  test('shows the selected company admin role without claiming global administration', async ({
+    page,
+  }) => {
+    await mockAuthApi(page, { requests: [], user: demoUser });
+    await page.route(/\/api\/v1\/companies(?:\?.*)?$/, async (route) => {
+      await route.fulfill({ json: { data: [{ ...demoCompany, role: 'admin' }] } });
+    });
+    await page.goto(`/console/account/?company=${demoCompany.id}`);
+    await expect(page.getByText('Amministrazione aziendale', { exact: true })).toBeVisible();
+    await expect(page.getByText(`Sei amministratore di ${demoCompany.name}.`)).toBeVisible();
+    await expect(page.getByText('Amministrazione globale')).toHaveCount(0);
   });
 
   test('keeps account data out of the static html shell', async ({ page, request }) => {

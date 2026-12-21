@@ -84,7 +84,7 @@ describe('DashboardGate', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Verificata il 4 marzo 2026')).toBeInTheDocument();
     expect(screen.getByText(dashboardMessages.status.session.active)).toBeInTheDocument();
-    expect(screen.getByText(dashboardMessages.status.globalAdmin.inactive)).toBeInTheDocument();
+    expect(screen.queryByText(dashboardMessages.status.globalAdmin.title)).not.toBeInTheDocument();
   });
 
   it('renders unverified accounts without inventing a company role', async () => {
