@@ -2969,8 +2969,8 @@ paths:
         LLM entries report `deprecated`, `selectable` and `sunset_at` and carry the informational OpenRouter metadata synchronized
         from the upstream catalog; models unavailable upstream and models past sunset never appear, deprecated models
         appear with `deprecated: true`. The LLM catalog list is platform level; team entries and optional
-        `observed_cache_read` statistics are scoped to the caller project when the request carries a project context.
-        Without project context, no project cache statistics are returned. `selectable` is technical guidance for llm
+        `observed_cache_read` and `observed_team_performance` statistics are scoped to the caller project when the
+        request carries a project context. Without project context, no project statistics are returned. `selectable` is technical guidance for llm
         entries only, never permission, filtering or client-list membership; `owned_by` remains the model vendor, not the
         execution adapter. The response is a top-level
         `{object, data, defaults}` object without a data wrapper.
@@ -14548,6 +14548,28 @@ components:
             window_days:
               type: integer
               const: 30
+        observed_team_performance:
+          type: object
+          description: Project-only end-to-end duration of successfully completed Teams turns with this orchestrator model.
+            Measures turn execution, including orchestration and tools, from Teams turn start to finish, not provider
+            TTFT, inference throughput, or client-network timing. Includes positively timed turns confirmed by the
+            execution journal, based on starts in the last rolling 30 UTC days. Omitted without measurements or project scope.
+          required: [window_days, measured_turns, duration_p50_ms, duration_p95_ms]
+          properties:
+            window_days:
+              type: integer
+              const: 30
+            measured_turns:
+              type: integer
+              minimum: 1
+            duration_p50_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: Median end-to-end duration, in milliseconds.
+            duration_p95_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: 95th percentile end-to-end duration, in milliseconds.
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:
