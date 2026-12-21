@@ -1,15 +1,15 @@
 'use client';
 
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ActivityEvents } from '@/components/activity/activity-events';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import { EventsDiagnostics } from '@/components/activity/events-diagnostics';
+import { DataRefreshButton } from '@/components/data-refresh-button';
 import { ResourceState } from '@/components/resource-state';
-import { Button } from '@/components/ui/button';
 import {
   activityLogsQueryKey,
   emptyActivityLogFilters,
@@ -119,20 +119,11 @@ function EventsReport({ scope, projectName }: { scope: TenancyScope; projectName
         <>
           <div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
             {canRefresh && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="size-11 shrink-0 rounded-md p-0 sm:size-8"
-                aria-label={activity('refresh')}
-                title={activity('refresh')}
-                disabled={refreshing}
-                onClick={refresh}
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={refreshing ? 'size-4 motion-safe:animate-spin' : 'size-4'}
-                />
-              </Button>
+              <DataRefreshButton
+                label={activity('refresh')}
+                refreshing={refreshing}
+                onRefresh={refresh}
+              />
             )}
             <div className="min-w-0">
               <ActivityPeriod window={window} onApply={applyWindow} />

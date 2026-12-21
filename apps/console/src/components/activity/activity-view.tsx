@@ -5,11 +5,12 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, ArrowUpRight, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight } from 'lucide-react';
 import { ActivityCallData } from '@/components/activity/activity-call-data';
 import { ActivityGroupingSelect } from '@/components/activity/activity-grouping';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import { MultiSelect, multiSelectOptions } from '@/components/multi-select';
+import { DataRefreshButton } from '@/components/data-refresh-button';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
@@ -255,21 +256,12 @@ function ActivityReport({
             {t(mode === 'explore' ? 'exploreSubtitle' : 'overviewSubtitle')}
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="size-11 shrink-0 rounded-md p-0 sm:size-8"
-            aria-label={t('refresh')}
-            title={t('refresh')}
-            disabled={report.isFetching}
-            onClick={() => void report.refetch()}
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={report.isFetching ? 'size-4 motion-safe:animate-spin' : 'size-4'}
-            />
-          </Button>
+        <div className="ml-auto flex max-w-full items-center gap-2">
+          <DataRefreshButton
+            label={t('refresh')}
+            refreshing={report.isFetching}
+            onRefresh={() => void report.refetch()}
+          />
           <ActivityPeriod
             window={window}
             onApply={(next) => {

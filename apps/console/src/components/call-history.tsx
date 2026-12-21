@@ -261,7 +261,7 @@ function CallReport({
     <>
       <header className="flex flex-wrap items-start justify-between gap-4">
         <CallHeading />
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex max-w-full items-center gap-2">
           <DataRefreshButton
             label={h('refresh')}
             refreshing={calls.isFetching || options.isFetching || apiKeys.isFetching}
