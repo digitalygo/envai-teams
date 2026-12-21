@@ -1397,14 +1397,14 @@ describe('PII dictionary cleanup', function (): void {
 
         expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
             ->toThrow(CleanupException::class, 'cleanup_residual_content')
-            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey(), false))
             ->toThrow(CleanupException::class, 'cleanup_residual_content');
 
         DB::table('pii_dictionary_turns')->where('turn_id', $turnId)->delete();
 
         expect(fn () => $assertChatClean->invoke($cleanup, $project->getKey(), $workspace->getKey(), $chat->getKey()))
             ->toThrow(CleanupException::class, 'cleanup_residual_content')
-            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey()))
+            ->and(fn () => $assertWorkspaceClean->invoke($cleanup, $workspace->getKey(), false))
             ->toThrow(CleanupException::class, 'cleanup_residual_content');
     });
 });
