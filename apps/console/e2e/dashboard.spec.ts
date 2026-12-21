@@ -42,9 +42,10 @@ test.describe('account page', () => {
   test('shows the selected company admin role without claiming global administration', async ({
     page,
   }) => {
-    await mockAuthApi(page, { requests: [], user: demoUser });
-    await page.route(/\/api\/v1\/companies(?:\?.*)?$/, async (route) => {
-      await route.fulfill({ json: { data: [{ ...demoCompany, role: 'admin' }] } });
+    await mockAuthApi(page, {
+      requests: [],
+      user: demoUser,
+      management: { companies: [{ ...demoCompany, role: 'admin' }] },
     });
     await page.goto(`/console/account/?company=${demoCompany.id}`);
     await expect(page.getByText('Amministrazione aziendale', { exact: true })).toBeVisible();
