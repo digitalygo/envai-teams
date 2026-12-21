@@ -2,6 +2,7 @@
 
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
+import { ModelCostCard } from '@/components/agents/model-cost-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -81,6 +82,12 @@ export function ModelDetailDialog({
     [t('release'), formatRelease(model.created)],
     [t('features.openWeights'), status(capabilityValue(model, 'openWeights'))],
   ];
+  const estimate = model.cost_estimate;
+  const hasPercentiles =
+    estimate != null &&
+    [estimate.aggregate, ...Object.values(estimate.by_reasoning)].some(
+      ({ status }) => status === 'available',
+    );
   const rates = rateKeys
     .map((key) => ({ key, value: formatRate(model, key) }))
     .filter(({ value }) => value !== null);
@@ -146,6 +153,7 @@ export function ModelDetailDialog({
           ))}
         </dl>
       </div>
+      {hasPercentiles && <ModelCostCard estimate={estimate} showPercentiles />}
       <section className="space-y-2 border-t border-border pt-4 text-sm">
         <h3 className="font-medium">{t('pricing')}</h3>
         {rates.length > 0 ? (

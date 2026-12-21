@@ -25,7 +25,7 @@ vi.mock('@/lib/agents/service', () => ({
   listLlmModels: mocks.list,
 }));
 
-const suite: ModelCatalogEntry[] = [
+const suite: [ModelCatalogEntry, ...ModelCatalogEntry[]] = [
   {
     id: 'one/vision-tools',
     type: 'llm',
@@ -127,6 +127,70 @@ describe('ModelDirectory', () => {
     await user.click(screen.getByRole('button', { name: 'Svuota selezione' }));
     expect(screen.getByRole('button', { name: 'Confronta' })).toBeDisabled();
   });
+
+  it('shows available percentiles separately from token rates and switches reasoning scope', async () => {
+    const user = userEvent.setup();
+    const model: ModelCatalogEntry = {
+      ...suite[0],
+      display_name: 'Mistral 5 Flash',
+      cost_estimate: {
+        currency: 'EUR',
+        aggregate: {
+          status: 'available',
+          p25: '0.000102750000',
+          p75: '0.000712710000',
+          p95: '0.000768150000',
+          band: 'low',
+        },
+        by_reasoning: {
+          low: {
+            status: 'available',
+            p25: '0.000100000000',
+            p75: '0.000200000000',
+            p95: '0.000300000000',
+            band: 'low',
+          },
+          high: { status: 'insufficient_data' },
+        },
+      },
+    };
+    renderWithProviders(<ModelDirectory entries={[model]} />);
+    await user.click(table().getByRole('button', { name: 'Dettagli di Mistral 5 Flash' }));
+    const detail = within(screen.getByRole('dialog', { name: 'Mistral 5 Flash' }));
+    const costs = within(detail.getByRole('region', { name: 'Costo stimato per richiesta' }));
+    expect(costs.getByText('P25', { exact: true })).toBeVisible();
+    expect(costs.getByText('0,00010275 €', { exact: true })).toBeVisible();
+    expect(costs.getByText('P75', { exact: true })).toBeVisible();
+    expect(costs.getByText('0,00071271 €', { exact: true })).toBeVisible();
+    expect(costs.getByText('P95', { exact: true })).toBeVisible();
+    expect(costs.getByText('0,00076815 €', { exact: true })).toBeVisible();
+    expect(detail.getByRole('heading', { name: 'Tariffe per 1 milione di token' })).toBeVisible();
+
+    const scope = costs.getByRole('combobox', { name: 'Livello di ragionamento' });
+    await user.selectOptions(scope, 'low');
+    expect(costs.getByText('0,0003 €', { exact: true })).toBeVisible();
+    await user.selectOptions(scope, 'high');
+    expect(costs.getByRole('status')).toHaveTextContent('Dati insufficienti');
+    expect(costs.queryByText('0,0003 €', { exact: true })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    undefined,
+    null,
+    { currency: 'EUR', aggregate: { status: 'insufficient_data' }, by_reasoning: {} },
+  ] as const)(
+    'omits the percentiles section when no percentiles are available (%j)',
+    async (cost_estimate) => {
+      const user = userEvent.setup();
+      renderWithProviders(<ModelDirectory entries={[{ ...suite[0], cost_estimate }]} />);
+      await user.click(table().getByRole('button', { name: 'Dettagli di Vision tools' }));
+      const detail = within(screen.getByRole('dialog', { name: 'Vision tools' }));
+      expect(
+        detail.queryByRole('region', { name: 'Costo stimato per richiesta' }),
+      ).not.toBeInTheDocument();
+      expect(detail.getByRole('heading', { name: 'Tariffe per 1 milione di token' })).toBeVisible();
+    },
+  );
 
   it('appends each batch once and resets visible rows when filters change', async () => {
     const user = userEvent.setup();

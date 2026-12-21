@@ -20,6 +20,20 @@ test('opens the project model directory from the sidebar and appends results as 
     supported_parameters: index === 0 ? ['tools', 'reasoning'] : [],
     routing_only: ['deepseek'],
     catalog_pricing: { prompt: 0.25, completion: 1 },
+    cost_estimate:
+      index === 0
+        ? {
+            currency: 'EUR',
+            aggregate: {
+              status: 'available',
+              p25: '0.000102750000',
+              p75: '0.000712710000',
+              p95: '0.000768150000',
+              band: 'low',
+            },
+            by_reasoning: {},
+          }
+        : undefined,
   }));
   await page.route(/\/api\/v1\/models\/?(?:\?.*)?$/, async (route) => {
     expect(route.request().headers()['x-envai-project-id']).toBe(demoProject.id);
@@ -60,6 +74,12 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(page.getByText('1 modello', { exact: true })).toBeVisible();
   await table.getByRole('button', { name: 'Dettagli di Modello prova 0' }).click();
   await expect(page.getByRole('dialog').getByText('DeepSeek')).toHaveCount(2);
+  const costs = page
+    .getByRole('dialog')
+    .getByRole('region', { name: 'Costo stimato per richiesta' });
+  await expect(costs.getByText('0,00010275 €')).toBeVisible();
+  await expect(costs.getByText('0,00071271 €')).toBeVisible();
+  await expect(costs.getByText('0,00076815 €')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
@@ -68,6 +88,9 @@ test('opens the project model directory from the sidebar and appends results as 
   await expect(list.getByRole('button', { name: 'Modello prova 0', exact: true })).toBeVisible();
   await expect(priceNote).toBeVisible();
   await expect(list.getByText('0,25', { exact: true })).toBeVisible();
+  await list.getByRole('button', { name: 'Modello prova 0', exact: true }).click();
+  await expect(costs.getByText('0,00076815 €')).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);

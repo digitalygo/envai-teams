@@ -19,7 +19,13 @@ const reasoningLevels = [
   'max',
 ] as const;
 
-export function ModelCostCard({ estimate }: { estimate: ModelCostEstimate | null }) {
+export function ModelCostCard({
+  estimate,
+  showPercentiles = false,
+}: {
+  estimate: ModelCostEstimate | null;
+  showPercentiles?: boolean;
+}) {
   const t = useTranslations('agents.modelCost');
   const id = useId();
   const [selectedLevel, setSelectedLevel] = useState('');
@@ -70,9 +76,22 @@ export function ModelCostCard({ estimate }: { estimate: ModelCostEstimate | null
           <span className="text-ink-muted">{t('insufficientData')}</span>
         ) : (
           <>
-            <span className="break-words text-ink">
-              {t('range', { min: formatMoney(summary.p25), max: formatMoney(summary.p75) })}
-            </span>
+            {showPercentiles ? (
+              <dl className="flex flex-wrap gap-x-4 gap-y-2">
+                {(['p25', 'p75', 'p95'] as const).map((percentile) => (
+                  <div key={percentile}>
+                    <dt className="text-ink-muted">{percentile.toUpperCase()}</dt>
+                    <dd className="font-medium tabular-nums text-ink">
+                      {formatMoney(summary[percentile])}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <span className="break-words text-ink">
+                {t('range', { min: formatMoney(summary.p25), max: formatMoney(summary.p75) })}
+              </span>
+            )}
             <Badge>{t(`bands.${summary.band}`)}</Badge>
           </>
         )}
