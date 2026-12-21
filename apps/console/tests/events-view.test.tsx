@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import { EventsView } from '@/components/activity/events-view';
+import { getActivityObservability } from '@/lib/activity/observability';
 import { getActivityLogs, getActivityUsage } from '@/lib/activity/service';
 import {
   eventTypeLabel,
@@ -22,6 +23,7 @@ import { utcDaysAgo, utcToday } from '@/lib/overview/service';
 import { registerNavigationGuard } from '@/lib/tenancy/navigation-guard';
 import { renderWithProviders, testCompany, testProject, testUser } from './helpers';
 import { logEntry } from './overview-fixtures';
+import { observationReport } from './observability-fixtures';
 
 const navigation = vi.hoisted(() => ({
   push: vi.fn(),
@@ -55,6 +57,10 @@ vi.mock('@/lib/activity/service', async (importOriginal) => ({
   getActivityLogs: vi.fn(),
   getActivityUsage: vi.fn(),
 }));
+vi.mock('@/lib/activity/observability', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/activity/observability')>()),
+  getActivityObservability: vi.fn(),
+}));
 vi.mock('@/lib/activity/events-catalog', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/activity/events-catalog')>()),
   getActivityEventTypes: vi.fn(),
@@ -68,6 +74,7 @@ vi.mock('@/lib/apikeys/service', async (importOriginal) => ({
   listApiKeys: vi.fn(),
 }));
 
+const diagnosticsMock = vi.mocked(getActivityObservability);
 const logsMock = vi.mocked(getActivityLogs);
 const usageMock = vi.mocked(getActivityUsage);
 const typesMock = vi.mocked(getActivityEventTypes);
@@ -151,6 +158,10 @@ beforeEach(() => {
   navigation.params = new URLSearchParams(initialQuery);
   navigation.push.mockImplementation((href: string) => setLocation(href));
   logsMock.mockResolvedValue(logsPage());
+  diagnosticsMock.mockImplementation(async ({ window, apiKeyId, chatId }) => {
+    const report = observationReport(window, apiKeyId);
+    return { ...report, window: { ...report.window, chat_id: chatId || null } };
+  });
   typesMock.mockResolvedValue(['turn.completed', 'agent.done', 'agent.tool.start']);
   workspacesMock.mockResolvedValue([workspaceDemo, workspaceData]);
   keysMock.mockResolvedValue([keyWeb, keyMobile]);
@@ -229,6 +240,36 @@ describe('activity URL window and shared controls', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /^Periodo:/ }));
     expect(screen.getByLabelText('Dal')).toHaveValue(utcDaysAgo(29));
+  });
+});
+
+describe('event diagnostics', () => {
+  it('keeps logs primary and fetches project, period, single key and chat only after opening', async () => {
+    navigation.params = new URLSearchParams(
+      initialQuery + '&api_key_id=key_web&chat_id=cht_demo&workspace_ids[0]=wsp_a',
+    );
+    renderWithProviders(<EventsView />);
+    await screen.findByRole('table', { name: 'Eventi del progetto' });
+    expect(diagnosticsMock).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByText('Diagnostica eventi', { selector: 'summary' }));
+    expect(await screen.findByRole('heading', { name: 'Letture file e conoscenza' })).toBeVisible();
+    expect(screen.getByText(/si applicano solo alla tabella/)).toBeVisible();
+    expect(screen.queryByText(/Conservazione configurata/)).not.toBeInTheDocument();
+    expect(diagnosticsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: testProject.id,
+        window: period,
+        apiKeyId: 'key_web',
+        chatId: 'cht_demo',
+      }),
+    );
+    const link = screen.getByRole('link', { name: /^agent.tool.start:/ });
+    const href = new URL(link.getAttribute('href')!, 'https://console.example.com');
+    expect(href.searchParams.get('types[0]')).toBe('agent.tool.start');
+    expect(href.searchParams.get('workspace_ids[0]')).toBe('wsp_a');
+    await userEvent.click(screen.getByRole('button', { name: 'Aggiorna' }));
+    await waitFor(() => expect(diagnosticsMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('table', { name: 'Eventi del progetto' })).toBeVisible();
   });
 });
 

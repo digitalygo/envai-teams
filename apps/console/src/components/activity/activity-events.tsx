@@ -2,7 +2,6 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
-import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { ActivityEventsTable } from '@/components/activity/activity-events-table';
 import { MultiSelect, multiSelectOptions, type MultiSelectOption } from '@/components/multi-select';
@@ -214,20 +213,9 @@ function ActivityEventsReport({ scope, window, filters, page, onChange }: Activi
           </Button>
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-ink-muted">
-          {window.from} → {window.to} · {t('timezone')}
-        </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={logs.isFetching}
-          onClick={() => void logs.refetch()}
-        >
-          <RefreshCw aria-hidden="true" className="size-3.5" />
-          {t('refresh')}
-        </Button>
-      </div>
+      <p className="text-xs text-ink-muted">
+        {window.from} → {window.to} · {t('timezone')}
+      </p>
       {logs.isPending ? (
         <ResourceState variant="loading" title={t('eventLoading')} />
       ) : logs.error !== null ? (
