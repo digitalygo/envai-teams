@@ -125,6 +125,7 @@ func TestWikiCatalogDispatchDiagnosticNamesOnlyKnownTools(t *testing.T) {
 	ctx := pii.WithTurn(context.Background(), turn)
 	for _, tc := range []ToolCall{
 		{Name: "wiki_get_category_index", Arguments: `{"from":false}`},
+		{Name: "list_company_documents", Arguments: `{"offset":123}`},
 		{Name: "synthetic-tool-name-never-log", Arguments: `{"number":123}`},
 	} {
 		if _, err := prepareToolDispatch(ctx, turn, []ToolCall{tc}); !errors.Is(err, ErrPrivacyBoundary) {
@@ -132,7 +133,8 @@ func TestWikiCatalogDispatchDiagnosticNamesOnlyKnownTools(t *testing.T) {
 		}
 	}
 	output := logs.String()
-	if !strings.Contains(output, "tool_name=wiki_get_category_index") || !strings.Contains(output, "tool_name=unavailable") || strings.Contains(output, "never-log") {
+	if !strings.Contains(output, "tool_name=wiki_get_category_index") || !strings.Contains(output, "tool_name=list_company_documents") ||
+		!strings.Contains(output, "tool_name=unavailable") || strings.Contains(output, "never-log") {
 		t.Fatalf("unexpected dispatch diagnostic: %s", output)
 	}
 }

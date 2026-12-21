@@ -27,7 +27,9 @@ func TestAutomaticWikiLookupFindsPathForRootRead(t *testing.T) {
 	resolver := rootSkillResolver(testTeam(nil))
 	provider := newFakeProvider([]providerHandler{
 		func(_ context.Context, call providerCall) (ProviderResponse, error) {
-			if !slices.Contains(toolNames(call.tools), "delegate_task") || !strings.Contains(firstSystem(call), "wiki_lookup") {
+			if !slices.Contains(toolNames(call.tools), "delegate_task") ||
+				!strings.Contains(firstSystem(call), "subagent_type wiki_lookup") ||
+				!strings.Contains(firstSystem(call), "Application listings are not the workspace Wiki") {
 				t.Fatalf("missing automatic Wiki delegate: %v", toolNames(call.tools))
 			}
 			return respondUsage("", 1, 1, delegateCall("find", "Find the source", "Find budget target evidence", "wiki_lookup", "", false))(context.Background(), call)

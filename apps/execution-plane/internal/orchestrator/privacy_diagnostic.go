@@ -210,7 +210,7 @@ func logAssistantProtectionSuccess(rejection privacyRejection) {
 }
 
 func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, toolName string, err error, detail string, diagnostic *privacyArgumentsDiagnostic, duration time.Duration) {
-	if !fixedPrivacyToolAllowlist[toolName] {
+	if _, approved := approvedBudgetMindTools[toolName]; !approved && !fixedPrivacyToolAllowlist[toolName] {
 		toolName = "unavailable"
 	}
 	kind := privacyRejectedKind(detail, diagnostic.numericKind)
