@@ -201,3 +201,32 @@ func TestWikiReadResultProtectsDocumentBodyButPreservesTypedCoordinates(t *testi
 		}
 	}
 }
+
+func TestWikiCatalogFilenameIsProtectedBeforeModelReplay(t *testing.T) {
+	turn := newWikiCatalogPrivacyTurn(t)
+	ctx := pii.WithTurn(context.Background(), turn)
+	result, err := protectWikiCatalogText(ctx, turn, map[string]any{
+		"catalog_revision": json.Number("123"),
+		"entries": []any{map[string]any{
+			"type": "raw", "description": "synthetic catalog fixture",
+			"original_name": "123", "canonical_path": "raw/source.md",
+		}},
+	})
+	want := `{"catalog_revision":123,"entries":[{"canonical_path":"raw/source.md","description":"synthetic catalog fixture","original_name":"[AMOUNT_1]","type":"raw"}]}`
+	encoded, encodeErr := json.Marshal(result)
+	if err != nil || encodeErr != nil || string(encoded) != want {
+		t.Fatalf("catalog projection = %s, %v, %v; want %s", encoded, err, encodeErr, want)
+	}
+	for _, invalid := range []any{
+		map[string]any{"entries": "invalid"},
+		map[string]any{"entries": []any{false}},
+		map[string]any{"entries": []any{map[string]any{"original_name": json.Number("42")}}},
+	} {
+		if _, err := protectWikiCatalogText(ctx, turn, invalid); !errors.Is(err, pii.ErrUnsupportedJSON) {
+			t.Fatalf("invalid catalog was accepted: %v, %v", invalid, err)
+		}
+	}
+	if _, err := protectWikiCatalogText(ctx, turn, []any{}); !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("invalid root was accepted: %v", err)
+	}
+}

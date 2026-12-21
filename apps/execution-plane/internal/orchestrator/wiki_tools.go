@@ -166,6 +166,39 @@ func protectWikiReadResult(ctx context.Context, turn *pii.Turn, value any) (any,
 	return out, nil
 }
 
+func protectWikiCatalogText(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	catalog, ok := value.(map[string]any)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	entries, ok := catalog["entries"].([]any)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	for _, item := range entries {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return nil, pii.ErrUnsupportedJSON
+		}
+		for _, field := range []string{"description", "original_name"} {
+			raw, exists := entry[field]
+			if !exists {
+				continue
+			}
+			text, ok := raw.(string)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protected, err := protectText(ctx, turn, text)
+			if err != nil {
+				return nil, err
+			}
+			entry[field] = protected
+		}
+	}
+	return catalog, nil
+}
+
 func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
 	args, err := ParseToolArguments(call.Arguments)
 	if err != nil {
@@ -187,7 +220,7 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	if err != nil {
 		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
 	}
-	if st.req.PrivacyTurn != nil && !isNativeListing(call.Name) {
+	if st.req.PrivacyTurn != nil && (!isNativeListing(call.Name) || call.Name == "wiki_get_category_index") {
 		decoded, decodeErr := decodeJSONValue(encoded)
 		if decodeErr != nil {
 			st.failPrivacy()
@@ -197,6 +230,8 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 		var protectErr error
 		if isWikiRead(call.Name) {
 			protected, protectErr = protectWikiReadResult(ctx, st.req.PrivacyTurn, decoded)
+		} else if call.Name == "wiki_get_category_index" {
+			protected, protectErr = protectWikiCatalogText(ctx, st.req.PrivacyTurn, decoded)
 		} else {
 			protected, protectErr = protectDataValue(ctx, st.req.PrivacyTurn, decoded)
 		}

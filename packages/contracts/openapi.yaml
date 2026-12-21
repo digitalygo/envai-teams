@@ -8731,6 +8731,9 @@ components:
           type: string
         canonical_path:
           type: string
+        original_name:
+          type: string
+          description: Original upload filename, present for raw source entries.
         description:
           type: string
         inserted_at:
