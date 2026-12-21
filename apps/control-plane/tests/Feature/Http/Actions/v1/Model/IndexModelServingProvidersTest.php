@@ -41,7 +41,17 @@ it('only lists actual serving providers for completed measured project calls', f
     $path = "data.$index.observed_providers";
     $response = $this->withToken($token)->getJson('/api/v1/models')->assertOk()->assertJsonCount(2, $path);
     expect(array_map(strtolower(...), $response->json($path)))->toEqualCanonicalizing(['mistral', 'other provider']);
+});
 
-    $this->flushHeaders()->actingAs(User::factory()->create())->getJson('/api/v1/models')
-        ->assertOk()->assertJsonMissingPath($path);
+it('does not expose observed provider names without a project context', function (): void {
+    $tenant = $this->billingMedianTenant();
+    $model = LlmModel::factory()->create(['id' => 'vendor/synthetic-provider']);
+    $this->billingMedianInvocation($tenant, $model->getKey(), ['observations' => []])->update([
+        'metadata' => ['serving_provider' => 'Provider Fixture'],
+        'provider_request_id' => 'known-id',
+        'finished_at' => now()->subHour(),
+    ]);
+
+    $this->actingAs(User::factory()->create())->getJson('/api/v1/models')
+        ->assertOk()->assertDontSee('Provider Fixture');
 });

@@ -22,7 +22,7 @@ final class ModelServingProviders
                 AND jsonb_typeof(metadata->'serving_provider') = 'string'
                 AND metadata->>'serving_provider' ~ '^[A-Za-z0-9][A-Za-z0-9 .&''()_-]{0,79}$'
             GROUP BY requested_model, name
-            ORDER BY requested_model, MIN(finished_at) DESC, name
+            ORDER BY requested_model, MAX(finished_at) DESC, name
             SQL, [$projectId, $now->subDays(30)->toISOString(), $now->toISOString()]);
 
         $providers = [];

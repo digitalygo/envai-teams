@@ -12,7 +12,7 @@ import (
 
 func TestServingProviderRecordedFromActualSelectedEndpoint(t *testing.T) {
 	const metadata = `"openrouter_metadata":{"endpoints":{"total":2,"available":[{"provider":"Not selected","selected":false},{"provider":"Mistral","selected":true}]},"summary":"not stored"}`
-	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn"})
+	ctx := usage.WithScope(context.Background(), usage.Scope{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "w", ChatID: "c", OriginType: "turn", OriginID: "turn", Purpose: "orchestrator"})
 	for _, scenario := range []struct {
 		name, want     string
 		stream, finish bool
