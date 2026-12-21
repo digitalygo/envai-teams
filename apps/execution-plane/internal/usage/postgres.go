@@ -181,6 +181,16 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	if tag.RowsAffected() != 1 {
 		return ErrUntracked
 	}
+	// The serving provider is provenance only; it cannot change the billing adapter.
+	if status == "completed" && observed.RequestID != "" && observed.ServingProvider != "" {
+		tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET metadata=metadata||jsonb_build_object('serving_provider',$2::text) WHERE id=$1`, intent.ID, observed.ServingProvider)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrUntracked
+		}
+	}
 	provenance, reason := "unknown", "provider_cost_missing"
 	if observed.Cost != nil {
 		provenance, reason = "provider_reported", ""

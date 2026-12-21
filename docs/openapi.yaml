@@ -14463,6 +14463,14 @@ components:
           - $ref: '#/components/schemas/LlmModelCostEstimate'
           - type: 'null'
           description: Historical per-request estimate in EUR, or null when the estimate service is unavailable.
+        observed_providers:
+          type: array
+          description: Serving provider names actually observed in completed calls in the caller project over the last 30 days. Omitted without verified provider names or project context. Never inferred from catalog routing rules.
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 80
         observed_cache_read:
           type: object
           description: Project-only cache-read share for the requested model on completed OpenRouter calls in the last rolling 30 UTC days, based on call start time.

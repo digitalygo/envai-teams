@@ -88,6 +88,7 @@ type Observation struct {
 	Status                        string         `json:"status"`
 	RequestID                     string         `json:"request_id,omitempty"`
 	Model                         string         `json:"model,omitempty"`
+	ServingProvider               string         `json:"serving_provider,omitempty"`
 	InputTokens                   *int           `json:"input_tokens,omitempty"`
 	OutputTokens                  *int           `json:"output_tokens,omitempty"`
 	Cost                          *string        `json:"cost,omitempty"`
@@ -123,7 +124,7 @@ func (o Observation) NoCall() bool {
 }
 
 func (o Observation) withoutProviderEvidence() bool {
-	return o.RequestID == "" && o.Model == "" && o.InputTokens == nil && o.OutputTokens == nil &&
+	return o.RequestID == "" && o.Model == "" && o.ServingProvider == "" && o.InputTokens == nil && o.OutputTokens == nil &&
 		o.Cost == nil && o.Currency == "" && len(o.Units) == 0
 }
 

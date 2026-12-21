@@ -12,6 +12,7 @@ use App\Models\Team;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\ModelCostEstimateService;
 use App\Services\ModelCatalog\ModelCacheReadStatistics;
+use App\Services\ModelCatalog\ModelServingProviders;
 use App\Services\ModelCatalog\ModelTeamPerformanceStatistics;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Database\Eloquent\Builder;
@@ -24,6 +25,7 @@ final class IndexModelAction
 
     public function __construct(
         private readonly ModelCostEstimateService $modelCosts,
+        private readonly ModelServingProviders $servingProviders,
         private readonly ModelCacheReadStatistics $cacheReads,
         private readonly ModelTeamPerformanceStatistics $teamPerformance,
     ) {}
@@ -47,6 +49,10 @@ final class IndexModelAction
             : [];
         $teamPerformance = $models->isNotEmpty() && $projectId !== null
             ? $this->teamPerformance->forProject($projectId)
+            : [];
+
+        $providers = $models->isNotEmpty() && $projectId !== null
+            ? $this->servingProviders->forProject($projectId)
             : [];
 
         foreach ($models as $model) {
@@ -88,6 +94,10 @@ final class IndexModelAction
 
             if (isset($teamPerformance[$model->getKey()])) {
                 $entry['observed_team_performance'] = $teamPerformance[$model->getKey()];
+            }
+
+            if (isset($providers[$model->getKey()])) {
+                $entry['observed_providers'] = $providers[$model->getKey()];
             }
 
             $data[] = $entry;

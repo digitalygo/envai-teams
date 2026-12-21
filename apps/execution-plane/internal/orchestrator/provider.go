@@ -83,6 +83,7 @@ type ProviderResponse struct {
 	CostPresent               bool
 	ProviderCost              *string
 	RequestID                 string
+	servingProvider           string
 	InvocationID              string
 	InputTokensObserved       *int
 	OutputTokensObserved      *int

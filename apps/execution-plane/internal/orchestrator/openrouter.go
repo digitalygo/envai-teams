@@ -104,6 +104,9 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if intent.ID != "" {
+		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
+	}
 
 	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
@@ -169,6 +172,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	if intent.ID != "" {
+		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
+	}
 
 	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
@@ -187,6 +193,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	var content string
 	toolCalls := make(map[int]*ToolCall)
 	var usage wireUsage
+	var complete bool
+	var servingProvider string
+	var providerConflict bool
 	scanner := bufio.NewScanner(httpResp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxSuccessBodyBytes)
 	for scanner.Scan() {
@@ -205,6 +214,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		payload := strings.TrimPrefix(line, "data: ")
 		if payload == "[DONE]" {
+			complete = true
 			break
 		}
 		var chunk wireStreamChunk
@@ -219,6 +229,13 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		if chunk.Model != "" {
 			out.Model = chunk.Model
+		}
+		if name := selectedServingProvider(chunk.RoutingMetadata); name != "" {
+			providerConflict = providerConflict || (servingProvider != "" && servingProvider != name)
+			servingProvider = name
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			providerConflict = true
 		}
 		applyWireUsage(&out, chunk.Usage)
 		if len(chunk.Choices) > 0 {
@@ -263,6 +280,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		return out, fmt.Errorf("provider: read stream: %w", err)
 	}
 
+	if complete && !providerConflict {
+		out.servingProvider = servingProvider
+	}
 	out.Message.Content = content
 	out.Message.Role = "assistant"
 	idx := make([]int, 0, len(toolCalls))
@@ -682,8 +702,9 @@ type wireStreamChunk struct {
 	Choices []struct {
 		Delta wireStreamDelta `json:"delta"`
 	} `json:"choices"`
-	Usage wireUsage       `json:"usage"`
-	Error json.RawMessage `json:"error"`
+	RoutingMetadata json.RawMessage `json:"openrouter_metadata"`
+	Usage           wireUsage       `json:"usage"`
+	Error           json.RawMessage `json:"error"`
 }
 
 type wireResponseMessage struct {
@@ -706,10 +727,11 @@ type wireUsage struct {
 }
 
 type wireChatResponse struct {
-	ID      string       `json:"id"`
-	Model   string       `json:"model"`
-	Choices []wireChoice `json:"choices"`
-	Usage   wireUsage    `json:"usage"`
+	ID              string          `json:"id"`
+	Model           string          `json:"model"`
+	Choices         []wireChoice    `json:"choices"`
+	Usage           wireUsage       `json:"usage"`
+	RoutingMetadata json.RawMessage `json:"openrouter_metadata"`
 }
 
 func parseWireChatResponse(body []byte) (ProviderResponse, error) {
@@ -722,6 +744,7 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 	out.RequestID = w.ID
 	applyWireUsage(&out, w.Usage)
 	if len(w.Choices) > 0 {
+		out.servingProvider = selectedServingProvider(w.RoutingMetadata)
 		m := w.Choices[0].Message
 		out.Message.Role = m.Role
 		if m.Content != nil {

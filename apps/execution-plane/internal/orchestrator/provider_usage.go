@@ -83,6 +83,9 @@ func (c *OpenRouterClient) finishUsage(ctx context.Context, intent usage.Intent,
 	if observation.Cost != nil {
 		observation.Currency = "USD"
 	}
+	if *callErr == nil && response.RequestID != "" {
+		observation.ServingProvider = response.servingProvider
+	}
 	if *callErr != nil {
 		observation.Status = "outcome_unknown"
 		observation.ErrorCode = "provider_outcome_unknown"
