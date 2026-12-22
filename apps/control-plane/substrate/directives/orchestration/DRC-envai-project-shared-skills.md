@@ -16,7 +16,7 @@ Related authorities:
 
 - [Company and project tenancy directive](../auth/DRC-envai-company-project-tenancy.md) governs project ownership, human and API-key principals, creator audit provenance, and content cleanup on project and company deletion.
 - [Auth and workspace isolation directive](../auth/DRC-envai-aaas-auth-and-workspace-isolation.md) governs project key verification and workspace fake-filesystem isolation.
-- [Control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md) governs schema ownership, least-privilege Go PostgreSQL grants through PgBouncer, and rollout ordering.
+- [Control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md) governs schema ownership, transaction pooling, least-privilege Go PostgreSQL grants, and rollout ordering.
 - [Team orchestration directive](DRC-envai-aaas-team-orchestration.md) governs orchestrator and subagent execution, permission derivation, and tool exposure.
 - [Company and project access and accountability expectation](../../expectations/auth/EXP-company-project-access-and-accountability.md) defines the client outcomes for shared project resources and safe cleanup.
 
@@ -77,7 +77,7 @@ Related authorities:
   ORDER BY ps.name, ps.id
   ```
 
-- The Go runtime role receives `SELECT` only on `project_skills` through PgBouncer (`:6432` transaction pooling) and never receives `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or DDL privileges on `project_skills`.
+- The Go runtime role receives `SELECT` only on `project_skills` through the transaction pooler required by the [control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md#postgresql-ownership-least-privilege-roles-and-team-binding) and never receives `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or DDL privileges on `project_skills`.
 - In `Runtime.executeTurn`, `loadProjectSkills` runs once per turn after `ResolveTeam`, `ResolveOrchestratorModel`, and `reauthorizeAdmission()`, and before `startRoot`, `ensureChatTitle`, or any paid provider or tool call.
 - If `ProjectSkills` returns a database error or `fakesystem.NewProjectSkillsFilesystem` rejects an invalid, reserved, or duplicate skill row, the turn fails closed immediately with `turn.failed` code `project_skills_resolution_failed` before any paid model invocation.
 - When the project has one or more skills, `NewProjectSkillsFilesystem(st.fs, skills)` clones the byte slices into an immutable per-turn map shared by the parent orchestrator and all foreground or background subagents of that turn. Each `Read` returns a fresh defensive copy. Control-plane creations, edits, or deletions committed during a running turn take effect on subsequent turns without mutating the active turn's snapshot.
@@ -146,7 +146,7 @@ Related authorities:
 
 - [ ] Migration `2026_10_27_000001_create_project_skills_table.php` is incremental and schema-only, creating `project_skills` with `unique (project_id, name)`, `restrictOnDelete()` on `project_id`, and `nullOnDelete()` on nullable `created_by_user_id`.
 - [ ] All five CRUD endpoints under `/api/v1/projects/{project_id}/skills` authorize both verified human sessions and project API keys of `{project_id}`, enforce name, reserved-name, UTF-8, NUL, and 65,535-character rules, preserve significant whitespace, reject non-empty prohibited ownership or audit fields with `422` while ignoring any null or empty values via the action whitelist (`name`, `description`, `content`) and `ProjectContext` `forceFill`, and return `404` across project boundaries.
-- [ ] The Go runtime role holds `SELECT` only on `project_skills` (verified through PgBouncer transaction pooling with `INSERT`, `UPDATE`, and `DELETE` denied with SQLSTATE `42501`), loads active project skills once per turn after key reauthorization, and fails closed with `project_skills_resolution_failed` before paid work on query or validation error.
+- [ ] The Go runtime role holds `SELECT` only on `project_skills` (verified through the configured transaction pooler with `INSERT`, `UPDATE`, and `DELETE` denied with SQLSTATE `42501`), loads active project skills once per turn after key reauthorization, and fails closed with `project_skills_resolution_failed` before paid work on query or validation error.
 - [ ] `ProjectSkillsFilesystem` exposes project skills at `/skills/<name>`, lists their title and description in the context catalog, enforces `built-in > project > workspace` precedence without deleting shadowed workspace skills, and refuses generic `write` and `delete_file` on `/`, `/skills`, `/skills/<name>`, and `/skills/<name>/*` even when skill authoring is enabled.
 - [ ] The orchestrator and delegated agents with derived `read` receive the catalog in their context and can directly call `skill_read(title)`. Their initial prompts do not contain full skill bodies. The orchestrator uses the generic workspace tools directly with its filesystem permissions.
 - [ ] Deleting a project or company hard-deletes its `project_skills` rows during the access cut, while deleting a workspace preserves `project_skills`, and no skill Markdown content is stored in usage, completion, journal, trace, audit, or Redis spool records.

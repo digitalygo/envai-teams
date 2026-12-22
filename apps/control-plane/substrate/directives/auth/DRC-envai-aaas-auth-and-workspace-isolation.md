@@ -71,7 +71,7 @@ A chat requires an explicit `team_id` fixed at creation. There is no default tea
 
 ### Single Postgres rule
 
-- Laravel remains the only owner of migrations. Go connects through `pgbouncer:6432` with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents`, `agent_definitions`, `project_skills` and the project and key rows needed to authorize them (never passwords, sessions or invitations) and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and access workspace wiki, workspace skills and memory through the fake filesystem api. No direct agent sql may be allowed. The chat cron path adds no grant: schedule configuration, the occurrence ledger and the prompt and settings snapshots are written by Laravel only, and Go reaches them through the internal service channel.
+- Laravel remains the only owner of migrations. Go connects through the transaction pooler required by the [control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md#postgresql-ownership-least-privilege-roles-and-team-binding) with a limited role that may `SELECT` `workspaces`, `chats`, `teams`, `team_agents`, `agent_definitions`, `project_skills` and the project and key rows needed to authorize them (never passwords, sessions or invitations) and may `SELECT` plus `INSERT` plus `UPDATE` on `completions` metadata and access workspace wiki, workspace skills and memory through the fake filesystem api. No direct agent sql may be allowed. The chat cron path adds no grant: schedule configuration, the occurrence ledger and the prompt and settings snapshots are written by Laravel only, and Go reaches them through the internal service channel.
 
 ## Inputs and outputs
 
