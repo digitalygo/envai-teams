@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="apps/console/public/brand/envai-logo.svg" alt="Envai Teams logo" width="104" height="104" />
+  <img src="docs/assets/envai-teams.svg" alt="Envai Teams" width="300" />
 </p>
 
 # Envai Teams
