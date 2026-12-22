@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -362,17 +365,21 @@ func TestWikiDispatchErrorsAreStructured(t *testing.T) {
 	}
 }
 
-func TestLegacyKnowledgeToolsCannotTraverseIntoManagedRAW(t *testing.T) {
+func TestRetiredWikiToolsAndSkillTraversalCannotAccessManagedRAW(t *testing.T) {
 	fs := fakesystem.NewMemory("workspace")
 	if err := fs.Write(context.Background(), "/wiki/raw/source.md", []byte("protected")); err != nil {
 		t.Fatal(err)
 	}
 	rt := &Runtime{}
-	for _, name := range []string{"wiki_read", "wiki_write", "skill_read", "skill_write"} {
+	for _, name := range []string{"wiki_read", "wiki_write", "wiki_ls", "skill_read"} {
 		for _, path := range []string{"../wiki/raw/source.md", "/wiki/raw/source.md", `..\wiki\raw\source.md`} {
-			args, _ := json.Marshal(map[string]any{"page": path, "name": path, "content": "overwritten"})
+			args, _ := json.Marshal(map[string]any{"page": path, "title": path, "content": "overwritten"})
 			result, _, failed, _ := rt.executeSubagentTool(context.Background(), fs, nil, ToolCall{Name: name, Arguments: string(args)})
-			if !failed || !strings.Contains(result, "invalid_path") {
+			want := "invalid_path"
+			if name != "skill_read" {
+				want = "unknown_tool"
+			}
+			if !failed || !strings.Contains(result, want) {
 				t.Fatal(name, path, result)
 			}
 		}
@@ -380,5 +387,75 @@ func TestLegacyKnowledgeToolsCannotTraverseIntoManagedRAW(t *testing.T) {
 	content, err := fs.Read(context.Background(), "/wiki/raw/source.md")
 	if err != nil || string(content) != "protected" {
 		t.Fatal(string(content), err)
+	}
+}
+
+func TestManagedOutboxReplaysReasoningOnlyInProviderHistory(t *testing.T) {
+	const reasoning = `[{"type":"reasoning.encrypted","data":"test-signature","index":0},{"type":"reasoning.summary","summary":"second entry","index":1}]`
+	for _, tc := range []struct {
+		name    string
+		extra   string
+		details string
+		plain   string
+	}{
+		{name: "signed details", extra: `,"reasoning_details":` + reasoning + `,"reasoning":"do not duplicate"`, details: reasoning},
+		{name: "plaintext alias", extra: `,"reasoning_content":"provider-only continuation"`, plain: `"provider-only continuation"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var request struct {
+					Model     string            `json:"model"`
+					Messages  []wireChatMessage `json:"messages"`
+					Reasoning wireReasoning     `json:"reasoning"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode managed request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if request.Model != "mistralai/mistral-5-flash" || request.Reasoning.Effort != "high" {
+					t.Errorf("managed request has wrong model or effort: %s %s", request.Model, request.Reasoning.Effort)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if calls == 1 {
+					_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-001","type":"function","function":{"name":"forbidden_tool","arguments":"{}"}}]%s}}]}`, tc.extra)
+					return
+				}
+				if len(request.Messages) != 4 {
+					t.Errorf("request history length = %d, want four", len(request.Messages))
+				} else {
+					assistant, result := request.Messages[2], request.Messages[3]
+					if assistant.Role != "assistant" || string(assistant.ReasoningDetails) != tc.details || string(assistant.Reasoning) != tc.plain {
+						t.Errorf("assistant reasoning was lost or changed: %#v", assistant)
+					}
+					if result.Role != "tool" || result.ToolCallID != "call-001" || len(result.ReasoningDetails) != 0 || len(result.Reasoning) != 0 {
+						t.Errorf("tool result did not preserve the provider correlation: %#v", result)
+					}
+				}
+				_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"done"}}]}`)
+			}))
+			defer server.Close()
+			runner := &ManagedRunner{
+				Provider:      NewOpenRouterClient("test-key", server.URL),
+				SubagentModel: "mistralai/mistral-5-flash",
+				Reasoning:     ManagedReasoning{Subagent: "high"},
+			}
+			output, err := runner.runChild(context.Background(), managedOutboxActor(), managedOutboxFile())
+			if err != nil || output != "done" || calls != 2 {
+				t.Fatalf("output=%q calls=%d err=%v", output, calls, err)
+			}
+		})
+	}
+	response, err := parseWireChatResponse([]byte(`{"choices":[{"message":{"role":"assistant","content":"answer","reasoning_details":` + reasoning + `}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []any{response.Message, managedAssistantHistory(response.Message)} {
+		data, err := json.Marshal(value)
+		if err != nil || strings.Contains(string(data), "test-signature") {
+			t.Fatalf("ordinary serialization exposed provider continuation: %s, %v", data, err)
+		}
 	}
 }

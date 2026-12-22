@@ -1,14 +1,20 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 var errMalformedMessageRequest = errors.New("malformed message request")
 var errInvalidMessageModel = errors.New("invalid message model")
+var errInvalidAnonymize = errors.New("invalid anonymize")
+var errInvalidDictionary = errors.New("invalid dictionary")
 
 type messageRequest struct {
 	Message     string
@@ -23,6 +29,16 @@ type rawMessageRequest struct {
 	Attachments []string        `json:"attachment_ids"`
 	StrictModel json.RawMessage `json:"strict_model"`
 	Model       json.RawMessage `json:"model"`
+}
+
+type v3MessageRequest struct {
+	Message     string
+	Attachments []string
+	StrictModel bool
+	Model       string
+	ModelSet    bool
+	Anonymize   bool
+	Dictionary  map[string]string
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -51,4 +67,128 @@ func decodeMessageRequest(body io.Reader) (messageRequest, error) {
 		}
 	}
 	return request, nil
+}
+
+func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
+	var result v3MessageRequest
+	if !utf8.Valid(raw) || !json.Valid(raw) {
+		return result, errMalformedMessageRequest
+	}
+	if err := rejectDuplicatePrivacyFields(raw); err != nil {
+		return result, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return result, errMalformedMessageRequest
+	}
+	for _, key := range []string{"mode", "purpose"} {
+		if _, exists := fields[key]; exists {
+			return result, errMalformedMessageRequest
+		}
+	}
+	base, err := decodeMessageRequest(bytes.NewReader(raw))
+	if err != nil {
+		return result, err
+	}
+	result.Message = base.Message
+	result.Attachments = base.Attachments
+	if result.Attachments == nil {
+		result.Attachments = []string{}
+	}
+	result.StrictModel = base.StrictModel
+	result.Model = base.Model
+	result.ModelSet = base.ModelSet
+	if field, exists := fields["anonymize"]; exists {
+		if !bytes.Equal(field, []byte("true")) && !bytes.Equal(field, []byte("false")) {
+			return result, errInvalidAnonymize
+		}
+		result.Anonymize = bytes.Equal(field, []byte("true"))
+	}
+	if field, exists := fields["dictionary"]; exists {
+		mapping, err := decodeStringMapNoDuplicates(field)
+		if err != nil {
+			return result, errInvalidDictionary
+		}
+		if err = pii.ValidateDictionary(mapping); err != nil {
+			return result, errInvalidDictionary
+		}
+		result.Dictionary = mapping
+	}
+	if !result.Anonymize && len(result.Dictionary) > 0 {
+		return result, errInvalidDictionary
+	}
+	return result, nil
+}
+
+func rejectDuplicatePrivacyFields(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := token.(string)
+		if !ok {
+			return nil
+		}
+		var value json.RawMessage
+		if err = decoder.Decode(&value); err != nil {
+			return nil
+		}
+		if key != "anonymize" && key != "dictionary" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			if key == "anonymize" {
+				return errInvalidAnonymize
+			}
+			return errInvalidDictionary
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
+func decodeStringMapNoDuplicates(raw []byte) (map[string]string, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, errInvalidDictionary
+	}
+	result := map[string]string{}
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return nil, errInvalidDictionary
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, errInvalidDictionary
+		}
+		if _, exists := result[key]; exists {
+			return nil, errInvalidDictionary
+		}
+		var value any
+		if err = decoder.Decode(&value); err != nil {
+			return nil, errInvalidDictionary
+		}
+		stringValue, ok := value.(string)
+		if !ok {
+			return nil, errInvalidDictionary
+		}
+		result[key] = stringValue
+	}
+	if _, err = decoder.Token(); err != nil {
+		return nil, errInvalidDictionary
+	}
+	var trailing any
+	if err = decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, errInvalidDictionary
+	}
+	return result, nil
 }

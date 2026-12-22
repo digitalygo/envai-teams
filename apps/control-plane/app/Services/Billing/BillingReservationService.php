@@ -244,6 +244,66 @@ final class BillingReservationService
         });
     }
 
+    public function admitProtectedTurnMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        if (DB::transactionLevel() === 0) {
+            throw new BillingException('billing_transaction_required', 409);
+        }
+
+        $this->config->assertEnabled();
+        $key = $idempotencyKey ?? 'reserve:'.$source->kind.':'.$source->sourceId;
+
+        if (trim($key) === '') {
+            throw new BillingException('billing_reservation_conflict', 422);
+        }
+
+        return DB::transaction(function () use ($context, $source, $key): ReservationSnapshot {
+            $binding = $this->sources->assertProtectedTurnMistralOcrAdmission($context, $source);
+            $wallet = $this->wallets->lockOrCreate($binding->companyId);
+            $existing = BillingReservation::query()
+                ->where('company_id', $binding->companyId)
+                ->where('idempotency_key', $key)
+                ->first();
+
+            if ($existing !== null) {
+                throw new BillingException('billing_reservation_conflict', 409);
+            }
+
+            $bySource = BillingReservation::query()
+                ->where('source_kind', $binding->sourceKind)
+                ->where('source_id', $binding->sourceId)
+                ->first();
+
+            if ($bySource !== null) {
+                throw new BillingException('billing_reservation_conflict', 409);
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $projectLimit = $this->limits->lockLimit($binding->projectId, null);
+            $apiKeyLimit = $this->limits->lockLimit($binding->projectId, $binding->apiKeyId);
+            $projectPeriod = $projectLimit === null ? null : $this->limits->reservationPeriod($projectLimit, $now);
+            $apiKeyPeriod = $apiKeyLimit === null ? null : $this->limits->reservationPeriod($apiKeyLimit, $now);
+
+            $this->assertNoHoldCapacity($wallet, $projectLimit, $projectPeriod, $apiKeyLimit, $apiKeyPeriod);
+
+            $reservation = $this->createReservation(
+                $binding,
+                $source,
+                $key,
+                Money::zero()->toDecimalString(),
+                BillingReservation::ADMISSION_MODE_MISTRAL_OCR_NO_HOLD,
+                $projectPeriod,
+                $apiKeyPeriod,
+                $now,
+            );
+
+            return ReservationSnapshot::fromModel($reservation);
+        });
+    }
+
     public function recheckMistralOcrAdmission(
         ReservationContext $context,
         ReservationSource $source,
@@ -296,6 +356,7 @@ final class BillingReservationService
         }
 
         return DB::transaction(function () use ($reservation, $actualAmount, $currency, $observationId): SettlementResult {
+            $this->lockLiveMedia($reservation);
             $wallet = $this->wallets->lockOrCreate((string) $reservation->company_id);
             $locked = BillingReservation::query()->whereKey($reservation->getKey())->lockForUpdate()->first();
 
@@ -303,7 +364,9 @@ final class BillingReservationService
                 throw new BillingException('billing_reservation_not_found', 404);
             }
 
+            $this->lockLiveMedia($locked);
             $evidence = $this->sources->settlementEvidence($locked, $observationId);
+            $this->lockLiveMedia($locked);
             $this->assertDeclaredSourceMatches($evidence, $actualAmount, $currency);
 
             if ($locked->status === BillingReservation::STATUS_RELEASED) {
@@ -425,6 +488,7 @@ final class BillingReservationService
         }
 
         return DB::transaction(function () use ($reservation, $reason): ReservationSnapshot {
+            $this->lockLiveMedia($reservation);
             $wallet = $this->wallets->lockOrCreate((string) $reservation->company_id);
             $locked = BillingReservation::query()->whereKey($reservation->getKey())->lockForUpdate()->first();
 
@@ -440,6 +504,7 @@ final class BillingReservationService
                 throw new BillingException('billing_reservation_settled', 409);
             }
 
+            $this->lockLiveMedia($locked);
             $this->sources->assertReleaseProof($locked);
             $max = Money::fromDecimal((string) $locked->max_amount);
 
@@ -464,7 +529,29 @@ final class BillingReservationService
 
     public function absorbMediaGeneration(string $generationId, string $reason = 'media_purge'): MediaPurgeResult
     {
-        if (ImageGenerationRequestRecord::query()->whereKey($generationId)->doesntExist()) {
+        return DB::transaction(fn (): MediaPurgeResult => $this->absorbLockedGeneration($generationId));
+    }
+
+    private function lockLiveMedia(BillingReservation $reservation): void
+    {
+        if ($reservation->source_kind !== BillingReservation::SOURCE_MEDIA_GENERATION) {
+            return;
+        }
+
+        $request = ImageGenerationRequestRecord::query()->whereKey($reservation->image_generation_request_id)
+            ->where('id', $reservation->source_id)->where('project_id', $reservation->project_id)
+            ->where('api_key_id', $reservation->api_key_id)->whereRaw('expires_at > clock_timestamp()')
+            ->lockForUpdate()->first(['id']);
+        if ($request === null) {
+            throw new BillingException('billing_source_expired', 409);
+        }
+    }
+
+    private function absorbLockedGeneration(string $generationId): MediaPurgeResult
+    {
+        $request = ImageGenerationRequestRecord::query()->whereKey($generationId)->lockForUpdate()
+            ->first(['id', 'project_id', 'api_key_id', 'created_at', 'expires_at', 'price_breakdown']);
+        if ($request === null) {
             return new MediaPurgeResult(0, Money::zero()->toDecimalString(), 0, Money::zero()->toDecimalString());
         }
 
@@ -485,14 +572,23 @@ final class BillingReservationService
                 continue;
             }
 
-            if ($current->status === BillingReservation::STATUS_HELD) {
-                $this->settle((string) $reservationId);
-            }
-
+            $wallet = $this->wallets->lockOrCreate((string) $current->company_id);
             $locked = BillingReservation::query()->whereKey($reservationId)->lockForUpdate()->first();
 
             if ($locked === null) {
                 continue;
+            }
+
+            if ($locked->status === BillingReservation::STATUS_HELD && $locked->media_aggregate_state === null) {
+                $amount = MediaChargeAttestation::verifiedAmount($request, $locked);
+                if ($amount === null) {
+                    $this->media->applyLegacyUnknown($locked);
+                } else {
+                    $release = Money::fromDecimal((string) $locked->max_amount);
+                    $this->wallets->apply($wallet, $amount->negate(), $release->negate());
+                    $this->applyPeriodAmounts($locked, $release, $amount);
+                    $this->media->applyLegacyPriced($locked, $amount);
+                }
             }
 
             if ($locked->status === BillingReservation::STATUS_SETTLED && $locked->media_aggregate_state === null) {

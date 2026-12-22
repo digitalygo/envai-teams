@@ -59,20 +59,20 @@ describe('filesystem paths', () => {
     expect(fileContentError('/notes.txt', '')).toBe('empty');
     expect(fileContentError('/notes.txt', '\ud800')).toBe('invalidUtf8');
     expect(fileContentError('/notes.txt', '\udc00')).toBe('invalidUtf8');
-    expect(fileContentError('/notes.txt', 'a'.repeat(1024 * 1024))).toBeNull();
-    expect(fileContentError('/notes.txt', 'a'.repeat(1024 * 1024 + 1))).toBe('tooManyBytes');
+    expect(fileContentError('/notes.txt', 'a'.repeat(10 * 1024 * 1024))).toBeNull();
+    expect(fileContentError('/notes.txt', 'a'.repeat(10 * 1024 * 1024 + 1))).toBe('tooManyBytes');
     expect(
-      fileContentError('/notes.txt', Array.from({ length: 1000 }, () => 'x').join('\n')),
+      fileContentError('/notes.txt', Array.from({ length: 10000 }, () => 'x').join('\n')),
     ).toBeNull();
-    expect(fileContentError('/notes.txt', Array.from({ length: 1001 }, () => 'x').join('\n'))).toBe(
-      'tooManyLines',
-    );
+    expect(
+      fileContentError('/notes.txt', Array.from({ length: 10001 }, () => 'x').join('\n')),
+    ).toBe('tooManyLines');
   });
 
   it('counts memory limits in Unicode code points', () => {
-    expect(fileContentError('/MEMORY.md', '😀'.repeat(12000))).toBeNull();
-    expect(fileContentError('/MEMORY.md', '😀'.repeat(12001))).toBe('memoryTooLong');
-    expect(fileContentError('/memory.md', '😀'.repeat(12001))).toBeNull();
+    expect(fileContentError('/MEMORY.md', '😀'.repeat(24000))).toBeNull();
+    expect(fileContentError('/MEMORY.md', '😀'.repeat(24001))).toBe('memoryTooLong');
+    expect(fileContentError('/memory.md', '😀'.repeat(24001))).toBeNull();
   });
 
   it('treats HTML, Markdown, and SVG as editable text without previewing them', () => {
@@ -88,7 +88,7 @@ describe('filesystem paths', () => {
     expect(skillFilePath('API Review')).toBe('/skills/api-review/SKILL.md');
     expect(skillFilePath('')).toBeNull();
     expect(skillFilePath('../escape')).toBeNull();
-    expect(skillFileTemplate('API Review')).toContain('# API Review');
+    expect(skillFileTemplate('API Review', 'Quando rivedi una API.')).toContain('# API Review');
     expect(memoryFileTemplate()).toBe('# Memoria\n');
   });
 });

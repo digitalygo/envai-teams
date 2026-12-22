@@ -1,7 +1,7 @@
 import { ApiError } from '@/lib/api/errors';
 import type { MoneyLine, UsageReportDay } from '@/lib/overview/schemas';
 
-export const activityMaxWindowDays = 90;
+export const activityMaxWindowDays = 365;
 
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 const maximumDecimalDigits = 4096;

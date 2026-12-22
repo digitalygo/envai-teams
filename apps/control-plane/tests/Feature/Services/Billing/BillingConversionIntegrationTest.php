@@ -85,10 +85,10 @@ it('reserves the exact ceiling of a fractional ElevenLabs conversion rounding st
     app(BillingLedger::class)->creditTopup($this->verifiedTopup($company, '1.00'));
     config()->set('wiki_conversion.elevenlabs.account_id', 'account-one');
     config()->set('wiki_conversion.elevenlabs.tariff', [
-        'id' => 'elevenlabs-scribe-v2-file',
+        'id' => 'elevenlabs-scribe-v3-file',
         'version' => '2026-10',
         'provider_account' => 'account-one',
-        'model' => 'scribe_v2',
+        'model' => 'scribe_v3',
         'unit' => 'audio_duration_secs',
         'currency' => 'USD',
         'unit_price' => '0.000000000001',

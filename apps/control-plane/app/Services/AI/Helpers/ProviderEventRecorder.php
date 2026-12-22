@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\AI\Helpers;
 
+use App\Exceptions\MediaPipelineException;
 use App\Models\ImageGenerationProviderEvent;
 use App\Services\AI\Enums\ProviderEventStatus;
 use App\Services\AI\Lifecycle\GenerationRetentionGuard;
@@ -402,6 +403,21 @@ final readonly class ProviderEventRecorder
         }
 
         return null;
+    }
+
+    public function webhookPayloadHash(string $requestId, array $sanitizedPayload): string
+    {
+        $hashKey = config('envai.media.encryption_enabled') === true
+            ? $this->stagedUploads->getGenerationKey($requestId)
+            : config('app.key');
+
+        if (! is_string($hashKey) || $hashKey === '') {
+            throw MediaPipelineException::retryable();
+        }
+
+        $encoded = json_encode($sanitizedPayload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return hash_hmac('sha256', $encoded, $hashKey);
     }
 
     public function payloadHash(?string $requestId, array $payload): ?string

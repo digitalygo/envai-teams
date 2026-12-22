@@ -10,6 +10,7 @@ use Symfony\Component\Yaml\Yaml;
 function deploymentBillingEnvironmentNames(): array
 {
     return [
+        'APP_URL',
         'BILLING_ENABLED',
         'BILLING_PAYMENTS_ENABLED',
         'BILLING_STRIPE_TAX_CODE',
@@ -147,6 +148,44 @@ it('activates the gates only from explicit boolean environment values and leaks 
         ->and(config('billing_payments.enabled'))->toBe($originalPaymentsEnabled);
 });
 
+it('uses the company billing route when the public URL is HTTPS and keeps explicit return overrides', function (): void {
+    withDeploymentBillingEnvironment([
+        'APP_URL' => 'https://teams.example.test/',
+        'BILLING_ENABLED' => 'true',
+        'BILLING_PAYMENTS_ENABLED' => 'true',
+        'BILLING_STRIPE_TAX_CODE' => 'txcd_12345678',
+        'STRIPE_SECRET' => 'sk_test_deployment',
+        'STRIPE_WEBHOOK_SECRET' => 'whsec_deployment',
+        'BILLING_CHECKOUT_SUCCESS_URL' => '',
+        'BILLING_SETUP_CANCEL_URL' => 'https://console.example.test/{company}/billing',
+    ], function (): void {
+        $config = app(BillingPaymentsConfig::class);
+        $url = 'https://teams.example.test/console/settings/company/billing/?company=cmp_01';
+
+        $config->assertPaymentConfigured();
+        $config->assertSetupConfigured();
+
+        expect($config->paymentsConfigured())->toBeTrue()
+            ->and($config->checkoutSuccessUrl('cmp_01'))->toBe($url)
+            ->and($config->checkoutCancelUrl('cmp_01'))->toBe($url)
+            ->and($config->setupSuccessUrl('cmp_01'))->toBe($url)
+            ->and($config->setupCancelUrl('cmp_01'))->toBe('https://console.example.test/cmp_01/billing');
+    });
+});
+
+it('does not derive payment returns from local or malformed URLs', function (string $url): void {
+    withDeploymentBillingEnvironment(['APP_URL' => $url], function (array $billing, array $payments): void {
+        expect($payments['checkout']['success_url'])->toBeNull()
+            ->and($payments['setup']['cancel_url'])->toBeNull();
+    });
+})->with([
+    'http://localhost',
+    'https://user@teams.example.test',
+    'https://teams.example.test/?destination=elsewhere',
+    'https://teams.example.test/#fragment',
+    '/not-absolute',
+]);
+
 it('reads the tax code and return urls only when the deployment opts in', function (): void {
     $urls = [
         'BILLING_STRIPE_TAX_CODE' => 'txcd_12345678',
@@ -196,7 +235,7 @@ it('reads the tax code and return urls only when the deployment opts in', functi
         'STRIPE_WEBHOOK_SECRET' => 'whsec_deployment',
     ], function (array $billing, array $payments): void {
         expect($payments['stripe']['tax_code'])->toBe('')
-            ->and($payments['checkout']['success_url'])->toBe('')
+            ->and($payments['checkout']['success_url'])->toBeNull()
             ->and(app(BillingConfig::class)->paymentsConfigured())->toBeFalse();
 
         try {
@@ -267,7 +306,7 @@ it('declares the billing hooks for every laravel consumer and reuses the gateway
     $gateway = $services['gateway']['environment'];
 
     expect($gateway['BILLING_ENABLED'] ?? null)->toBe($laravelEnvironment['BILLING_ENABLED'])
-        ->and($gateway['BILLING_CONTROL_PLANE_URL'] ?? null)->toBe('http://control-plane')
+        ->and($gateway['BILLING_CONTROL_PLANE_URL'] ?? null)->toBe('${BILLING_CONTROL_PLANE_URL:-}')
         ->and($gateway['ENVAI_BILLING_SERVICE_SECRET'] ?? null)->toBe('${ENVAI_BILLING_SERVICE_SECRET:-}')
         ->and($gateway['BILLING_PAYMENTS_ENABLED'] ?? null)->toBeNull()
         ->and($gateway['BILLING_CHECKOUT_SUCCESS_URL'] ?? null)->toBeNull()

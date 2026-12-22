@@ -8,9 +8,12 @@ use App\Jobs\Wiki\ConvertWikiSource;
 use App\Services\Wiki\Conversion\AudioPreparer;
 use App\Services\Wiki\Conversion\ConversionException;
 use App\Services\Wiki\Conversion\ConversionRunner;
+use App\Services\Wiki\Conversion\ConvertedDocument;
+use App\Services\Wiki\Conversion\ElevenLabsProvider;
 use App\Services\Wiki\Conversion\MistralOcrProvider;
 use App\Services\Wiki\Conversion\PdfPageInspector;
 use App\Services\Wiki\Conversion\SourceFormatInspector;
+use App\Services\Wiki\Conversion\SourceUploadLimits;
 use App\Services\Wiki\Conversion\TemporaryDocument;
 use App\Services\Wiki\ManagedFilesystem;
 use Illuminate\Support\Facades\Http;
@@ -114,3 +117,29 @@ it('rejects malformed provider JSON without classifying a partial payload as com
     Http::fake(['api.mistral.ai/*' => Http::response($body, 200)]);
     expect(fn () => app(MistralOcrProvider::class)->submit('https://signed.example/file', 1))->toThrow(ConversionException::class, 'provider_submission_outcome_unknown');
 })->with(['{broken', 'null']);
+
+it('raises only the Wiki conversion input bound for MP3 and MP4', function () {
+    expect(SourceUploadLimits::bytes('MP3', true))->toBe(3_000_000_000)
+        ->and(SourceUploadLimits::bytes('mp4', true))->toBe(3_000_000_000)
+        ->and(SourceUploadLimits::bytes('pdf', true))->toBe(1_000_000_000)
+        ->and(SourceUploadLimits::bytes('mp4', false))->toBe(1_000_000_000);
+});
+
+it('bounds prepared audio at 3 GB without reading a large fixture into memory', function () {
+    $path = TemporaryDocument::create();
+    $stream = fopen($path, 'r+b');
+    try {
+        expect(ftruncate($stream, 3_000_000_000))->toBeTrue();
+        clearstatcache(true, $path);
+        $audio = new ConvertedDocument($path, ['duration_seconds' => '36000']);
+        app(ElevenLabsProvider::class)->assertWithinLimits($audio);
+
+        expect(ftruncate($stream, 3_000_000_001))->toBeTrue();
+        clearstatcache(true, $path);
+        expect(fn () => app(ElevenLabsProvider::class)->assertWithinLimits($audio))
+            ->toThrow(ConversionException::class, 'provider_limit_exceeded');
+    } finally {
+        fclose($stream);
+        unlink($path);
+    }
+});

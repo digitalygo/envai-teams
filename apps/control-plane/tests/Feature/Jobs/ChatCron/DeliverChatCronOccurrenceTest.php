@@ -63,14 +63,14 @@ function runDeliverJob(string $occurrenceId): void
 function fakeCronGateway(int $status, array $payload = []): void
 {
     Http::fake([
-        'http://gateway:8081/internal/v1/crons/occurrences/*/deliver' => Http::response($payload, $status),
+        'http://execution-plane:8081/internal/v1/crons/occurrences/*/deliver' => Http::response($payload, $status),
     ]);
 }
 
 function fakeCronGatewayAdmission(ChatCronOccurrence $occurrence, array $responseOverrides = []): void
 {
     Http::fake([
-        'http://gateway:8081/internal/v1/crons/occurrences/*/deliver' => function (Request $request) use ($occurrence, $responseOverrides) {
+        'http://execution-plane:8081/internal/v1/crons/occurrences/*/deliver' => function (Request $request) use ($occurrence, $responseOverrides) {
             $leaseToken = (string) $request->data()['lease_token'];
             $resolved = app(ChatCronOccurrenceResolver::class)->resolve($occurrence->fresh(), $leaseToken);
             $targetChatId = $resolved->destination_chat_id ?? $resolved->cron->origin_chat_id;
@@ -148,7 +148,7 @@ describe('Deliver chat cron occurrence job', function (): void {
         Http::assertSent(function (Request $request): bool {
             $data = $request->data();
 
-            return str_starts_with($request->url(), 'http://gateway:8081/internal/v1/crons/occurrences/')
+            return str_starts_with($request->url(), 'http://execution-plane:8081/internal/v1/crons/occurrences/')
                 && str_ends_with($request->url(), '/deliver')
                 && $request->hasHeader(CronServiceSignature::HEADER_AUDIENCE, CronServiceSignature::AUDIENCE_EXECUTION_PLANE)
                 && $request->hasHeader(CronServiceSignature::HEADER_TIMESTAMP)
@@ -349,7 +349,7 @@ describe('Deliver chat cron occurrence job', function (): void {
         $this->freezeTime();
 
         $occurrence = deliverJobOccurrence();
-        Http::fake(['http://gateway:8081/*' => Http::response('', 202)]);
+        Http::fake(['http://execution-plane:8081/*' => Http::response('', 202)]);
 
         runDeliverJob($occurrence->getKey());
 

@@ -47,6 +47,7 @@ describe('project skill form state', () => {
     const valid = {
       ...emptyProjectSkillFormState(),
       name: `a${'b'.repeat(63)}`,
+      description: 'Descrivi come verificare una modifica.',
       content: '# Test',
     };
     expect(projectSkillFormIssues(valid)).toEqual([]);
@@ -70,7 +71,11 @@ describe('project skill form state', () => {
 
   it('rejects names reserved for built-in skills', () => {
     expect(
-      projectSkillFormIssues({ name: 'read_skills', description: '', content: '# Test' }),
+      projectSkillFormIssues({
+        name: 'read_skills',
+        description: 'Quando usare la skill.',
+        content: '# Test',
+      }),
     ).toEqual(['nameReserved']);
   });
 
@@ -86,26 +91,34 @@ describe('project skill form state', () => {
     );
   });
 
-  it('requires meaningful content and rejects NUL without trimming saved content', () => {
-    expect(projectSkillFormIssues({ name: 'a', description: '', content: ' \n\t' })).toEqual([
-      'contentRequired',
-    ]);
-    expect(projectSkillFormIssues({ name: 'a', description: '', content: '# A\0B' })).toEqual([
-      'contentContainsNull',
-    ]);
+  it.each(['', ' ', '\t\n', '\u00a0', '\u200b'])(
+    'rejects a blank description %j',
+    (description) => {
+      expect(projectSkillFormIssues({ name: 'a', description, content: '# Guida' })).toEqual([
+        'descriptionRequired',
+      ]);
+    },
+  );
+
+  it('rejects NUL in a description with visible text', () => {
     expect(
-      projectSkillFormIssues({ name: 'a', description: '', content: '  # Titolo  \n' }),
+      projectSkillFormIssues({ name: 'a', description: 'Guida\0', content: '# Guida' }),
+    ).toEqual(['descriptionContainsNull']);
+  });
+
+  it('requires meaningful content and rejects NUL without trimming saved content', () => {
+    expect(
+      projectSkillFormIssues({ name: 'a', description: 'Descrizione', content: ' \n\t' }),
+    ).toEqual(['contentRequired']);
+    expect(
+      projectSkillFormIssues({ name: 'a', description: 'Descrizione', content: '# A\0B' }),
+    ).toEqual(['contentContainsNull']);
+    expect(
+      projectSkillFormIssues({ name: 'a', description: 'Descrizione', content: '  # Titolo  \n' }),
     ).toEqual([]);
   });
 
-  it('creates a payload with nullable description and preserves content exactly', () => {
-    expect(
-      projectSkillCreatePayload({
-        name: 'guide',
-        description: '',
-        content: '\n# Titolo\n\n',
-      }),
-    ).toEqual({ name: 'guide', description: null, content: '\n# Titolo\n\n' });
+  it('creates a payload with the exact nonblank description and Markdown', () => {
     expect(
       projectSkillCreatePayload({
         name: 'guide',
@@ -119,19 +132,14 @@ describe('project skill form state', () => {
     expect(projectSkillUpdatePayload(skill, projectSkillFormStateFromSkill(skill))).toBeNull();
   });
 
-  it('sends only changed update fields and preserves whitespace and nullable descriptions', () => {
+  it('sends only changed update fields and preserves whitespace', () => {
+    const described = { ...skill, description: 'Descrizione' };
     expect(
-      projectSkillUpdatePayload(skill, {
-        ...projectSkillFormStateFromSkill(skill),
+      projectSkillUpdatePayload(described, {
+        ...projectSkillFormStateFromSkill(described),
         content: '\n# Nuovo contenuto\n  ',
       }),
     ).toEqual({ content: '\n# Nuovo contenuto\n  ' });
-    expect(
-      projectSkillUpdatePayload(
-        { ...skill, description: 'Descrizione' },
-        { ...projectSkillFormStateFromSkill(skill), description: '' },
-      ),
-    ).toEqual({ description: null });
     expect(
       projectSkillUpdatePayload(skill, {
         ...projectSkillFormStateFromSkill(skill),

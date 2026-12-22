@@ -36,13 +36,13 @@ describe('cron deployment configuration', function (): void {
 
         foreach (['control-plane', 'scheduler', 'queue-worker'] as $service) {
             expect($services[$service]['environment']['CHAT_CRON_MAX_DURATION_DAYS'] ?? null)->toBe('30')
-                ->and($services[$service]['environment']['CRON_GATEWAY_URL'] ?? null)->toBe('http://gateway:8081');
+                ->and($services[$service]['environment']['CRON_GATEWAY_URL'] ?? null)->toBe('${CRON_GATEWAY_URL:-http://gateway:8081}');
         }
 
-        expect($services['gateway']['environment']['CRON_CONTROL_PLANE_URL'] ?? null)->toBe('http://control-plane');
+        expect($services['gateway']['environment']['CRON_CONTROL_PLANE_URL'] ?? null)->toBe('${CRON_CONTROL_PLANE_URL:-}');
     });
 
-    it('keeps the dotenv example to secrets only', function (): void {
+    it('keeps the cron service secret in the dotenv example without defaults', function (): void {
         $path = deploymentFile('.env.example');
 
         expect(is_file($path))->toBeTrue();

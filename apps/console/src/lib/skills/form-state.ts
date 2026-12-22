@@ -1,3 +1,4 @@
+import { containsSkillDescriptionText } from './description';
 import type { ProjectSkill } from './schemas';
 
 export type ProjectSkillFormState = {
@@ -9,6 +10,8 @@ export type ProjectSkillFormState = {
 export type ProjectSkillFormIssue =
   | 'nameInvalid'
   | 'nameReserved'
+  | 'descriptionRequired'
+  | 'descriptionContainsNull'
   | 'descriptionTooLong'
   | 'contentRequired'
   | 'contentContainsNull'
@@ -16,7 +19,7 @@ export type ProjectSkillFormIssue =
 
 export type ProjectSkillCreatePayload = {
   name: string;
-  description: string | null;
+  description: string;
   content: string;
 };
 
@@ -36,10 +39,6 @@ const maximumTextLength = 65535;
 
 function unicodeLength(value: string): number {
   return Array.from(value).length;
-}
-
-function nullableDescription(value: string): string | null {
-  return value === '' ? null : value;
 }
 
 export function emptyProjectSkillFormState(): ProjectSkillFormState {
@@ -76,6 +75,12 @@ export function projectSkillFormIssues(state: ProjectSkillFormState): ProjectSki
   } else if (reservedSkillNames.has(state.name)) {
     issues.push('nameReserved');
   }
+  if (!containsSkillDescriptionText(state.description)) {
+    issues.push('descriptionRequired');
+  }
+  if (state.description.includes('\0')) {
+    issues.push('descriptionContainsNull');
+  }
   if (unicodeLength(state.description) > maximumTextLength) {
     issues.push('descriptionTooLong');
   }
@@ -94,7 +99,7 @@ export function projectSkillFormIssues(state: ProjectSkillFormState): ProjectSki
 export function projectSkillCreatePayload(state: ProjectSkillFormState): ProjectSkillCreatePayload {
   return {
     name: state.name,
-    description: nullableDescription(state.description),
+    description: state.description,
     content: state.content,
   };
 }
@@ -104,12 +109,11 @@ export function projectSkillUpdatePayload(
   state: ProjectSkillFormState,
 ): ProjectSkillUpdatePayload | null {
   const body: ProjectSkillUpdatePayload = {};
-  const description = nullableDescription(state.description);
   if (state.name !== skill.name) {
     body.name = state.name;
   }
-  if (description !== skill.description) {
-    body.description = description;
+  if (state.description !== (skill.description ?? '')) {
+    body.description = state.description;
   }
   if (state.content !== skill.content) {
     body.content = state.content;

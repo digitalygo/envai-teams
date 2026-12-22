@@ -7,7 +7,7 @@ In Envai Teams, a `workspace` (`wsp_<ulid>`) owns shared knowledge files and gro
 Every workspace belongs to a single project (`POST /api/v1/workspaces`; human session requests pass `X-Envai-Project-Id: prj_<ulid>`):
 
 - A workspace owns the virtual filesystem visible to agents: `/wiki`, `/skills`, and `/MEMORY.md`. The files are shared across all chats in the workspace only when the gateway is configured with a remote filesystem service. Without one, each chat falls back to its own non-shared, non-durable in-memory filesystem.
-- Files have no revision history; only the current state is stored, and `/MEMORY.md` is capped at 12,000 characters with priority given to recent facts.
+- Files have no revision history; only the current state is stored, and `/MEMORY.md` is capped at 24,000 characters with priority given to recent facts.
 - Workspaces never select a team. Passing `team_id`, `project_id`, `created_by_user_id`, or `user_id` when creating or updating a workspace is rejected with `422 Unprocessable Entity`.
 - Deleting a workspace (`DELETE /api/v1/workspaces/{workspace_id}`) or chat (`DELETE /api/v1/workspaces/{workspace_id}/chats/{chat_id}`) immediately cuts access, leaves content-free tombstones and accounting records, and enqueues durable content cleanup (`CleanupResource`); see [Companies, projects, and principals](tenancy.md).
 

@@ -14,7 +14,8 @@ import {
 
 describe('apiKeyFormIssues', () => {
   it('requires a non-empty name', () => {
-    expect(apiKeyFormIssues(emptyApiKeyFormState)).toEqual(['nameRequired']);
+    expect(apiKeyFormIssues(emptyApiKeyFormState)).toEqual(['nameRequired', 'expirationRequired']);
+    expect(apiKeyFormIssues({ name: 'ci', expiresAt: '' })).toEqual(['expirationRequired']);
     expect(apiKeyFormIssues({ name: '   ', expiresAt: '30d' })).toEqual(['nameRequired']);
   });
 
@@ -59,7 +60,7 @@ describe('apiKeyCreatePayload', () => {
     });
   });
 
-  it('keeps the default expiration in the payload', () => {
+  it('keeps the explicitly selected 30-day expiration in the payload', () => {
     expect(apiKeyCreatePayload({ name: 'k', expiresAt: '30d' })).toEqual({
       name: 'k',
       expires_at: '30d',

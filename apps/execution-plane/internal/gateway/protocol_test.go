@@ -29,7 +29,7 @@ func TestContractNegotiationRejectsBeforeAnyChatOrProviderEffects(t *testing.T) 
 		name    string
 		handler http.HandlerFunc
 	}{
-		{"jobs", a.startJob}, {"classify-choice", a.classifyChoice}, {"messages", a.messagesChat}, {"cancel", a.cancelChat}, {"steer", a.steerChat}, {"tool-output", a.toolOutputChat}, {"approval", a.approvalChat}, {"fork", a.forkChat}, {"restore", a.restoreChat},
+		{"jobs", a.startJob}, {"classify-choice", a.classifyChoice}, {"messages", a.messagesChat}, {"cancel", a.cancelChat}, {"steer", a.steerChat}, {"tool-output", a.toolOutputChat}, {"approval", a.approvalChat}, {"fork", a.forkChat}, {"restore", a.restoreChat}, {"local-operations", a.localOperationsChat},
 	}
 	for _, mutation := range mutations {
 		for _, tc := range []struct {

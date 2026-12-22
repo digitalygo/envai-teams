@@ -31,13 +31,13 @@ final class OpenRouterModelCatalogClient
         return new self(
             config('services.openrouter.api_key'),
             (string) config('services.openrouter.base_url', 'https://openrouter.ai/api/v1'),
-            (int) config('envai.model_catalog.connect_timeout_seconds', 5),
+            (int) config('envai.model_catalog.connect_timeout_seconds', 30),
             (int) config('envai.model_catalog.timeout_seconds', 30),
             (int) config('envai.model_catalog.max_attempts', 3),
-            (int) config('envai.model_catalog.retry_delay_milliseconds', 250),
+            (int) config('envai.model_catalog.retry_delay_milliseconds', 1000),
             (int) config('envai.model_catalog.max_retry_after_seconds', 30),
             (int) config('envai.model_catalog.page_size', 500),
-            (int) config('envai.model_catalog.max_pages', 20),
+            (int) config('envai.model_catalog.max_pages', 50),
         );
     }
 
@@ -148,7 +148,26 @@ final class OpenRouterModelCatalogClient
         return $resolved;
     }
 
+    public function fetchEndpoints(string $modelId): array
+    {
+        $path = '/models/'.implode('/', array_map(rawurlencode(...), explode('/', $modelId))).'/endpoints';
+        $data = $this->request($path)->json('data');
+
+        if (! is_array($data) || ($data['id'] ?? null) !== $modelId
+            || ! is_array($data['endpoints'] ?? null) || ! array_is_list($data['endpoints'])
+            || count($data['endpoints']) > 256) {
+            throw ModelCatalogSyncException::malformedResponse();
+        }
+
+        return $data['endpoints'];
+    }
+
     private function send(int $offset): Response
+    {
+        return $this->request('/models/user', ['limit' => $this->pageSize, 'offset' => $offset, 'output_modalities' => 'all']);
+    }
+
+    private function request(string $path, array $query = []): Response
     {
         $attempt = 0;
 
@@ -158,11 +177,15 @@ final class OpenRouterModelCatalogClient
             try {
                 $response = Http::baseUrl($this->baseUrl)
                     ->withToken((string) $this->apiKey)
+                    ->withHeaders([
+                        'HTTP-Referer' => 'https://envai.it',
+                        'X-OpenRouter-Title' => 'envai',
+                    ])
                     ->acceptJson()
                     ->connectTimeout($this->connectTimeoutSeconds)
                     ->timeout($this->timeoutSeconds)
                     ->withOptions(['allow_redirects' => false])
-                    ->get('/models/user', ['limit' => $this->pageSize, 'offset' => $offset, 'output_modalities' => 'all']);
+                    ->get($path, $query);
             } catch (ConnectionException) {
                 if ($attempt >= $this->maxAttempts) {
                     throw ModelCatalogSyncException::connectionFailed();

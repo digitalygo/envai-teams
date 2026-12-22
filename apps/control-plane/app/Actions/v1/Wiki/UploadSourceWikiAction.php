@@ -10,6 +10,9 @@ use App\Models\WikiSource;
 use App\Models\Workspace;
 use App\Services\Tenancy\ProjectContext;
 use App\Services\Wiki\SourceUploadService;
+use App\Services\Wiki\StagedOriginalGuard;
+use App\Services\Wiki\WikiException;
+use App\Services\Wiki\WikiMode;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -20,7 +23,20 @@ final class UploadSourceWikiAction
 
     public function handle(Collection $data, Workspace $workspace): WikiSource
     {
-        return app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key'], app(ProjectContext::class), $data['processing'] ?? 'convert');
+        if (! WikiMode::any()) {
+            throw new WikiException('forbidden_scope', 403);
+        }
+        $processing = $data['processing'] ?? 'convert';
+        if (! WikiMode::managed() && $processing !== 'original') {
+            throw new WikiException('invalid_processing', 422);
+        }
+
+        $source = app(SourceUploadService::class)->accept($workspace, $data['file'], $data['idempotency_key'], app(ProjectContext::class), $processing);
+        if (! WikiMode::managed()) {
+            StagedOriginalGuard::assertVisible($source);
+        }
+
+        return $source;
     }
 
     public function asController(UploadSourceWikiRequest $request, Workspace $workspace): JsonResponse

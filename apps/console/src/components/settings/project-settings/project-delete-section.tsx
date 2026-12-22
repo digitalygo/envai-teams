@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useApiErrorCopy } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
@@ -251,17 +251,17 @@ export function ProjectDeleteSection({
 
   return (
     <Card className="border-danger/40">
-      <CardHeader>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 border-b-0">
         <CardTitle>{t('title')}</CardTitle>
+        <Button
+          variant="danger"
+          size="sm"
+          className="ml-auto min-h-11 shrink-0 sm:min-h-9"
+          onClick={openDialog}
+        >
+          {t('action')}
+        </Button>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <p className="text-base leading-relaxed text-ink-muted">{t('description')}</p>
-        <div>
-          <Button variant="danger" onClick={openDialog}>
-            {t('action')}
-          </Button>
-        </div>
-      </CardContent>
       <Dialog
         open={open}
         title={t('confirmTitle')}

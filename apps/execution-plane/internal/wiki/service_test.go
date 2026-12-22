@@ -727,3 +727,35 @@ func TestRetrievalAuthorityRequiresClaimAndForwardsUsageFence(t *testing.T) {
 		t.Fatal("operation claim omitted or confused with turn journal", operation)
 	}
 }
+
+func TestReadSourceAcceptsAbsoluteWorkspaceRAWPath(t *testing.T) {
+	const absolute = "/wiki/raw/source.md"
+	content := "synthetic source"
+	sum := sha256.Sum256([]byte(content))
+	checksum := hex.EncodeToString(sum[:])
+	source := Source{ID: "source", Handle: "doc", Checksum: checksum, Revision: 5, SourceRevision: 7}
+	resolves := 0
+	service := serviceWith(&fakeFS{read: func(id string) (fakesystem.Document, error) {
+		return fakesystem.Document{Handle: id, Revision: 5, Content: content, Checksum: checksum}, nil
+	}}, func(_ context.Context, a Actor, action string, args, output any) error {
+		if a.WorkspaceID != "wsp_a" || action != "resolve_source" {
+			t.Fatalf("unexpected lookup: %s %s", a.WorkspaceID, action)
+		}
+		fields := args.(map[string]any)
+		if resolves == 0 && fields["path"] != "raw/source.md" || resolves == 1 && fields["file_id"] != "source" {
+			t.Fatalf("lookup %d = %v", resolves, fields)
+		}
+		resolves++
+		return resultInto(source, output)
+	})
+	args := map[string]any{"path": absolute}
+	doc, err := service.ReadSource(context.Background(), actor("retrieval"), args)
+	if err != nil || doc.Content != content || resolves != 2 || args["path"] != absolute {
+		t.Fatalf("read got %+v, %v; resolves=%d args=%v", doc, err, resolves, args)
+	}
+	for _, invalid := range []string{"/wiki/raw/../source.md", "/wiki/raw//source.md"} {
+		if _, err := service.ReadSource(context.Background(), actor("retrieval"), map[string]any{"path": invalid}); ErrorCode(err) != "invalid_args" {
+			t.Fatalf("invalid path accepted: %s: %v", invalid, err)
+		}
+	}
+}

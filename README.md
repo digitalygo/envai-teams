@@ -1,6 +1,19 @@
+<p align="center">
+  <img src="docs/assets/envai-teams.svg" alt="Envai Teams" width="300" />
+</p>
+
 # Envai Teams
 
+[![Build & Publish](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish.yml)
+[![Control Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml?branch=alpha)
+[![Execution Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml?branch=alpha)
+[![Console CI](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml?branch=alpha)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Envai Teams is an HTTP and Server-Sent Events (SSE) API platform for configuring and running coordinated teams of large language model agents. The monorepo pairs a Laravel 13 control plane (`apps/control-plane/`, PHP 8.5) with a Go 1.26 execution gateway (`apps/execution-plane/`) backed by PostgreSQL and Redis. Configuration and CRUD requests go to the control plane, while Agent Team Protocol v3 (ATP v3) turn execution and event streams are served directly by the Go gateway without passing through PHP.
+
+> [!WARNING]
+> The [PII anonymization service](docs/guides/pii-anonymization.md) is a work in progress and is not yet reliable enough for production use. We recommend using it only in test environments with synthetic data. Do not rely on it to protect real personal data.
 
 ## Choose your starting path
 
@@ -16,7 +29,7 @@ Start at the [documentation index](docs/index.md) or jump directly to a topic:
 - Getting started: [Hosted quickstart](docs/getting-started/hosted.md), [Self-hosted overview](docs/getting-started/self-hosted.md), [Local installation](docs/getting-started/installation.md), and [First agent team](docs/getting-started/first-agent-team.md)
 - Concepts: [Architecture](docs/concepts/architecture.md), [Agents and teams](docs/concepts/agents-and-teams.md), and [Chats and turns](docs/concepts/chats-and-turns.md)
 - Integration guides: [Client tools](docs/guides/client-tools.md), [Workspace knowledge](docs/guides/workspace-knowledge.md), and [Image generation](docs/guides/image-generation.md)
-- Reference: [HTTP API reference](docs/reference/api.md), [Authentication](docs/reference/authentication.md), [Models](docs/reference/models.md), [Configuration](docs/reference/configuration.md), and [Errors](docs/reference/errors.md)
+- Reference: [HTTP API reference](docs/reference/api.md), [Authentication](docs/reference/authentication.md), [Models](docs/reference/models.md), [Configuration](docs/reference/configuration.md), [Environment variables](docs/reference/environment-variables.md), and [Errors](docs/reference/errors.md)
 - Canonical specifications and schemas: [Agent Team Protocol specification](docs/agent-team-protocol.md), [contracts package overview](packages/contracts/README.md), [combined OpenAPI 3.1 contract](packages/contracts/openapi.yaml), and [ATP v3 event JSON Schema](packages/contracts/events.json)
 - Self-hosting operations: [Deployment](docs/self-hosting/deployment.md), [Upgrades](docs/self-hosting/upgrades.md), and [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - Contributing: [Development workflow](docs/contributing/development.md), [Testing](docs/contributing/testing.md), [contributing guidelines](.github/CONTRIBUTING.md), and [agent instructions](AGENTS.md)

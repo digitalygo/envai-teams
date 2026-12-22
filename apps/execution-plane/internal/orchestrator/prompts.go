@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"strings"
 
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 )
 
@@ -70,8 +69,7 @@ func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 // SystemPrompt is used as-is, otherwise the built-in template; {{name}},
 // {{role}}, {{permissions_summary}} and {{tools_overview}} placeholders are
 // substituted. The derived permission set drives the permissions summary,
-// the "## Strumenti" overview (see buildToolOverview) and the gated skill
-// blocks (see the skills package). toolsOverview is the "## Strumenti"
+// the "## Strumenti" overview (see buildToolOverview). toolsOverview is the "## Strumenti"
 // section built from derived; when empty the placeholder collapses to a
 // single blank line and no section is rendered.
 func SubagentPrompt(def AgentDefinition, role string, derived subagent.PermissionSet) string {
@@ -99,7 +97,7 @@ func SubagentPrompt(def AgentDefinition, role string, derived subagent.Permissio
 		// empty section remains.
 		base = strings.ReplaceAll(base, "\n\n\n", "\n\n")
 	}
-	return base + "\n\n" + skills.Prompt(derived, def.CanWriteKnowledge, def.CanWriteSkills)
+	return base
 }
 
 // toolOverviewBullets maps the permission key of each gated server tool to

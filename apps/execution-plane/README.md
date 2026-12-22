@@ -42,7 +42,7 @@ Built-in prompt instructions injected into runtime subagent system prompts live 
 
 ## Build and test commands
 
-The minimal production `gateway` container image does not include the Go toolchain. Local Go builds and tests run either inside the `gateway-dev` toolchain container through the root `Makefile` (which maps the host UID/GID via `WWWUSER` and `WWWGROUP`) or directly on the host with Go `1.26.10`. Do not use `vendor/bin/sail`.
+The minimal production `gateway` container image does not include the Go toolchain. Local Go builds and tests run either inside the `gateway-dev` toolchain container through the root `Makefile` (which maps the host UID/GID via `WWWUSER` and `WWWGROUP`) or directly on the host with Go `1.26.12`. Do not use `vendor/bin/sail`.
 
 From the repository root, use these `make` targets:
 
@@ -120,28 +120,24 @@ The managed wiki runtime uses the relational catalog in the Laravel control plan
 
 ### Wiki role models
 
-Managed wiki model settings are separated by role and apply identically to the internal `inbox` and `outbox` teams (they do not affect customer chat teams, `agent_definitions`, or `/api/v1/models` defaults):
+Managed Wiki starts automatically when the gateway has the OpenRouter API key, FFS URL, and all three scoped service tokens. Set `WIKI_ENABLED=false` to force it off, or `true` to require the complete configuration. The control-plane URL defaults to `http://control-plane`; verify that the control-plane and gateway both have the required Wiki settings before enabling a dedicated deployment. Load the chat model catalog before starting the managed worker.
 
-- `WIKI_SUPERVISOR_MODEL` configures the inbox category leader (`new_category` assignments only) and the `outbox` supervisor.
-- `WIKI_SUBAGENT_MODEL` configures the delegated `outbox` child and is the fallback for any blank proposer slot.
-- `WIKI_INBOX_PROPOSER_1_MODEL`, `WIKI_INBOX_PROPOSER_2_MODEL`, and `WIKI_INBOX_PROPOSER_3_MODEL` configure the three inbox proposers independently. In code, a blank slot inherits the resolved `WIKI_SUBAGENT_MODEL` for backwards compatibility. Root `compose.yaml` and the authorized Swarm source supply three explicit `openai/gpt-6-luna` values that are plain, individually editable literals, not shell or `.env` override placeholders. Changing one slot does not affect the sibling slots, the leader, outbox, the classifier, or summaries.
-- `WIKI_DECISIONS_MODEL` configures the `/api/alpha/decisions` client used for `wiki_query_category_index` and per-file source classification; if unset or blank after whitespace trimming, it defaults to `openai/gpt-6-luna-decisions`.
-- `WIKI_SUMMARY_MODEL` configures the per-file inbox catalog description summarizer (`orchestrator.SummaryRunner` and PHP `SourceSummaryService`); it defaults to and is fixed at the approved `scaledown/summarize` model (`WIKI_SUMMARY_PROMPT_VERSION=wiki-summary-v2`, `WIKI_SUMMARY_MAX_INPUT_BYTES=4194304`), and any other model value or plane mismatch fails closed. `WIKI_SUMMARY_MAX_DESCRIPTION_CHARS` is obsolete and ignored; it is not replaced by another character limit.
+| Override | Managed role | Default model | Requested OpenRouter reasoning |
+|---|---|---|---|
+| `WIKI_SUPERVISOR_MODEL` | Inbox category leader and outbox supervisor | `openai/gpt-6.2-sol` | `medium` |
+| `WIKI_SUBAGENT_MODEL` | Delegated outbox child | `mistralai/mistral-5-flash` | `high` |
+| `WIKI_INBOX_PROPOSER_1_MODEL` | Inbox proposer 1 | `meta/muse-ember-1.1` | `medium` |
+| `WIKI_INBOX_PROPOSER_2_MODEL` | Inbox proposer 2 | `mistralai/mistral-5-flash` | `high` |
+| `WIKI_INBOX_PROPOSER_3_MODEL` | Inbox proposer 3 | `deepseek/deepseek-v4.1-flash-1214` | `high` |
+| `WIKI_FALLBACK_SUBAGENT_MODEL` | Outbox fallback only | `deepseek/deepseek-v4.1-flash-1214` | `max` |
 
-Model request IDs stay as configured; the served or canonical model is recorded by the existing usage layer. All values are trimmed of leading and trailing whitespace. When `WIKI_ENABLED=true`, both chat roles (`WIKI_SUPERVISOR_MODEL` and `WIKI_SUBAGENT_MODEL`) are required and have no hardcoded paid default in code or `compose.yaml`. `WIKI_MAINTENANCE_MODEL` is supported only as an independent fallback for either missing chat role; setting `WIKI_SUPERVISOR_MODEL` alone does not populate `WIKI_SUBAGENT_MODEL`.
+The [OpenRouter model catalog](https://openrouter.ai/api/v1/models) lists the supported levels per model. The Mistral and DeepSeek proposers use their supported default `high` instead of `medium`, which those models don't advertise. The ordinary Mistral subagent also uses `high` because it doesn't advertise `xhigh`. The DeepSeek fallback uses `max`, which [OpenRouter documents](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-effort-level) as the same allocation as `xhigh`. [Muse Ember 1.1](https://openrouter.ai/meta/muse-ember-1.1) is not available through EU in-region routing; deployments that use the EU-only OpenRouter endpoint need a proposer 1 override. Managed tool conversations keep any provider reasoning only in the current request history, never in persisted chat data.
 
-Never write non-secret runtime settings into the root `.env` file (which is reserved for secrets and not loaded via `env_file` in `compose.yaml`). Export them in the shell interpolated by `compose.yaml` or use an untracked local Compose override, then recreate the `gateway` container so the Go process reads the updated environment at startup:
+Choosing a different model for a role leaves reasoning to that provider. An unset proposer uses its own default unless an installation overrides the outbox child model, in which case unspecified proposers keep inheriting that override. The compatibility setting `WIKI_MAINTENANCE_MODEL` applies independently to the supervisor and outbox child only when the corresponding role override is empty. Explicit role choices take precedence, and no setting changes customer chat teams. The requested model and the model actually served are tracked separately.
 
-```bash
-read -r -p "Supervisor model id (see GET /api/v1/models): " WIKI_SUPERVISOR_MODEL
-read -r -p "Subagent model id (see GET /api/v1/models): " WIKI_SUBAGENT_MODEL
-export WIKI_SUPERVISOR_MODEL WIKI_SUBAGENT_MODEL
-make gateway
-```
+`WIKI_DECISIONS_MODEL` defaults to `openai/gpt-6-luna-decisions` on `/api/alpha/decisions`. `WIKI_SUMMARY_MODEL` is fixed at `scaledown/summarize` with default prompt version `wiki-summary-v2`; its input limit defaults to 4 MiB. Decisions and summary do not inherit any of the chat role reasoning values.
 
-Pick model IDs from the live catalog (see the [models reference](../../docs/reference/models.md)). Leave `WIKI_DECISIONS_MODEL` unset to use its default, or export it the same way to override it.
-
-For the full environment variable catalog, see the [configuration reference](../../docs/reference/configuration.md) and [workspace knowledge guide](../../docs/guides/workspace-knowledge.md).
+See the [configuration reference](../../docs/reference/configuration.md), [models reference](../../docs/reference/models.md) and [workspace knowledge guide](../../docs/guides/workspace-knowledge.md).
 
 ## Subagent lab spike
 

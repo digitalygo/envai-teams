@@ -72,8 +72,11 @@ final class ApiKeyService
     {
         return match ($expiresIn) {
             '1h' => now()->addHour(),
+            '1d' => now()->addDay(),
+            '7d' => now()->addDays(7),
             '30d' => now()->addDays(30),
             '90d' => now()->addDays(90),
+            '180d' => now()->addDays(180),
             '1y' => now()->addYear(),
             default => null,
         };

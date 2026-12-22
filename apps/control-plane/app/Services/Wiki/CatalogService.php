@@ -53,7 +53,18 @@ final class CatalogService
             if (! $all) {
                 $query->skip($from - 1)->take($to - $from + 1);
             }
-            $entries = $query->get()->map(fn ($entry) => ['entry_id' => $entry->id, 'type' => $entry->type, 'target_id' => $entry->target_id, 'canonical_path' => $entry->canonical_path, 'description' => $entry->description, 'inserted_at' => $entry->inserted_at->toISOString()])->all();
+            $sourceName = WikiSource::query()->select('original_name')
+                ->whereColumn('wiki_sources.workspace_id', 'wiki_category_entries.workspace_id')
+                ->whereColumn('wiki_sources.id', 'wiki_category_entries.target_id')
+                ->where('wiki_category_entries.type', 'raw');
+            $entries = $query->addSelect(['original_name' => $sourceName])->get()->map(function ($entry): array {
+                $data = ['entry_id' => $entry->id, 'type' => $entry->type, 'target_id' => $entry->target_id, 'canonical_path' => $entry->canonical_path, 'description' => $entry->description, 'inserted_at' => $entry->inserted_at->toISOString()];
+                if (is_string($entry->original_name)) {
+                    $data['original_name'] = $entry->original_name;
+                }
+
+                return $data;
+            })->all();
             $start = $all ? 1 : $from;
 
             return ['entries' => $entries, 'total_count' => $total, 'returned_count' => count($entries), 'requested_range' => $all ? null : ['from' => $from, 'to' => $to], 'actual_range' => $entries === [] ? null : ['from' => $start, 'to' => $start + count($entries) - 1], 'catalog_revision' => $state->catalog_revision, 'is_complete' => $all || $to >= $total];

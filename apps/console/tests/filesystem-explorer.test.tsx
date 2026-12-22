@@ -232,6 +232,42 @@ describe('filesystem explorer', () => {
     expect(view.onNavigatePath).toHaveBeenCalledWith('/page.html');
   });
 
+  it('shows managed Wiki Pages without changing the workspace path', async () => {
+    const user = userEvent.setup();
+    const pages = directory('/wiki/artifacts');
+    vi.mocked(readWorkspaceFile).mockResolvedValueOnce(
+      directory('/wiki', [pages, directory('/wiki/raw')]),
+    );
+    const view = renderExplorer('/wiki');
+
+    expect(await screen.findByRole('button', { name: /Pages/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /artifacts/ })).not.toBeInTheDocument();
+    await user.type(
+      screen.getByRole('textbox', { name: 'Cerca nella cartella corrente' }),
+      'pages',
+    );
+    expect(screen.queryByRole('button', { name: /raw/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Pages/ }));
+    expect(view.onNavigatePath).toHaveBeenCalledWith('/wiki/artifacts');
+    view.unmount();
+
+    renderExplorer('/wiki/artifacts');
+    const breadcrumbs = screen.getByRole('navigation', { name: 'Percorso del workspace' });
+    expect(within(breadcrumbs).getByRole('button', { name: 'Pages' })).toBeDisabled();
+  });
+
+  it('keeps the names of generic artifact and folders outside the Wiki', async () => {
+    vi.mocked(readWorkspaceFile).mockResolvedValue(
+      directory('/', [directory('/artifact'), directory('/artifacts')]),
+    );
+    renderExplorer('/');
+
+    const names = within(await screen.findByRole('list'));
+    expect(names.getByText('artifact', { exact: true })).toBeVisible();
+    expect(names.getByText('artifacts', { exact: true })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Pages/ })).not.toBeInTheDocument();
+  });
+
   it('sorts folders before files in the current directory', async () => {
     const entries: NonNullable<WorkspaceFile['entries']> = [
       {
@@ -405,6 +441,23 @@ describe('filesystem explorer', () => {
     expect(createWorkspaceFile).not.toHaveBeenCalled();
   });
 
+  it('blocks manual creation inside the managed Wiki and keeps ordinary folders writable', async () => {
+    const user = userEvent.setup();
+    renderExplorer('/wiki', directory('/wiki'));
+    await user.click(await screen.findByRole('button', { name: 'Crea file' }));
+    const path = screen.getByLabelText('Percorso del file');
+    await user.type(path, '/wiki/nota.md');
+    await user.type(screen.getByLabelText('Contenuto iniziale'), 'Nota di test');
+
+    expect(path).toHaveAccessibleDescription(filesystemMessages.errors.managedWikiCreatePath);
+    expect(submitButton('Crea file')).toBeDisabled();
+    expect(createWorkspaceFile).not.toHaveBeenCalled();
+
+    await user.clear(path);
+    await user.type(path, '/wiki-notes/nota.md');
+    expect(submitButton('Crea file')).toBeEnabled();
+  });
+
   it('creates a nested text file through the existing file endpoint', async () => {
     const user = userEvent.setup();
     renderExplorer('/');
@@ -441,11 +494,11 @@ describe('filesystem explorer', () => {
     await user.click(await screen.findByRole('button', { name: 'Crea file' }));
     await user.type(screen.getByLabelText('Percorso del file'), '/notes/large.txt');
     fireEvent.change(screen.getByLabelText('Contenuto iniziale'), {
-      target: { value: 'a'.repeat(1024 * 1024 + 1) },
+      target: { value: 'a'.repeat(10 * 1024 * 1024 + 1) },
     });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Il contenuto supera il limite di 1 MiB.',
+      'Il contenuto supera il limite di 10 MiB.',
     );
     expect(submitButton('Crea file')).toBeDisabled();
     expect(createWorkspaceFile).not.toHaveBeenCalled();
@@ -466,12 +519,15 @@ describe('filesystem explorer', () => {
     expect(screen.getByRole('navigation', { name: 'Percorso del workspace' })).toBeInTheDocument();
   });
 
-  it('creates a skill under the workspace skills folder with a readable Markdown template', async () => {
+  it('requires a workspace skill description and writes it as YAML frontmatter', async () => {
     const user = userEvent.setup();
     renderExplorer('/skills', skillsDirectory);
     await user.click(await screen.findByRole('button', { name: 'Crea skill' }));
     await user.type(screen.getByLabelText('Nome della skill'), 'Review guide');
     expect(screen.getByText(/# Review guide/)).toBeInTheDocument();
+    expect(submitButton('Crea skill')).toBeDisabled();
+    expect(createWorkspaceFile).not.toHaveBeenCalled();
+    await user.type(screen.getByLabelText('Descrizione della skill'), 'Usala per la revisione.');
     await user.click(submitButton('Crea skill'));
 
     await waitFor(() =>
@@ -479,8 +535,34 @@ describe('filesystem explorer', () => {
         projectId: scope.projectId,
         workspaceId: 'wsp-a',
         path: '/skills/review-guide/SKILL.md',
-        content: '# Review guide\n\n## Scopo\n\nDescrivi cosa fa questa skill e quando usarla.\n',
+        content:
+          '---\nname: "review-guide"\ndescription: "Usala per la revisione."\n---\n\n# Review guide\n',
       }),
+    );
+  });
+
+  it('keeps an existing undescribed workspace skill readable and blocks edits that omit YAML description', async () => {
+    const path = '/skills/review-guide/SKILL.md';
+    const legacy = textFile(path, '# Guida senza descrizione\n');
+    vi.mocked(readWorkspaceFile).mockResolvedValue(legacy);
+    const user = userEvent.setup();
+    renderExplorer(path, legacy);
+    const editor = await screen.findByRole('textbox', { name: 'Contenuto del file' });
+    expect(editor).toHaveValue(legacy.content);
+    expect(editor).toHaveAttribute('aria-invalid', 'true');
+    await user.type(editor, 'Bozza');
+    const save = screen.getByRole('button', { name: 'Salva file' });
+    expect(save).toBeDisabled();
+    expect(updateWorkspaceFile).not.toHaveBeenCalled();
+    const repaired = '---\ndescription: Quando rivedi un documento.\n---\n\n# Guida\n';
+    await user.clear(editor);
+    fireEvent.change(editor, { target: { value: repaired } });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    await waitFor(() =>
+      expect(updateWorkspaceFile).toHaveBeenCalledWith(
+        expect.objectContaining({ path, content: repaired }),
+      ),
     );
   });
 
@@ -714,10 +796,10 @@ describe('filesystem explorer', () => {
     vi.mocked(readWorkspaceFile).mockResolvedValue(textFile('/MEMORY.md', '# Memory\n'));
     renderExplorer('/MEMORY.md', textFile('/MEMORY.md', '# Memory\n'));
     const editor = await screen.findByRole('textbox', { name: 'Contenuto del file' });
-    fireEvent.change(editor, { target: { value: `# Memory\n${'😀'.repeat(12001)}` } });
+    fireEvent.change(editor, { target: { value: `# Memory\n${'😀'.repeat(24001)}` } });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Il file della memoria supera il limite di 12000 caratteri Unicode.',
+      'Il file della memoria supera il limite di 24000 caratteri Unicode.',
     );
     expect(screen.getByRole('button', { name: 'Salva file' })).toBeDisabled();
   });

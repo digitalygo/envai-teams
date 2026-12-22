@@ -17,6 +17,7 @@ use App\Http\Middleware\RequireDevelopmentOrTestingEnvironment;
 use App\Http\Middleware\RequireProjectKey;
 use App\Http\Middleware\RequireVerifiedHumanEmail;
 use App\Http\Middleware\ResolveProjectContext;
+use App\Http\Middleware\StartSessionWithoutAuthorization;
 use App\Services\AI\Exceptions\ProviderConfigurationException;
 use App\Services\AI\Exceptions\ProviderResponseException;
 use App\Services\AI\Exceptions\UnknownModelException;
@@ -80,12 +81,18 @@ return Application::configure(basePath: dirname(__DIR__))
             StartSession::class,
         ]);
 
+        $middleware->group('human.session.bearer_stateless', [
+            EncryptCookies::class,
+            AddQueuedCookiesToResponse::class,
+            StartSessionWithoutAuthorization::class,
+        ]);
+
         $middleware->trustProxies(
             at: '*',
             headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO,
         );
 
-        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/*') ? null : '/admin/login');
+        $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/*') ? null : '/console/login/');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->render(function (AuthenticationException $e, Request $request): ?JsonResponse {
@@ -251,7 +258,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     FakeFilesystemFailure::InvalidPath => ['invalid_path', 'The provided path is invalid.', 422],
                     FakeFilesystemFailure::Truncated => ['file_too_large', 'The file is too large to read.', 422],
                     FakeFilesystemFailure::MalformedResponse => ['file_service_error', 'The file service returned an invalid response.', 422],
-                    FakeFilesystemFailure::Unavailable => ['file_service_unavailable', 'The file service is temporarily unavailable.', 503],
+                    FakeFilesystemFailure::ManagedNamespace, FakeFilesystemFailure::Unavailable => ['file_service_unavailable', 'The file service is temporarily unavailable.', 503],
                 };
 
                 return response()->json([

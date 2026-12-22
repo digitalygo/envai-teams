@@ -20,6 +20,7 @@ use App\Services\Billing\Data\TopupQuote;
 use App\Services\Billing\Data\TopupSnapshot;
 use App\Services\Billing\Data\VerifiedTopup;
 use App\Services\Billing\Data\WalletSnapshot;
+use Illuminate\Support\Facades\Log;
 
 final class BillingLedger
 {
@@ -88,6 +89,14 @@ final class BillingLedger
         return $this->reservations->admitMistralOcr($context, $source, $idempotencyKey);
     }
 
+    public function admitProtectedTurnMistralOcr(
+        ReservationContext $context,
+        ReservationSource $source,
+        ?string $idempotencyKey = null,
+    ): ReservationSnapshot {
+        return $this->reservations->admitProtectedTurnMistralOcr($context, $source, $idempotencyKey);
+    }
+
     public function recheckMistralOcrAdmission(
         ReservationContext $context,
         ReservationSource $source,
@@ -101,7 +110,18 @@ final class BillingLedger
         ?string $currency = null,
         ?string $observationId = null,
     ): SettlementResult {
-        return $this->reservations->settle($reservationId, $actualAmount, $currency, $observationId);
+        $result = $this->reservations->settle($reservationId, $actualAmount, $currency, $observationId);
+
+        if ($result->reason === 'missing_pricing') {
+            rescue(static function () use ($result): void {
+                Log::warning('billing_settlement_pending', [
+                    'reason' => $result->reason,
+                    'reservation_id' => $result->reservation->id,
+                ]);
+            }, report: false);
+        }
+
+        return $result;
     }
 
     public function release(string $reservationId, string $reason): ReservationSnapshot

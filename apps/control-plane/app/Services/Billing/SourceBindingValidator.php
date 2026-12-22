@@ -22,6 +22,7 @@ use App\Services\Billing\Data\SettlementEvidence;
 use App\Services\Billing\Data\SourceBinding;
 use App\Services\Billing\Internal\Quote\ConversionQuoteService;
 use App\Services\Billing\Internal\SpriteSettlementTariff;
+use App\Services\Wiki\Conversion\ConversionMemory;
 use Brick\Math\BigInteger;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -30,13 +31,23 @@ final class SourceBindingValidator
 {
     public const string MEDIA_CATEGORY = 'image_generation';
 
+    private readonly FallbackBillingPolicy $fallbackPolicy;
+
     public function __construct(
         private readonly BillingConfig $config,
         private readonly SpriteSettlementTariff $spriteTariffs,
         private readonly ConversionQuoteService $conversionQuotes,
-    ) {}
+        ?FallbackBillingPolicy $fallbackPolicy = null,
+    ) {
+        $this->fallbackPolicy = $fallbackPolicy ?? new FallbackBillingPolicy;
+    }
 
     public function assertReservable(ReservationContext $context, ReservationSource $source): SourceBinding
+    {
+        return $this->reservableBinding($context, $source, false);
+    }
+
+    private function reservableBinding(ReservationContext $context, ReservationSource $source, bool $forProtectedTurn): SourceBinding
     {
         $project = $this->project($context->projectId);
         $this->apiKey($context->projectId, $context->apiKeyId);
@@ -46,7 +57,7 @@ final class SourceBindingValidator
         }
 
         return $source->isAiInvocation()
-            ? $this->aiBinding($context, $source)
+            ? $this->aiBinding($context, $source, $forProtectedTurn)
             : $this->mediaBinding($context, $source);
     }
 
@@ -110,6 +121,69 @@ final class SourceBindingValidator
         );
     }
 
+    public function assertProtectedTurnMistralOcrAdmission(ReservationContext $context, ReservationSource $source): SourceBinding
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new BillingException('billing_transaction_required', 409);
+        }
+
+        if ($source->ownerToken === null || $source->claimToken === null || $source->fence === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        if ($context->originType !== 'turn' || $context->turnId === null || $context->chatId === null || $context->workspaceId === null || $context->originId !== $context->turnId) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        $binding = $this->reservableBinding($context, $source, true);
+        $invocation = AiInvocation::query()->whereKey($source->sourceId)->lockForUpdate()->first();
+
+        if ($invocation === null
+            || $invocation->status !== 'prepared'
+            || $invocation->provider !== 'mistral'
+            || $invocation->purpose !== 'ocr'
+            || $invocation->origin_type !== 'turn'
+            || $invocation->origin_id !== $context->turnId
+            || $invocation->requested_model !== 'mistral-ocr-4-1'
+            || $invocation->provider_request_id !== null
+            || $invocation->finished_at !== null
+            || $invocation->error_code !== null
+            || ! is_array($invocation->usage)
+            || $invocation->usage !== []) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        if (! is_string($invocation->attempt_id) || $invocation->attempt_id === '' || $invocation->attempt_id !== $invocation->logical_request_id) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $attempt = DB::table('chat_protected_ocr_attempts')
+            ->where('id', $invocation->attempt_id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($attempt === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $this->assertProtectedAttemptIdentity($attempt, $invocation, $context);
+        $databaseNow = $this->protectedDatabaseNow();
+        $this->assertProtectedAttemptLive($attempt, $databaseNow);
+        $proof = $this->protectedProof($invocation, $attempt);
+        $this->conversionQuotes->matchedTariff($invocation, $invocation->metadata['tariff'] ?? null);
+        $input = $this->protectedInput($attempt, $context, $databaseNow);
+        $sourceRow = $this->protectedSource($attempt, $context, $proof, $databaseNow);
+        $this->assertProtectedPin($input, $attempt);
+        $this->assertProtectedTurnClaim($context, $source, $invocation, $databaseNow);
+        $this->assertProtectedScope($context);
+
+        if (UsageCostObservation::query()->where('invocation_id', $invocation->getKey())->exists()) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        return $binding;
+    }
+
     public function settlementEvidence(BillingReservation $reservation, ?string $observationId): SettlementEvidence
     {
         return $reservation->source_kind === BillingReservation::SOURCE_AI_INVOCATION
@@ -160,11 +234,15 @@ final class SourceBindingValidator
         }
     }
 
-    private function aiBinding(ReservationContext $context, ReservationSource $source): SourceBinding
+    private function aiBinding(ReservationContext $context, ReservationSource $source, bool $forProtectedTurn = false): SourceBinding
     {
         $invocation = AiInvocation::query()->whereKey($source->sourceId)->lockForUpdate()->first();
 
         if ($invocation === null || $invocation->project_id !== $context->projectId || $invocation->api_key_id !== $context->apiKeyId) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        if (! $forProtectedTurn && $invocation->provider === 'mistral' && $invocation->purpose === 'ocr' && $invocation->origin_type === 'turn') {
             throw new BillingException('billing_source_mismatch', 409);
         }
 
@@ -273,6 +351,10 @@ final class SourceBindingValidator
             ->first();
 
         if ($observation === null) {
+            if ($observationId !== null && $invocation?->provider === 'openrouter') {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
             return SettlementEvidence::unknown(null, null, 'usage:'.$reservation->invocation_id.':none', 'unknown_cost');
         }
 
@@ -280,29 +362,45 @@ final class SourceBindingValidator
             throw new BillingException('billing_settlement_mismatch', 409);
         }
 
-        $key = 'usage:'.$observation->getKey();
+        $id = (string) $observation->getKey();
+        $key = 'usage:'.$id;
+        $openRouter = $invocation?->provider === 'openrouter';
+        if ($openRouter && $reservation->status === BillingReservation::STATUS_SETTLED
+            && $reservation->settlement_source_id === $id && $reservation->settlement_key === $key) {
+            return SettlementEvidence::known(
+                Money::fromDecimal($reservation->settled_amount),
+                $reservation->source_amount,
+                $reservation->source_currency,
+                $id,
+                $key,
+            );
+        }
+
         $currency = is_string($observation->currency) ? strtoupper($observation->currency) : null;
         $amount = $observation->amount === null ? null : Money::fromDecimal((string) $observation->amount);
+        $reason = match (true) {
+            $observation->provenance === 'unknown', $amount === null, $currency === null => 'unknown_cost',
+            $amount->isNegative() => 'negative_cost',
+            ! $this->config->supportsProviderCostCurrency($currency) => 'unsupported_currency',
+            $openRouter && $observation->provenance !== 'provider_reported' => 'unknown_cost',
+            default => null,
+        };
 
-        if ((string) $observation->provenance === 'unknown' || $amount === null || $currency === null) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unknown_cost');
+        $source = $reason === null ? $amount : null;
+        $charge = $source;
+        if ($openRouter && ! $source?->isZero()) {
+            $catalog = ModelCatalogCharge::frozenAmount($invocation->metadata['billing_tariff'] ?? null, $observation->units);
+            if ($catalog !== null && ($source === null || $catalog->compare($source) > 0)) {
+                $charge = $catalog;
+            }
+            if ($charge === null && ModelCatalogCharge::hasCompleteUsage($observation->units)) {
+                $reason = 'missing_pricing';
+            }
         }
 
-        if ($amount->isNegative()) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'negative_cost');
-        }
-
-        if (! $this->config->supportsProviderCostCurrency($currency)) {
-            return SettlementEvidence::unknown($currency, (string) $observation->getKey(), $key, 'unsupported_currency');
-        }
-
-        return SettlementEvidence::known(
-            $amount,
-            $amount->toDecimalString(),
-            $currency,
-            (string) $observation->getKey(),
-            $key,
-        );
+        return $charge === null
+            ? SettlementEvidence::unknown($currency, $id, $key, $reason)
+            : SettlementEvidence::known($charge, $source?->toDecimalString(), $currency, $id, $key);
     }
 
     private function mediaSettlementEvidence(BillingReservation $reservation, ?string $observationId): SettlementEvidence
@@ -313,13 +411,60 @@ final class SourceBindingValidator
             throw new BillingException('billing_settlement_mismatch', 409);
         }
 
+        if ($observationId !== null && $this->fallbackPolicy->hasPolicyPin($request)) {
+            throw new BillingException('billing_settlement_mismatch', 409);
+        }
+        if ($reservation->status === BillingReservation::STATUS_SETTLED) {
+            $request->setRelation('attempts', $this->fallbackPolicy->postedAttempts($request));
+
+            return $this->generationEvidence($request, $observationId);
+        }
+
+        $view = $this->fallbackPolicy->firstChargeView($request, $observationId);
+        if ($view === null) {
+            return SettlementEvidence::unknown(
+                null,
+                null,
+                'media:'.$request->getKey().':all',
+                'unknown_media_cost',
+                $request->created_at->copy()->utc()->toDateString(),
+                self::MEDIA_CATEGORY,
+            );
+        }
+
+        if (array_key_exists(MediaChargeAttestation::KEY, $view->price_breakdown ?? [])
+            || str_starts_with((string) $reservation->settlement_key, 'media-charge-v1:')) {
+            $reservation->refresh();
+            $amount = MediaChargeAttestation::verifiedAmount($view, $reservation);
+            $day = $view->created_at->copy()->utc()->toDateString();
+            $key = 'media:'.$view->getKey().':all';
+            if ($amount === null) {
+                return SettlementEvidence::unknown(null, null, $key, 'unknown_media_cost', $day, self::MEDIA_CATEGORY);
+            }
+            if ($observationId !== null && ($view->attempts()->count() !== 1 || ! $view->attempts()->whereKey($observationId)->exists())) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
+            return SettlementEvidence::known(
+                $amount, $amount->toDecimalString(), $view->price_breakdown[MediaChargeAttestation::KEY]['currency'],
+                $observationId, $key, $day, self::MEDIA_CATEGORY,
+            );
+        }
+
+        return $this->generationEvidence($view, $observationId);
+    }
+
+    public function generationEvidence(ImageGenerationRequestRecord $request, ?string $observationId = null): SettlementEvidence
+    {
         $day = $request->created_at->copy()->utc()->toDateString();
+        $hasPolicyPin = $this->fallbackPolicy->hasPolicyPin($request);
 
         if ($observationId !== null) {
-            $attempt = ImageGenerationAttemptRecord::query()
-                ->whereKey($observationId)
-                ->where('request_id', $request->getKey())
-                ->first();
+            if ($hasPolicyPin) {
+                throw new BillingException('billing_settlement_mismatch', 409);
+            }
+
+            $attempt = $request->attempts->find($observationId);
 
             if ($attempt === null) {
                 throw new BillingException('billing_settlement_mismatch', 409);
@@ -328,9 +473,38 @@ final class SourceBindingValidator
             return $this->attemptEvidence($attempt, 'media:'.$request->getKey().':'.$attempt->getKey(), $day);
         }
 
-        $attempts = ImageGenerationAttemptRecord::query()
-            ->where('request_id', $request->getKey())
-            ->get();
+        if ($hasPolicyPin) {
+            if (! $this->fallbackPolicy->hasValidPolicyPin($request)) {
+                return SettlementEvidence::unknown(
+                    null,
+                    null,
+                    'media:'.$request->getKey().':all',
+                    'invalid_billing_policy',
+                    $day,
+                    self::MEDIA_CATEGORY,
+                );
+            }
+
+            if ($request->status instanceof GenerationStatus && $request->status->isTerminal()) {
+                $customerCharge = $this->fallbackPolicy->resolveCustomerCharge($request);
+
+                if ($customerCharge !== null) {
+                    $chargeAmount = Money::fromDecimal($customerCharge['amount']);
+
+                    return SettlementEvidence::known(
+                        $chargeAmount,
+                        $chargeAmount->toDecimalString(),
+                        $customerCharge['currency'],
+                        null,
+                        'media:'.$request->getKey().':policy:'.FallbackBillingPolicy::VERSION,
+                        $day,
+                        self::MEDIA_CATEGORY,
+                    );
+                }
+            }
+        }
+
+        $attempts = $request->attempts;
 
         $submitted = $attempts->filter(fn (ImageGenerationAttemptRecord $attempt): bool => $this->wasSubmitted($attempt));
         $key = 'media:'.$request->getKey().':all';
@@ -415,7 +589,7 @@ final class SourceBindingValidator
 
     private function wasSubmitted(ImageGenerationAttemptRecord $attempt): bool
     {
-        if ($attempt->submitted_at !== null || $attempt->provider_request_id !== null || $attempt->provider_job_id !== null) {
+        if ($attempt->submitted_at !== null || $attempt->getRawOriginal('provider_request_id') !== null || $attempt->getRawOriginal('provider_job_id') !== null) {
             return true;
         }
 
@@ -618,6 +792,303 @@ final class SourceBindingValidator
         }
 
         return (string) $project->company_id;
+    }
+
+    private function assertProtectedAttemptIdentity(object $attempt, AiInvocation $invocation, ReservationContext $context): void
+    {
+        $same = (string) $attempt->project_id === (string) $invocation->project_id
+            && (string) $attempt->api_key_id === (string) $invocation->api_key_id
+            && (string) $attempt->workspace_id === (string) $invocation->workspace_id
+            && (string) $attempt->chat_id === (string) $context->chatId
+            && (string) $attempt->turn_id === (string) $context->turnId
+            && (string) $attempt->turn_id === (string) $invocation->origin_id
+            && (string) $attempt->id === (string) $invocation->attempt_id;
+
+        if (! $same) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+    }
+
+    private function assertProtectedAttemptLive(object $attempt, CarbonImmutable $databaseNow): void
+    {
+        if ((string) ($attempt->status ?? '') !== 'reserved'
+            || ($attempt->submitted_at ?? null) !== null
+            || ($attempt->completed_at ?? null) !== null
+            || ($attempt->receipt_sealed ?? null) !== null
+            || ($attempt->expires_at ?? null) === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        try {
+            $expiresAt = CarbonImmutable::parse((string) $attempt->expires_at);
+        } catch (\Throwable) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        if ($expiresAt->lessThanOrEqualTo($databaseNow)) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+    }
+
+    private function protectedProof(AiInvocation $invocation, object $attempt): array
+    {
+        $metadata = is_array($invocation->metadata) ? $invocation->metadata : [];
+        $proof = $metadata['protected_ocr'] ?? null;
+        $attemptPages = $attempt->prepared_pages === null ? null : (int) $attempt->prepared_pages;
+
+        if (! is_array($proof)
+            || ($proof['attempt_id'] ?? null) !== (string) $attempt->id
+            || ($proof['input_id'] ?? null) !== (string) $attempt->input_id
+            || ($proof['attachment_id'] ?? null) !== (string) $attempt->attachment_id
+            || ($proof['revision'] ?? null) !== (int) $attempt->revision
+            || ($proof['original_sha256'] ?? null) !== (string) $attempt->original_sha256
+            || ($proof['original_bytes'] ?? null) !== (int) $attempt->original_bytes
+            || ($proof['source_format'] ?? null) !== (string) ($attempt->prepared_source_format ?? '')
+            || ($proof['prepared_kind'] ?? null) !== (string) ($attempt->prepared_kind ?? '')
+            || ($proof['prepared_sha256'] ?? null) !== (string) ($attempt->prepared_sha256 ?? '')
+            || ($proof['prepared_bytes'] ?? null) !== (int) ($attempt->prepared_bytes ?? 0)
+            || array_key_exists('prepared_pages', $proof) === false
+            || $proof['prepared_pages'] !== $attemptPages) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        $kind = (string) ($attempt->prepared_kind ?? '');
+        $format = (string) ($attempt->prepared_source_format ?? '');
+
+        if ($kind === 'direct') {
+            if ($format !== 'pdf'
+                || ! hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)
+                || (int) $attempt->original_bytes !== (int) $attempt->prepared_bytes) {
+                throw new BillingException('billing_source_mismatch', 409);
+            }
+
+            return $proof;
+        }
+
+        if ($kind === 'docx_pdf') {
+            if ($format !== 'docx'
+                || $attemptPages === null
+                || $attemptPages < 1
+                || hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)) {
+                throw new BillingException('billing_source_mismatch', 409);
+            }
+
+            return $proof;
+        }
+
+        if ($kind === 'spreadsheet_pdf') {
+            if (! in_array($format, ['csv', 'xlsx'], true)
+                || $attemptPages === null
+                || $attemptPages < 1
+                || hash_equals((string) $attempt->original_sha256, (string) $attempt->prepared_sha256)) {
+                throw new BillingException('billing_source_mismatch', 409);
+            }
+
+            return $proof;
+        }
+
+        throw new BillingException('billing_source_mismatch', 409);
+    }
+
+    private function protectedInput(object $attempt, ReservationContext $context, CarbonImmutable $databaseNow): object
+    {
+        $input = DB::table('chat_message_inputs')
+            ->where('id', (string) $attempt->input_id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($input === null
+            || (string) $input->project_id !== (string) $attempt->project_id
+            || (string) $input->api_key_id !== (string) $attempt->api_key_id
+            || (string) $input->workspace_id !== (string) $attempt->workspace_id
+            || (string) $input->chat_id !== (string) $attempt->chat_id
+            || (string) ($input->turn_id ?? '') !== (string) $attempt->turn_id
+            || (string) ($input->turn_id ?? '') !== (string) $context->turnId
+            || ($input->snapshot_state ?? 'ready') !== 'ready'
+            || ($input->accepted_at ?? null) === null
+            || ! is_numeric($input->retention_days ?? null)
+            || (int) $input->retention_days < 0) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        try {
+            $acceptedAt = CarbonImmutable::parse((string) $input->accepted_at);
+        } catch (\Throwable) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        if ($acceptedAt->addDays((int) $input->retention_days)->lessThanOrEqualTo($databaseNow)) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        return $input;
+    }
+
+    private function protectedSource(object $attempt, ReservationContext $context, array $proof, CarbonImmutable $databaseNow): ChatAttachment
+    {
+        $source = ChatAttachment::query()
+            ->whereKey((string) $attempt->attachment_id)
+            ->lockForUpdate()
+            ->first();
+
+        if ($source === null
+            || (string) $source->project_id !== (string) $attempt->project_id
+            || (string) $source->chat_id !== (string) $attempt->chat_id
+            || (string) $source->workspace_id !== (string) $attempt->workspace_id
+            || (int) $source->source_revision !== (int) $attempt->revision
+            || ! hash_equals((string) $source->original_sha256, (string) $attempt->original_sha256)
+            || (int) $source->byte_size !== (int) $attempt->original_bytes
+            || $source->lifecycle !== 'ready'
+            || $source->withdrawn_at !== null
+            || $source->expires_at === null
+            || $source->expires_at->lessThanOrEqualTo($databaseNow)) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $format = $source->metadata['format'] ?? null;
+        $expectedMime = match ($format) {
+            'pdf' => 'application/pdf',
+            'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'csv' => 'text/csv',
+            'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            default => null,
+        };
+
+        if ($expectedMime === null || $format !== ($proof['source_format'] ?? null) || (string) $source->mime_type !== $expectedMime) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        return $source;
+    }
+
+    private function assertProtectedPin(object $input, object $attempt): void
+    {
+        $limit = ConversionMemory::limit((int) config('wiki_conversion.provider_response_max_bytes', 8388608), 32);
+        $manifest = $this->protectedSnapshot($input->manifest ?? null, $limit);
+        $private = $this->protectedSnapshot($input->private_files ?? '[]', $limit);
+        $manifestHits = 0;
+        $privateHits = 0;
+        $manifestEntry = null;
+        $privateEntry = null;
+
+        foreach ($manifest as $entry) {
+            if (is_array($entry) && ($entry['attachment_id'] ?? null) === (string) $attempt->attachment_id) {
+                $manifestEntry = $entry;
+                $manifestHits++;
+            }
+        }
+
+        foreach ($private as $entry) {
+            if (is_array($entry) && ($entry['attachment_id'] ?? null) === (string) $attempt->attachment_id) {
+                $privateEntry = $entry;
+                $privateHits++;
+            }
+        }
+
+        if (! is_array($manifestEntry) || ! is_array($privateEntry) || $manifestHits !== 1 || $privateHits !== 1
+            || ($manifestEntry['mode'] ?? null) !== 'ocr_text'
+            || ($manifestEntry['revision'] ?? null) !== (int) $attempt->revision
+            || ($manifestEntry['sha256'] ?? null) !== (string) $attempt->original_sha256
+            || ($manifestEntry['bytes'] ?? null) !== (int) $attempt->original_bytes
+            || ($privateEntry['sha256'] ?? null) !== (string) $attempt->original_sha256
+            || ($privateEntry['bytes'] ?? null) !== (int) $attempt->original_bytes) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+    }
+
+    private function protectedSnapshot(mixed $raw, int $limit): array
+    {
+        if (is_array($raw)) {
+            $decoded = $raw;
+        } elseif (is_string($raw)) {
+            if ($raw === '' || strlen($raw) > $limit) {
+                throw new BillingException('billing_source_unbound', 409);
+            }
+
+            try {
+                $decoded = json_decode($raw, true, 64, JSON_THROW_ON_ERROR);
+            } catch (\Throwable) {
+                throw new BillingException('billing_source_unbound', 409);
+            }
+        } else {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        if (! is_array($decoded) || ! array_is_list($decoded)) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        return $decoded;
+    }
+
+    private function assertProtectedTurnClaim(ReservationContext $context, ReservationSource $source, AiInvocation $invocation, CarbonImmutable $databaseNow): void
+    {
+        if (! is_string($invocation->owner_token) || ! hash_equals($invocation->owner_token, (string) $source->ownerToken)) {
+            throw new BillingException('billing_source_mismatch', 409);
+        }
+
+        $journal = DB::table('execution_turn_journal')
+            ->where('turn_id', $context->turnId)
+            ->where('project_id', $context->projectId)
+            ->where('api_key_id', $context->apiKeyId)
+            ->where('workspace_id', $context->workspaceId)
+            ->where('chat_id', $context->chatId)
+            ->where('status', 'running')
+            ->where('claim_token', $source->claimToken)
+            ->where('fence', $source->fence)
+            ->lockForUpdate()
+            ->first();
+
+        if ($journal === null || ($journal->lease_expires_at ?? null) === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        try {
+            $leaseExpiresAt = CarbonImmutable::parse((string) $journal->lease_expires_at);
+        } catch (\Throwable) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        if ($leaseExpiresAt->lessThanOrEqualTo($databaseNow)) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+
+        $payload = $journal->completion_payload ?? null;
+        if (is_string($payload)) {
+            try {
+                $payload = json_decode($payload, true, 64, JSON_THROW_ON_ERROR);
+            } catch (\Throwable) {
+                throw new BillingException('billing_source_unbound', 409);
+            }
+        }
+
+        if (! is_array($payload) || ($payload['anonymize'] ?? null) !== true) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+    }
+
+    private function assertProtectedScope(ReservationContext $context): void
+    {
+        $scope = DB::table('ai_usage_scopes')
+            ->where('origin_type', 'turn')
+            ->where('origin_id', $context->turnId)
+            ->where('project_id', $context->projectId)
+            ->where('api_key_id', $context->apiKeyId)
+            ->where('workspace_id', $context->workspaceId)
+            ->where('chat_id', $context->chatId)
+            ->where('status', 'open')
+            ->whereNull('close_requested_at')
+            ->lockForUpdate()
+            ->first();
+
+        if ($scope === null) {
+            throw new BillingException('billing_source_unbound', 409);
+        }
+    }
+
+    private function protectedDatabaseNow(): CarbonImmutable
+    {
+        return CarbonImmutable::parse(DB::scalar(DB::getDriverName() === 'pgsql' ? 'SELECT clock_timestamp()' : 'SELECT CURRENT_TIMESTAMP'));
     }
 
     private function project(string $projectId): Project

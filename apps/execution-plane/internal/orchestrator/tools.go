@@ -15,6 +15,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator/skills"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/sprites"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 // ATP tool kind discriminators (docs/agent-team-protocol.md §10): the family
@@ -64,18 +65,18 @@ type readinessChecker interface {
 // toolKindRegistry maps the subagent tool names to their ATP kind. Unknown
 // tools default to ToolKindServer.
 var toolKindRegistry = map[string]string{
-	"read":            ToolKindKnowledge,
-	"list":            ToolKindKnowledge,
-	"stat":            ToolKindKnowledge,
-	"write":           ToolKindKnowledge,
-	"execute":         ToolKindCode,
-	"wiki_read":       ToolKindKnowledge,
-	"wiki_ls":         ToolKindKnowledge,
-	"wiki_write":      ToolKindKnowledge,
-	skillReadToolName: ToolKindKnowledge,
-	skillListToolName: ToolKindKnowledge,
-	"skill_write":     ToolKindKnowledge,
-	"cron":            ToolKindServer,
+	"read":                      ToolKindKnowledge,
+	"list":                      ToolKindKnowledge,
+	"stat":                      ToolKindKnowledge,
+	"write":                     ToolKindKnowledge,
+	"execute":                   ToolKindCode,
+	skillReadToolName:           ToolKindKnowledge,
+	deleteWorkspaceFileToolName: ToolKindKnowledge,
+	"cron":                      ToolKindServer,
+	"calculator":                ToolKindServer,
+	"convert_units":             ToolKindServer,
+	"exa_search":                ToolKindServer,
+	"exa_contents":              ToolKindServer,
 }
 
 // kindForTool returns the ATP tool kind of a tool name, ToolKindServer for
@@ -120,8 +121,7 @@ func toolErrCode(err error, fallback string) string {
 // search/fetch, calculator, unit converter) and finally the client tools
 // the agent is authorized for (after all built-ins, in
 // external_tools_enabled order). Every tool is included only when derived
-// grants its permission; wiki_write and skill_write additionally require
-// def.CanWriteKnowledge and def.CanWriteSkills. fs and ce may be nil, in
+// grants its permission. fs and ce may be nil, in
 // which case the corresponding tools still execute and report "not
 // configured" at call time.
 func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subagent.PermissionSet, def AgentDefinition, clientTools []clienttools.Definition) []Tool {
@@ -132,170 +132,14 @@ func buildSubagentTools(fs fakesystem.Filesystem, ce CodeExecutor, derived subag
 	if derived.Allowed("register_artifact") && assignedNativeTool(def, "register_artifact") {
 		tools = append(tools, registerArtifactTool())
 	}
-	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "read",
-			Description: "Reads a file from the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the file to read"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "list",
-			Description: "Lists the files in a directory of the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the directory to list"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("stat") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "stat",
-			Description: "Shows information about a file or directory of the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Absolute path of the file or directory"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("write") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "write",
-			Description: "Writes a file to the workspace filesystem.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path", "content"},
-				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Absolute path of the file to write"},
-					"content": map[string]any{"type": "string", "description": "File content"},
-				},
-			},
-		})
-	}
-	if deleteArtifactAllowed(derived, def) && !hasClientTool(clientTools, deleteArtifactToolName) {
-		tools = append(tools, deleteArtifactTool())
-	}
+	tools = append(tools, workspaceFileTools(derived)...)
 	if derived.Allowed("execute") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindCode,
-			Name:        "execute",
-			Description: "Runs code in an isolated Sprite sandbox that persists for this whole session: files written in one execute call (e.g. under /tmp) are visible in later execute calls of the same session, and the sandbox is destroyed when the task ends. The Sprite filesystem is NOT the workspace filesystem: to read or write the wiki, skills or MEMORY.md use the wiki_*/skill_*/list/read tools, not execute.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"code", "language"},
-				"properties": map[string]any{
-					"code":     map[string]any{"type": "string", "description": "Source code to run"},
-					"language": map[string]any{"type": "string", "description": "Runtime: python, javascript, bash or go"},
-					"timeout":  map[string]any{"type": "integer", "description": "Optional timeout in seconds"},
-				},
-			},
-		})
+		tools = append(tools, sandboxExecutionTool(childSpriteExecutionDescription))
 	}
 	if derived.Allowed("read") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_read",
-			Description: "Reads the content of the page /wiki/{page}. Use as page the exact name returned by wiki_ls.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"page"},
-				"properties": map[string]any{
-					"page": map[string]any{"type": "string", "description": "Name of the wiki page to read"},
-				},
-			},
-		})
+		tools = append(tools, skillReadTool())
 	}
-	if derived.Allowed("list") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_ls",
-			Description: "Lists the NAMES of the wiki pages in /wiki, one per line (like ls). Each name is the page identifier to use with wiki_read/wiki_write and may contain spaces or colons. If the directory does not exist it returns 'No such file or directory' (no pages yet).",
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": map[string]any{},
-			},
-		})
-	}
-	if derived.Allowed("write") && def.CanWriteKnowledge {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "wiki_write",
-			Description: "Creates or overwrites a wiki page in /wiki. No need to explore first: pass page and content directly.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"page", "content"},
-				"properties": map[string]any{
-					"page":    map[string]any{"type": "string", "description": "Name of the wiki page to write"},
-					"content": map[string]any{"type": "string", "description": "Markdown content of the page"},
-				},
-			},
-		})
-	}
-	tools = append(tools, readOnlySkillTools(derived.Allowed("read"), derived.Allowed("list"))...)
-	if derived.Allowed("write") && def.CanWriteSkills {
-		tools = append(tools, Tool{
-			Kind:        ToolKindKnowledge,
-			Name:        "skill_write",
-			Description: "Creates or updates a skill (/skills/{name}).",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"name", "content"},
-				"properties": map[string]any{
-					"name":    map[string]any{"type": "string", "description": "Name of the skill to create or update"},
-					"content": map[string]any{"type": "string", "description": "Markdown content of the skill"},
-				},
-			},
-		})
-	}
-	if derived.Allowed("websearch") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "exa_search",
-			Description: "Searches for current or external information on the web via the Exa search API (paid). Supports filters by category, publication date and domains, per-result highlights, full text and summaries. Default: 10 results with relevance highlights. Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
-			Parameters:  exaSearchToolParams,
-		})
-	}
-	if derived.Allowed("webfetch") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "exa_contents",
-			Description: "Fetches the text and highlights of 1-10 HTTPS URLs via the Exa Contents API (paid). Output is truncated when it exceeds 40,000 bytes. Requires a configured Exa API key.",
-			Parameters:  exaContentsToolParams,
-		})
-	}
-	if derived.Allowed("calculator") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "calculator",
-			Description: "Reliably evaluates math expressions: arithmetic (+ - * / % ^), parentheses, unary signs, the constants pi and e, and the functions abs, sqrt, cbrt, exp, ln, log10, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, min, max, pow. Results use IEEE 754 double precision and may show floating-point rounding: do not use it for exact financial calculations.",
-			Parameters:  calculatorToolParams,
-		})
-	}
-	if derived.Allowed("unit_converter") {
-		tools = append(tools, Tool{
-			Kind:        ToolKindServer,
-			Name:        "convert_units",
-			Description: "Converts a value between units of measure: data size, length, mass, temperature, volume, area, time, speed, data-transfer rate, energy, power, pressure and angle.",
-			Parameters:  convertUnitsToolParams,
-		})
-	}
+	tools = append(tools, serverUtilityTools(derived.Allowed)...)
 	if derived.Allowed(cronToolName) && nativeToolEnabled(def) {
 		tools = append(tools, CronTool())
 	}
@@ -324,7 +168,11 @@ func clientToolToTool(def clienttools.Definition) Tool {
 // returning the tool result content, the ATP kind, the error flag and the
 // optional usage payload (non-nil for code execution). fs and ce may be nil
 // and then report a "not configured" error.
-func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesystem, ce CodeExecutor, tc ToolCall) (content string, kind string, isError bool, usage map[string]any) {
+func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesystem, ce CodeExecutor, tc ToolCall) (string, string, bool, map[string]any) {
+	return rt.executeAgentTool(ctx, fs, ce, tc, false)
+}
+
+func (rt *Runtime) executeAgentTool(ctx context.Context, fs fakesystem.Filesystem, ce CodeExecutor, tc ToolCall, canWriteSkills bool) (content string, kind string, isError bool, usage map[string]any) {
 	args, err := ParseToolArguments(tc.Arguments)
 	if err != nil {
 		return StructuredToolError("invalid_args", ErrInvalidArgsMessage), kindForTool(tc.Name), true, nil
@@ -332,16 +180,19 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 	kind = kindForTool(tc.Name)
 	switch tc.Name {
 	case "read":
-		path, ok := stringArg(args, "path")
-		if !ok || path == "" {
+		filePath, ok := stringArg(args, "path")
+		if !ok || filePath == "" {
 			return StructuredToolError("invalid_args", "path is required"), kind, true, nil
 		}
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
-		data, err := fs.Read(ctx, path)
+		data, err := fs.Read(ctx, filePath)
 		if err != nil {
-			return readFileError(path, err), kind, true, nil
+			return readFileError(filePath, err), kind, true, nil
+		}
+		if rt.wikiService() != nil && strings.HasPrefix(path.Clean(filePath), "/wiki/") {
+			return wiki.ProjectModelText(string(data)), kind, false, nil
 		}
 		return string(data), kind, false, nil
 	case "write":
@@ -356,10 +207,24 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
+		if denied, blocked := workspaceSkillWriteDenied(path, canWriteSkills); blocked {
+			return denied, kind, true, nil
+		}
+		if title, _ := fakesystem.WorkspaceSkillTitle(path); title != "" {
+			if projects, ok := fs.(interface{ IsProjectSkill(string) bool }); ok && projects.IsProjectSkill(title) {
+				return writeFileError(path, fakesystem.ErrReadOnly), kind, true, nil
+			}
+		}
+		if err := fakesystem.ValidateWorkspaceSkillWrite(path, []byte(content)); err != nil {
+			return StructuredToolError("invalid_skill_description", err.Error()), kind, true, nil
+		}
 		if err := fs.Write(ctx, path, []byte(content)); err != nil {
 			return writeFileError(path, err), kind, true, nil
 		}
 		return "", kind, false, nil
+	case deleteWorkspaceFileToolName:
+		content, isError := removeWorkspaceFile(ctx, fs, args, canWriteSkills)
+		return content, kind, isError, nil
 	case "list":
 		path, ok := stringArg(args, "path")
 		if !ok || path == "" {
@@ -386,119 +251,30 @@ func (rt *Runtime) executeSubagentTool(ctx context.Context, fs fakesystem.Filesy
 			return statError(path, err), kind, true, nil
 		}
 		return statText(info), kind, false, nil
-	case "wiki_read":
-		page, ok := stringArg(args, "page")
-		if !ok || page == "" {
-			return StructuredToolError("invalid_args", "page is required"), kind, true, nil
-		}
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		if _, err := fakesystem.ManagedPath(page); err != nil {
-			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
-		}
-		pagePath := path.Join(fakesystem.WikiDir, page)
-		data, err := fs.Read(ctx, pagePath)
-		if err != nil {
-			return readFileError(pagePath, err), kind, true, nil
-		}
-		return string(data), kind, false, nil
-	case "wiki_ls":
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		entries, err := fs.List(ctx, fakesystem.WikiDir)
-		if err != nil {
-			return lsError(fakesystem.WikiDir, err), kind, true, nil
-		}
-		return joinEntries(entries), kind, false, nil
-	case "wiki_write":
-		page, ok := stringArg(args, "page")
-		if !ok || page == "" {
-			return StructuredToolError("invalid_args", "page is required"), kind, true, nil
-		}
-		content, ok := stringArg(args, "content")
-		if !ok || content == "" {
-			return StructuredToolError("invalid_args", "content is required"), kind, true, nil
-		}
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		if _, err := fakesystem.ManagedPath(page); err != nil {
-			return StructuredToolError("invalid_path", "wiki page must be a relative path without traversal"), kind, true, nil
-		}
-		pagePath := path.Join(fakesystem.WikiDir, page)
-		if err := fs.Write(ctx, pagePath, []byte(content)); err != nil {
-			return writeFileError(pagePath, err), kind, true, nil
-		}
-		return "", kind, false, nil
 	case skillReadToolName:
-		name, ok := stringArg(args, "name")
-		if !ok || name == "" {
-			return StructuredToolError("invalid_args", "name is required"), kind, true, nil
+		title, ok := stringArg(args, "title")
+		if !ok || title == "" {
+			return StructuredToolError("invalid_args", "title is required"), kind, true, nil
 		}
 		// Hardcoded skills are readable without the fake filesystem.
-		if s, found := skills.Read(name); found {
+		if s, found := skills.Read(title); found {
 			return s.Content, kind, false, nil
 		}
 		if fs == nil {
 			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
 		}
-		if _, err := fakesystem.ManagedPath(name); err != nil {
-			return StructuredToolError("invalid_path", "skill name must be relative without traversal"), kind, true, nil
+		if _, err := fakesystem.ManagedPath(title); err != nil || strings.Contains(title, "/") {
+			return StructuredToolError("invalid_path", "skill title must be a single name"), kind, true, nil
 		}
-		data, err := fs.Read(ctx, path.Join(fakesystem.SkillsDir, name))
+		file := path.Join(fakesystem.SkillsDir, title)
+		data, err := fs.Read(ctx, file)
+		if errors.Is(err, fakesystem.ErrNotADirectory) {
+			data, err = fs.Read(ctx, path.Join(file, "SKILL.md"))
+		}
 		if err != nil {
 			return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
 		}
 		return string(data), kind, false, nil
-	case skillListToolName:
-		// Hardcoded skills first: they are readonly, defined in code and
-		// always present, so the listing is never empty. Workspace skills
-		// follow when the fake filesystem is configured; a missing skills
-		// directory lists as no workspace entries.
-		lines := make([]string, 0, 4)
-		for _, s := range skills.List() {
-			lines = append(lines, s.Name+" (readonly)")
-		}
-		if fs != nil {
-			entries, err := fs.List(ctx, fakesystem.SkillsDir)
-			if err != nil && !errors.Is(err, fakesystem.ErrNotFound) {
-				return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
-			}
-			for _, e := range entries {
-				if source, ok := fs.(interface{ IsProjectSkill(string) bool }); ok && source.IsProjectSkill(e.Name) {
-					lines = append(lines, e.Name+" (readonly, project)")
-					continue
-				}
-				lines = append(lines, e.Name)
-			}
-		}
-		return strings.Join(lines, "\n"), kind, false, nil
-	case "skill_write":
-		name, ok := stringArg(args, "name")
-		if !ok || name == "" {
-			return StructuredToolError("invalid_args", "name is required"), kind, true, nil
-		}
-		content, ok := stringArg(args, "content")
-		if !ok || content == "" {
-			return StructuredToolError("invalid_args", "content is required"), kind, true, nil
-		}
-		// Hardcoded skills are readonly: reject overwrites in code.
-		if _, found := skills.Read(name); found {
-			return StructuredToolError("read_only", "skill read-only: "+name), kind, true, nil
-		}
-		if fs == nil {
-			return StructuredToolError("filesystem_error", "filesystem not configured"), kind, true, nil
-		}
-		if _, err := fakesystem.ManagedPath(name); err != nil {
-			return StructuredToolError("invalid_path", "skill name must be relative without traversal"), kind, true, nil
-		}
-		namePath := path.Join(fakesystem.SkillsDir, name)
-		if err := fs.Write(ctx, namePath, []byte(content)); err != nil {
-			return StructuredToolError(mapFsError(err), err.Error()), kind, true, nil
-		}
-		return "wrote " + namePath, kind, false, nil
 	case "execute":
 		code, ok := stringArg(args, "code")
 		if !ok {

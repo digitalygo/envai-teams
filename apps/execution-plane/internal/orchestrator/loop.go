@@ -12,12 +12,18 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
+const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
+
 type turnState struct {
-	rt   *Runtime
-	ctx  context.Context
-	req  CompletionRequest
-	team TeamDefinition
-	sink EventSink
+	skillCatalog             []skillSummary
+	usedNumericToolReplan    bool
+	pendingNumericToolReplan bool
+	rt                       *Runtime
+	ctx                      context.Context
+	provider                 Provider
+	req                      CompletionRequest
+	team                     TeamDefinition
+	sink                     EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -74,6 +80,23 @@ func (st *turnState) recordHistory(messages []Message) {
 	}
 }
 
+func (st *turnState) emitDisplayTextWithProducer(producerCtx context.Context, t string, agent *AgentRef, payload map[string]any) error {
+	approved := st.displayPrivacyApproved() && displayApprovedForTurn(producerCtx, st.req.PrivacyTurn)
+	if st.lifecycle != nil {
+		if err := st.lifecycle.eventDisplayText(t, agent, payload, approved); err != nil {
+			return fmt.Errorf("orchestrator: emit %s: %w", t, err)
+		}
+		return nil
+	}
+	event := NewEvent(t, agent, payload)
+	event.displayTextProvenance = approved
+	event.providerOutput = true
+	if err := st.sink.Emit(st.ctx, event); err != nil {
+		return fmt.Errorf("orchestrator: emit %s: %w", t, err)
+	}
+	return nil
+}
+
 func (st *turnState) emit(t string, agent *AgentRef, payload map[string]any) error {
 	if st.lifecycle != nil {
 		if err := st.lifecycle.event(t, agent, payload); err != nil {
@@ -94,7 +117,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.ctx.Err(); err != nil {
 			return errTurnCancelled
 		}
-		st.drainDeliveryInputs()
+		if _, err := st.drainDeliveryInputs(); err != nil {
+			return err
+		}
 		if st.turns >= maxParentIterations {
 			return errMaxIterations
 		}
@@ -114,6 +139,14 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 
 		msgs := rt.buildParentMessages(st)
+		if st.pendingNumericToolReplan {
+			hint := numericToolReplanHint
+			if name := st.wikiLookupName(); name != "" {
+				hint += " If the user explicitly asked for workspace Wiki content, use foreground delegate_task with subagent_type " + name + " instead of retrying an application document-listing tool. This is a different authorized lookup path; keep all user constraints."
+			}
+			msgs = append(msgs, Message{Role: "system", Content: hint, piiPrepared: true})
+			st.pendingNumericToolReplan = false
+		}
 		tools := make([]Tool, 0, 2)
 		if names := invocableNames(st.team); len(names) > 0 {
 			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
@@ -128,15 +161,23 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if nativeToolEnabled(st.team.Orchestrator) && st.perms[cronToolName] {
 			tools = append(tools, CronTool())
 		}
-		tools = append(tools, readOnlySkillTools(st.perms["read"], st.perms["list"])...)
-		// Client tools authorized for the orchestrator follow the delegate
-		// tool, in external_tools_enabled order (DRC client tools §runtime
-		// resolution step 3).
-		for _, def := range st.parentClientTools {
-			tools = append(tools, clientToolToTool(def))
+		workspacePerms := st.parentWorkspacePermissions()
+		if st.fs != nil {
+			tools = append(tools, workspaceFileTools(workspacePerms)...)
+		}
+		if workspacePerms.Allowed("read") {
+			tools = append(tools, skillReadTool())
+		}
+		tools = append(tools, st.parentUtilityTools()...)
+		if st.exposeClientTools() {
+			for _, def := range st.parentClientTools {
+				if st.permitsRelayClientTool(def.Name) {
+					tools = append(tools, clientToolToTool(def))
+				}
+			}
 		}
 
-		if hasAttachmentContext(st.history) {
+		if hasAttachmentContext(st.history) && !st.isPlanTurn() {
 			if err := rt.checkAttachmentProviderInput(st.ctx, st.model, msgs, tools); err != nil {
 				return err
 			}
@@ -144,14 +185,26 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		var res ProviderResponse
 		var err error
 		var streamed string
+		provider := st.rootProvider()
 		finishCost := usage.BeginCost(st.ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
-			res, err = sp.ChatStream(st.ctx, st.model, msgs, tools, func(delta string) error {
+		providerCtx := st.ctx
+		if st.req.PrivacyTurn != nil {
+			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
+		}
+		if !st.isPlanTurn() {
+			providerCtx, err = agentReasoningContext(providerCtx, st.team.Orchestrator)
+			if err != nil {
+				finishCost(providerCostObservation(ProviderResponse{}, err))
+				return err
+			}
+		}
+		if sp, ok := provider.(StreamingProvider); ok {
+			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
 				streamed += delta
-				return st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
+				return st.emitDisplayTextWithProducer(providerCtx, EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(st.ctx, st.model, msgs, tools)
+			res, err = provider.Chat(providerCtx, st.model, msgs, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		if res.Model != "" {
@@ -199,23 +252,44 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				continue
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
-			st.history = append(st.history, assistantCall)
-			results, err := rt.executeParentTools(st, res.Message.ToolCalls)
-			added := []Message{assistantCall}
+			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
+			if st.pendingNumericToolReplan {
+				continue
+			}
+			if len(results) == 0 && execErr != nil {
+				return execErr
+			}
+			added := make([]Message, 0, 1+len(results))
+			added = append(added, assistantCall)
 			for i, result := range results {
-				message := Message{Role: "tool", Content: result.content, ToolCallID: res.Message.ToolCalls[i].ID}
-				st.history = append(st.history, message)
+				message := approvedToolResultMessage(res.Message.ToolCalls[i], result.content)
+				if st.req.PrivacyTurn != nil {
+					protected, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
+					if protectErr != nil {
+						st.failPrivacy()
+						return PrivacyBoundaryError(protectErr)
+					}
+					message = protected
+				}
 				added = append(added, message)
 			}
-			st.recordHistory(added)
-			if err != nil {
-				return err
+			if st.req.PrivacyTurn != nil {
+				protectedCall, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
+				if protectErr != nil {
+					st.failPrivacy()
+					return PrivacyBoundaryError(protectErr)
+				}
+				added[0] = protectedCall
+			}
+			st.appendHistory(added...)
+			if execErr != nil {
+				return execErr
 			}
 			continue
 		}
 
 		content := res.Message.Content
-		if streamed != "" {
+		if streamed != "" && !st.req.Anonymize {
 			content = streamed
 		}
 		st.history = append(st.history, Message{Role: "assistant", Content: content})
@@ -223,11 +297,15 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			continue
 		}
 		if streamed == "" {
-			if err := st.emit(EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content}); err != nil {
+			if err := st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content}); err != nil {
 				return err
 			}
 		}
-		if st.drainDeliveryInputs() > 0 {
+		n, err := st.drainDeliveryInputs()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
 			st.finalText = ""
 			continue
 		}
@@ -240,8 +318,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
-	if guidance := parentSkillGuidance(st.perms); guidance != "" {
-		systemPrompt += "\n\n" + guidance
+	if name := st.wikiLookupName(); name != "" {
+		systemPrompt += "\nWhen the user explicitly asks for workspace Wiki content, go straight to foreground delegate_task with subagent_type " + name + ", even if application document-listing or search tools are also exposed. Application listings are not the workspace Wiki; do not call them first or use them as a substitute for Wiki evidence. Ask the Wiki lookup for exact /wiki/raw or /wiki/artifacts paths and use read(path) to inspect them before relying on them. This preference does not change routing for questions about non-Wiki application data."
+	}
+	workspacePerms := st.parentWorkspacePermissions()
+	systemPrompt += skillCatalogPrompt(workspacePerms.Allowed("read"), st.skillCatalog)
+	if st.fs != nil && workspacePerms.Allowed("read") && workspacePerms.Allowed("write") && st.parentCanWriteSkills() {
+		systemPrompt += "\nFor a request to create, revise, or remove a workspace skill, use skill_read with the title create_skills first and carry out the permitted workspace operations directly."
 	}
 	out := make([]Message, 0, len(st.history)+1)
 	out = append(out, Message{Role: "system", Content: systemPrompt})

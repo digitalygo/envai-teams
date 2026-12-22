@@ -48,6 +48,7 @@ type OpenRouterClient struct {
 	baseURL         string
 	files           FileResolver
 	billing         BillingLedger
+	catalogRouting  OpenRouterCatalogRouting
 }
 
 func (c *OpenRouterClient) SetFileResolver(resolver FileResolver) {
@@ -70,7 +71,11 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 // *ProviderError with a bounded, key-redacted body.
 func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Message, tools []Tool) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, chatProviderPolicy(ctx))
+	policy, err := c.providerPolicy(ctx, model, messages)
+	if err != nil {
+		return ProviderResponse{}, err
+	}
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, false, policy)
 	if err != nil {
 		return ProviderResponse{}, err
 	}
@@ -99,6 +104,10 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
+	if intent.ID != "" {
+		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
+	}
 
 	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
@@ -131,7 +140,11 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 // yields *ProviderError.
 func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, messages []Message, tools []Tool, onDelta func(delta string) error) (out ProviderResponse, err error) {
 	nativeFiles := messagesHaveNativeFiles(messages)
-	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, chatProviderPolicy(ctx))
+	policy, err := c.providerPolicy(ctx, model, messages)
+	if err != nil {
+		return out, err
+	}
+	wire, err := buildWireChatRequestWithFilesAndPolicy(ctx, c.files, model, messages, tools, true, policy)
 	if err != nil {
 		return out, err
 	}
@@ -160,6 +173,10 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	openrouter.SetAppAttribution(httpReq.Header)
+	if intent.ID != "" {
+		httpReq.Header.Set("X-OpenRouter-Metadata", "enabled")
+	}
 
 	defer c.finishUsage(ctx, intent, reservation, &out, &err)
 	httpResp, err := c.httpClient.Do(httpReq)
@@ -178,6 +195,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	var content string
 	toolCalls := make(map[int]*ToolCall)
 	var usage wireUsage
+	var complete bool
+	var servingProvider string
+	var providerConflict bool
 	scanner := bufio.NewScanner(httpResp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxSuccessBodyBytes)
 	for scanner.Scan() {
@@ -196,6 +216,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		payload := strings.TrimPrefix(line, "data: ")
 		if payload == "[DONE]" {
+			complete = true
 			break
 		}
 		var chunk wireStreamChunk
@@ -210,6 +231,13 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		if chunk.Model != "" {
 			out.Model = chunk.Model
+		}
+		if name := selectedServingProvider(chunk.RoutingMetadata); name != "" {
+			providerConflict = providerConflict || (servingProvider != "" && servingProvider != name)
+			servingProvider = name
+		}
+		if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
+			providerConflict = true
 		}
 		applyWireUsage(&out, chunk.Usage)
 		if len(chunk.Choices) > 0 {
@@ -254,6 +282,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		return out, fmt.Errorf("provider: read stream: %w", err)
 	}
 
+	if complete && !providerConflict {
+		out.servingProvider = servingProvider
+	}
 	out.Message.Content = content
 	out.Message.Role = "assistant"
 	idx := make([]int, 0, len(toolCalls))
@@ -424,7 +455,13 @@ func runeTruncate(s string, maxBytes int) string {
 	return s[:i]
 }
 
+type wireReasoningContinuation struct {
+	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+	Reasoning        json.RawMessage `json:"reasoning,omitempty"`
+}
+
 type wireChatMessage struct {
+	wireReasoningContinuation
 	Role       string         `json:"role"`
 	Content    any            `json:"content"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
@@ -481,7 +518,12 @@ type wireChatRequest struct {
 	Stream        bool                        `json:"stream,omitempty"`
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
+	Reasoning     *wireReasoning              `json:"reasoning,omitempty"`
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
+}
+
+type wireReasoning struct {
+	Effort string `json:"effort"`
 }
 
 type chatOptions struct {
@@ -492,14 +534,6 @@ type chatOptionsKey struct{}
 
 func withChatOptions(ctx context.Context, options chatOptions) context.Context {
 	return context.WithValue(ctx, chatOptionsKey{}, options)
-}
-
-func chatProviderPolicy(ctx context.Context) openrouter.ProviderRouting {
-	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok && options.providerPolicy != nil {
-		return *options.providerPolicy
-	}
-
-	return openrouter.Policy()
 }
 
 func buildWireChatRequest(model string, messages []Message, tools []Tool, stream bool) wireChatRequest {
@@ -520,6 +554,11 @@ func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileRe
 	if messagesHaveNativeFiles(messages) {
 		allow := false
 		policy.AllowFallbacks = &allow
+	}
+	if effort := usage.ReasoningEffortFromContext(ctx); effort != usage.DefaultReasoningEffort {
+		required := true
+		policy.RequireParameters = &required
+		w.Reasoning = &wireReasoning{Effort: effort}
 	}
 	w.Provider = &policy
 	if stream {
@@ -555,6 +594,9 @@ func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileRe
 			content = parts
 		}
 		wm := wireChatMessage{Role: m.Role, Content: content, ToolCallID: m.ToolCallID}
+		if m.Role == "assistant" {
+			wm.wireReasoningContinuation = m.providerReasoning
+		}
 		for _, tc := range m.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, wireToolCall{
 				ID:   tc.ID,
@@ -671,14 +713,17 @@ type wireStreamChunk struct {
 	Choices []struct {
 		Delta wireStreamDelta `json:"delta"`
 	} `json:"choices"`
-	Usage wireUsage       `json:"usage"`
-	Error json.RawMessage `json:"error"`
+	RoutingMetadata json.RawMessage `json:"openrouter_metadata"`
+	Usage           wireUsage       `json:"usage"`
+	Error           json.RawMessage `json:"error"`
 }
 
 type wireResponseMessage struct {
-	Role      string         `json:"role"`
-	Content   *string        `json:"content"`
-	ToolCalls []wireToolCall `json:"tool_calls"`
+	wireReasoningContinuation
+	ReasoningContent json.RawMessage `json:"reasoning_content,omitempty"`
+	Role             string          `json:"role"`
+	Content          *string         `json:"content"`
+	ToolCalls        []wireToolCall  `json:"tool_calls"`
 }
 
 type wireChoice struct {
@@ -686,17 +731,20 @@ type wireChoice struct {
 }
 
 type wireUsage struct {
-	ExactCost        json.Number `json:"-"`
-	PromptTokens     *int        `json:"prompt_tokens"`
-	CompletionTokens *int        `json:"completion_tokens"`
-	Cost             *float64    `json:"cost"`
+	ExactCost         json.Number `json:"-"`
+	CachedReadTokens  *int        `json:"-"`
+	CachedWriteTokens *int        `json:"-"`
+	PromptTokens      *int        `json:"prompt_tokens"`
+	CompletionTokens  *int        `json:"completion_tokens"`
+	Cost              *float64    `json:"cost"`
 }
 
 type wireChatResponse struct {
-	ID      string       `json:"id"`
-	Model   string       `json:"model"`
-	Choices []wireChoice `json:"choices"`
-	Usage   wireUsage    `json:"usage"`
+	ID              string          `json:"id"`
+	Model           string          `json:"model"`
+	Choices         []wireChoice    `json:"choices"`
+	Usage           wireUsage       `json:"usage"`
+	RoutingMetadata json.RawMessage `json:"openrouter_metadata"`
 }
 
 func parseWireChatResponse(body []byte) (ProviderResponse, error) {
@@ -709,8 +757,16 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 	out.RequestID = w.ID
 	applyWireUsage(&out, w.Usage)
 	if len(w.Choices) > 0 {
+		out.servingProvider = selectedServingProvider(w.RoutingMetadata)
 		m := w.Choices[0].Message
 		out.Message.Role = m.Role
+		if len(m.ReasoningDetails) > 2 && m.ReasoningDetails[0] == '[' {
+			out.Message.providerReasoning.ReasoningDetails = m.ReasoningDetails
+		} else if len(m.Reasoning) > 2 && m.Reasoning[0] == '"' {
+			out.Message.providerReasoning.Reasoning = m.Reasoning
+		} else if len(m.ReasoningContent) > 2 && m.ReasoningContent[0] == '"' {
+			out.Message.providerReasoning.Reasoning = m.ReasoningContent
+		}
 		if m.Content != nil {
 			out.Message.Content = *m.Content
 		}

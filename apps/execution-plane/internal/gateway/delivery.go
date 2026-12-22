@@ -149,6 +149,10 @@ func writeNativeError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "authorization service unavailable")
 	case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
 		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
+	case errors.Is(err, chat.ErrClientInferenceUnavailable):
+		writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "delivery is not allowed on a bound client inference turn")
+	case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+		writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "delivery is not allowed on a local delegation turn")
 	case errors.Is(err, chat.ErrInvalidDelivery), errors.Is(err, chat.ErrInvalidDelegation), errors.Is(err, chat.ErrInvalidMessage):
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "invalid delivery or delegation")
 	case errors.Is(err, chat.ErrDeliveryConflict):

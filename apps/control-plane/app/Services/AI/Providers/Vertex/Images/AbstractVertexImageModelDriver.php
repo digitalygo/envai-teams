@@ -310,19 +310,31 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
         $finishReason = $candidate['finishReason'] ?? null;
         $safetyRatings = $candidate['safetyRatings'] ?? [];
 
-        $blocked = false;
-        foreach ($safetyRatings as $rating) {
-            if (is_array($rating) && in_array($rating['category'] ?? null, ['HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_DANGEROUS_CONTENT'], true)) {
-                $probability = $rating['probability'] ?? '';
-                if (in_array($probability, ['HIGH', 'MEDIUM'], true)) {
-                    $blocked = true;
+        $localSafetyBlocked = false;
+        $providerBlocked = $finishReason === 'SAFETY';
+        if (is_array($safetyRatings)) {
+            foreach ($safetyRatings as $rating) {
+                if (! is_array($rating)) {
+                    continue;
+                }
+
+                if (($rating['blocked'] ?? null) === true) {
+                    $localSafetyBlocked = true;
+                    $providerBlocked = true;
 
                     break;
+                }
+
+                if (in_array($rating['category'] ?? null, ['HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_DANGEROUS_CONTENT'], true)) {
+                    $probability = $rating['probability'] ?? '';
+                    if (in_array($probability, ['HIGH', 'MEDIUM'], true)) {
+                        $localSafetyBlocked = true;
+                    }
                 }
             }
         }
 
-        if ($finishReason === 'SAFETY' || $blocked) {
+        if ($finishReason === 'SAFETY' || $localSafetyBlocked) {
             return new LifecycleUpdateData(
                 status: GenerationStatus::Failed,
                 failure: new NormalizedFailureData(
@@ -330,6 +342,7 @@ abstract class AbstractVertexImageModelDriver extends AbstractImageModelDriver
                     message: 'Image generation blocked by safety filters',
                     meta: ['finish_reason' => $finishReason],
                 ),
+                providerConfirmedFailure: $providerBlocked,
             );
         }
 

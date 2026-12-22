@@ -381,24 +381,36 @@ export function activityObservabilityQueryKey(
   scope: TenancyScope,
   window: ActivityWindow,
   apiKeyId = '',
+  chatId = '',
 ) {
-  return managementQueryKey(scope, 'activity', 'observability', window.from, window.to, apiKeyId);
+  return managementQueryKey(
+    scope,
+    'activity',
+    'observability',
+    window.from,
+    window.to,
+    apiKeyId,
+    chatId,
+  );
 }
 
 export async function getActivityObservability(args: {
   projectId: string;
   window: ActivityWindow;
   apiKeyId?: string;
+  chatId?: string;
   signal?: AbortSignal;
 }): Promise<ProjectActivityAnalytics> {
   if (!validateActivityWindow(args.window.from, args.window.to)) throw new ApiError('validation');
-  const apiKeyId = args.apiKeyId === undefined || args.apiKeyId === '' ? null : args.apiKeyId;
+  const apiKeyId = args.apiKeyId || null;
+  const chatId = args.chatId || null;
   const params: Record<string, string> = {
     view: 'analytics',
     from: args.window.from,
     to: args.window.to,
   };
   if (apiKeyId !== null) params.api_key_id = apiKeyId;
+  if (chatId !== null) params.chat_id = chatId;
   const response = await readResource({
     path: `/projects/${encodeURIComponent(args.projectId)}/logs`,
     projectId: args.projectId,
@@ -412,7 +424,7 @@ export async function getActivityObservability(args: {
     report.window.from !== args.window.from ||
     report.window.to !== args.window.to ||
     report.window.api_key_id !== apiKeyId ||
-    report.window.chat_id !== null
+    report.window.chat_id !== chatId
   )
     throw new ApiError('server');
   return report;

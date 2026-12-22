@@ -164,9 +164,9 @@ describe('activity observability contract', () => {
     expect(data.durations.tool_execution.zero_count).toBe(1);
   });
 
-  it('accepts all 90 inclusive calendar days without inventing execution completeness', () => {
-    const data = emptyReport({ from: '2026-01-01', to: '2026-03-31' });
-    expect(activityObservabilitySchema.parse(data).daily).toHaveLength(90);
+  it('accepts all 365 inclusive calendar days without inventing execution completeness', () => {
+    const data = emptyReport({ from: '2026-01-01', to: '2026-12-31' });
+    expect(activityObservabilitySchema.parse(data).daily).toHaveLength(365);
     expect(data.coverage.execution_history_complete).toBe(false);
   });
 
@@ -274,9 +274,9 @@ describe('activity observability contract', () => {
       },
     ],
     [
-      'more than 90 days',
+      'more than 365 days',
       (data) => {
-        data.window.from = '2026-01-01';
+        data.window.from = '2025-01-01';
       },
     ],
     [
@@ -755,7 +755,7 @@ describe('activity duration consistency', () => {
 });
 
 describe('activity aggregate requests', () => {
-  it('isolates cache entries by company, project, full window, day and key', () => {
+  it('isolates cache entries by company, project, window, key and chat', () => {
     const key = activityObservabilityQueryKey(scope, window);
     expect(key).toEqual([
       'management',
@@ -765,6 +765,7 @@ describe('activity aggregate requests', () => {
       'observability',
       window.from,
       window.to,
+      '',
       '',
     ]);
     expect(activityObservabilityQueryKey(scope, window, '')).toEqual(key);
@@ -781,6 +782,9 @@ describe('activity aggregate requests', () => {
     expect(activityObservabilityQueryKey(scope, window, 'key-a')).not.toEqual(key);
     expect(activityObservabilityQueryKey(scope, window, 'key-a')).not.toEqual(
       activityObservabilityQueryKey(scope, window, 'key-b'),
+    );
+    expect(activityObservabilityQueryKey(scope, window, 'key-a', 'chat-a')).not.toEqual(
+      activityObservabilityQueryKey(scope, window, 'key-a', 'chat-b'),
     );
   });
 
@@ -829,7 +833,7 @@ describe('activity aggregate requests', () => {
   it.each([
     { from: '2026-02-29', to: window.to },
     { from: '2026-10-24', to: window.to },
-    { from: '2026-01-01', to: '2026-04-01' },
+    { from: '2026-01-01', to: '2027-01-01' },
     { from: 'not-a-date', to: window.to },
   ])('rejects invalid request windows without making a request %j', async (invalidWindow) => {
     const mock = mockReport();
@@ -837,6 +841,22 @@ describe('activity aggregate requests', () => {
       getActivityObservability({ projectId: testProject.id, window: invalidWindow }),
     ).rejects.toMatchObject({ kind: 'validation' });
     expect(mock.requests).toHaveLength(0);
+  });
+
+  it('sends the selected chat and rejects an unfiltered response for that chat', async () => {
+    const data = report();
+    data.window.chat_id = 'chat-1';
+    const filtered = mockReport({ data });
+    const args = { projectId: testProject.id, window, chatId: 'chat-1' };
+    await expect(getActivityObservability(args)).resolves.toEqual(data);
+    expect(filtered.requests[0]?.params).toEqual({
+      view: 'analytics',
+      from: window.from,
+      to: window.to,
+      chat_id: 'chat-1',
+    });
+    mockReport({ data: report() });
+    await expect(getActivityObservability(args)).rejects.toMatchObject({ kind: 'server' });
   });
 
   it('does not treat a default logs page, raw report or pagination envelope as an aggregate', async () => {

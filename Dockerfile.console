@@ -30,6 +30,9 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 FROM console-tooling AS console-build
 
+ARG NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=false
+ENV NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED=${NEXT_PUBLIC_IMAGE_NOTIFICATIONS_ENABLED}
+
 COPY package.json bun.lock ./
 
 RUN bun install --frozen-lockfile
@@ -38,9 +41,11 @@ COPY . .
 
 RUN bun run build \
     && test -f out/index.html \
-    && test -d out/_next/static
+    && test -d out/_next/static \
+    && test -s out/brand/envai-logo.svg \
+    && test -s out/brand/favicon.ico
 
-FROM golang:1.26.10-alpine3.24@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS console-caddy-builder
+FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS console-caddy-builder
 
 ENV GOTOOLCHAIN=local
 

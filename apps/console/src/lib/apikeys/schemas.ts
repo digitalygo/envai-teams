@@ -24,7 +24,16 @@ export const apiKeyCreatedSchema = apiKeyMetadataSchema.extend({
 
 export type ApiKeyCreated = z.infer<typeof apiKeyCreatedSchema>;
 
-export const apiKeyExpirationSchema = z.enum(['1h', '30d', '90d', '1y', 'never']);
+export const apiKeyExpirationSchema = z.enum([
+  '1h',
+  '1d',
+  '7d',
+  '30d',
+  '90d',
+  '180d',
+  '1y',
+  'never',
+]);
 
 export type ApiKeyExpiration = z.infer<typeof apiKeyExpirationSchema>;
 

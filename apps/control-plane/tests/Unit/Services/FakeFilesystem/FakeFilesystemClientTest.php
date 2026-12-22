@@ -93,6 +93,58 @@ describe('ls', function (): void {
     });
 });
 
+describe('strict workspace cleanup listing', function (): void {
+    it('does not trim direct raw child names or conflate exact empty lists with errors', function (string $response, array $expected): void {
+        Http::fake([
+            '*/v1/filesystem/commands/ls' => Http::response(['response' => $response, 'truncated' => false]),
+        ]);
+
+        expect(FakeFilesystemClient::fromConfig()->listWorkspaceRootForCleanup('wsp_1'))->toBe($expected);
+        Http::assertSent(fn ($request) => $request['path'] === '/workspaces/wsp_1');
+    })->with([
+        ['artifact'."\n".' notes.md '."\n".'skills', ['artifact', ' notes.md ', 'skills']],
+        ['', []],
+        ['no such file or directory', ['no such file or directory']],
+    ]);
+
+    it('rejects ambiguous or truncated data before a caller can request deletion', function (string $response, bool $truncated, FakeFilesystemFailure $failure): void {
+        Http::fake([
+            '*/v1/filesystem/commands/ls' => Http::response(['response' => $response, 'truncated' => $truncated]),
+        ]);
+
+        $e = expectFakeFilesystemFailure(fn () => FakeFilesystemClient::fromConfig()->listWorkspaceRootForCleanup('wsp_1'));
+
+        expect($e->failure())->toBe($failure);
+    })->with([
+        ['', true, FakeFilesystemFailure::Truncated],
+        ["safe\n", false, FakeFilesystemFailure::MalformedResponse],
+        ["safe\nsafe", false, FakeFilesystemFailure::MalformedResponse],
+        ["safe\n..", false, FakeFilesystemFailure::MalformedResponse],
+        ["safe\nother/child", false, FakeFilesystemFailure::MalformedResponse],
+        ["safe\nname\r", false, FakeFilesystemFailure::MalformedResponse],
+        [' ', false, FakeFilesystemFailure::MalformedResponse],
+        ["ls: cannot access '/workspaces/wsp_2': No such file or directory", false, FakeFilesystemFailure::MalformedResponse],
+        ["ls: cannot access '/workspaces/wsp_1': No such file or directory", false, FakeFilesystemFailure::NotFound],
+    ]);
+
+    it('recognizes only the precise complete recursive root deletion denial', function (string $response, string $path, bool $recursive, bool $truncated, FakeFilesystemFailure $failure): void {
+        Http::fake([
+            '*/v1/filesystem/commands/rm' => Http::response(['response' => $response, 'truncated' => $truncated]),
+        ]);
+
+        $e = expectFakeFilesystemFailure(fn () => FakeFilesystemClient::fromConfig()->delete('wsp_1', $path, $recursive));
+
+        expect($e->failure())->toBe($failure);
+    })->with([
+        ['managed namespace access denied', '/', true, false, FakeFilesystemFailure::ManagedNamespace],
+        ['managed namespace access denied', '/', false, false, FakeFilesystemFailure::Unavailable],
+        ['managed namespace access denied', '/child', true, false, FakeFilesystemFailure::Unavailable],
+        ['managed namespace access denied', '/', true, true, FakeFilesystemFailure::Truncated],
+        ['unexpected managed namespace access denied', '/', true, false, FakeFilesystemFailure::Unavailable],
+        ['managed namespace access denied ', '/', true, false, FakeFilesystemFailure::Unavailable],
+    ]);
+});
+
 describe('read_file', function (): void {
     it('returns the raw content without truncation', function (): void {
         $fake = new FakeFilesystemHttpFake(

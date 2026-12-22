@@ -223,7 +223,7 @@ func (r *ManagedRunner) runManagedInboxLeader(ctx context.Context, actor wiki.Ac
 			return err
 		}
 		tools := managedInboxLeaderTools(file.ID, states, step == 0)
-		response, chatErr := r.Provider.Chat(leaderContext, r.SupervisorModel, history, tools)
+		response, chatErr := r.chatWithEffort(leaderContext, r.SupervisorModel, r.Reasoning.Supervisor, history, tools)
 		if chatErr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -239,7 +239,7 @@ func (r *ManagedRunner) runManagedInboxLeader(ctx context.Context, actor wiki.Ac
 		}
 		call := calls[0]
 		seenToolCallIDs[call.ID] = true
-		history = append(history, Message{Role: "assistant", Content: response.Message.Content, ToolCalls: calls})
+		history = append(history, managedAssistantHistory(response.Message))
 
 		switch call.Name {
 		case "delegate_task":
@@ -254,7 +254,7 @@ func (r *ManagedRunner) runManagedInboxLeader(ctx context.Context, actor wiki.Ac
 			if marshalErr != nil {
 				return marshalErr
 			}
-			history = append(history, Message{Role: "tool", ToolCallID: call.ID, Content: string(toolResult)})
+			history = append(history, approvedToolResultMessage(call, string(toolResult)))
 		case "new_category":
 			if countManagedInboxProposals(states) < 2 {
 				return errManagedInboxProtocol
@@ -335,7 +335,7 @@ func (r *ManagedRunner) requestManagedInboxProposals(ctx context.Context, actor 
 			}
 			agentID := fmt.Sprintf("managed_inbox_proposer_%d", slot+1)
 			proposalContext := usage.WithPurpose(usage.WithScope(groupContext, actor.Scope(managedInboxProposerPurpose)), managedInboxProposerPurpose, agentID)
-			response, callErr := r.Provider.Chat(proposalContext, model, messages, nil)
+			response, callErr := r.chatWithEffort(proposalContext, model, r.Reasoning.InboxProposers[slot], messages, nil)
 			if callErr != nil {
 				if groupContext.Err() != nil {
 					return groupContext.Err()

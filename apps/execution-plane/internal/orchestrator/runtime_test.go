@@ -152,8 +152,8 @@ func TestRunHappyPath(t *testing.T) {
 	if firstSystem(calls[0]) != OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team)) {
 		t.Errorf("parent system prompt mismatch:\n%s", firstSystem(calls[0]))
 	}
-	if len(calls[0].tools) != 2 || calls[0].tools[0].Name != "delegate_task" || calls[0].tools[1].Name != "set_chat_title" {
-		t.Errorf("parent tools = %+v, want [delegate_task set_chat_title]", calls[0].tools)
+	if strings.Join(toolNames(calls[0].tools), ", ") != "delegate_task, set_chat_title, execute, exa_search, exa_contents, calculator, convert_units" {
+		t.Errorf("parent tools = %+v, want [delegate_task set_chat_title execute exa_search exa_contents calculator convert_units]", calls[0].tools)
 	}
 	users := userMessages(calls[0])
 	if len(users) != 1 || users[0].Content != "Ciao" {
@@ -182,8 +182,8 @@ func TestRunWithoutSubagentsOmitsDelegateTask(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("parent call count = %d, want 1", len(calls))
 	}
-	if len(calls[0].tools) != 1 || calls[0].tools[0].Name != "set_chat_title" {
-		t.Errorf("parent tools = %+v, want only [set_chat_title]", calls[0].tools)
+	if strings.Join(toolNames(calls[0].tools), ", ") != "set_chat_title, execute, exa_search, exa_contents, calculator, convert_units" {
+		t.Errorf("parent tools = %+v, want [set_chat_title execute exa_search exa_contents calculator convert_units]", calls[0].tools)
 	}
 	if system := firstSystem(calls[0]); strings.Contains(system, "delegate_task") {
 		t.Errorf("parent system prompt mentions delegate_task without subagents: %q", system)

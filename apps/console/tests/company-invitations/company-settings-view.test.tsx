@@ -112,31 +112,24 @@ describe('company settings view', () => {
     expect(screen.queryByText(/nessun progetto/i)).toBeNull();
   });
 
-  it('shares the breadcrumb row with the create action outside the breadcrumb navigation before the heading', async () => {
+  it('keeps the create action alongside the company heading without a redundant breadcrumb', async () => {
     renderCompanySettings();
 
-    const breadcrumb = await screen.findByRole('navigation', {
-      name: settingsMessages.breadcrumb.label,
+    const heading = await screen.findByRole('heading', {
+      level: 1,
+      name: settingsMessages.company.title,
     });
     const createAction = screen.getByRole('button', {
       name: settingsMessages.company.invitations.createAction,
     });
     expect(createAction).toHaveAccessibleName('Invita');
     expect(createAction).toHaveTextContent(/^Invita$/);
-    const headerRow = breadcrumb.parentElement;
-    expect(headerRow).toContainElement(createAction);
-    expect(breadcrumb.contains(createAction)).toBe(false);
-
-    const heading = screen.getByRole('heading', {
-      level: 1,
-      name: settingsMessages.company.title,
-    });
-    expect(headerRow).not.toContainElement(heading);
+    expect(heading.parentElement).toContainElement(createAction);
+    expect(createAction.closest('nav')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Percorso' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Gestisci membri e inviti per/)).not.toBeInTheDocument();
     expect(
-      createAction.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(
-      breadcrumb.compareDocumentPosition(createAction) & Node.DOCUMENT_POSITION_FOLLOWING,
+      heading.compareDocumentPosition(createAction) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 
@@ -832,14 +825,15 @@ describe('company settings view', () => {
         name: settingsMessages.company.invitations.pagination.label,
       }),
     ).toBeNull();
-    const breadcrumb = screen.getByRole('navigation', {
-      name: settingsMessages.breadcrumb.label,
+    const heading = screen.getByRole('heading', {
+      level: 1,
+      name: settingsMessages.company.title,
     });
     const createAction = screen.getByRole('button', {
       name: settingsMessages.company.invitations.createAction,
     });
-    expect(breadcrumb.parentElement).toContainElement(createAction);
-    expect(breadcrumb.contains(createAction)).toBe(false);
+    expect(heading.parentElement).toContainElement(createAction);
+    expect(createAction.closest('nav')).toBeNull();
     expect(
       screen.getByRole('region', { name: settingsMessages.company.members.title }),
     ).toBeInTheDocument();

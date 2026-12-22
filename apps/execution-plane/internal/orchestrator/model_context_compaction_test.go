@@ -11,7 +11,6 @@ type resolverWithoutWindow struct {
 }
 
 func TestCompactionUsesSelectedModelWindowPerTurn(t *testing.T) {
-	t.Setenv("CHAT_CONTEXT_WINDOW_TOKENS", "1")
 	rt, provider, _ := newCompactRuntime(t, 130, .8, respond("summary"))
 	provider.parentHandlers = []providerHandler{respond("final"), respond("final"), respond("final")}
 	provider.childHandlers = []providerHandler{respond("summary"), respond("summary")}

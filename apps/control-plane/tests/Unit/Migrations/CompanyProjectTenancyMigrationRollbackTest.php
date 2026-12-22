@@ -2,23 +2,12 @@
 
 declare(strict_types=1);
 
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\TenancyPiiMigration;
 
 function tenancyMigration(string $file): object
 {
     return require database_path('migrations/'.$file);
-}
-
-function withoutProjectChatCronMigration(callable $callback): void
-{
-    $migration = tenancyMigration('2026_10_25_000001_create_project_chat_crons_tables.php');
-
-    DB::transaction(function () use ($callback, $migration): void {
-        $migration->down();
-        $callback();
-        $migration->up();
-    });
 }
 
 function coreCutoverMigrationFiles(): array
@@ -32,6 +21,7 @@ function coreCutoverMigrationFiles(): array
         '2026_10_27_000001_create_project_skills_table.php',
         '2026_10_30_000001_create_billing_tables.php',
         '2026_10_30_000002_add_billing_payment_snapshots_and_wallet_financial_state.php',
+        '2026_12_16_000001_add_pending_media_removals.php',
     ];
 }
 
@@ -54,7 +44,11 @@ function tenancyMigrationFiles(): array
 
 describe('company and project migration rollback', function (): void {
     it('rolls back and reapplies every tenancy migration', function (): void {
-        withoutProjectChatCronMigration(function (): void {
+        TenancyPiiMigration::expectConstraintsRestored();
+
+        TenancyPiiMigration::withoutLaterMigrations(function (): void {
+            TenancyPiiMigration::expectConstraintsRemoved();
+
             $migrations = array_map(tenancyMigration(...), tenancyMigrationFiles());
             $cutover = coreCutoverMigrations();
 
@@ -91,5 +85,7 @@ describe('company and project migration rollback', function (): void {
                 ->and(Schema::hasColumn('users', 'is_super_admin'))->toBeTrue()
                 ->and(Schema::hasIndex('users', 'users_email_normalized_unique'))->toBeTrue();
         });
+
+        TenancyPiiMigration::expectConstraintsRestored();
     });
 });

@@ -12,17 +12,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-
-function withoutProjectChatCronMigrationForTightening(callable $callback): void
-{
-    $migration = require database_path('migrations/2026_10_25_000001_create_project_chat_crons_tables.php');
-
-    DB::transaction(function () use ($callback, $migration): void {
-        $migration->down();
-        $callback();
-        $migration->up();
-    });
-}
+use Tests\Support\TenancyPiiMigration;
 
 function tighteningColumn(string $table, string $column): array
 {
@@ -229,7 +219,11 @@ describe('final project tenancy tightening', function (): void {
     });
 
     it('fails transactionally on legacy rows without project and leaves rows and schema unchanged', function (): void {
-        withoutProjectChatCronMigrationForTightening(function (): void {
+        TenancyPiiMigration::expectConstraintsRestored();
+
+        TenancyPiiMigration::withoutLaterMigrations(function (): void {
+            TenancyPiiMigration::expectConstraintsRemoved();
+
             $migration = require database_path('migrations/2026_10_20_000007_tighten_project_tenancy.php');
             $project = Project::factory()->create();
             $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
@@ -291,6 +285,8 @@ describe('final project tenancy tightening', function (): void {
                 ->and(tighteningColumn('completions', 'api_key_id')['nullable'])->toBeFalse()
                 ->and(Schema::hasIndex('chats', 'chats_id_workspace_project_unique'))->toBeTrue();
         });
+
+        TenancyPiiMigration::expectConstraintsRestored();
     });
 
     it('rolls back a coherent transaction when a final invalid insert is rejected', function (): void {

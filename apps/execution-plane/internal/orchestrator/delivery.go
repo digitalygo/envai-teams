@@ -154,22 +154,34 @@ func (q *DeliveryInbox) signalLocked() {
 	}
 }
 
-func (st *turnState) drainDeliveryInputs() int {
+func (st *turnState) drainDeliveryInputs() (int, error) {
 	if st.deliveryInbox == nil {
-		return 0
+		return 0, nil
 	}
 	inputs := st.deliveryInbox.Drain()
-	st.appendDeliveryInputs(inputs)
-	return len(inputs)
+	if err := st.appendDeliveryInputs(inputs); err != nil {
+		return 0, err
+	}
+	return len(inputs), nil
 }
 
-func (st *turnState) appendDeliveryInputs(inputs []SyntheticInput) {
+func (st *turnState) appendDeliveryInputs(inputs []SyntheticInput) error {
 	for _, input := range inputs {
-		st.history = append(st.history, Message{Role: "user", Content: input.Content})
+		content := input.Content
+		if st.req.PrivacyTurn != nil {
+			protected, err := protectText(st.ctx, st.req.PrivacyTurn, content)
+			if err != nil {
+				st.failPrivacy()
+				return PrivacyBoundaryError(err)
+			}
+			content = protected
+		}
+		st.history = append(st.history, Message{Role: "user", Content: content})
 	}
 	if len(inputs) > 0 {
 		st.syncHistory()
 	}
+	return nil
 }
 
 func (st *turnState) syncHistory() {

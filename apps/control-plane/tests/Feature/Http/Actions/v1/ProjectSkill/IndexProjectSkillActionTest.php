@@ -105,6 +105,7 @@ describe('Index project skills endpoint', function (): void {
             ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                 'name' => 'shared',
                 'content' => '# Shared instructions',
+                'description' => 'Project-wide procedure for this test.',
             ]);
 
         $created->assertCreated()

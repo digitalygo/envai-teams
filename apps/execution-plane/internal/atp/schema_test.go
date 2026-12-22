@@ -1,6 +1,7 @@
 package atp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -100,6 +101,73 @@ func newAgentEnvelope(eventType, data string) string {
 	return `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":{"instance_id":"` + validAgentID + `","name":"researcher","role":"member","parent_id":null},"type":"` + eventType + `","data":` + data + `}`
 }
 
+func TestOpenAPICopyContainsPrivacyContract(t *testing.T) {
+	path, err := eventsSchemaPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(filepath.Dir(path), "..", "..")
+	canonical, err := os.ReadFile(filepath.Join(filepath.Dir(path), "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := os.ReadFile(filepath.Join(root, "docs", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(canonical, copy) {
+		t.Fatal("generated docs OpenAPI copy differs from the canonical schema")
+	}
+	for _, contract := range []string{"/atp/v3/chats/{chat_id}/dictionary:", "anonymize:", "dictionary_delta:", "dictionary_revision:", "no-store"} {
+		if !strings.Contains(string(canonical), contract) {
+			t.Fatalf("OpenAPI contract missing %q", contract)
+		}
+	}
+}
+
+func TestPrivacyContractFixturesValidate(t *testing.T) {
+	path, err := eventsSchemaPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventFixture, err := os.ReadFile(filepath.Join(filepath.Dir(path), "fixtures", "atp", "pii-dictionary-delta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = atpSchema(t).Validate(decodeJSON(t, string(eventFixture))); err != nil {
+		t.Fatalf("PII delta fixture rejected: %v", err)
+	}
+	terminalPath := filepath.Join(filepath.Dir(path), "terminal-snapshot.json")
+	terminalFile, err := os.Open(terminalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalDocument, err := jsonschema.UnmarshalJSON(terminalFile)
+	closeErr := terminalFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	if err = compiler.AddResource("atp://terminal-snapshot.json", terminalDocument); err != nil {
+		t.Fatal(err)
+	}
+	terminalSchema, err := compiler.Compile("atp://terminal-snapshot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalFixture, err := os.ReadFile(filepath.Join(filepath.Dir(path), "fixtures", "completion-terminal", "pii-completed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = terminalSchema.Validate(decodeJSON(t, string(terminalFixture))); err != nil {
+		t.Fatalf("PII terminal fixture rejected: %v", err)
+	}
+}
+
 func TestEventsSchemaCompiles(t *testing.T) {
 	t.Parallel()
 	if atpSchema(t) == nil {
@@ -113,38 +181,41 @@ func TestSchemaKnownEventTypesValidate(t *testing.T) {
 
 	usage := `{"input_tokens":1,"output_tokens":2,"cost_usd":0.5,"duration_ms":10,"sprite_ms":0,"sprite_ram_gb_ms":0,"tool_calls":1}`
 	cases := map[string]string{
-		"ping":                     `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
-		"turn.started":             newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x"}`),
-		"turn.completed":           newEnvelope("turn.completed", `{"turn_id":"`+validTurnID+`","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5,"finish_reason":"stop"}`),
-		"turn.cancelled":           newEnvelope("turn.cancelled", `{"turn_id":"`+validTurnID+`","reason":"user_cancelled","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
-		"turn.failed":              newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
-		"turn.steered":             newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
-		"chat.title.updated":       newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
-		"chat.cron.wakeup":         newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
-		"turn.started cron source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"cron"}`),
-		"turn.started user source": newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"user"}`),
-		"agent.started":            newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
-		"agent.plan":               newAgentEnvelope("agent.plan", `{"plan":"p"}`),
-		"agent.text.delta":         newAgentEnvelope("agent.text.delta", `{"delta":"d"}`),
-		"agent.text.done":          newAgentEnvelope("agent.text.done", `{"text":"t"}`),
-		"agent.reasoning.delta":    newAgentEnvelope("agent.reasoning.delta", `{"delta":"d"}`),
-		"agent.reasoning.done":     newAgentEnvelope("agent.reasoning.done", `{"text":"t"}`),
-		"agent.delegated":          newAgentEnvelope("agent.delegated", `{"child_instance_id":"`+validAgentID+`","child_name":"researcher","mode":"foreground","title":"t","task":"p"}`),
-		"agent.tool.start":         newAgentEnvelope("agent.tool.start", `{"call_id":"call_1","tool_name":"read","kind":"knowledge","args":{}}`),
-		"agent.tool.delta":         newAgentEnvelope("agent.tool.delta", `{"call_id":"call_1","delta":"d"}`),
-		"agent.tool.complete":      newAgentEnvelope("agent.tool.complete", `{"call_id":"call_1","result":"r","is_error":false,"usage":`+usage+`}`),
-		"agent.tool.request":       newAgentEnvelope("agent.tool.request", `{"call_id":"tc_01J5ABCDEFGHJKMNPQRSTVWXYZ","tool_name":"send_email","kind":"client","args":{},"signature":{"alg":"EdDSA","kid":"k","sig":"s"}}`),
-		"agent.tool.result":        newAgentEnvelope("agent.tool.result", `{"call_id":"tc_01J5ABCDEFGHJKMNPQRSTVWXYZ","output":"{}","is_error":false}`),
-		"agent.escalate":           newAgentEnvelope("agent.escalate", `{"escalation_id":"e1","agent_id":"`+validAgentID+`","reason":"r","tool_name":"t","args":{}}`),
-		"agent.escalation.result":  newAgentEnvelope("agent.escalation.result", `{"escalation_id":"e1","approve":true,"reason":"r"}`),
-		"agent.artifact":           newAgentEnvelope("agent.artifact", `{"artifact_id":"a1","name":"n","media_type":"text/markdown","size":0}`),
-		"agent.context.compacting": newAgentEnvelope("agent.context.compacting", `{}`),
-		"agent.context.compacted":  newAgentEnvelope("agent.context.compacted", `{"new_context":"c"}`),
-		"agent.done":               newAgentEnvelope("agent.done", `{"status":"completed","summary":"s","usage":`+usage+`,"duration_ms":10}`),
-		"agent.failed":             newAgentEnvelope("agent.failed", `{"code":"c","message":"m"}`),
-		"approval.request":         newAgentEnvelope("approval.request", `{"approval_id":"a1","origin_agent_id":"`+validAgentID+`","tool_name":"t","args":{},"reason":"r","deadline":"`+validTS+`"}`),
-		"approval.response":        newEnvelope("approval.response", `{"approval_id":"a1","approve":true,"reason":"r"}`),
-		"approval.expire":          newAgentEnvelope("approval.expire", `{"approval_id":"a1"}`),
+		"ping":                        `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"ping","data":{}}`,
+		"turn.started":                newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x"}`),
+		"turn.completed":              newEnvelope("turn.completed", `{"turn_id":"`+validTurnID+`","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5,"finish_reason":"stop","anonymize":true,"dictionary_revision":2,"dictionary_delta":{"[EMAIL_1]":"alice@example.test"}}`),
+		"turn.cancelled":              newEnvelope("turn.cancelled", `{"turn_id":"`+validTurnID+`","reason":"user_cancelled","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
+		"turn.failed":                 newEnvelope("turn.failed", `{"turn_id":"`+validTurnID+`","code":"provider_error","message":"boom","usage":`+usage+`,"cost":0.5,"chat_usage":`+usage+`,"chat_cost":0.5}`),
+		"turn.steered":                newEnvelope("turn.steered", `{"turn_id":"`+validTurnID+`","text":"vai","target_agent_id":"`+validAgentID+`"}`),
+		"turn.dictionary.delta":       newEnvelope("turn.dictionary.delta", `{"turn_id":"`+validTurnID+`","dictionary_delta":{"[EMAIL_1]":"alice@example.test"},"dictionary_revision":2}`),
+		"turn.anonymization.started":  newEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`"}`),
+		"turn.anonymization.finished": newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"succeeded"}`),
+		"chat.title.updated":          newEnvelope("chat.title.updated", `{"title":"Titolo della chat"}`),
+		"chat.cron.wakeup":            newEnvelope("chat.cron.wakeup", `{"cron_id":"cron_01J5ABCDEFGHJKMNPQRSTVWXYZ","occurrence_id":"occ_01J5ABCDEFGHJKMNPQRSTVWXYZ","scheduled_at":"`+validTS+`","delivered_at":"`+validTS+`","prompt":"wake up","target_mode":"same_chat","dispatch_mode":"turn_started"}`),
+		"turn.started cron source":    newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"cron"}`),
+		"turn.started user source":    newEnvelope("turn.started", `{"turn_id":"`+validTurnID+`","input":"x","source":"user"}`),
+		"agent.started":               newAgentEnvelope("agent.started", `{"name":"researcher","role":"member","model":"m","parent_id":null}`),
+		"agent.plan":                  newAgentEnvelope("agent.plan", `{"plan":"p"}`),
+		"agent.text.delta":            newAgentEnvelope("agent.text.delta", `{"delta":"d"}`),
+		"agent.text.done":             newAgentEnvelope("agent.text.done", `{"text":"t"}`),
+		"agent.reasoning.delta":       newAgentEnvelope("agent.reasoning.delta", `{"delta":"d"}`),
+		"agent.reasoning.done":        newAgentEnvelope("agent.reasoning.done", `{"text":"t"}`),
+		"agent.delegated":             newAgentEnvelope("agent.delegated", `{"child_instance_id":"`+validAgentID+`","child_name":"researcher","mode":"foreground","title":"t","task":"p"}`),
+		"agent.tool.start":            newAgentEnvelope("agent.tool.start", `{"call_id":"call_1","tool_name":"read","kind":"knowledge","args":{}}`),
+		"agent.tool.delta":            newAgentEnvelope("agent.tool.delta", `{"call_id":"call_1","delta":"d"}`),
+		"agent.tool.complete":         newAgentEnvelope("agent.tool.complete", `{"call_id":"call_1","result":"r","is_error":false,"usage":`+usage+`}`),
+		"agent.tool.request":          newAgentEnvelope("agent.tool.request", `{"call_id":"tc_01J5ABCDEFGHJKMNPQRSTVWXYZ","tool_name":"send_email","kind":"client","args":{},"signature":{"alg":"EdDSA","kid":"k","sig":"s"}}`),
+		"agent.tool.result":           newAgentEnvelope("agent.tool.result", `{"call_id":"tc_01J5ABCDEFGHJKMNPQRSTVWXYZ","output":"{}","is_error":false}`),
+		"agent.escalate":              newAgentEnvelope("agent.escalate", `{"escalation_id":"e1","agent_id":"`+validAgentID+`","reason":"r","tool_name":"t","args":{}}`),
+		"agent.escalation.result":     newAgentEnvelope("agent.escalation.result", `{"escalation_id":"e1","approve":true,"reason":"r"}`),
+		"agent.artifact":              newAgentEnvelope("agent.artifact", `{"artifact_id":"a1","name":"n","media_type":"text/markdown","size":0}`),
+		"agent.context.compacting":    newAgentEnvelope("agent.context.compacting", `{}`),
+		"agent.context.compacted":     newAgentEnvelope("agent.context.compacted", `{"new_context":"c"}`),
+		"agent.done":                  newAgentEnvelope("agent.done", `{"status":"completed","summary":"s","usage":`+usage+`,"duration_ms":10}`),
+		"agent.failed":                newAgentEnvelope("agent.failed", `{"code":"c","message":"m"}`),
+		"approval.request":            newAgentEnvelope("approval.request", `{"approval_id":"a1","origin_agent_id":"`+validAgentID+`","tool_name":"t","args":{},"reason":"r","deadline":"`+validTS+`"}`),
+		"approval.response":           newEnvelope("approval.response", `{"approval_id":"a1","approve":true,"reason":"r"}`),
+		"approval.expire":             newAgentEnvelope("approval.expire", `{"approval_id":"a1"}`),
 	}
 	for name, raw := range cases {
 		if err := validateRaw(t, sch, name, raw); err != nil {
@@ -250,6 +321,63 @@ func TestSchemaEnforcesNonNullTurnIDOnKnownTypes(t *testing.T) {
 	badTurn := `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"nope","agent":null,"type":"turn.started","data":{"turn_id":"` + validTurnID + `","input":"x"}}`
 	if err := validateRaw(t, sch, "malformed turn_id", badTurn); err == nil {
 		t.Error("known turn event with malformed turn_id accepted, want rejection")
+	}
+}
+
+func TestSchemaTurnAnonymizationStarted(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+	if err := validateRaw(t, sch, "valid anonymization started", newEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`"}`)); err != nil {
+		t.Errorf("valid anonymization started rejected: %v", err)
+	}
+	invalid := map[string]string{
+		"extra field":             newEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`","extra":1}`),
+		"raw text field":          newEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`","input":"alice@example.test"}`),
+		"dictionary field":        newEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`","dictionary_delta":{"[EMAIL_1]":"alice@example.test"},"dictionary_revision":2}`),
+		"missing turn_id":         newEnvelope("turn.anonymization.started", `{}`),
+		"null turn_id value":      newEnvelope("turn.anonymization.started", `{"turn_id":null}`),
+		"wrong turn_id type":      newEnvelope("turn.anonymization.started", `{"turn_id":42}`),
+		"malformed turn_id value": newEnvelope("turn.anonymization.started", `{"turn_id":"nope"}`),
+		"seq zero":                `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.anonymization.started","data":{"turn_id":"` + validTurnID + `"}}`,
+		"null envelope turn":      `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"turn.anonymization.started","data":{"turn_id":"` + validTurnID + `"}}`,
+		"agent present":           newAgentEnvelope("turn.anonymization.started", `{"turn_id":"`+validTurnID+`"}`),
+	}
+	for name, raw := range invalid {
+		if err := validateRaw(t, sch, name, raw); err == nil {
+			t.Errorf("anonymization started %s accepted, want rejection", name)
+		}
+	}
+}
+
+func TestSchemaTurnAnonymizationFinished(t *testing.T) {
+	t.Parallel()
+	sch := atpSchema(t)
+	for _, status := range []string{"succeeded", "failed", "cancelled"} {
+		if err := validateRaw(t, sch, "valid anonymization finished "+status, newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"`+status+`"}`)); err != nil {
+			t.Errorf("valid anonymization finished %s rejected: %v", status, err)
+		}
+	}
+	invalid := map[string]string{
+		"extra field":             newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"succeeded","extra":1}`),
+		"raw text field":          newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"succeeded","input":"alice@example.test"}`),
+		"dictionary field":        newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"succeeded","dictionary_delta":{"[EMAIL_1]":"alice@example.test"},"dictionary_revision":2}`),
+		"error field":             newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"failed","error":"boom"}`),
+		"missing turn_id":         newEnvelope("turn.anonymization.finished", `{"status":"succeeded"}`),
+		"missing status":          newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`"}`),
+		"null turn_id value":      newEnvelope("turn.anonymization.finished", `{"turn_id":null,"status":"succeeded"}`),
+		"wrong turn_id type":      newEnvelope("turn.anonymization.finished", `{"turn_id":42,"status":"succeeded"}`),
+		"malformed turn_id value": newEnvelope("turn.anonymization.finished", `{"turn_id":"nope","status":"succeeded"}`),
+		"unknown status":          newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"unknown"}`),
+		"null status":             newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":null}`),
+		"wrong status type":       newEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":42}`),
+		"seq zero":                `{"v":3,"id":"` + validEvtID + `","seq":0,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":"` + validTurnID + `","agent":null,"type":"turn.anonymization.finished","data":{"turn_id":"` + validTurnID + `","status":"succeeded"}}`,
+		"null envelope turn":      `{"v":3,"id":"` + validEvtID + `","seq":1,"ts":"` + validTS + `","chat_id":"` + validChatID + `","turn_id":null,"agent":null,"type":"turn.anonymization.finished","data":{"turn_id":"` + validTurnID + `","status":"succeeded"}}`,
+		"agent present":           newAgentEnvelope("turn.anonymization.finished", `{"turn_id":"`+validTurnID+`","status":"succeeded"}`),
+	}
+	for name, raw := range invalid {
+		if err := validateRaw(t, sch, name, raw); err == nil {
+			t.Errorf("anonymization finished %s accepted, want rejection", name)
+		}
 	}
 }
 

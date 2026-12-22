@@ -1,6 +1,5 @@
 {
   "title": "Panoramica account",
-  "subtitle": "Profilo autenticato e stato della sessione corrente.",
   "loading": "Caricamento del profilo…",
   "account": {
     "title": "Identità",
@@ -21,10 +20,14 @@
       "active": "Attiva",
       "hint": "La sessione corrente è valida per questo account."
     },
+    "companyAdmin": {
+      "title": "Amministrazione aziendale",
+      "active": "Attiva",
+      "hint": "Sei amministratore di {company}."
+    },
     "globalAdmin": {
       "title": "Amministrazione globale",
       "active": "Attiva",
-      "inactive": "Non attiva",
       "hint": "Flag globale della piattaforma, separato dai ruoli aziendali."
     }
   },

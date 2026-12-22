@@ -302,6 +302,14 @@ func writeCronRemoteError(w http.ResponseWriter, err error) {
 		writeCronError(w, http.StatusConflict, "occurrence_scope_mismatch", "new-chat target is not empty")
 		return
 	}
+	if errors.Is(err, chat.ErrClientInferenceUnavailable) {
+		writeCronError(w, http.StatusConflict, "occurrence_not_deliverable", "target turn is bound to client inference")
+		return
+	}
+	if errors.Is(err, chat.ErrLocalDelegationUnavailable) {
+		writeCronError(w, http.StatusConflict, "occurrence_not_deliverable", "target turn is bound to a local delegation socket")
+		return
+	}
 	if errors.Is(err, chat.ErrDeliveryInboxFull) || errors.Is(err, chat.ErrDeliveryCancelled) || errors.Is(err, chat.ErrDraining) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		writeCronError(w, http.StatusServiceUnavailable, "delivery_unavailable", "cron delivery could not be admitted")
 		return

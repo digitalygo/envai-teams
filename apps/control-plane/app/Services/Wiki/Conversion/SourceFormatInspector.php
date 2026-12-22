@@ -11,7 +11,7 @@ final class SourceFormatInspector
     public function inspect(string $path, string $originalName): array
     {
         $bytes = filesize($path);
-        if ($bytes === false || $bytes > 1000000000) {
+        if ($bytes === false || $bytes > SourceUploadLimits::bytes(pathinfo($originalName, PATHINFO_EXTENSION), true)) {
             throw new ConversionException('upload_too_large');
         }
         $format = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));

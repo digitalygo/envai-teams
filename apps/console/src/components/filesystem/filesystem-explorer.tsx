@@ -28,10 +28,13 @@ import {
   skillFilePath,
   skillFileTemplate,
   validateFilePath,
+  validateWorkspaceCreatePath,
+  workspaceEntryLabel,
   type FileContentError,
   type FilePathError,
 } from '@/lib/filesystem/paths';
 import type { WorkspaceFile } from '@/lib/filesystem/schemas';
+import { isWorkspaceSkillDefinition } from '@/lib/filesystem/skill-frontmatter';
 import { CreateFileForm, type CreateFileMode } from './create-file-form';
 import { DirectoryListing } from './directory-listing';
 import { FileViewer } from './file-viewer';
@@ -146,6 +149,7 @@ export function FilesystemExplorer({
   const [createPath, setCreatePath] = useState('');
   const [createContentDraft, setCreateContentDraft] = useState('');
   const [skillName, setSkillName] = useState('');
+  const [skillDescription, setSkillDescription] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const currentKey = documentKey(scope, workspaceId, path);
   const activeRef = useRef(false);
@@ -179,7 +183,10 @@ export function FilesystemExplorer({
   const editorDirty = dirtyEditor !== null;
   const creationDirty =
     createMode !== null &&
-    (createPath.trim() !== '' || createContentDraft !== '' || skillName.trim() !== '');
+    (createPath.trim() !== '' ||
+      createContentDraft !== '' ||
+      skillName.trim() !== '' ||
+      skillDescription !== '');
   const dirty = editorDirty || creationDirty;
   const createMutation = useMutation<WorkspaceFile, ApiError, CreateFileVariables>({
     mutationFn: (variables) =>
@@ -204,6 +211,7 @@ export function FilesystemExplorer({
       setCreatePath('');
       setCreateContentDraft('');
       setSkillName('');
+      setSkillDescription('');
       setActionError(null);
     },
   });
@@ -295,22 +303,30 @@ export function FilesystemExplorer({
     () => ({ dirty, pending, confirmLeave: draftGuard.confirmLeave }),
     [dirty, pending, draftGuard],
   );
+  const wikiPagesLabel = t('wikiPages');
   const entries = useMemo(() => sortEntries(file?.entries), [file?.entries]);
   const visibleEntries = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('it');
     return query === ''
       ? entries
-      : entries.filter((entry) => entry.name.toLocaleLowerCase('it').includes(query));
-  }, [entries, search]);
+      : entries.filter(
+          (entry) =>
+            entry.name.toLocaleLowerCase('it').includes(query) ||
+            workspaceEntryLabel(entry.path, entry.name, wikiPagesLabel)
+              .toLocaleLowerCase('it')
+              .includes(query),
+        );
+  }, [entries, search, wikiPagesLabel]);
   const contentError =
     currentEditor === null || pathError !== null
       ? null
       : fileContentError(path, currentEditor.draft);
-  const createFilePathError = createMode === 'file' ? validateFilePath(createPath, false) : null;
+  const createFilePathError =
+    createMode === 'file' ? validateWorkspaceCreatePath(createPath) : null;
   const skillPath = skillFilePath(skillName);
   const createTemplate =
     createMode === 'skill'
-      ? skillFileTemplate(skillName)
+      ? skillFileTemplate(skillName, skillDescription)
       : createMode === 'memory'
         ? memoryFileTemplate()
         : createContentDraft;
@@ -361,6 +377,7 @@ export function FilesystemExplorer({
     setCreatePath('');
     setCreateContentDraft('');
     setSkillName('');
+    setSkillDescription('');
   }
 
   function closeCreate() {
@@ -371,6 +388,7 @@ export function FilesystemExplorer({
     setCreatePath('');
     setCreateContentDraft('');
     setSkillName('');
+    setSkillDescription('');
   }
 
   function submitCreate(event: FormEvent<HTMLFormElement>) {
@@ -380,7 +398,7 @@ export function FilesystemExplorer({
       pending ||
       createTargetPath === null ||
       createTargetPath === '' ||
-      validateFilePath(createTargetPath, false) !== null ||
+      validateWorkspaceCreatePath(createTargetPath) !== null ||
       createContentError !== null
     ) {
       return;
@@ -524,7 +542,7 @@ export function FilesystemExplorer({
                 className="rounded-sm text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 disabled={pending || index === breadcrumbs.length - 1}
               >
-                {crumb.label}
+                {workspaceEntryLabel(crumb.path, crumb.label, wikiPagesLabel)}
               </button>
             </span>
           ))}
@@ -583,6 +601,7 @@ export function FilesystemExplorer({
             canDelete={!isProtectedDirectory(file.path)}
             labels={{
               editor: t('editor.label'),
+              editorHint: isWorkspaceSkillDefinition(path) ? t('editor.skillHint') : undefined,
               readOnly: t('editor.readOnly'),
               save: t('actions.saveFile'),
               saving: t('actions.saving'),
@@ -596,6 +615,7 @@ export function FilesystemExplorer({
                 tooManyBytes: t('errors.content.tooManyBytes'),
                 tooManyLines: t('errors.content.tooManyLines'),
                 memoryTooLong: t('errors.content.memoryTooLong'),
+                skillDescriptionRequired: t('errors.content.skillDescriptionRequired'),
               },
             }}
           />
@@ -606,6 +626,17 @@ export function FilesystemExplorer({
             path={createPath}
             content={createTemplate}
             skillName={skillName}
+            skillDescription={skillDescription}
+            skillDescriptionError={
+              createMode === 'skill' && createContentError === 'skillDescriptionRequired'
+                ? t('errors.invalidSkillDescription')
+                : undefined
+            }
+            skillFileHint={
+              createMode === 'file' && isWorkspaceSkillDefinition(createPath)
+                ? t('editor.skillHint')
+                : undefined
+            }
             skillPath={skillPath}
             pathError={createFilePathError}
             contentError={createContentError}
@@ -613,6 +644,7 @@ export function FilesystemExplorer({
             onPathChange={setCreatePath}
             onContentChange={setCreateContentDraft}
             onSkillNameChange={setSkillName}
+            onSkillDescriptionChange={setSkillDescription}
             onSubmit={submitCreate}
             onCancel={closeCreate}
             labels={{
@@ -620,13 +652,19 @@ export function FilesystemExplorer({
               description: t(`create.${createMode}.description`),
               path: t('create.path'),
               skillName: t('create.skillName'),
+              skillDescription: t('create.skillDescription'),
+              skillDescriptionHint: t('create.skillDescriptionHint'),
               content: t('create.content'),
               template: t('create.template'),
               submit: t(
                 `actions.create${createMode === 'skill' ? 'Skill' : createMode === 'memory' ? 'Memory' : 'File'}`,
               ),
               cancel: t('actions.cancel'),
-              invalidPath: t('errors.invalidCreatePath'),
+              invalidPath: t(
+                createFilePathError === 'managedWiki'
+                  ? 'errors.managedWikiCreatePath'
+                  : 'errors.invalidCreatePath',
+              ),
               invalidSkillName: t('errors.invalidSkillName'),
               invalidContent:
                 createContentError === null ? '' : contentErrorMessage(createContentError, t),

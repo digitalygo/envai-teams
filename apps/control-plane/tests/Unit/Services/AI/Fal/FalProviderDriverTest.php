@@ -353,7 +353,8 @@ describe('FalProviderDriver polling', function (): void {
 
         $result = $driver->poll($record);
 
-        expect($result->payload['status'])->toBe('ERROR');
+        expect($result->payload['status'])->toBe('ERROR')
+            ->and($result->syntheticFailure)->toBeTrue();
     });
 
     it('returns ERROR when completed result has no valid image URLs', function (): void {
@@ -377,7 +378,29 @@ describe('FalProviderDriver polling', function (): void {
 
         $result = $driver->poll($record);
 
-        expect($result->payload['status'])->toBe('ERROR');
+        expect($result->payload['status'])->toBe('ERROR')
+            ->and($result->syntheticFailure)->toBeTrue();
+    });
+
+    it('marks genuine upstream ERROR poll as non-synthetic failure', function (): void {
+        Http::fake([
+            'queue.fal.run/fal-ai/nano-banana-2/requests/req-upstream-err/status' => Http::response([
+                'request_id' => 'req-upstream-err',
+                'status' => 'ERROR',
+                'error' => 'upstream_failed',
+            ], 200),
+        ]);
+
+        $driver = resolveFalDriver();
+
+        ['record' => $record] = makeFalPollingFixture(
+            requestOverrides: ['provider_job_id' => 'req-upstream-err'],
+        );
+
+        $result = $driver->poll($record);
+
+        expect($result->payload['status'])->toBe('ERROR')
+            ->and($result->syntheticFailure)->toBeFalse();
     });
 
     it('returns empty payload when no provider job id', function (): void {

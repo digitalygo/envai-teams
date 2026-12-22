@@ -3,6 +3,7 @@ package fakesystem
 import (
 	"context"
 	"path"
+	"strings"
 )
 
 type legacyIsolation struct{ base Filesystem }
@@ -13,7 +14,7 @@ func (f *legacyIsolation) Read(ctx context.Context, p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return nil, ErrReadOnly
 	}
 	return f.base.Read(ctx, clean)
@@ -23,7 +24,7 @@ func (f *legacyIsolation) Write(ctx context.Context, p string, data []byte) erro
 	if err != nil {
 		return err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return ErrReadOnly
 	}
 	return f.base.Write(ctx, clean, data)
@@ -33,7 +34,7 @@ func (f *legacyIsolation) Stat(ctx context.Context, p string) (FileInfo, error) 
 	if err != nil {
 		return FileInfo{}, err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return FileInfo{}, ErrReadOnly
 	}
 	return f.base.Stat(ctx, clean)
@@ -43,7 +44,7 @@ func (f *legacyIsolation) WriteWithReceipt(ctx context.Context, p string, data [
 	if err != nil {
 		return MutationReceipt{}, false, err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return MutationReceipt{}, false, ErrReadOnly
 	}
 	mutating, ok := f.base.(MutationFilesystem)
@@ -60,7 +61,7 @@ func (f *legacyIsolation) DeleteFile(ctx context.Context, p string) (MutationRec
 	if err != nil {
 		return MutationReceipt{}, err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return MutationReceipt{}, ErrReadOnly
 	}
 	mutating, ok := f.base.(MutationFilesystem)
@@ -74,7 +75,7 @@ func (f *legacyIsolation) List(ctx context.Context, p string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if IsManagedNamespace(clean) {
+	if isWorkspaceWikiPath(clean) {
 		return nil, ErrReadOnly
 	}
 	entries, err := f.base.List(ctx, clean)
@@ -83,7 +84,7 @@ func (f *legacyIsolation) List(ctx context.Context, p string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, entry := range entries {
-		if !IsManagedNamespace(path.Join(clean, entry.Name)) {
+		if !isWorkspaceWikiPath(path.Join(clean, entry.Name)) {
 			out = append(out, entry)
 		}
 	}
@@ -91,4 +92,8 @@ func (f *legacyIsolation) List(ctx context.Context, p string) ([]Entry, error) {
 }
 func (f *legacyIsolation) EnsureWorkspace(ctx context.Context) error {
 	return f.base.EnsureWorkspace(ctx)
+}
+
+func isWorkspaceWikiPath(path string) bool {
+	return path == WikiDir || strings.HasPrefix(path, WikiDir+"/")
 }

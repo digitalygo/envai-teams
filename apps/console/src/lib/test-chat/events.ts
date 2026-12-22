@@ -70,6 +70,152 @@ const billingCreditFields = {
   currency: billingCurrencySchema,
 };
 
+const DICTIONARY_MAX_PROPERTIES = 10_000;
+const DICTIONARY_MAX_CODEPOINTS = 4096;
+const DICTIONARY_MAX_AGGREGATE_CODEPOINTS = 1_048_576;
+const DICTIONARY_PLACEHOLDER_SOURCE =
+  '\\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\\]';
+const DICTIONARY_KEY_REGEX = new RegExp(`^${DICTIONARY_PLACEHOLDER_SOURCE}$`);
+const DICTIONARY_PLACEHOLDER_TEST_REGEX = new RegExp(DICTIONARY_PLACEHOLDER_SOURCE);
+const DICTIONARY_PLACEHOLDER_GLOBAL_REGEX = new RegExp(DICTIONARY_PLACEHOLDER_SOURCE, 'g');
+
+function codePointLength(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function isValidDictionaryOriginal(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  if (value.length < 1 || value.length > DICTIONARY_MAX_CODEPOINTS * 2) {
+    return false;
+  }
+  if (value.length <= DICTIONARY_MAX_CODEPOINTS) {
+    return true;
+  }
+  return codePointLength(value) <= DICTIONARY_MAX_CODEPOINTS;
+}
+
+function isValidDictionary(value: unknown): value is Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length > DICTIONARY_MAX_PROPERTIES) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  let aggregateCodepoints = 0;
+  for (const key of keys) {
+    const original = record[key];
+    if (!DICTIONARY_KEY_REGEX.test(key) || !isValidDictionaryOriginal(original)) {
+      return false;
+    }
+    aggregateCodepoints += codePointLength(original);
+    if (aggregateCodepoints > DICTIONARY_MAX_AGGREGATE_CODEPOINTS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export const dictionarySchema = z.custom<Record<string, string>>(isValidDictionary);
+const dictionaryDeltaSchema = dictionarySchema;
+
+export const maximumRevealRenderedChars = 1_048_576;
+
+export function hasKnownPlaceholders(text: string): boolean {
+  return DICTIONARY_PLACEHOLDER_TEST_REGEX.test(text);
+}
+
+export function restorePlaceholders(text: string, dictionary: Record<string, string>): string {
+  if (text === '' || !hasKnownPlaceholders(text)) {
+    return text;
+  }
+  return text.replace(DICTIONARY_PLACEHOLDER_GLOBAL_REGEX, (placeholder) =>
+    Object.hasOwn(dictionary, placeholder) ? (dictionary[placeholder] ?? placeholder) : placeholder,
+  );
+}
+
+export function pickUsedDictionaryEntries(
+  texts: readonly string[],
+  dictionary: Record<string, string>,
+): Record<string, string> {
+  const minimized: Record<string, string> = {};
+  for (const text of texts) {
+    if (text === '' || !hasKnownPlaceholders(text)) {
+      continue;
+    }
+    const regex = new RegExp(DICTIONARY_PLACEHOLDER_SOURCE, 'g');
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const placeholder = match[0];
+      if (Object.hasOwn(dictionary, placeholder) && !Object.hasOwn(minimized, placeholder)) {
+        minimized[placeholder] = dictionary[placeholder]!;
+      }
+    }
+  }
+  return minimized;
+}
+
+export function measureRestoredLength(text: string, dictionary: Record<string, string>): number {
+  if (text === '' || !hasKnownPlaceholders(text)) {
+    return text.length;
+  }
+  let total = 0;
+  let lastIndex = 0;
+  const regex = new RegExp(DICTIONARY_PLACEHOLDER_SOURCE, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    total += match.index - lastIndex;
+    const placeholder = match[0];
+    const replacement = Object.hasOwn(dictionary, placeholder)
+      ? (dictionary[placeholder] ?? placeholder)
+      : placeholder;
+    total += replacement.length;
+    if (total > maximumRevealRenderedChars) {
+      return total;
+    }
+    lastIndex = regex.lastIndex;
+  }
+  total += text.length - lastIndex;
+  return total;
+}
+
+export function isTurnRevealExpansionWithinLimit(
+  input: string,
+  assistant: string | null,
+  dictionary: Record<string, string>,
+): boolean {
+  const inputLength = measureRestoredLength(input, dictionary);
+  if (inputLength > maximumRevealRenderedChars) {
+    return false;
+  }
+  if (assistant === null || assistant === '') {
+    return true;
+  }
+  const assistantLength = measureRestoredLength(assistant, dictionary);
+  return (
+    assistantLength <= maximumRevealRenderedChars &&
+    inputLength + assistantLength <= maximumRevealRenderedChars
+  );
+}
+
 const compactingFields = {
   turn_id: turnId.optional(),
   reason: z.string().optional(),
@@ -89,6 +235,16 @@ const eventDataSchemas = {
   'turn.completed': z.object({ ...terminalFields, finish_reason: z.string() }),
   'turn.cancelled': z.object({ ...terminalFields, reason: z.string() }),
   'turn.failed': z.object({ ...terminalFields, code: z.string(), message: z.string() }),
+  'turn.dictionary.delta': z
+    .strictObject({
+      turn_id: turnId,
+      dictionary_revision: nonnegativeInteger,
+      dictionary_delta: dictionaryDeltaSchema,
+    })
+    .transform(({ turn_id, dictionary_revision }) => ({
+      turn_id,
+      dictionary_revision,
+    })),
   'turn.steered': z.object({
     turn_id: turnId,
     text: z.string(),
@@ -221,7 +377,9 @@ export function parseChatEvent(value: unknown): ChatEvent {
     if (event.seq === 0) {
       throw new ChatTransportError('protocol');
     }
-    return { ...event, kind: 'unknown' };
+    const safeData = { ...event.data };
+    delete safeData.dictionary_delta;
+    return { ...event, kind: 'unknown', data: safeData };
   }
   const kind = event.type as EventKind;
   const data = eventDataSchemas[kind].safeParse(event.data);

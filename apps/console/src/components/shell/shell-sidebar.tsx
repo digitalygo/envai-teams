@@ -4,12 +4,15 @@ import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  Activity,
   ChartNoAxesCombined,
   Bot,
   FileText,
   FolderOpen,
+  Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
+  Layers,
   ListFilter,
   Network,
   Receipt,
@@ -27,9 +30,12 @@ import { cn } from '@/lib/cn';
 const navigationIcons = {
   panoramica: LayoutDashboard,
   attivita: ChartNoAxesCombined,
+  chiamate: Activity,
   eventi: ListFilter,
+  immagini: ImageIcon,
   team: Network,
   agenti: Bot,
+  modelli: Layers,
   skills: FileText,
   workspace: FolderOpen,
   apikeys: KeyRound,
@@ -39,7 +45,11 @@ const navigationIcons = {
 
 function isActivePath(pathname: string, href: string): boolean {
   const normalized = normalizeConsolePath(pathname);
-  return normalized === href || (href === '/activity' && normalized.startsWith('/activity/'));
+  return (
+    normalized === href ||
+    (href === '/activity' && normalized.startsWith('/activity/')) ||
+    (href === '/images' && normalized.startsWith('/images/'))
+  );
 }
 
 type ShellNavProps = {
@@ -59,7 +69,7 @@ export function ShellNav({ user }: ShellNavProps) {
   return (
     <nav
       aria-label={t('nav.label')}
-      className="-mx-1 flex gap-1 overflow-x-auto px-1 py-1 lg:mx-0 lg:flex-col lg:gap-1 lg:overflow-x-visible lg:px-0 lg:py-0"
+      className="-mx-1 flex gap-1 overflow-x-auto px-1 py-1 lg:mx-0 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:px-0 lg:py-0"
     >
       {managementNavGroups.map((group) => {
         const items = group.scope === 'company' && !companySectionVisible ? [] : group.items;
@@ -70,13 +80,15 @@ export function ShellNav({ user }: ShellNavProps) {
           <div
             key={group.id}
             className={cn(
-              'flex shrink-0 items-center gap-1 lg:flex-col lg:items-stretch',
+              'flex shrink-0 items-center gap-1 lg:flex-col lg:items-stretch lg:gap-0.5',
               group.id !== 'project' && 'lg:mt-5',
             )}
           >
-            <p className="hidden px-3 text-xs font-normal tracking-wider text-ink-muted uppercase lg:block">
-              {t(`nav.${group.label}`)}
-            </p>
+            {group.scope === 'company' && (
+              <p className="hidden px-3 text-xs font-normal tracking-wider text-ink-muted uppercase lg:block">
+                {t('nav.companyLabel')}
+              </p>
+            )}
             {items.map((item) => {
               const label = t(`nav.${item.id}`);
               const Icon = navigationIcons[item.id];
@@ -94,7 +106,7 @@ export function ShellNav({ user }: ShellNavProps) {
                   onClick={guardNavigationClick}
                   aria-current={active ? 'page' : undefined}
                   className={cn(
-                    'flex min-h-11 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:justify-start lg:gap-3 lg:px-3',
+                    'flex min-h-11 min-w-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-normal transition-colors duration-150 sm:text-sm lg:min-h-[34.75px] lg:justify-start lg:gap-3 lg:px-3 lg:py-1.5 lg:leading-[22.75px]',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface',
                     active
                       ? 'bg-accent-soft text-accent-strong'

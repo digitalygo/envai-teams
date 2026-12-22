@@ -97,9 +97,17 @@ describe('project settings view', () => {
       await screen.findByRole('heading', { level: 1, name: settingsMessages.project.title }),
     ).toBeInTheDocument();
     expect(await screen.findByText('50,00 €')).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 2, name: settingsMessages.project.limitTitle }),
-    ).toBeInTheDocument();
+    const limitTitle = screen.getByRole('heading', {
+      level: 2,
+      name: settingsMessages.project.limitTitle,
+    });
+    const limitEdit = screen.getByRole('button', { name: billingMessages.limits.editAction });
+    expect(limitTitle.parentElement).toContainElement(limitEdit);
+    const deletion = settingsMessages.project.deletion;
+    const deleteTitle = screen.getByRole('heading', { level: 2, name: deletion.title });
+    expect(deleteTitle.parentElement).toContainElement(
+      screen.getByRole('button', { name: deletion.action }),
+    );
     expect(projectLimitReads(mock)).toHaveLength(1);
     expect(walletOrKeyRequests(mock.requests)).toHaveLength(0);
     await waitFor(() =>

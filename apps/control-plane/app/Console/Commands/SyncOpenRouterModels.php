@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Services\ModelCatalog\CuratedOpenRouterCatalog;
 use App\Services\ModelCatalog\Data\ModelCatalogSnapshot;
 use App\Services\ModelCatalog\Exceptions\ModelCatalogSyncException;
+use App\Services\ModelCatalog\GitHubModelCatalogClient;
 use App\Services\ModelCatalog\ModelCatalogReconciler;
 use App\Services\ModelCatalog\ModelCatalogSnapshotFactory;
 use App\Services\ModelCatalog\OpenRouterModelCatalogClient;
@@ -16,19 +18,23 @@ final class SyncOpenRouterModels extends Command
 {
     protected $signature = 'models:sync-openrouter';
 
-    protected $description = 'Synchronize the LLM catalog from the account-scoped OpenRouter model list.';
+    protected $description = 'Synchronize curated Envai models against account-scoped OpenRouter capabilities.';
 
     public function handle(): int
     {
         $client = OpenRouterModelCatalogClient::fromConfig();
+        $repository = GitHubModelCatalogClient::fromConfig();
+        $curated = new CuratedOpenRouterCatalog;
         $factory = new ModelCatalogSnapshotFactory;
         $reconciler = ModelCatalogReconciler::fromConfig();
+        $fetchSnapshot = function () use ($client, $repository, $curated, $factory): ModelCatalogSnapshot {
+            $upstream = $client->fetch();
+
+            return $factory->create($curated->curate($repository->fetch(), $upstream, $client->fetchEndpoints(...)));
+        };
 
         try {
-            $result = $reconciler->reconcile(
-                fn (): ModelCatalogSnapshot => $factory->create($client->fetch()),
-                fn (): ModelCatalogSnapshot => $factory->create($client->fetch()),
-            );
+            $result = $reconciler->reconcile($fetchSnapshot, $fetchSnapshot);
         } catch (ModelCatalogSyncException $exception) {
             $this->error('Model catalog sync failed: '.$exception->getMessage());
 

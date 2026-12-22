@@ -27,6 +27,7 @@ final class ModelCatalogReconciler
         'context_length',
         'max_completion_tokens',
         'pricing',
+        'catalog_metadata',
         'architecture',
         'supported_parameters',
         'default_parameters',
@@ -51,7 +52,7 @@ final class ModelCatalogReconciler
     public static function fromConfig(): self
     {
         return new self(
-            (int) config('envai.model_catalog.shrink_threshold_percent', 20),
+            (int) config('envai.model_catalog.shrink_threshold_percent', 95),
             (string) config('envai.model_catalog.lock_key', 'envai:model-catalog:openrouter-sync'),
             (int) config('envai.model_catalog.lock_seconds', 900),
         );
@@ -179,6 +180,7 @@ final class ModelCatalogReconciler
             'context_length' => $entry->contextLength,
             'max_completion_tokens' => $entry->maxCompletionTokens,
             'pricing' => $this->encode($entry->pricing),
+            'catalog_metadata' => $this->encode($entry->catalogMetadata),
             'architecture' => $this->encode($entry->architecture),
             'supported_parameters' => $this->encode($entry->supportedParameters),
             'default_parameters' => $this->encode($entry->defaultParameters),

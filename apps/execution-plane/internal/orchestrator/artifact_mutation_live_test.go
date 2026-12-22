@@ -48,7 +48,7 @@ func TestArtifactLifecycleAgainstLiveFFSFixture(t *testing.T) {
 		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/live.md","content":"live one\n"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "w2", Name: "write", Arguments: `{"path":"/artifact/live.md","content":"live two\n"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "r1", Name: "read", Arguments: `{"path":"/artifact/live.md"}`}),
-		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: "delete_artifact", Arguments: `{"path":"/artifact/live.md"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "d1", Name: deleteWorkspaceFileToolName, Arguments: `{"path":"/artifact/live.md"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "r_absent", Name: "read", Arguments: `{"path":"/artifact/live.md"}`}),
 		respondUsage("", 1, 1, ToolCall{ID: "w3", Name: "write", Arguments: `{"path":"/artifact/live.md","content":"live three\n"}`}),
 		respondUsage("finished", 1, 1),

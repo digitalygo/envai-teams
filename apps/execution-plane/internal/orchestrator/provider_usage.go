@@ -68,8 +68,23 @@ func (c *OpenRouterClient) finishUsage(ctx context.Context, intent usage.Intent,
 		return
 	}
 	observation := usage.Observation{Status: "completed", RequestID: response.RequestID, Model: response.Model, InputTokens: response.InputTokensObserved, OutputTokens: response.OutputTokensObserved, Cost: response.ProviderCost, FinishedAt: time.Now().UTC()}
+	if response.CachedReadTokensObserved != nil || response.CachedWriteTokensObserved != nil {
+		observation.Units = map[string]any{
+			"input_tokens":  response.InputTokensObserved,
+			"output_tokens": response.OutputTokensObserved,
+		}
+		if response.CachedReadTokensObserved != nil {
+			observation.Units["cached_read_tokens"] = *response.CachedReadTokensObserved
+		}
+		if response.CachedWriteTokensObserved != nil {
+			observation.Units["cached_write_tokens"] = *response.CachedWriteTokensObserved
+		}
+	}
 	if observation.Cost != nil {
 		observation.Currency = "USD"
+	}
+	if *callErr == nil && response.RequestID != "" {
+		observation.ServingProvider = response.servingProvider
 	}
 	if *callErr != nil {
 		observation.Status = "outcome_unknown"
@@ -145,6 +160,12 @@ func (c *OpenRouterClient) SetUsageRecorder(recorder usage.Recorder, account str
 }
 
 func applyWireUsage(response *ProviderResponse, wire wireUsage) {
+	if wire.CachedReadTokens != nil {
+		response.CachedReadTokensObserved = wire.CachedReadTokens
+	}
+	if wire.CachedWriteTokens != nil {
+		response.CachedWriteTokensObserved = wire.CachedWriteTokens
+	}
 	if wire.PromptTokens != nil {
 		response.PromptTokens = *wire.PromptTokens
 		response.InputTokensObserved = wire.PromptTokens
@@ -171,6 +192,10 @@ func (w *wireUsage) UnmarshalJSON(data []byte) error {
 		PromptTokens     *int        `json:"prompt_tokens"`
 		CompletionTokens *int        `json:"completion_tokens"`
 		Cost             json.Number `json:"cost"`
+		PromptDetails    struct {
+			CachedTokens     json.RawMessage `json:"cached_tokens"`
+			CacheWriteTokens json.RawMessage `json:"cache_write_tokens"`
+		} `json:"prompt_tokens_details"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return err
@@ -178,6 +203,9 @@ func (w *wireUsage) UnmarshalJSON(data []byte) error {
 	w.PromptTokens = parsed.PromptTokens
 	w.CompletionTokens = parsed.CompletionTokens
 	w.ExactCost = parsed.Cost
+	w.Cost = nil
+	w.CachedReadTokens = optionalUsageCount(parsed.PromptDetails.CachedTokens)
+	w.CachedWriteTokens = optionalUsageCount(parsed.PromptDetails.CacheWriteTokens)
 	if parsed.Cost != "" {
 		number, err := parsed.Cost.Float64()
 		if err != nil {
@@ -186,4 +214,12 @@ func (w *wireUsage) UnmarshalJSON(data []byte) error {
 		w.Cost = &number
 	}
 	return nil
+}
+
+func optionalUsageCount(raw json.RawMessage) *int {
+	var count *int
+	if json.Unmarshal(raw, &count) != nil || count == nil || *count < 0 {
+		return nil
+	}
+	return count
 }

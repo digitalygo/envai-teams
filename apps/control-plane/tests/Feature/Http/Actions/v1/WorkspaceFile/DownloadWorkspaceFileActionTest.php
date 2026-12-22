@@ -17,9 +17,9 @@ describe('Download workspace file endpoint', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
         $content = "# Guide\n\nSome markdown body.";
-        $fake = new FakeFilesystemHttpFake([$prefix.'/wiki/page.md' => $content], [$prefix, $prefix.'/wiki']);
+        $fake = new FakeFilesystemHttpFake([$prefix.'/docs/page.md' => $content], [$prefix, $prefix.'/docs']);
 
-        $response = $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki/page.md");
+        $response = $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/docs/page.md");
 
         $response
             ->assertOk()
@@ -30,7 +30,7 @@ describe('Download workspace file endpoint', function (): void {
 
         expect($response->content())->toBe($content);
 
-        $fake->assertBinaryRequested($prefix.'/wiki/page.md');
+        $fake->assertBinaryRequested($prefix.'/docs/page.md');
         $fake->assertCommandNotSent('read_file');
     });
 
@@ -69,9 +69,9 @@ describe('Download workspace file endpoint', function (): void {
     it('sanitizes unsafe characters from the attachment filename', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        new FakeFilesystemHttpFake([$prefix.'/wiki/we"ird.md' => '# Weird'], [$prefix, $prefix.'/wiki']);
+        new FakeFilesystemHttpFake([$prefix.'/docs/we"ird.md' => '# Weird'], [$prefix, $prefix.'/docs']);
 
-        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki/we%22ird.md")
+        $this->actingAs($user)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/docs/we%22ird.md")
             ->assertOk()
             ->assertHeader('Content-Disposition', 'attachment; filename="weird.md"');
     });
@@ -142,7 +142,7 @@ describe('Download workspace file endpoint', function (): void {
     it('returns 401 for unauthenticated requests', function (): void {
         new FakeFilesystemHttpFake;
 
-        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files/download?path=/wiki/page.md')
+        $this->getJson('/api/v1/workspaces/wsp_'.Str::ulid().'/files/download?path=/docs/page.md')
             ->assertStatus(401)
             ->assertJsonPath('error.type', 'unauthenticated');
     });
@@ -168,7 +168,7 @@ describe('Download workspace file endpoint', function (): void {
         $intruder = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($intruder)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/wiki/page.md")
+        $this->actingAs($intruder)->get("/api/v1/workspaces/{$workspace->getKey()}/files/download?path=/docs/page.md")
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 
@@ -180,7 +180,7 @@ describe('Download workspace file endpoint', function (): void {
         $user = User::factory()->create();
         $fake = new FakeFilesystemHttpFake;
 
-        $this->actingAs($user)->get('/api/v1/workspaces/wsp_'.Str::ulid().'/files/download?path=/wiki/page.md')
+        $this->actingAs($user)->get('/api/v1/workspaces/wsp_'.Str::ulid().'/files/download?path=/docs/page.md')
             ->assertNotFound()
             ->assertJsonPath('error.type', 'not_found');
 

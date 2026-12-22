@@ -344,7 +344,7 @@ func TestExplicitModelAttachmentContextErrorIsPreserved(t *testing.T) {
 		if request.Model != nil {
 			model = *request.Model
 		}
-		return attachments.Prepared{ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, Model: model, TurnID: "cmpl_attachment", Message: request.Message, Input: strings.Repeat("x", 130000), Manifest: []attachments.Manifest{{ID: "file"}}, NativeTasks: request.NativeTasks}, nil
+		return attachments.Prepared{ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, Model: model, TurnID: "cmpl_attachment", Message: request.Message, Input: strings.Repeat("x", 600000), Manifest: []attachments.Manifest{{ID: "file"}}, NativeTasks: request.NativeTasks}, nil
 	})
 	response := selectionRequest(a, `{"message":"read","model":"vendor/exact"}`, "stable", "key_test")
 	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), `"code":"attachment_context_limit_exceeded"`) {

@@ -79,9 +79,48 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	if err = tx.QueryRow(ctx, `SELECT id FROM ai_usage_scopes WHERE origin_type=$1 AND origin_id=$2 AND project_id=$3 AND api_key_id=$4 AND workspace_id=$5 FOR UPDATE`, intent.Scope.OriginType, intent.Scope.OriginID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID).Scan(&lockedScope); err != nil {
 		return err
 	}
-	var lockedInvocation, lockedStatus, lockedErrorCode, lockedRequestID string
-	if err = tx.QueryRow(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,'') FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`, intent.ID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID, intent.Scope.OriginType, intent.Scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).Scan(&lockedInvocation, &lockedStatus, &lockedErrorCode, &lockedRequestID); err != nil {
+	var lockedInvocation, lockedStatus, lockedErrorCode, lockedRequestID, lockedModel string
+	var lockedPreDispatchDenial bool
+	if err = tx.QueryRow(ctx, `SELECT id,status,COALESCE(error_code,''),COALESCE(provider_request_id,''),COALESCE(resolved_model,''),COALESCE(metadata->'billing_denied_before_submission'='true'::jsonb,false) FROM ai_invocations WHERE id=$1 AND project_id=$2 AND api_key_id=$3 AND workspace_id=$4 AND origin_type=$5 AND origin_id=$6 AND attempt_id=$7 AND provider=$8 AND provider_account=$9 AND requested_model=$10 FOR UPDATE`, intent.ID, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID, intent.Scope.OriginType, intent.Scope.OriginID, intent.AttemptID, intent.Provider, intent.Account, intent.Model).Scan(&lockedInvocation, &lockedStatus, &lockedErrorCode, &lockedRequestID, &lockedModel, &lockedPreDispatchDenial); err != nil {
 		return err
+	}
+	if observed.BillingDeniedBeforeSubmission {
+		if observed.Status != "failed" || observed.ErrorCode != ErrorCodeBillingDenied || !observed.withoutProviderEvidence() {
+			return ErrObservationConflict
+		}
+		if lockedRequestID != "" || lockedModel != "" {
+			return ErrObservationConflict
+		}
+		var hasObservation bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM usage_cost_observations WHERE invocation_id=$1)`, intent.ID).Scan(&hasObservation); err != nil {
+			return err
+		}
+		if hasObservation {
+			return ErrObservationConflict
+		}
+		if lockedPreDispatchDenial {
+			if lockedStatus != observed.Status || lockedErrorCode != observed.ErrorCode {
+				return ErrObservationConflict
+			}
+			return tx.Commit(ctx)
+		}
+		if lockedStatus != "prepared" && lockedStatus != "submitting" {
+			return ErrObservationConflict
+		}
+		tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET status=$2,error_code=$3,metadata=metadata||'{"billing_denied_before_submission":true}'::jsonb,finished_at=$4,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND project_id=$5 AND api_key_id=$6 AND workspace_id=$7`, intent.ID, observed.Status, observed.ErrorCode, observed.FinishedAt, intent.Scope.ProjectID, intent.Scope.APIKeyID, intent.Scope.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrUntracked
+		}
+		if err := closeScopeAfterFinish(ctx, tx, intent.Scope); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if lockedPreDispatchDenial {
+		return ErrObservationConflict
 	}
 	payload, err := json.Marshal(observed)
 	if err != nil {
@@ -142,6 +181,16 @@ func (r *PGRecorder) Finish(ctx context.Context, intent Intent, observed Observa
 	if tag.RowsAffected() != 1 {
 		return ErrUntracked
 	}
+	// The serving provider is provenance only; it cannot change the billing adapter.
+	if status == "completed" && observed.RequestID != "" && observed.ServingProvider != "" {
+		tag, err := tx.Exec(ctx, `UPDATE ai_invocations SET metadata=metadata||jsonb_build_object('serving_provider',$2::text) WHERE id=$1`, intent.ID, observed.ServingProvider)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrUntracked
+		}
+	}
 	provenance, reason := "unknown", "provider_cost_missing"
 	if observed.Cost != nil {
 		provenance, reason = "provider_reported", ""
@@ -161,6 +210,9 @@ func invocationMetadata(intent Intent) []byte {
 	if intent.RouteProvider != "" && intent.UpstreamModel != "" && intent.UpstreamModel != intent.Model {
 		metadata["route_provider"] = intent.RouteProvider
 		metadata["upstream_model"] = intent.UpstreamModel
+	}
+	if intent.ReasoningEffort != "" {
+		metadata["reasoning_effort"] = intent.ReasoningEffort
 	}
 	payload, _ := json.Marshal(metadata)
 	return payload

@@ -130,7 +130,7 @@ func TestChatArtifactMutationATPLiveReplayLegacyAndManualUnchanged(t *testing.T)
 			toolCallResponse("w1", "write", `{"path":"/artifact/live.md","content":"v1"}`),
 			toolCallResponse("w2", "write", `{"path":"/artifact/live.md","content":"v2"}`),
 			toolCallResponse("r1", "register_artifact", `{"path":"/artifact/live.md"}`),
-			toolCallResponse("d1", "delete_artifact", `{"path":"/artifact/live.md"}`),
+			toolCallResponse("d1", "delete_file", `{"path":"/artifact/live.md"}`),
 			textResponse("child done"),
 		},
 	}
@@ -222,7 +222,7 @@ func TestChatArtifactMutationDetachedNestedProjection(t *testing.T) {
 		},
 		child: []orchestrator.ProviderResponse{
 			toolCallResponse("w1", "write", `{"path":"/artifact/bg.md","content":"bg"}`),
-			toolCallResponse("d1", "delete_artifact", `{"path":"/artifact/bg.md"}`),
+			toolCallResponse("d1", "delete_file", `{"path":"/artifact/bg.md"}`),
 			textResponse("bg done"),
 		},
 	}

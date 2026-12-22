@@ -122,16 +122,18 @@ func (p *projectSkillsProbeProvider) Chat(ctx context.Context, model string, mes
 			for _, tool := range tools {
 				available[tool.Name] = true
 			}
-			for _, required := range []string{"skill_read", "skill_list", "read"} {
+			for _, required := range []string{"skill_read", "read"} {
 				if !available[required] {
 					return ProviderResponse{}, fmt.Errorf("child tools missing %s", required)
 				}
 			}
+			if available["skill_list"] || available["skill_write"] {
+				return ProviderResponse{}, fmt.Errorf("retired skill tool was advertised")
+			}
 			return response(AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{
-				{ID: "project-skill", Name: "skill_read", Arguments: `{"name":"shared"}`},
+				{ID: "project-skill", Name: "skill_read", Arguments: `{"title":"shared"}`},
 				{ID: "workspace-skill", Name: "read", Arguments: `{"path":"/skills/workspace-only"}`},
 				{ID: "host-skill", Name: "read", Arguments: `{"path":"/skills/host-only"}`},
-				{ID: "skill-list", Name: "skill_list", Arguments: `{}`},
 			}})
 		}
 		results := make(map[string]string)
@@ -142,12 +144,12 @@ func (p *projectSkillsProbeProvider) Chat(ctx context.Context, model string, mes
 			project:   results["project-skill"],
 			workspace: results["workspace-skill"],
 			host:      results["host-skill"],
-			listing:   results["skill-list"],
+			listing:   firstSystem(providerCall{messages: messages}),
 		}
 		p.mu.Lock()
 		p.observations[scope.ChatID] = observation
 		p.mu.Unlock()
-		return response(AssistantMessage{Role: "assistant", Content: observation.project + "|" + observation.workspace + "|" + observation.host + "|" + observation.listing})
+		return response(AssistantMessage{Role: "assistant", Content: observation.project + "|" + observation.workspace + "|" + observation.host})
 	default:
 		return ProviderResponse{}, fmt.Errorf("unexpected provider purpose %q", scope.Purpose)
 	}
@@ -280,8 +282,8 @@ func TestRuntimeProjectSkillsShareTurnAndIsolateProjectsAndWorkspaces(t *testing
 		if observation.host != check.host {
 			t.Errorf("%s host skill = %q, want %q", check.chatID, observation.host, check.host)
 		}
-		if strings.Count(observation.listing, "shared (readonly, project)") != 1 {
-			t.Errorf("%s project listing = %q, want one readonly project entry", check.chatID, observation.listing)
+		if strings.Count(observation.listing, `"title":"shared"`) != 1 {
+			t.Errorf("%s project listing = %q, want one project entry", check.chatID, observation.listing)
 		}
 		if strings.Contains(observation.listing, "workspace collision") {
 			t.Errorf("%s listing leaked workspace collision content", check.chatID)
@@ -297,7 +299,7 @@ func TestRuntimeProjectSkillsShareTurnAndIsolateProjectsAndWorkspaces(t *testing
 
 func TestRuntimeProjectSkillSnapshotsRefreshOnNextTurn(t *testing.T) {
 	resolver := newProjectSkillsTestResolver()
-	resolver.setSkills("prj_alpha", fakesystem.ProjectSkill{Name: "shared", Content: []byte("project version one")})
+	resolver.setSkills("prj_alpha", fakesystem.ProjectSkill{Name: "shared", Description: "version one metadata", Content: []byte("project version one")})
 	provider := newProjectSkillsProbeProvider()
 	provider.onParentCall = func(chatID string, call int) {
 		if call != 1 {
@@ -305,7 +307,7 @@ func TestRuntimeProjectSkillSnapshotsRefreshOnNextTurn(t *testing.T) {
 		}
 		switch chatID {
 		case "cht_snapshot_one":
-			resolver.setSkills("prj_alpha", fakesystem.ProjectSkill{Name: "shared", Content: []byte("project version two")})
+			resolver.setSkills("prj_alpha", fakesystem.ProjectSkill{Name: "shared", Description: "version two metadata", Content: []byte("project version two")})
 		case "cht_snapshot_two":
 			resolver.setSkills("prj_alpha")
 		}
@@ -327,6 +329,15 @@ func TestRuntimeProjectSkillSnapshotsRefreshOnNextTurn(t *testing.T) {
 	} {
 		if got := provider.observation(chatID).project; got != want {
 			t.Errorf("%s skill = %q, want %q", chatID, got, want)
+		}
+	}
+	for chatID, want := range map[string]string{
+		"cht_snapshot_one":   "version one metadata",
+		"cht_snapshot_two":   "version two metadata",
+		"cht_snapshot_three": "Workspace procedure.",
+	} {
+		if got := provider.observation(chatID).listing; !strings.Contains(got, want) {
+			t.Errorf("%s catalog missing %q: %s", chatID, want, got)
 		}
 	}
 	if resolver.callCount("prj_alpha") != 3 {
@@ -385,6 +396,7 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 	team.Members[0].Agent.CanWriteSkills = true
 	resolver.team = team
 	resolver.defaults = map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}
+	updatedSkill := "---\ndescription: When updating workspace skills.\n---\nworkspace updated"
 	provider := newFakeProvider(
 		[]providerHandler{
 			respondUsage("", 1, 1, delegateCall("delegate", "Edit skills", "Try project and workspace writes", "researcher", "", false)),
@@ -393,23 +405,22 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 		[]providerHandler{
 			respondUsage("", 1, 1,
 				ToolCall{ID: "write-project", Name: "write", Arguments: `{"path":"/skills/guide","content":"generic overwrite"}`},
-				ToolCall{ID: "skill-write-project", Name: "skill_write", Arguments: `{"name":"guide","content":"dedicated overwrite"}`},
-				ToolCall{ID: "write-workspace", Name: "write", Arguments: `{"path":"/skills/workspace-only","content":"workspace updated"}`},
+				ToolCall{ID: "skill-write-project", Name: "skill_write", Arguments: `{"title":"guide","content":"dedicated overwrite"}`},
+				workspaceCall("write-workspace", "write", map[string]string{"path": "/skills/workspace-only", "content": updatedSkill}),
 			),
 			func(_ context.Context, call providerCall) (ProviderResponse, error) {
 				results := toolResultsByCallID(call)
 				if !strings.Contains(results["write-project"], "Read-only file system") {
 					return ProviderResponse{}, fmt.Errorf("generic write result = %q, want read-only", results["write-project"])
 				}
-				if !strings.Contains(results["skill-write-project"], `"error":"read_only"`) {
-					return ProviderResponse{}, fmt.Errorf("skill_write result = %q, want read_only", results["skill-write-project"])
+				if !strings.Contains(results["skill-write-project"], `"error":"permission_denied"`) {
+					return ProviderResponse{}, fmt.Errorf("skill_write result = %q, want permission_denied", results["skill-write-project"])
 				}
 				if results["write-workspace"] != "" {
 					return ProviderResponse{}, fmt.Errorf("workspace write result = %q, want success", results["write-workspace"])
 				}
 				return ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{
-					{ID: "read-project", Name: "skill_read", Arguments: `{"name":"guide"}`},
-					{ID: "read-list", Name: "skill_list", Arguments: `{}`},
+					{ID: "read-project", Name: "skill_read", Arguments: `{"title":"guide"}`},
 				}}}, nil
 			},
 			func(_ context.Context, call providerCall) (ProviderResponse, error) {
@@ -417,8 +428,8 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 				if results["read-project"] != "fixed project content" {
 					return ProviderResponse{}, fmt.Errorf("project skill after rejected writes = %q", results["read-project"])
 				}
-				if strings.Count(results["read-list"], "guide (readonly, project)") != 1 {
-					return ProviderResponse{}, fmt.Errorf("skill listing = %q", results["read-list"])
+				if strings.Count(firstSystem(call), `"title":"guide"`) != 1 {
+					return ProviderResponse{}, fmt.Errorf("initial skill catalog = %q", firstSystem(call))
 				}
 				return ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "done"}}, nil
 			},
@@ -442,7 +453,7 @@ func TestRuntimeProjectAndWorkspaceSkillWritesRemainDistinct(t *testing.T) {
 	if _, found := snapshot["/skills/guide"]; found {
 		t.Fatal("project skill was copied into workspace filesystem")
 	}
-	if string(snapshot["/skills/workspace-only"]) != "workspace updated" {
+	if string(snapshot["/skills/workspace-only"]) != updatedSkill {
 		t.Errorf("workspace skill = %q, want updated workspace content", snapshot["/skills/workspace-only"])
 	}
 }

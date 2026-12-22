@@ -262,7 +262,7 @@ Le quattro operazioni cron sono workspace-scoped e riservate al proprietario: l'
 | GET | `/workspaces/{workspace_id}/files/download?path=...` | `files.download` | byte stream |
 | POST | `/workspaces/{workspace_id}/files/convert-to-pdf` | `files.convert_to_pdf` | byte stream PDF |
 
-I path sono assoluti rispetto al workspace, iniziano con `/` e non possono contenere `..`, backslash, caratteri di controllo, slash duplicati o slash finale. Gli SDK devono usare percent-encoding corretto dei query parameter e non concatenare manualmente il path. Il contenuto testuale deve essere UTF-8 non vuoto, al massimo 1 MiB e 1.000 righe; `/MEMORY.md` ha inoltre un limite di 12.000 caratteri.
+I path sono assoluti rispetto al workspace, iniziano con `/` e non possono contenere `..`, backslash, caratteri di controllo, slash duplicati o slash finale. Gli SDK devono usare percent-encoding corretto dei query parameter e non concatenare manualmente il path. Il contenuto testuale deve essere UTF-8 non vuoto, al massimo 10 MiB e 10.000 righe per impostazione predefinita; `/MEMORY.md` ha inoltre un limite di 24.000 caratteri.
 
 I download devono poter essere consumati come byte, stream o salvataggio su file senza caricare obbligatoriamente tutto in memoria.
 

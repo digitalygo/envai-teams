@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/cn';
 
 export type DialogProps = {
   open: boolean;
@@ -10,6 +11,7 @@ export type DialogProps = {
   children?: ReactNode;
   onClose: () => void;
   dismissible?: boolean;
+  className?: string;
 };
 
 const focusableSelector = [
@@ -56,6 +58,7 @@ export function Dialog({
   children,
   onClose,
   dismissible = true,
+  className,
 }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -145,7 +148,10 @@ export function Dialog({
           onClose();
         }
       }}
-      className="m-auto max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] w-[min(28rem,calc(100%_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right)))] overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface p-0 text-ink shadow-lg backdrop:bg-backdrop/60"
+      className={cn(
+        'm-auto max-h-[calc(100dvh_-_2rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] w-[min(28rem,calc(100%_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right)))] overflow-y-auto overscroll-contain rounded-lg border border-border bg-surface p-0 text-ink shadow-lg backdrop:bg-backdrop/60',
+        className,
+      )}
     >
       {open && (
         <div className="flex flex-col gap-4 p-6">

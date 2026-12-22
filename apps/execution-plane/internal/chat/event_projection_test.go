@@ -59,10 +59,23 @@ func TestStreamProjectsReplayAndLiveWithoutMutatingLog(t *testing.T) {
 		waitNative(t, func() bool { return strings.Contains(recorder.Snapshot(), fmt.Sprintf(`"seq":%d`, end)) })
 		recorder.cancel()
 		<-done
-		for index, event := range nativeStreamEvents(recorder) {
-			if event.Seq != int64(index+1) {
+		var replayed int64
+		var pings int
+		for _, event := range nativeStreamEvents(recorder) {
+			if event.Type == orchestrator.EventPing {
+				if event.Seq != 0 || event.TurnID != nil || event.Agent != nil {
+					t.Fatalf("invalid wire ping: %+v", event)
+				}
+				pings++
+				continue
+			}
+			replayed++
+			if event.Seq != replayed {
 				t.Fatal("legacy sequence continuity lost", event.Seq)
 			}
+		}
+		if pings != 1 || replayed != end {
+			t.Fatalf("got %d wire pings and %d ordered events, want 1 and %d", pings, replayed, end)
 		}
 		if strings.Contains(recorder.Snapshot(), `"type":"task.completed"`) != enabled || strings.Contains(recorder.Snapshot(), `"requested_model"`) != enabled {
 			t.Fatal(recorder.Snapshot())

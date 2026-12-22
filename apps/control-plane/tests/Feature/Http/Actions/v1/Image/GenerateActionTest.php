@@ -2,15 +2,19 @@
 
 declare(strict_types=1);
 
+use App\Models\ImageGenerationAttemptRecord;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
+use App\Models\MediaBillingAggregate;
 use App\Models\User;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Helpers\DnsPinner;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -337,6 +341,11 @@ describe('Image Generate endpoint', function (): void {
     ]);
 
     it('accepts resolution 2k for models with deterministic dimensions adaptation', function (): void {
+        config([
+            'services.black_forest_labs.api_key' => 'testing-bfl-key',
+            'services.black_forest_labs.webhook_secret' => 'testing-bfl-webhook-secret',
+        ]);
+
         Http::fake([
             'api.replicate.com/*' => Http::response([
                 'id' => 'pred_'.Str::random(16),
@@ -1289,6 +1298,58 @@ describe('Image Generate endpoint', function (): void {
             $details = $response->json('error.details');
             expect($details['input_image.payload'])->toBe(['Upload record not found.']);
         });
+
+        it('rejects a staged source that becomes unavailable during admission without creating usage or work', function (string $loss, string $field, string $message): void {
+            Bus::fake();
+            $upload = ImageUploadRecord::factory()->create([
+                'project_id' => (string) $this->mediaProject->getKey(),
+                'api_key_id' => (string) $this->mediaApiKey->getKey(),
+                'disk' => 'local',
+                'file_path' => 'uploads/staged.png',
+                'expires_at' => now()->addHour(),
+            ]);
+            $journal = stagedUploadJournal($upload);
+            $disk = Mockery::mock(Filesystem::class);
+            $disk->shouldReceive('exists')->with($upload->file_path)->once()->andReturnTrue();
+            $disk->shouldReceive('get')->with($upload->file_path)->once()->andReturnUsing(function () use ($upload, $journal, $loss): ?string {
+                if ($loss === 'object missing') {
+                    return null;
+                }
+
+                if ($loss === 'upload removed') {
+                    ImageUploadRecord::query()->whereKey($upload->getKey())->delete();
+                } elseif ($loss === 'upload expired') {
+                    ImageUploadRecord::query()->whereKey($upload->getKey())->update(['expires_at' => now()->subMinute()]);
+                } else {
+                    $journal->update(['reclaim_token' => (string) Str::uuid(), 'reclaim_expires_at' => now()->addMinute()]);
+                }
+
+                return validPngBinary();
+            });
+            Storage::shouldReceive('disk')->with('local')->twice()->andReturn($disk);
+
+            $response = $this->postJson('/api/v1/images/generations', [
+                'model' => 'flux/flux-kontext',
+                'providers' => ['replicate'],
+                'prompt' => 'Edit the staged source',
+                'webhook_url' => 'https://example.com/webhook',
+                'input_image' => ['type' => 'upload_id', 'payload' => (string) $upload->getKey()],
+            ])->assertUnprocessable();
+
+            expect($response->json('error.details'))->toBe([$field => [$message]])
+                ->and(ImageGenerationRequestRecord::query()->exists())->toBeFalse()
+                ->and(ImageGenerationAttemptRecord::query()->exists())->toBeFalse()
+                ->and(MediaBillingAggregate::query()->where('project_id', $this->mediaProject->getKey())->exists())->toBeFalse()
+                ->and($journal->fresh()->request_id)->toBeNull()
+                ->and($upload->fresh()?->request_id)->toBeNull();
+            Bus::assertNothingDispatched();
+            Http::assertNothingSent();
+        })->with([
+            'missing stored object' => ['object missing', 'input_image.payload', 'Upload record file is no longer available.'],
+            'upload removed before lock' => ['upload removed', 'input_images', 'Upload record not found.'],
+            'upload expired before lock' => ['upload expired', 'input_images', 'Upload record is not available for this generation.'],
+            'journal reclaim started before lock' => ['journal reclaim', 'input_images', 'Upload record is not available for this generation.'],
+        ]);
 
         it('includes singular upload_id in aggregate budget calculation', function (): void {
             Storage::disk('local')->put('uploads/near_limit.png', str_repeat('x', 40 * 1024 * 1024));

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -73,6 +74,14 @@ func (s *Service) Execute(ctx context.Context, actor Actor, name string, args ma
 }
 
 func (s *Service) ReadSource(ctx context.Context, actor Actor, args map[string]any) (fakesystem.Document, error) {
+	if p, ok := args["path"].(string); actor.Role() == "retrieval" && ok && strings.HasPrefix(p, "/wiki/raw/") {
+		path, err := checkedPath(p)
+		if err != nil || path != p {
+			return fakesystem.Document{}, &DomainError{Code: "invalid_args", Message: "source path must be canonical"}
+		}
+		args = maps.Clone(args)
+		args["path"] = strings.TrimPrefix(path, "/wiki/")
+	}
 	document, _, err := s.readSourceDocument(ctx, actor, args)
 	return document, err
 }

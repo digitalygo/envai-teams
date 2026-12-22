@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -253,6 +254,17 @@ func TestSSELiveEventDelivery(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stream headers were not flushed")
 	}
+	select {
+	case frame := <-response.writes:
+		if !strings.Contains(string(frame), `"type":"ping"`) || !strings.Contains(string(frame), `"seq":0`) || !strings.Contains(string(frame), `"turn_id":null`) {
+			t.Fatalf("readiness frame = %q", frame)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live stream waited for its periodic heartbeat")
+	}
+	if len(conversation.Replay(0)) != 0 {
+		t.Fatal("readiness ping entered replay")
+	}
 	conversation.appendTestEvent(orchestrator.NewEvent(orchestrator.EventAgentTextDelta, nil, map[string]any{"delta": "live"}))
 	select {
 	case frame := <-response.writes:
@@ -270,6 +282,30 @@ func TestSSELiveEventDelivery(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("live stream did not stop after request cancellation")
+	}
+}
+
+type readinessWriteFailure struct {
+	*httptest.ResponseRecorder
+}
+
+func (readinessWriteFailure) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestSSEReadinessPingWriteFailureClosesSubscriber(t *testing.T) {
+	manager, _ := newTestManager(t, newOKProvider(), DefaultConfig())
+	defer manager.Close()
+	conversation := getTestChat(t, manager)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	response := readinessWriteFailure{httptest.NewRecorder()}
+	if err := conversation.StreamVersion(response, request, 0, protocol.Current); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("StreamVersion() error = %v, want closed pipe", err)
+	}
+	conversation.mu.Lock()
+	defer conversation.mu.Unlock()
+	if len(conversation.subscribers) != 0 {
+		t.Fatal("failed readiness ping left a subscriber registered")
 	}
 }
 
@@ -301,9 +337,17 @@ func TestSSEStreamsThroughResponseController(t *testing.T) {
 			t.Errorf("close response body: %v", err)
 		}
 	}()
-	line, err := bufio.NewReader(response.Body).ReadString('\n')
+	reader := bufio.NewReader(response.Body)
+	line, err := reader.ReadString('\n')
 	if err != nil || !strings.Contains(line, "controller") {
 		t.Fatalf("SSE event line = %q, %v", line, err)
+	}
+	if separator, err := reader.ReadString('\n'); err != nil || separator != "\n" {
+		t.Fatalf("SSE replay separator = %q, %v", separator, err)
+	}
+	line, err = reader.ReadString('\n')
+	if err != nil || !strings.Contains(line, `"type":"ping"`) || !strings.Contains(line, `"seq":0`) {
+		t.Fatalf("SSE readiness after replay = %q, %v", line, err)
 	}
 	cancel()
 	select {

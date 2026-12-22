@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources\v1\Image;
 
+use App\Services\Billing\FallbackBillingPolicy;
 use App\Services\Media\MediaBillingAggregateService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -47,7 +48,7 @@ final class ImageGenerationStatusResource extends JsonResource
 
         if ($this->resource->billing_contribution_provenance !== null) {
             $currency = $this->resource->billing_contribution_currency;
-            $data['billing'] = [
+            $billing = [
                 'observation_unit' => 'generation',
                 'provenance' => $this->resource->billing_contribution_provenance,
                 'amount' => $this->resource->billing_contribution_amount,
@@ -57,6 +58,13 @@ final class ImageGenerationStatusResource extends JsonResource
                     : 'currency',
                 'cost_category' => $this->resource->billing_contribution_category,
             ];
+
+            $customerCharge = app(FallbackBillingPolicy::class)->resolveCustomerCharge($this->resource);
+            if ($customerCharge !== null) {
+                $billing['customer_charge'] = $customerCharge;
+            }
+
+            $data['billing'] = $billing;
         }
 
         if ($this->resource->price_amount_micros !== null) {
@@ -73,11 +81,17 @@ final class ImageGenerationStatusResource extends JsonResource
         }
 
         if ($this->resource->cost_usd !== null) {
-            $data['cost_usd'] = $this->resource->cost_usd;
+            $data['cost_usd'] = (float) $this->resource->cost_usd;
         }
 
         if ($this->resource->duration_ms !== null) {
             $data['duration_ms'] = $this->resource->duration_ms;
+        }
+
+        $idempotencyKeyHash = $this->resource->idempotency_key_hash;
+
+        if (is_string($idempotencyKeyHash) && preg_match('/^[a-f0-9]{64}$/D', $idempotencyKeyHash) === 1) {
+            $data['idempotency_key_hash'] = $idempotencyKeyHash;
         }
 
         return $data;
