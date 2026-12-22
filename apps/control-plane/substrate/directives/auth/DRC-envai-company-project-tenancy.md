@@ -192,7 +192,7 @@ Table and column names below are indicative. The invariants are normative.
 ### Schema authority, grants, seeding, and rollout
 
 - Laravel migrations in `apps/control-plane/database/migrations` are the single schema authority. They are incremental and schema-only. The Go runtime never runs DDL and receives no `CREATE`, `DELETE`, or whole-table `UPDATE` on `chats`.
-- Go keeps restricted DML through PgBouncer. New Go reads of project or company tables are granted only where a query needs them. Go has no access to passwords, sessions, invitations, or reset tokens. `chats` stays limited to `SELECT` and `UPDATE (title, updated_at)`, scoped by project, workspace, and chat.
+- Go keeps restricted DML through the transaction pooler required by the [control and execution plane directive](../infrastructure/DRC-envai-aaas-control-execution-plane.md#postgresql-ownership-least-privilege-roles-and-team-binding). New Go reads of project or company tables are granted only where a query needs them. Go has no access to passwords, sessions, invitations, or reset tokens. `chats` stays limited to `SELECT` and `UPDATE (title, updated_at)`, scoped by project, workspace, and chat.
 - The legacy seed-migration files `2026_08_23_000001_seed_default_team.php` and `2026_08_23_000002_seed_models.php` lose only their DML and demo credentials, and `2026_08_11_000005_create_models_table.php` loses only its catalog `INSERT` (its `Schema::create` DDL stays). Any catalog-default seed DML, such as the `models_defaults` insert in `2026_08_11_000006_create_models_defaults_table.php`, is removed the same way and its DDL stays. Their file identities and historical DDL remain untouched, and the catalog is then initialized by the explicit bootstrap below. Other historical migrations that transform data are not rewritten by this directive. Demo data and any seeder that creates known credentials live in Laravel seeders, and `DatabaseSeeder` is a no-op outside `local`.
 - The model catalog is initialized by an explicit bootstrap, a dedicated seeder or `models:sync-openrouter`, before executions are enabled. It is never a data migration.
 - No new migration performs DML, a backfill, creates a default project, truncates, or seeds. The only legacy migrations edited are the seed-DML files named above. Transitional nullable columns are tightened by a final schema-only migration that rejects legacy rows without project with an explicit transactional failure and never deletes or assigns them.
@@ -216,7 +216,7 @@ Project-scoped staging of original source files is a narrow surface independent 
 
 - ATP v3 stays under `/api/v1/atp/v3/*` with `X-Envai-Contract-Version: 3`. Legacy `/v1` paths are rejected without alias or redirect.
 - Client tool authorization stays `agent_definition.external_tools_enabled` without derived restrictions, with signature, timeout, and idempotency semantics unchanged.
-- The fake filesystem workspace boundary, the single shared PostgreSQL with PgBouncer for Go, and the volatile Redis rules are unchanged except where this directive adds provenance.
+- The fake filesystem workspace boundary, the single shared PostgreSQL with transaction pooling for Go, and the volatile Redis rules are unchanged except where this directive adds provenance.
 - `completions` stay metadata-only. Agent definitions never expose `MAX_TOKENS`. Subagents stay goroutines.
 
 ## Inputs & outputs
