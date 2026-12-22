@@ -8,7 +8,7 @@ import (
 )
 
 func DeniedObservation(err error) usage.Observation {
-	observation := usage.Observation{Status: "failed", ErrorCode: "billing_denied", FinishedAt: time.Now().UTC()}
+	observation := usage.Observation{Status: "failed", ErrorCode: usage.ErrorCodeBillingDenied, FinishedAt: time.Now().UTC()}
 	var remote *Error
 	if errors.As(err, &remote) && remote.Code != "" {
 		observation.ErrorCode = remote.Code
@@ -19,6 +19,8 @@ func DeniedObservation(err error) usage.Observation {
 	if errors.Is(err, usage.ErrUntracked) {
 		observation.ErrorCode = "usage_untracked"
 	}
+	var denial *DenialError
+	observation.BillingDeniedBeforeSubmission = observation.ErrorCode == usage.ErrorCodeBillingDenied && errors.As(err, &denial)
 	return observation
 }
 

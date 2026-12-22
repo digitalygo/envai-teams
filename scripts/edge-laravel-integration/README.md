@@ -14,7 +14,7 @@ The Make target runs `bash scripts/edge-laravel-integration/run.sh`. The runtime
 
 ## What it proves
 
-- A guest `GET /admin` through the edge returns `302` with an exact `Location` of `https://edge-laravel.test/admin/login`.
+- A guest `GET /` through the edge returns `302` to `/console/`. The retired `/admin` and `/admin/login` paths return `404`.
 - A real `VerifyEmail` mail generates a temporary signed verification URL on the canonical HTTPS origin. The signed path and query are submitted through the edge over PHP curl inside the control-plane container. The endpoint returns `200` with `data.email_verified` equal to `true`, and the verified timestamp is persisted in the disposable database.
 
 ## Isolation

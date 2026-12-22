@@ -45,7 +45,7 @@ final class OperationService
                 throw new WikiException('wiki_queue_full', 429, 'The workspace wiki queue is full.', ['Retry-After' => '30']);
             }
             $state->increment('next_queue_sequence');
-            $operation = WikiOperation::query()->create(['workspace_id' => $workspace->id, 'project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'kind' => $kind, 'queue_sequence' => $state->next_queue_sequence, 'idempotency_key' => $idempotencyKey, 'payload_hash' => $hash, 'webhook_url' => $webhookUrl, 'inbox_batch_size' => max(1, (int) config('wiki.inbox_batch_size', 25)), 'outbox_batch_size' => max(1, (int) config('wiki.outbox_batch_size', 10))]);
+            $operation = WikiOperation::query()->create(['workspace_id' => $workspace->id, 'project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'kind' => $kind, 'queue_sequence' => $state->next_queue_sequence, 'idempotency_key' => $idempotencyKey, 'payload_hash' => $hash, 'webhook_url' => $webhookUrl, 'inbox_batch_size' => 25, 'outbox_batch_size' => max(1, (int) config('wiki.outbox_batch_size', 10))]);
             app(UsageRecorder::class)->openScope(['project_id' => $origin->projectId, 'api_key_id' => $origin->apiKeyId, 'actor_user_id' => $origin->actorUserId, 'workspace_id' => $workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $operation->id]);
 
             return $operation;

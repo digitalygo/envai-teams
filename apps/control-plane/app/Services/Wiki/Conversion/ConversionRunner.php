@@ -8,6 +8,7 @@ use App\Models\ChatAttachment;
 use App\Models\ConversionSource;
 use App\Models\FileConversionAttempt;
 use App\Models\FileConversionJob;
+use App\Models\WikiSource;
 use App\Services\Billing\BillingException;
 use App\Services\Billing\Integration\BillingIntegrationService;
 use App\Services\Wiki\UsageRecorder;
@@ -93,8 +94,8 @@ final class ConversionRunner
 
                 return;
             }
-            $inputPath = $this->download($source, $claim);
             $format = $source->metadata['format'] ?? strtolower(pathinfo($source->original_name, PATHINFO_EXTENSION));
+            $inputPath = $this->download($source, $claim, SourceUploadLimits::bytes($format, $source instanceof WikiSource));
             if (in_array($format, ['md', 'txt', 'csv', 'xlsx'], true)) {
                 $heartbeat = $this->heartbeat($source, $claim);
                 $document = match ($format) {
@@ -160,7 +161,7 @@ final class ConversionRunner
             $this->elevenlabs->assertWithinLimits($audio);
             $attempt = $this->attempts->prepare($source, $claim, 'elevenlabs', ['audio' => $audio->metadata]);
             $this->attempts->begin($source, $claim, $attempt);
-            $acknowledgement = $this->elevenlabs->submit($audio, ['conversion_attempt_id' => $attempt->id, 'file_id' => $source->id, 'invocation_id' => $attempt->invocation_id, 'nonce' => $attempt->metadata['callback_nonce']]);
+            $acknowledgement = $this->elevenlabs->submit($audio, ['conversion_attempt_id' => $attempt->id, 'file_id' => $source->id, 'invocation_id' => $attempt->invocation_id, 'nonce' => $attempt->metadata['callback_nonce']], $attempt->metadata['requested_model'] ?? ElevenLabsProvider::LEGACY_MODEL);
             $this->attempts->acknowledge($attempt, $acknowledgement);
             $fresh = $attempt->fresh();
             if ($fresh->status === 'result_received') {
@@ -214,9 +215,10 @@ final class ConversionRunner
         $transcript = $payload['retrieved_transcript'] ?? $this->webhook->decode($payload)['transcript'];
         $duration = $transcript['audio_duration_secs'] ?? null;
         $usage = is_numeric($duration) && is_finite((float) $duration) && $duration >= 0 ? ['audio_duration_secs' => (string) $duration, 'duration_provenance' => 'provider_reported'] : [];
-        $this->attempts->recordResult($attempt, $usage, $transcript['model_id'] ?? null);
+        $requestedModel = $attempt->metadata['requested_model'] ?? ElevenLabsProvider::LEGACY_MODEL;
+        $this->attempts->recordResult($attempt, $usage, $transcript['model_id'] ?? $requestedModel);
 
-        return $this->transcripts->convert($transcript, $attempt->metadata['audio'] ?? []);
+        return $this->transcripts->convert($transcript, $attempt->metadata['audio'] ?? [], $requestedModel);
     }
 
     private function recordOcrUsage(FileConversionAttempt $attempt, array $response): void
@@ -231,7 +233,7 @@ final class ConversionRunner
         $attempt->update(['status' => 'result_received', 'callback_storage_key' => $stored['key'], 'callback_sha256' => $stored['sha256'], 'callback_received_at' => now(), 'request_id' => $result['provider_request_id'] ?? $attempt->request_id]);
     }
 
-    private function download(ConversionSource $source, FileConversionJob $claim): string
+    private function download(ConversionSource $source, FileConversionJob $claim, int $maximumBytes): string
     {
         $input = $this->originals->readStream($source);
         if (! is_resource($input)) {
@@ -249,7 +251,7 @@ final class ConversionRunner
                     throw new ConversionException('original_read_failed', true);
                 }
                 $size += strlen($chunk);
-                if ($size > 1000000000 || $size > $source->byte_size) {
+                if ($size > $maximumBytes || $size > $source->byte_size) {
                     throw new ConversionException('original_size_mismatch');
                 }
                 hash_update($hash, $chunk);

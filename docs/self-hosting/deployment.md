@@ -22,6 +22,16 @@ Publishing a release through `.github/workflows/docker-publish.yml` builds and p
 
 Demo fixtures are written only by explicitly invoked, local-only Laravel seeders (`db:seed`), never by migrations or application startup. `Database\Seeders\DemoTeamSeeder` returns without writing outside `APP_ENV=local` and otherwise delegates to the project-aware `DemoFixtureSeeder`, so demo data belongs to a company and a project and no seeder writes user-owned rows. Model catalog rows come from `models:sync-openrouter` or the local-only `ModelCatalogSeeder`. Outside `APP_ENV=local`, every seeder that creates known credentials returns without writing.
 
+## Configuration and upgrades
+
+The root [`.env.example`](../../.env.example) contains only values an operator may need to supply. Normally, leave code defaults out of the deployment environment. See the [complete environment reference](../reference/environment-variables.md) for accepted values, optional overrides, and development differences. Never copy real credentials into a tracked file.
+
+Before upgrading, preserve the existing database name and roles, application key, effective session cookie name, cache and Redis prefixes, execution usage prefix, and revocation key. Old and new replicas must share these values during a rolling update. If they were derived from the previous application name, set `SESSION_COOKIE`, `CACHE_PREFIX` and `REDIS_PREFIX` to the previous effective values before changing the name. Keep the existing file storage and email overrides if the deployment uses providers other than the defaults. Point the ingress at the new edge port `8080` or explicitly keep the old `EDGE_ADDRESS` and matching port, and set `EXECUTION_UPSTREAM` explicitly if the service is not named `execution-plane`. Apply the database migrations before using the shared cache for maintenance mode. The Laravel maintenance switch does not itself stop ATP requests routed directly to the execution plane.
+
+For a production stack with the companion filesystem named `fake-filesystem`, set `FAKESYSTEM_API_URL=http://fake-filesystem:8080` where needed. An installation that keeps the local in-memory fallback should leave this URL unset. The companion service has its own file limits; Envai Teams does not change those remotely.
+
+Protected file processing remains opt-in in the public images. For an installation deliberately using the experimental anonymization service with synthetic data, provide the analyzer and dictionary configuration and explicitly set `CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED=true` and/or `CHAT_PROTECTED_OCR_ATTACHMENTS_ENABLED=true` where applicable. These switches prepare the platform; they do not enable anonymization for turns that did not opt in.
+
 ## Preflight decisions before go-live
 
 Resolve and record these architectural requirements before starting production services:
@@ -42,16 +52,16 @@ All four production images run as non-root users and expose internal HTTP listen
 | --- | --- | --- | --- | --- |
 | Control plane | `ghcr.io/digitalygo/envai-teams-control-plane` | `www-data` | Port `80` (`cap_net_bind_service` on `/usr/sbin/apache2`); healthcheck runs `/usr/local/bin/envai-healthcheck` | Entrypoint `/usr/bin/tini -- /usr/local/bin/envai-entrypoint` switches on `CONTAINER_ROLE` (`app`, `queue-worker`, `scheduler`, or `migrate`) |
 | Execution plane | `ghcr.io/digitalygo/envai-teams-execution-plane` | `gateway` | `GATEWAY_ADDR` (default `:8081`); healthcheck probes `http://127.0.0.1:8081/health` | Runs `/usr/local/bin/gateway` (no Go compiler or development toolchain in the final image) |
-| Edge proxy | `ghcr.io/digitalygo/envai-teams-edge` | `65534:65534` | `EDGE_ADDRESS` (default `:80`); healthcheck probes `http://127.0.0.1${EDGE_ADDRESS:-:80}/healthz` | Runs custom Caddy with `/etc/caddy/Caddyfile`, routing to `CONTROL_UPSTREAM` (`control-plane:80`), `EXECUTION_UPSTREAM` (`gateway:8081`), and `CONSOLE_UPSTREAM` (`console:8080`); `EDGE_TRUSTED_PROXIES` defaults to empty (trust no peers) |
+| Edge proxy | `ghcr.io/digitalygo/envai-teams-edge` | `65534:65534` | `EDGE_ADDRESS` (default `:8080`); healthcheck probes `http://127.0.0.1${EDGE_ADDRESS:-:8080}/healthz` | Runs custom Caddy with `/etc/caddy/Caddyfile`, routing to `CONTROL_UPSTREAM` (`control-plane:80`), `EXECUTION_UPSTREAM` (`execution-plane:8081`), and `CONSOLE_UPSTREAM` (`console:8080`); `EDGE_TRUSTED_PROXIES` defaults to empty (trust no peers) |
 | Console (optional) | `ghcr.io/digitalygo/envai-teams-console` | `65534:65534` | Port `8080` (Caddy, no `cap_net_bind_service`; do not publish `console`'s internal port `8080`); healthcheck probes `http://127.0.0.1:8080/console/` | Built from `Dockerfile.console` (`target: console-runtime`, build context `apps/console`); serves static `/srv` assets on a private network shared with `edge` |
 
 ### Control-plane `CONTAINER_ROLE` modes
 
 Deploy the same pinned `ghcr.io/digitalygo/envai-teams-control-plane` image digest across four distinct orchestrator services or jobs by setting `CONTAINER_ROLE`:
 
-- `CONTAINER_ROLE=app` (default): runs `apache2-foreground` to serve the REST API, `/.well-known/jwks.json`, `/.well-known/wiki-webhook-jwks.json`, and the Filament admin panel at `/admin`. `/usr/local/bin/envai-healthcheck` curls `http://127.0.0.1:80/up`.
+- `CONTAINER_ROLE=app` (default): runs `apache2-foreground` to serve the REST API, `/.well-known/jwks.json`, and `/.well-known/wiki-webhook-jwks.json`. `/usr/local/bin/envai-healthcheck` curls `http://127.0.0.1:80/up`.
 - `CONTAINER_ROLE=queue-worker`: runs `php artisan queue:work --timeout="${QUEUE_WORKER_TIMEOUT:-180}"`. Required for asynchronous media generation, webhook delivery, and wiki source conversion. Wiki conversion requires one of the allowed asynchronous queue drivers (`database`, `redis`, `sqs`, or `beanstalkd`). Using the shared non-persistent Redis as the queue backend does not preserve queued jobs across a Redis restart, so choose the `database` queue or another persistent backend you already operate when restart durability matters. Healthcheck verifies `pgrep -f "artisan queue:work"`.
-- `CONTAINER_ROLE=scheduler`: runs `php artisan schedule:work` to execute scheduled maintenance (`api-keys:sync-deny-list` every minute, `models:sync-openrouter` hourly with `onOneServer()`, media and wiki recovery every minute, and daily chat/spool pruning). Healthcheck verifies `pgrep -f "artisan schedule:work"`.
+- `CONTAINER_ROLE=scheduler`: runs `php artisan schedule:work` to execute scheduled maintenance (`api-keys:sync-deny-list` every minute, `models:sync-openrouter` hourly with `onOneServer()`, media and wiki recovery every minute, and daily chat, spool, and PII dictionary pruning). Healthcheck verifies `pgrep -f "artisan schedule:work"`.
 - `CONTAINER_ROLE=migrate`: runs one-shot `php artisan migrate --force --no-interaction` and exits. Run this as a pre-deploy job using the schema-owner database credentials while application replicas are stopped or scaled to zero.
 
 ### Edge routing contract
@@ -61,9 +71,9 @@ Deploy the same pinned `ghcr.io/digitalygo/envai-teams-control-plane` image dige
 - `/healthz` responds `200 OK` directly from Caddy.
 - `/v1` and `/v1/*` return `404 Not Found` without redirects.
 - `/console` and extensionless `/console/<page>` paths redirect with `308` to trailing-slash paths, and `/console/*` proxies unconditionally to `CONSOLE_UPSTREAM` (default `console:8080`). API-only deploys that omit `console` should not expose `/console` externally. When `console` is deployed, `edge` and `console` share a private network, do not publish `console`'s internal port `8080`, and all `/api/v1/*` and Laravel session/CSRF routes remain same-origin through the edge proxy.
-- `/api/v1/chats*`, `/api/v1/capabilities`, and `/api/v1/atp/v3/*` proxy to `EXECUTION_UPSTREAM` (`gateway:8081`) with `flush_interval -1` and `stream_timeout 0` for unbuffered SSE streaming.
+- `/api/v1/chats*`, `/api/v1/capabilities`, and `/api/v1/atp/v3/*` proxy to `EXECUTION_UPSTREAM` (`execution-plane:8081`) with `flush_interval -1` and `stream_timeout 0` for unbuffered SSE streaming.
 - `/api/v1/api-keys*`, `/api/v1/agents*`, `/api/v1/teams*`, `/api/v1/workspaces*`, `/api/v1/tools*`, `/api/v1/models*`, `/api/v1/memory*`, `/api/v1/wiki*`, `/api/v1/internal/wiki*`, `/api/v1/skills*`, `/api/v1/images*`, `/.well-known/jwks.json`, `/.well-known/wiki-webhook-jwks.json`, and fallback paths proxy to `CONTROL_UPSTREAM` (`control-plane:80`). These are proxy matchers, not registered routes: for example `/api/v1/memory*` and `/api/v1/skills*` match no control-plane endpoint, and workspace files and wiki operations are served under `/api/v1/workspaces/...`.
-- Edge access logs redact `signature` and `callback_token` query parameters to `REDACTED`.
+- Edge access logs redact `signature` and `callback_token` query parameters to `REDACTED` and delete the `X-Envai-Turn-Proof` and `X-Envai-Simulator-Device` request headers (along with the CSRF token headers) from the logged request, on success and failure alike, without stripping them from the proxied request: the execution gateway still receives both credential headers unchanged. Neither the gateway nor the bundled edge proxy ever logs these secret values (the gateway hashes the turn proof and the simulator device secret before comparing them). Any proxy or ingress configured outside this repository in front of `edge` MUST redact `X-Envai-Turn-Proof` and `X-Envai-Simulator-Device` from its own access logs and MUST NOT log either header value.
 - Forwarded header trust is decided only by the immediate TCP peer address (`remote_ip` and the `servers > trusted_proxies static` global option), never by `X-Forwarded-For`, `X-Forwarded-Host`, or `Forwarded` header values, so a client cannot gain trust by claiming a trusted address in those headers. `EDGE_TRUSTED_PROXIES` is a space-separated list of explicit ingress IP addresses or CIDRs and defaults to empty, which trusts no peers. Only when the immediate peer matches that list does `edge` accept `X-Forwarded-Proto` and `X-Forwarded-Port` from the ingress (for example `https` and `443` over plain HTTP to `edge`). `edge` deletes incoming `X-Forwarded-For`, `X-Forwarded-Host`, and `Forwarded` before proxying, so even a trusted ingress cannot supply them; Caddy synthesizes `X-Forwarded-For` from the immediate peer address and `X-Forwarded-Host` from the unchanged `Host` header, and ignores `Forwarded` for origin purposes. From any other peer, forwarded proto claims are replaced with the direct connection scheme and forwarded port claims are dropped so Laravel falls back to the unchanged `Host` header and its port. The ingress MUST overwrite `X-Forwarded-Proto` and `X-Forwarded-Port` to the public scheme and port and MUST preserve the public `Host` header. Do not hardcode `https` or `443` in front of `edge`: the direct scheme and the `Host` port fallback must be preserved for direct and nonstandard-port access. Restrict direct access to the control plane port so forwarded claims can only arrive through `edge` and the configured ingress.
 
 ## PostgreSQL architecture and least-privilege grants
@@ -93,6 +103,7 @@ After running the control-plane Laravel migrations (through `2026_10_20_000007_t
 | `chats` | `SELECT`, plus column-level `UPDATE (title, updated_at)` | Chat lookup and first-turn title persistence (`chat.title.updated`). PostgreSQL requires `UPDATE` on at least one column for `SELECT ... FOR UPDATE` (see the [PostgreSQL `SELECT` documentation](https://www.postgresql.org/docs/current/sql-select.html)), so the column-level grant is sufficient and whole-table `UPDATE` stays ungranted |
 | `chat_events` | `INSERT`, plus column-level `SELECT (chat_id, seq)` | `INSERT ... ON CONFLICT (chat_id, seq) DO NOTHING` requires `SELECT` on the conflict target columns, not the full table |
 | `chat_contexts`, `completions`, `ai_invocations`, `ai_usage_scopes`, `execution_turn_journal`, `chat_message_inputs`, `chat_attachments`, `wiki_operations`, `wiki_sources`, `wiki_operation_files`, `wiki_file_attempts` | `SELECT`, `INSERT`, `UPDATE` | Conversation context hydration, metadata-only completion upserts (`ON CONFLICT (id) DO UPDATE`), turn journal leases/fences, chat attachment preparation, managed wiki operations/attempts, and per-invocation usage recovery |
+| `pii_dictionary_scopes`, `pii_dictionary_turns` | `SELECT`, `INSERT`, `UPDATE` (never `DELETE`) | Encrypted per-chat dictionary scopes (`project_id`, `workspace_id`, `chat_id`) and per-turn deltas with attributed `api_key_id` for opt-in PII anonymization (`internal/pii`); reads and fork/recover use `SELECT`, new revisions use `INSERT`, and claim-fenced revision bumps use `UPDATE`. The role also relies on the existing `SELECT` on `chats` and the `SELECT`, `UPDATE` on `execution_turn_journal` for the claim-fence lock. Whole-table `UPDATE` on `chats` remains ungranted |
 | `usage_cost_observations`, `wiki_classifications` | `SELECT`, `INSERT` | Append-only provider cost observations and wiki classification records |
 | `wiki_workspace_state` | `SELECT`, `UPDATE` | Managed wiki workspace state updates |
 | `wiki_category_entries` | Column-level `SELECT (workspace_id, type, target_id)` | The `SetFileReportedProblem` guard checks that no RAW reference is already committed before persisting a managed inbox problem; descriptions and table-wide reads remain ungranted |
@@ -127,6 +138,10 @@ GRANT SELECT, INSERT, UPDATE ON
   wiki_operations, wiki_sources, wiki_operation_files, wiki_file_attempts
 TO :"runtime_role";
 
+GRANT SELECT, INSERT, UPDATE ON
+  pii_dictionary_scopes, pii_dictionary_turns
+TO :"runtime_role";
+
 GRANT SELECT, INSERT ON
   usage_cost_observations, wiki_classifications
 TO :"runtime_role";
@@ -135,6 +150,12 @@ GRANT SELECT, UPDATE ON
   wiki_workspace_state
 TO :"runtime_role";
 ```
+
+Verify the PII tables with `has_table_privilege` after the grants: `SELECT`, `INSERT`, and `UPDATE` on `pii_dictionary_scopes` and `pii_dictionary_turns` must be true, `DELETE` must be false, and `has_table_privilege(runtime_role, 'chats', 'UPDATE')` must stay false. The `pii_dictionary_*` grants and migrations (`2026_10_17_000001_create_pii_dictionary_tables` and `2026_11_06_000001_move_pii_dictionary_to_project_tenancy`, which blocks if any legacy rows exist without deleting or backfilling data) are required only before you set the `PII_*` gateway variables, but granting them with the rest of the matrix is harmless because the tables stay unused while the feature is disabled.
+
+### Opt-in PII anonymization settings and backups
+
+Opt-in PII anonymization is disabled until the gateway receives `PII_API_URL` (non-secret), `PII_API_TOKEN` (secret), and `PII_DICTIONARY_KEK` (secret, base64 of 32 bytes). Optional settings are `PII_DICTIONARY_KEY_ID` (default `v1`), `PII_DICTIONARY_PREVIOUS_KEYS` (secret JSON object of retired key IDs to base64 keys), `PII_ANALYSIS_TIMEOUT` (default `90s`, maximum `5m`), and `PII_DICTIONARY_RETENTION_DAYS` (default `14`, read by the gateway, the queue worker, and the scheduler). Compose passes these values through, and `.env.example` ships only blank secrets; nothing binds a VPN URL or token automatically. Keep the dictionary key material in your secret manager and back it up separately from PostgreSQL dumps and WAL archives, never in Redis and never inside the volatile media keyring (`envai:media:key:*`). See [Opt-in PII anonymization](../guides/pii-anonymization.md) for rotation and the activation order.
 
 For the full parameterized `psql` provisioning scripts (Session A on the administration database, Session B on the control-plane database, and Session C on the fake-filesystem database, using `\getenv` and `ON_ERROR_STOP=1` so passwords never appear in process arguments), see [docs/envai-aaas-postgres-redis-deployment.md](../envai-aaas-postgres-redis-deployment.md). Because the repository has no automatic grant generator, re-verify the SQL sources in `apps/execution-plane/internal/` whenever a release adds migrations or queries. For `wiki_category_entries`, verify column-level `SELECT` on `workspace_id`, `type`, and `target_id`, while table-wide `SELECT`, access to `description`, and catalog write privileges remain denied. Missing this guard read can turn an otherwise valid `report_problem` into PostgreSQL `42501` and defer the remaining inbox batch.
 
@@ -167,7 +188,7 @@ PostgreSQL and private S3 are the only durable stores in the cluster. Redis hold
 
 ## Provisioning the first production account, super admin, and project API key
 
-In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, `/admin` is restricted to users with `is_super_admin = true`, the legacy `/admin/api-keys` UI is retired, and `POST /api/v1/api-keys` requires a verified human cookie session with `X-Envai-Project-Id`.
+In production (`APP_ENV=production`), `php artisan dev:api-key` is disabled, the legacy `/admin` panel is retired, and `POST /api/v1/api-keys` requires a verified human cookie session with `X-Envai-Project-Id`.
 
 To bootstrap the first user account, global super admin, project, and project API key:
 
@@ -213,13 +234,14 @@ After deploying the stack, verify each boundary before handing the service origi
    - `GET /health` on the internal gateway listener (`:8081`) returns `200` with `{"status":"up"}`.
    - `GET /v1/models` on the edge proxy returns `404 Not Found` (confirming legacy `/v1/*` rejection).
    - When `console` is deployed, `GET /console/` through the edge proxy returns `200 OK`, and `console`'s internal port `8080` is not published.
-   - Forwarded headers: from the configured ingress peer, `X-Forwarded-Proto: https` and `X-Forwarded-Port: 443` over plain HTTP reach the control plane (verify signed URLs and `/admin` links use the public scheme and port), while `X-Forwarded-For` arrives as the immediate peer address, `X-Forwarded-Host` arrives as the unchanged `Host` header, and `Forwarded` is ignored for origin; from any other peer, the same proto and port claims are ignored, the scheme stays the direct one, and the `Host` header including any nonstandard port is unchanged. Sending `X-Forwarded-For` that claims a whitelisted address grants no proto or port trust. With `EDGE_TRUSTED_PROXIES` unset, all such proto and port claims are ignored.
+   - Forwarded headers: from the configured ingress peer, `X-Forwarded-Proto: https` and `X-Forwarded-Port: 443` over plain HTTP reach the control plane (verify signed URLs use the public scheme and port), while `X-Forwarded-For` arrives as the immediate peer address, `X-Forwarded-Host` arrives as the unchanged `Host` header, and `Forwarded` is ignored for origin; from any other peer, the same proto and port claims are ignored, the scheme stays the direct one, and the `Host` header including any nonstandard port is unchanged. Sending `X-Forwarded-For` that claims a whitelisted address grants no proto or port trust. With `EDGE_TRUSTED_PROXIES` unset, all such proto and port claims are ignored.
 2. **Public key publication and client-tool signing**:
    - `GET /.well-known/jwks.json` returns `200` with a non-empty `keys` array (`Ed25519` public keys).
    - Run `/usr/local/bin/gateway check-client-tool-signing` inside the `gateway` container/environment after provisioning, key rotation, or database restore. It fails closed and verifies `EXECUTION_SIGNING_KEK`, active envelope decryption, Ed25519 signing, and JWKS key matching, though it does not prove end-to-end client-tool delivery.
 3. **Contract negotiation and authentication**:
    - `GET /api/v1/atp/v3/capabilities` with `Authorization: Bearer <token>` and `X-Envai-Contract-Version: 3` returns `200`, echoes `X-Envai-Contract-Version: 3` in the response headers, and returns `"contract_version": 3`.
    - Calling `GET /api/v1/atp/v3/capabilities` without `X-Envai-Contract-Version: 3` returns `426 Upgrade Required` (`contract_upgrade_required`).
+   - Only when you have enabled opt-in PII anonymization: the same capabilities response lists `pii_anonymization` in `features` and `turn.dictionary.delta` in `event_types`. When the `PII_*` settings are absent, both are omitted by design.
 4. **Project isolation and revocation**:
    - Creating a test API key and revoking it via `DELETE /api/v1/api-keys/{id}` returns `204 No Content`, and subsequent requests using that token return `401 Unauthorized` on both the control plane and the execution gateway.
 5. **Model catalog and turn accounting**:

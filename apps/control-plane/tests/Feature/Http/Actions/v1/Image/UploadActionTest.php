@@ -16,6 +16,7 @@ use Tests\Support\InteractsWithMediaTenancy;
 uses(InteractsWithMediaTenancy::class);
 
 beforeEach(function (): void {
+    config(['filesystems.default' => 'local']);
     Storage::fake('local');
     $this->user = User::factory()->create();
     $this->prepareMediaProject($this->user);

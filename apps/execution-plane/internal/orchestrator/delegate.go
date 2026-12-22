@@ -48,6 +48,14 @@ func delegationDepthGuard(depth, limit int) error {
 	return subagent.CheckDepth(depth, limit)
 }
 
+func (st *turnState) foregroundOnlyBoundTurn() bool {
+	return st.req.LocalDelegation != nil || st.req.LocalOperation != nil
+}
+
+func foregroundOnlyDelegationResult() toolResult {
+	return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+}
+
 func depthFailureResult(err error, background bool) toolResult {
 	if background {
 		return toolResult{content: StructuredToolError("depth_limit", err.Error()), isError: true}
@@ -68,11 +76,24 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 		}
 		return results, nil
 	}
+	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
+	if err != nil {
+		var rejected *rewrittenNumericToolArgument
+		if errors.As(err, &rejected) && !st.usedNumericToolReplan && st.turns < maxParentIterations && st.ctx.Err() == nil {
+			if _, allowed := st.parentClientToolByName[rejected.toolName]; allowed && st.permitsRelayClientTool(rejected.toolName) {
+				st.usedNumericToolReplan = true
+				st.pendingNumericToolReplan = true
+				return nil, nil
+			}
+		}
+		st.failPrivacy()
+		return nil, err
+	}
 	var fg []int
 	fgArgs := make([]delegateArgs, len(calls))
 	accepted := 0
 
-	for i, tc := range calls {
+	for i, tc := range outbound {
 		if err := st.reauthorizeAdmission(); err != nil {
 			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 			continue
@@ -84,7 +105,18 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
 			}
+			if st.req.PrivacyTurn != nil {
+				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
+				if err != nil {
+					st.failPrivacy()
+					return nil, PrivacyBoundaryError(err)
+				}
+			}
 			if a.TaskID != "" {
+				if st.foregroundOnlyBoundTurn() {
+					results[i] = foregroundOnlyDelegationResult()
+					continue
+				}
 				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt); ok {
 					results[i] = toolResult{content: text, isError: false}
 					continue
@@ -94,6 +126,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			}
 			if err := delegationDepthGuard(st.depth, rt.cfg.SubagentDepth); err != nil {
 				results[i] = depthFailureResult(err, a.Background)
+				continue
+			}
+			if a.Background && a.SubagentType == st.wikiLookupName() {
+				results[i] = toolResult{content: StructuredToolError("invalid_args", "Wiki lookup requires foreground delegation"), isError: true}
 				continue
 			}
 			if a.Background {
@@ -117,17 +153,27 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			st.lifecycle.addRootToolCall()
 		case deleteArtifactToolName:
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				if !st.permitsRelayClientTool(tc.Name) {
+					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+					continue
+				}
 				results[i] = rt.executeParentClientTool(st, tc, def)
 				st.lifecycle.addRootToolCall()
 				continue
 			}
 			results[i] = toolResult{content: StructuredToolError("permission_denied", deleteArtifactToolName+" is not permitted for this agent"), isError: true}
 			st.lifecycle.addRootToolCall()
+		case "execute", "exa_search", "exa_contents", "calculator", "convert_units":
+			result, err := rt.executeParentUtilityTool(st, tc)
+			if err != nil {
+				return nil, err
+			}
+			results[i] = result
 		case cronToolName:
 			results[i] = rt.executeCronTool(st.ctx, st, orchestratorRef(st.team, st.parentInstanceID), st.team.Orchestrator, st.perms, tc)
 			st.lifecycle.addRootToolCall()
-		case skillReadToolName, skillListToolName:
-			results[i] = rt.executeParentReadOnlySkillTool(st, tc)
+		case skillReadToolName, "read", "list", "stat", "write", deleteWorkspaceFileToolName:
+			results[i] = rt.executeParentWorkspaceTool(st, tc)
 			st.lifecycle.addRootToolCall()
 		default:
 			// Client tools authorized for the orchestrator are delegated to
@@ -138,6 +184,10 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 			// tool call stays the message binding: the loop pairs each
 			// result with the matching ToolCall.ID.
 			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				if !st.permitsRelayClientTool(tc.Name) {
+					results[i] = toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+					continue
+				}
 				results[i] = rt.executeParentClientTool(st, tc, def)
 				st.lifecycle.addRootToolCall()
 				continue
@@ -184,6 +234,10 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {
+	return rt.executeForegroundDelegatePinned(ctx, st, a, "", false)
+}
+
+func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turnState, a delegateArgs, pinnedModel string, usePinnedModel bool) toolResult {
 	if err := st.reauthorizeAdmission(); err != nil {
 		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 	}
@@ -200,12 +254,96 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 		return toolResult{content: ForegroundErrorToolResult("", "failed", UnknownAgentError(a.SubagentType)), isError: true}
 	}
 	derived := st.derivePermissions(member)
-	childModel, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, st.model)
-	if err != nil {
-		return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
+	planModel, hasPlan, malformed := planModelSignal(member.Agent)
+	if malformed {
+		return toolResult{content: StructuredToolError("client_inference_unavailable", fmt.Sprintf("%s: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)), isError: true}
+	}
+	var clientProvider StreamingProvider
+	var childModel string
+	localDelegation := false
+	projectChild := false
+	switch {
+	case usePinnedModel:
+		if hasPlan || pinnedModel == "" {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = pinnedModel
+	case st.req.LocalDelegation != nil:
+		declaredModel, declared := st.req.LocalDelegation.Members[a.SubagentType]
+		if rt.resolver == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		freshTeam, err := rt.resolver.ResolveTeam(ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID)
+		if err != nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		if st.req.LocalDelegation.TeamID != "" && freshTeam.ID != st.req.LocalDelegation.TeamID {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		freshMember, found := subagentByName(freshTeam, a.SubagentType)
+		if !found {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		freshPlanModel, freshHasPlan, freshMalformed := planModelSignal(freshMember.Agent)
+		if declared {
+			if freshMalformed || !freshHasPlan || freshPlanModel != declaredModel {
+				return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+			}
+			if st.req.LocalDelegation.Pins != nil {
+				pin, pinned := st.req.LocalDelegation.Pins[a.SubagentType]
+				freshPin, pinOK := NewLocalDelegationMemberPin(freshMember)
+				if !pinned || !pinOK || freshPin != pin {
+					return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+				}
+			}
+			if len(a.Prompt) == 0 || len(a.Prompt) > MaxLocalDelegationTaskBytes {
+				return toolResult{content: ForegroundErrorToolResult("", "failed", LocalDelegationFailedReceipt), isError: true}
+			}
+			member = freshMember
+			derived = st.derivePermissions(member)
+			localDelegation = true
+			childModel = declaredModel
+		} else {
+			if freshMalformed || freshHasPlan {
+				return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+			}
+			member = freshMember
+			derived = st.derivePermissions(member)
+			projectChild = true
+		}
+	case member.wikiLookup && st.isPlanTurn():
+		clientProvider = st.planChildProvider()
+		if clientProvider == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = st.model
+	case hasPlan:
+		clientProvider = st.planChildProvider()
+		if clientProvider == nil {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+		}
+		childModel = planModel
+	default:
+		projectChild = true
+	}
+	if projectChild && !localDelegation {
+		parentEffective := st.model
+		if st.isPlanTurn() {
+			parentEffective = ""
+		}
+		resolved, err := rt.resolver.ResolveMemberModel(ctx, member.Agent, parentEffective)
+		if err != nil {
+			return toolResult{content: ForegroundErrorToolResult("", "failed", sanitizeError(err)), isError: true}
+		}
+		childModel = resolved
 	}
 	child := rt.newChildTask(st, member, derived, a, childModel)
+	child.clientProvider = clientProvider
+	child.localDelegation = localDelegation
 	childCtx, cancel := context.WithCancel(st.ctx)
+	if st.req.PrivacyTurn != nil {
+		childCtx = withDisplayPrivacyBinding(childCtx, st.req.ProjectID, rt.approvedBudgetMindProject())
+	}
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {
 		cancel()
@@ -236,10 +374,23 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
 	}
 
-	out, taskErr := rt.executeChild(childCtx, st.team, member, derived, a.Prompt, st.model, child)
+	var out string
+	var taskErr error
+	if localDelegation {
+		out, taskErr = rt.executeLocalDelegationChild(childCtx, st, child, member, a)
+	} else {
+		parentModel := st.model
+		if usePinnedModel {
+			parentModel = childModel
+		}
+		out, taskErr = rt.executeChild(childCtx, st.team, member, derived, a.Prompt, parentModel, child)
+	}
 	summary := out
 	switch {
 	case taskErr == nil:
+		if localDelegation && st.req.LocalDelegation.ShareFinalResult {
+			summary = "local task completed; result returned to the requesting orchestrator"
+		}
 	case errors.Is(taskErr, errChildCancelled):
 		summary = "task cancelled"
 	default:
@@ -249,6 +400,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 	switch {
 	case taskErr == nil:
 		return toolResult{content: ForegroundToolResult(child.id, "completed", out), isError: false}
+	case errors.Is(taskErr, ErrPrivacyBoundary):
+		st.failPrivacy()
+		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "privacy protection failed"), isError: true}
 	case errors.Is(taskErr, errChildCancelled):
 		return toolResult{content: ForegroundErrorToolResult(child.id, "failed", "task cancelled"), isError: true}
 	case errors.Is(taskErr, errToolLoop):
@@ -259,6 +413,9 @@ func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState,
 }
 
 func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolResult {
+	if st.foregroundOnlyBoundTurn() {
+		return foregroundOnlyDelegationResult()
+	}
 	if err := st.reauthorizeAdmission(); err != nil {
 		return toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 	}
@@ -269,8 +426,18 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 	if !ok {
 		return toolResult{content: StructuredToolError("unknown_agent", "unknown agent type: "+a.SubagentType), isError: true}
 	}
+	if _, present, malformed := planModelSignal(member.Agent); present {
+		if malformed {
+			return toolResult{content: StructuredToolError("client_inference_unavailable", fmt.Sprintf("%s: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)), isError: true}
+		}
+		return toolResult{content: StructuredToolError("client_inference_unavailable", ErrClientInferenceUnavailable.Error()), isError: true}
+	}
 	derived := st.derivePermissions(member)
-	childModel, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, st.model)
+	parentEffective := st.model
+	if st.isPlanTurn() {
+		parentEffective = ""
+	}
+	childModel, err := rt.resolver.ResolveMemberModel(st.ctx, member.Agent, parentEffective)
 	if err != nil {
 		return toolResult{content: StructuredToolError("model_resolution_failed", sanitizeError(err)), isError: true}
 	}
@@ -328,19 +495,21 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 }
 
 type childTask struct {
-	detached    *DetachedTask
-	costs       providerCostState
-	id          string
-	description string
-	role        string
-	agent       *AgentRef
-	completion  *Completion
-	member      Member
-	derived     subagent.PermissionSet
-	prompt      string
-	st          *turnState
-	ctx         context.Context
-	cancel      context.CancelFunc
+	clientProvider  StreamingProvider
+	localDelegation bool
+	detached        *DetachedTask
+	costs           providerCostState
+	id              string
+	description     string
+	role            string
+	agent           *AgentRef
+	completion      *Completion
+	member          Member
+	derived         subagent.PermissionSet
+	prompt          string
+	st              *turnState
+	ctx             context.Context
+	cancel          context.CancelFunc
 
 	mu      sync.Mutex
 	sealed  bool
@@ -501,6 +670,9 @@ func (st *turnState) subagentByType(name string) (Member, bool) {
 }
 
 func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
+	if member.wikiLookup {
+		return subagent.PermissionSet{"read": true}
+	}
 	child := childPermissions(member.Agent)
 	if len(member.Agent.Permissions) == 0 {
 		child = PermissionSet(subagent.ExplorePermissionSet())
@@ -514,8 +686,13 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 		}
 	}
 	derived := subagent.DeriveSubagentPermission(subagent.PermissionSet(st.perms), subagent.PermissionSet(child), st.rt.primaryTools...)
-	if v, ok := st.perms[deleteArtifactToolName]; ok && !v {
-		derived[deleteArtifactToolName] = false
+	for _, name := range []string{deleteArtifactToolName, deleteWorkspaceFileToolName} {
+		if v, ok := st.perms[name]; ok && !v {
+			derived[name] = false
+		}
+		if v, ok := member.Agent.Permissions[name]; ok && !v {
+			derived[name] = false
+		}
 	}
 	return derived
 }
@@ -525,6 +702,9 @@ func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 		return false, ""
 	}
 	child, ok := st.rt.lookupChild(taskID)
+	if ok && child.localDelegation {
+		return false, ""
+	}
 	if !ok || (child.st != st && (child.detached == nil || child.st.req.ProjectID != st.req.ProjectID || child.st.req.WorkspaceID != st.req.WorkspaceID || child.st.req.ChatID != st.req.ChatID)) {
 		return false, ""
 	}

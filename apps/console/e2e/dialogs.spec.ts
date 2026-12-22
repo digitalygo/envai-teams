@@ -192,6 +192,7 @@ test.describe('dialog focus and dismissal', () => {
     await openApiKeys(page);
     await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('in-corso');
+    await page.getByLabel('Scadenza').selectOption('30d');
     await createDialog(page).getByRole('button', { name: 'Crea e mostra il token' }).click();
     await expect(
       createDialog(page).getByRole('button', { name: 'Creazione in corso…' }),
@@ -288,6 +289,7 @@ test.describe('dialog edge hits on a short viewport', () => {
     await openApiKeys(page);
     await openCreateDialog(page);
     await page.getByLabel('Nome della chiave').fill('chiave-corta');
+    await page.getByLabel('Scadenza').selectOption('30d');
     await createDialog(page).getByRole('button', { name: 'Crea e mostra il token' }).click();
 
     const revealDialog = page.getByRole('dialog', { name: 'Chiave creata' });

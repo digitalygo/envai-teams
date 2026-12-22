@@ -13,6 +13,11 @@ final class ModelCatalogSyncException extends RuntimeException
         return new self('OpenRouter model catalog is not configured.');
     }
 
+    public static function catalogSourceFailed(): self
+    {
+        return new self('GitHub model catalog could not be fetched.');
+    }
+
     public static function connectionFailed(): self
     {
         return new self('OpenRouter model catalog request failed: connection error.');

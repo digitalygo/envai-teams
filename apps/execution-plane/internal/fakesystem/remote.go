@@ -130,6 +130,9 @@ func (r *Remote) write(ctx context.Context, p string, data []byte, wantReceipt b
 	if err != nil {
 		return MutationReceipt{}, false, err
 	}
+	if err := ValidateWorkspaceSkillWrite(np, data); err != nil {
+		return MutationReceipt{}, false, err
+	}
 	if err := r.mkdirAll(ctx, path.Dir(vfsPath)); err != nil {
 		return MutationReceipt{}, false, err
 	}

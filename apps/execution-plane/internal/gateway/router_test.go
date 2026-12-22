@@ -36,6 +36,7 @@ func TestRouterStatusCodes(t *testing.T) {
 		{"fork unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/fork", http.StatusUnauthorized},
 		{"restore unauthenticated", http.MethodPost, "/api/v1/chats/cht_x/restore", http.StatusUnauthorized},
 		{"capabilities unauthenticated", http.MethodGet, "/api/v1/capabilities", http.StatusUnauthorized},
+		{"dictionary recovery unauthenticated", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/dictionary", http.StatusUnauthorized},
 		{"delivery unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/deliveries", http.StatusUnauthorized},
 		{"delegation unauthenticated", http.MethodPost, "/api/v1/atp/v3/chats/cht_x/delegations", http.StatusUnauthorized},
 		{"task status unauthenticated", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/tasks/task_x", http.StatusUnauthorized},
@@ -95,6 +96,7 @@ func TestRouterUnauthenticatedBody(t *testing.T) {
 		{"fork", http.MethodPost, "/api/v1/chats/cht_x/fork"},
 		{"restore", http.MethodPost, "/api/v1/chats/cht_x/restore"},
 		{"capabilities", http.MethodGet, "/api/v1/capabilities"},
+		{"dictionary recovery", http.MethodGet, "/api/v1/atp/v3/chats/cht_x/dictionary"},
 	}
 
 	for _, test := range append(tests[:0:0], tests...) {

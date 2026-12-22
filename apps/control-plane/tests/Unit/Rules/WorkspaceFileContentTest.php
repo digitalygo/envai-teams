@@ -22,7 +22,7 @@ describe('WorkspaceFileContent', function (): void {
         'hello',
         "line one\nline two\n",
         'unicode: ünïcode ✓',
-        str_repeat('x', 1048576),
+        str_repeat('x', 10485760),
     ]);
 
     it('rejects empty content', function (): void {
@@ -39,27 +39,27 @@ describe('WorkspaceFileContent', function (): void {
         expect(contentRuleFailures("\xC3\x28"))->not->toBeEmpty();
     });
 
-    it('rejects content over 1 MiB', function (): void {
-        expect(contentRuleFailures(str_repeat('x', 1048577)))->not->toBeEmpty();
+    it('rejects content over 10 MiB', function (): void {
+        expect(contentRuleFailures(str_repeat('x', 104857601)))->not->toBeEmpty();
     });
 
-    it('rejects more than 1000 lines', function (): void {
-        expect(contentRuleFailures(implode("\n", range(1, 1001))))->not->toBeEmpty();
-        expect(contentRuleFailures(implode("\n", range(1, 1000))))->toBe([]);
+    it('rejects more than 10000 lines', function (): void {
+        expect(contentRuleFailures(implode("\n", range(1, 10001))))->not->toBeEmpty();
+        expect(contentRuleFailures(implode("\n", range(1, 10000))))->toBe([]);
     });
 
     it('does not count a trailing newline as an extra line', function (): void {
-        expect(contentRuleFailures(str_repeat("x\n", 1000)))->toBe([]);
-        expect(contentRuleFailures(str_repeat("x\n", 1001)))->not->toBeEmpty();
+        expect(contentRuleFailures(str_repeat("x\n", 10000)))->toBe([]);
+        expect(contentRuleFailures(str_repeat("x\n", 10001)))->not->toBeEmpty();
     });
 
     it('enforces the memory file character cap', function (): void {
-        expect(contentRuleFailures(str_repeat('é', 12000), memoryFile: true))->toBe([]);
-        expect(contentRuleFailures(str_repeat('é', 12001), memoryFile: true))->not->toBeEmpty();
+        expect(contentRuleFailures(str_repeat('é', 24000), memoryFile: true))->toBe([]);
+        expect(contentRuleFailures(str_repeat('é', 24001), memoryFile: true))->not->toBeEmpty();
     });
 
     it('does not apply the memory character cap to regular files', function (): void {
-        expect(contentRuleFailures(str_repeat('é', 12001)))->toBe([]);
+        expect(contentRuleFailures(str_repeat('é', 24001)))->toBe([]);
     });
 
     it('honors the configured content byte limit when no arguments are given', function (): void {

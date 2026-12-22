@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\ChatAttachment;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Validator;
 
 final class ResolveChatAttachmentRequest extends FormRequest
 {
@@ -20,26 +21,78 @@ final class ResolveChatAttachmentRequest extends FormRequest
     public function rules(): array
     {
         $content = $this->has('content');
+        $ocr = $this->input('content.purpose') === 'ocr_text';
+        $protectedPreparation = $this->input('anonymize') === true && (config('chat_attachments.protected_ocr_enabled') || config('chat_attachments.direct_text_enabled'));
+        $messageField = $ocr ? ['missing'] : ['prohibited'];
 
         return [
-            'native_tasks' => ['sometimes', 'boolean'],
-            'strict_model' => ['sometimes', 'boolean'],
-            'model' => $content ? ['prohibited'] : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
+            'native_tasks' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
+            'strict_model' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
+            'model' => $content ? $messageField : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:40'],
             'chat_id' => ['required', 'string', 'max:40'],
-            'user_id' => ['prohibited'],
-            'message' => $content ? ['prohibited'] : ['required', 'string'],
-            'idempotency_key' => $content ? ['prohibited'] : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'],
-            'attachment_ids' => $content ? ['prohibited'] : ['present', 'array', 'max:'.config('chat_attachments.max_attachments')],
+            'user_id' => $messageField,
+            'message' => $content ? $messageField : ['required', 'string'],
+            'idempotency_key' => $content ? $messageField : ['required', 'string', 'max:255', 'regex:/^[\x21-\x7e]+$/D'],
+            'attachment_ids' => $content ? $messageField : ['present', 'array', ...($protectedPreparation ? ['list'] : []), 'max:'.config('chat_attachments.max_attachments')],
             'attachment_ids.*' => ['required', 'string', 'max:40', 'distinct'],
-            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes'],
+            'anonymize' => $content ? $messageField : ['sometimes', 'boolean:strict'],
+            'direct_text_supported' => $content ? ['prohibited'] : ['sometimes', 'boolean:strict'],
+            'dictionary' => $content ? $messageField : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
+            'dictionary.*' => $content ? ['prohibited'] : ['required', 'string', 'max:'.max(1, (int) config('pii.dictionary.max_value_length', 4096))],
+            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
             'content.input_id' => ['required_with:content', 'string', 'max:40'],
             'content.attachment_id' => ['required_with:content', 'string', 'max:40'],
             'content.revision' => ['required_with:content', 'integer', 'min:1'],
             'content.sha256' => ['required_with:content', 'string', 'regex:/^[a-f0-9]{64}$/D'],
-            'content.bytes' => ['required_with:content', 'integer', 'min:0'],
+            'content.bytes' => ['required_with:content', 'integer', $ocr ? 'min:1' : 'min:0'],
+            'content.purpose' => ['sometimes', 'in:protected_text,ocr_text,direct_text'],
+            'content.turn_id' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'string', 'max:80'],
+            'content.claim_token' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'string', 'max:80'],
+            'content.fence' => ['required_if:content.purpose,protected_text,ocr_text,direct_text', 'prohibited_unless:content.purpose,protected_text,ocr_text,direct_text', 'integer', 'min:1'],
+        ];
+    }
+
+    public function after(): array
+    {
+        return [
+            function (Validator $validator): void {
+                if ($this->has('content')) {
+                    return;
+                }
+                $dictionary = $this->input('dictionary');
+                if (! is_array($dictionary)) {
+                    return;
+                }
+                if ($dictionary !== [] && array_is_list($dictionary)) {
+                    $validator->errors()->add('dictionary', 'The dictionary must be an object keyed by placeholder.');
+
+                    return;
+                }
+                $maxKeyLength = max(1, (int) config('pii.dictionary.max_key_length', 255));
+                $maxTotalLength = max(1, (int) config('pii.dictionary.max_total_value_length', 1048576));
+                $total = 0;
+                foreach ($dictionary as $key => $value) {
+                    if (! is_string($key) || trim($key) === '' || mb_strlen($key) > $maxKeyLength) {
+                        $validator->errors()->add('dictionary', 'The dictionary keys must be bounded non-empty strings.');
+
+                        return;
+                    }
+                    if (is_string($value)) {
+                        $total += mb_strlen($value);
+                    }
+                }
+                if ($total > $maxTotalLength) {
+                    $validator->errors()->add('dictionary', 'The dictionary is too large.');
+
+                    return;
+                }
+                if ($this->input('anonymize') !== true && $dictionary !== []) {
+                    $validator->errors()->add('dictionary', 'A non-empty dictionary requires anonymize to be true.');
+                }
+            },
         ];
     }
 }

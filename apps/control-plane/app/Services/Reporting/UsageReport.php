@@ -13,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 final class UsageReport
 {
+    public function __construct(private readonly CustomerSpend $customerSpend) {}
+
     public function project(
         Project $project,
         CarbonImmutable $from,
@@ -94,11 +96,13 @@ final class UsageReport
         $start = $from->startOfDay()->utc()->toDateTimeString();
         $end = $to->addDay()->startOfDay()->utc()->toDateTimeString();
 
+        $charged = $this->customerSpend->invocationAmounts();
         $invocationSql = 'SELECT i.project_id, (i.started_at AT TIME ZONE \'UTC\')::date::text AS day, i.api_key_id, chosen.currency,
-                count(*) FILTER (WHERE NOT (i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\')) AS invocation_count,
-                count(*) FILTER (WHERE NOT (i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\') AND chosen.amount IS NULL) AS unknown_invocations,
-                count(*) FILTER (WHERE i.status = \'cancelled\' AND i.error_code = \'provider_not_submitted\') AS not_submitted_invocations,
-                sum(chosen.amount) AS amount
+                count(*) FILTER (WHERE NOT submission.not_submitted) AS invocation_count,
+                count(*) FILTER (WHERE NOT submission.not_submitted AND chosen.amount IS NULL) AS unknown_invocations,
+                count(*) FILTER (WHERE submission.not_submitted) AS not_submitted_invocations,
+                sum(chosen.amount) AS amount,
+                sum(charged.amount) FILTER (WHERE NOT submission.not_submitted) AS customer_amount
             FROM ai_invocations i
             LEFT JOIN LATERAL (
                 SELECT o.currency, o.amount
@@ -109,9 +113,11 @@ final class UsageReport
                 ORDER BY (o.provenance = \'provider_reported\') DESC, o.observed_at DESC, o.id DESC
                 LIMIT 1
             ) chosen ON TRUE
+            LEFT JOIN ('.$charged->toSql().') charged ON charged.project_id = i.project_id AND charged.invocation_id = i.id
+            CROSS JOIN LATERAL (SELECT '.InvocationSubmission::NOT_SUBMITTED_SQL.' AS not_submitted) submission
             WHERE '.$invocationScope.' AND i.started_at >= ? AND i.started_at < ?';
 
-        $invocationParams = [...$invocationBindings, $start, $end];
+        $invocationParams = [...$charged->getBindings(), ...$invocationBindings, $start, $end];
 
         if ($apiKeyId !== null) {
             $invocationSql .= ' AND i.api_key_id = ?';
@@ -153,6 +159,19 @@ final class UsageReport
             $mediaParams[] = $apiKeyId;
         }
 
+        $mediaChargesSql = 'SELECT m.admission_day::text AS day, sum(m.priced_total) AS amount
+            FROM billing_media_aggregates m
+            WHERE '.$mediaScope." AND m.admission_day >= ? AND m.admission_day <= ?
+                AND m.currency = 'EUR' AND m.priced_observations > 0";
+
+        if ($apiKeyId !== null) {
+            $mediaChargesSql .= ' AND m.api_key_id = ?';
+        }
+
+        foreach (DB::select($mediaChargesSql.' GROUP BY m.admission_day', $mediaParams) as $row) {
+            $rows[$row->day]['media']['customer_cost'] = CustomerSpend::amount($row->amount);
+        }
+
         $mediaSql .= ' GROUP BY m.project_id, m.admission_day, m.api_key_id, m.currency, m.cost_category';
 
         foreach (DB::select($mediaSql, $mediaParams) as $row) {
@@ -171,6 +190,7 @@ final class UsageReport
     {
         return [
             'date' => $day,
+            'customer_cost' => null,
             'totals' => [],
             'invocation_count' => 0,
             'unknown_invocations' => 0,
@@ -178,6 +198,7 @@ final class UsageReport
             'completion_count' => 0,
             'by_api_key' => [],
             'media' => [
+                'customer_cost' => null,
                 'totals' => [],
                 'priced_observations' => 0,
                 'unknown_observations' => 0,
@@ -192,6 +213,11 @@ final class UsageReport
     {
         $currency = is_string($row->currency) ? $row->currency : null;
         $amount = $row->amount === null ? null : DecimalAmount::normalize((string) $row->amount);
+        if ($row->customer_amount !== null) {
+            $total = DecimalAmount::add($day['customer_cost']['amount'] ?? '0', (string) $row->customer_amount);
+            $day['customer_cost'] = CustomerSpend::amount($total);
+        }
+
         $day['invocation_count'] += (int) $row->invocation_count;
         $day['unknown_invocations'] += (int) $row->unknown_invocations;
         $day['not_submitted_invocations'] += (int) $row->not_submitted_invocations;

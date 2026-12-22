@@ -21,7 +21,6 @@ func TestNewRuntimeCompactionThresholdFromEnv(t *testing.T) {
 		{name: "high override", value: "0.8", threshold: 0.8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("CHAT_CONTEXT_WINDOW_TOKENS", "130")
 			t.Setenv("CHAT_COMPACTION_THRESHOLD", tc.value)
 			if tc.unset {
 				if err := os.Unsetenv("CHAT_COMPACTION_THRESHOLD"); err != nil {
@@ -79,7 +78,6 @@ func TestEnvCompactionThresholdChangesTrigger(t *testing.T) {
 		{threshold: "0.65", want: 1},
 	} {
 		t.Run(tc.threshold, func(t *testing.T) {
-			t.Setenv("CHAT_CONTEXT_WINDOW_TOKENS", "130")
 			t.Setenv("CHAT_COMPACTION_THRESHOLD", tc.threshold)
 			team := testTeam(nil)
 			resolver := &fakeResolver{contextWindow: 130, team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}

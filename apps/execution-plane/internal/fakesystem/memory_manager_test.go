@@ -55,7 +55,7 @@ func TestPruneOverCapBlocks(t *testing.T) {
 	m := &MemoryManager{}
 	var sections []string
 	for i := 0; i < 800; i++ {
-		sections = append(sections, fmt.Sprintf("## fact %04d %s", i, strings.Repeat("x", 12)))
+		sections = append(sections, fmt.Sprintf("## fact %04d %s", i, strings.Repeat("x", MemoryMaxChars/400)))
 	}
 	content := "# Memory header\n\n" + strings.Join(sections, "\n\n")
 	kept, overflow, err := m.Prune([]byte(content))

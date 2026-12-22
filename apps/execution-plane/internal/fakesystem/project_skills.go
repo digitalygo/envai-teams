@@ -13,9 +13,10 @@ import (
 var ErrInvalidProjectSkill = errors.New("fakesystem: invalid project skill")
 
 type ProjectSkill struct {
-	Name      string
-	Content   []byte
-	UpdatedAt time.Time
+	Description string
+	Name        string
+	Content     []byte
+	UpdatedAt   time.Time
 }
 
 type ProjectSkillsFilesystem struct {

@@ -20,7 +20,7 @@ describe('envai cron service config', function (): void {
         $crons = $resolved['crons'];
 
         expect($crons['max_duration_days'])->toBe(30)
-            ->and($crons['gateway_url'])->toBe('http://gateway:8081')
+            ->and($crons['gateway_url'])->toBe('http://execution-plane:8081')
             ->and($crons['service_secret'])->toBeNull()
             ->and($crons['body_limit_bytes'])->toBe(131072)
             ->and($crons['signature_skew_seconds'])->toBe(60)

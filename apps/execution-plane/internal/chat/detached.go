@@ -2,11 +2,13 @@ package chat
 
 import (
 	"context"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"crypto/sha256"
 	"time"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 type TaskSnapshot struct {
@@ -23,6 +25,8 @@ type TaskSnapshot struct {
 
 type taskRecord struct {
 	executionCtx         context.Context
+	privacyEnabled       bool
+	privacyTurn          *pii.Turn
 	actorAPIKeyID        string
 	pendingActorAPIKeyID string
 	suppressNotification bool
@@ -31,16 +35,21 @@ type taskRecord struct {
 	job                  *delegatedJob
 	settled              bool
 	TaskSnapshot
-	broker          *clienttools.Broker
-	cancel          context.CancelFunc
-	cancelWithActor func(string)
+	broker            *clienttools.Broker
+	cancel            context.CancelFunc
+	cancelWithActor   func(string)
+	turnProofRequired bool
+	turnProofHash     [sha256.Size]byte
+	turnProofBound    bool
 }
 
 func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask) (orchestrator.DetachedExecution, error) {
 	if err := ctx.Err(); err != nil {
 		return orchestrator.DetachedExecution{}, err
 	}
+	ctxPrivacyTurn, hasCtxPrivacy := pii.TurnFromContext(ctx)
 	taskCtx, cancel := context.WithCancel(auth.CopyReauthorization(ctx, c.lifecycleCtx))
+	executionCtx := auth.CopyReauthorization(ctx, c.lifecycleCtx)
 	broker := clienttools.NewBroker(c.signer, task.TaskID)
 	c.mu.Lock()
 	job := c.turnJobs[task.OriginTurnID]
@@ -59,19 +68,70 @@ func (c *Chat) startDetached(ctx context.Context, task orchestrator.DetachedTask
 		cancel()
 		return orchestrator.DetachedExecution{}, ErrDraining
 	}
+	var privacyEnabled bool
+	var privacyTurn *pii.Turn
+	if c.privacyEnabled && c.currentTurnID == task.OriginTurnID {
+		privacyEnabled = true
+		privacyTurn = c.privacyTurn
+	} else if hasCtxPrivacy && ctxPrivacyTurn != nil {
+		privacyEnabled = true
+		privacyTurn = ctxPrivacyTurn
+	}
+	if privacyEnabled && privacyTurn == nil {
+		c.mu.Unlock()
+		cancel()
+		return orchestrator.DetachedExecution{}, ErrPrivacyUnavailable
+	}
+	if privacyTurn != nil {
+		taskCtx = pii.WithTurn(taskCtx, privacyTurn)
+		executionCtx = pii.WithTurn(executionCtx, privacyTurn)
+		taskCtx = orchestrator.WithoutForegroundPrivacyApproval(taskCtx)
+		executionCtx = orchestrator.WithoutForegroundPrivacyApproval(executionCtx)
+	}
 	if c.tasks == nil {
 		c.tasks = make(map[string]*taskRecord)
 	}
-	c.tasks[task.TaskID] = &taskRecord{executionCtx: auth.CopyReauthorization(ctx, c.lifecycleCtx), TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName}
+	proofRequired, proofHash, proofBound := c.turnProofSnapshotLocked(task.OriginTurnID)
+	c.tasks[task.TaskID] = &taskRecord{executionCtx: executionCtx, privacyEnabled: privacyEnabled, privacyTurn: privacyTurn, TaskSnapshot: TaskSnapshot{TaskID: task.TaskID, OriginTurnID: task.OriginTurnID, ParentTaskID: task.ParentTaskID, Status: "running"}, broker: broker, cancel: cancel, job: job, description: task.Description, agentName: task.AgentName, turnProofRequired: proofRequired, turnProofHash: proofHash, turnProofBound: proofBound}
 	if job != nil {
 		job.pending[task.TaskID] = true
 	}
 	c.appendEventLocked(orchestrator.NewEvent("task.started", nil, map[string]any{"task_id": task.TaskID, "origin_turn_id": task.OriginTurnID}), "")
 	c.mu.Unlock()
-	sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
+	sink := orchestrator.EventSinkFunc(func(emitCtx context.Context, e orchestrator.Event) error {
+		c.mu.Lock()
+		taskRec := c.tasks[task.TaskID]
+		if taskRec == nil || taskRec.Status != "running" || c.invalidated {
+			c.mu.Unlock()
+			return nil
+		}
+		taskPrivacyEnabled := taskRec.privacyEnabled
+		taskPrivacyTurn := taskRec.privacyTurn
+		protectCtx := emitCtx
+		if protectCtx == nil {
+			protectCtx = taskRec.executionCtx
+		}
+		c.mu.Unlock()
+		if taskPrivacyEnabled {
+			if taskPrivacyTurn == nil {
+				return ErrPrivacyUnavailable
+			}
+			if e.Type == orchestrator.EventTurnDictionaryDelta {
+				return nil
+			}
+			if protectCtx == nil {
+				protectCtx = context.Background()
+			}
+			protected, err := orchestrator.ProtectEvent(protectCtx, taskPrivacyTurn, e)
+			if err != nil {
+				return err
+			}
+			e = protected
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.tasks[task.TaskID].Status != "running" {
+		taskRec = c.tasks[task.TaskID]
+		if taskRec == nil || taskRec.Status != "running" || c.invalidated {
 			return nil
 		}
 		c.appendEventLocked(orchestrator.NewEvent("task.event", e.Agent, map[string]any{"task_id": task.TaskID, "origin_turn_id": task.OriginTurnID, "event_type": e.Type, "event_payload": e.Payload}), "")
@@ -104,6 +164,51 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 	if task.Status == "cancelled" {
 		status = "cancelled"
 	}
+	privacyEnabled := task.privacyEnabled
+	privacyTurn := task.privacyTurn
+	protectCtx := task.executionCtx
+	if protectCtx == nil {
+		protectCtx = c.lifecycleCtx
+	}
+	if protectCtx == nil {
+		protectCtx = context.Background()
+	}
+	description := task.description
+	agentName := task.agentName
+	c.mu.Unlock()
+	if privacyEnabled {
+		var protectErr error
+		if privacyTurn == nil {
+			protectErr = ErrPrivacyUnavailable
+		}
+		if protectErr == nil && message != "" {
+			message, protectErr = protectText(protectCtx, privacyTurn, message)
+		}
+		if protectErr == nil && description != "" {
+			description, protectErr = protectText(protectCtx, privacyTurn, description)
+		}
+		if protectErr == nil && agentName != "" {
+			agentName, protectErr = protectText(protectCtx, privacyTurn, agentName)
+		}
+		if protectErr != nil {
+			output = ""
+			message = "privacy protection failed"
+			description = ""
+			agentName = ""
+			if status != "cancelled" {
+				status = "failed"
+			}
+		}
+	}
+	c.mu.Lock()
+	task = c.tasks[taskID]
+	if task == nil || task.settled {
+		c.mu.Unlock()
+		return
+	}
+	if task.Status == "cancelled" {
+		status = "cancelled"
+	}
 	task.settled = true
 	task.Status, task.Output, task.Error, task.ResultTurnID = status, output, message, resultTurnID
 	origin := task.OriginTurnID
@@ -113,7 +218,7 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 	suppressNotification := task.suppressNotification
 	if job != nil {
 		delete(job.pending, taskID)
-		job.results = append(job.results, jobChildResult{Delivery: Delivery{EventID: "result_" + taskID, OriginTurnID: origin, TaskID: taskID, Status: status, Output: output}, Error: message, Description: task.description, AgentName: task.agentName})
+		job.results = append(job.results, jobChildResult{Delivery: Delivery{EventID: "result_" + taskID, OriginTurnID: origin, TaskID: taskID, Status: status, Output: output}, Error: message, Description: description, AgentName: agentName})
 	}
 	c.mu.Unlock()
 	if job != nil {

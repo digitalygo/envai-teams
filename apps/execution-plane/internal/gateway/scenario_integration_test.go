@@ -156,8 +156,17 @@ func nextScenarioEvent(t *testing.T, scanner *bufio.Scanner) orchestrator.Event 
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(scanner.Text(), "data: ")), &event); err != nil {
 			t.Fatal(err)
 		}
-		if event.V != 3 || event.ChatID != "cht_1" || event.ID == "" || event.Seq <= 0 {
+		if event.V != 3 || event.ChatID != "cht_1" || event.ID == "" {
 			t.Fatalf("invalid ATP envelope: %+v", event)
+		}
+		if event.Type == orchestrator.EventPing {
+			if event.Seq != 0 || event.TurnID != nil || event.Agent != nil {
+				t.Fatalf("invalid ATP wire ping: %+v", event)
+			}
+			continue
+		}
+		if event.Seq <= 0 {
+			t.Fatalf("invalid ATP event sequence: %+v", event)
 		}
 		return event
 	}
@@ -241,7 +250,7 @@ func TestScenarioHTTPChildToolOutputReplayAndSecondTurn(t *testing.T) {
 	fixture := newScenarioHandlerFixture(t, scenario.Scenario{Version: 1, Name: "child output and second turn", Turns: []scenario.Turn{
 		{Message: "Look up alpha", Lanes: []scenario.Lane{
 			{ID: "root", Purpose: scenario.PurposeOrchestrator, Steps: []scenario.Step{
-				{Expect: &scenario.Expectation{Tools: []string{"delegate_task", "set_chat_title"}}, ToolCalls: []scenario.ToolCall{scenarioDelegate("delegate_alpha", "lookup alpha")}},
+				{Expect: &scenario.Expectation{Tools: []string{"delegate_task", "set_chat_title", "read", "list", "stat", "write", "delete_file", "skill_read", "execute", "exa_search", "exa_contents", "calculator", "convert_units"}}, ToolCalls: []scenario.ToolCall{scenarioDelegate("delegate_alpha", "lookup alpha")}},
 				{Expect: &scenario.Expectation{Messages: []scenario.MessageExpectation{{Role: "tool", ToolCallID: "delegate_alpha", Contains: scenarioText("child matched")}}}, Chunks: []string{"First ", "complete"}},
 			}},
 			{ID: "lookup-alpha", Purpose: scenario.PurposeSubagent, Agent: "lookup", Prompt: "lookup alpha", Steps: []scenario.Step{

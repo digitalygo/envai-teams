@@ -8,9 +8,13 @@ use App\Models\AiUsageScope;
 use App\Models\FileConversionJob;
 use App\Models\User;
 use App\Models\WikiSource;
+use App\Models\WikiUploadIntent;
+use App\Services\Wiki\SourceStagingService;
+use App\Services\Wiki\WikiException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Process\Process;
 use Tests\Support\WikiFixtures;
 
 beforeEach(function (): void {
@@ -51,6 +55,116 @@ it('stages an explicit original source without conversion scope or automatic ana
     expect(WikiSource::query()->count())->toBe(1);
 });
 
+it('stages a private original source with managed wiki disabled and replays the same key', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $content = "# Original staging\n";
+    $result = $this->withHeader('Idempotency-Key', 'stage-original')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', $content), 'processing' => 'original'])->assertAccepted()->assertJsonPath('data.conversion.status', 'not_required')->assertJsonPath('data.indexing.status', 'pending')->assertJsonPath('data.lifecycle', 'inbox');
+    $source = WikiSource::query()->findOrFail($result->json('data.file_id'));
+    expect(Storage::disk('wiki-test')->get($source->storage_key))->toBe($content)
+        ->and($source->metadata['processing'])->toBe('original')
+        ->and(FileConversionJob::query()->count())->toBe(0)
+        ->and(AiUsageScope::query()->count())->toBe(0);
+    Queue::assertNothingPushed();
+
+    $this->withHeader('Idempotency-Key', 'stage-original')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', $content), 'processing' => 'original'])->assertAccepted()->assertJsonPath('data.file_id', $source->id);
+    expect(WikiSource::query()->count())->toBe(1)->and(WikiUploadIntent::query()->count())->toBe(1);
+});
+
+it('denies an authorized replay after the staged original was withdrawn without new writes', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $content = "# Withdrawn replay\n";
+    $source = WikiSource::query()->findOrFail($this->withHeader('Idempotency-Key', 'withdrawn-replay')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', $content), 'processing' => 'original'])->assertAccepted()->json('data.file_id'));
+    app(SourceStagingService::class)->withdraw($this->workspace->id, $source->id);
+    $files = Storage::disk('wiki-test')->allFiles();
+    expect($files)->toBe([$source->storage_key]);
+
+    $this->withHeader('Idempotency-Key', 'withdrawn-replay')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', $content), 'processing' => 'original'])->assertNotFound();
+
+    expect(Storage::disk('wiki-test')->allFiles())->toBe($files)
+        ->and(WikiSource::query()->count())->toBe(1)
+        ->and(WikiUploadIntent::query()->count())->toBe(1)
+        ->and(FileConversionJob::query()->count())->toBe(0)
+        ->and(AiUsageScope::query()->count())->toBe(0);
+    Queue::assertNothingPushed();
+});
+
+it('rejects missing and convert processing before any write when managed wiki is disabled', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $this->withHeader('Idempotency-Key', 'missing-processing')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('a.md', 'a')])->assertUnprocessable();
+    $this->withHeader('Idempotency-Key', 'convert-processing')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('a.md', 'a'), 'processing' => 'convert'])->assertUnprocessable();
+
+    expect(WikiSource::query()->count())->toBe(0)
+        ->and(WikiUploadIntent::query()->count())->toBe(0)
+        ->and(AiUsageScope::query()->count())->toBe(0)
+        ->and(Storage::disk('wiki-test')->allFiles())->toBe([]);
+    Queue::assertNothingPushed();
+});
+
+it('denies staging and metadata when both wiki flags are off', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => false]);
+    $this->withHeader('Idempotency-Key', 'both-off')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('a.md', 'a'), 'processing' => 'original'])->assertForbidden();
+    $source = WikiFixtures::source($this->workspace);
+    $this->getJson($this->base.'/files/sources/'.$source->id)->assertForbidden();
+    $this->getJson($this->base.'/files/sources/'.$source->id.'/download')->assertForbidden();
+
+    expect(WikiSource::query()->count())->toBe(1)->and(WikiUploadIntent::query()->count())->toBe(0);
+});
+
+it('denies direct staging and metadata runs when both wiki flags are off', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => false]);
+    auth()->logout();
+    WikiFixtures::bindContext($this->workspace, $this->key->id);
+    $data = collect(['file' => UploadedFile::fake()->createWithContent('direct.md', 'direct'), 'idempotency_key' => 'direct-off', 'processing' => 'original']);
+
+    expect(fn () => UploadSourceWikiAction::run($data, $this->workspace))->toThrow(WikiException::class, 'forbidden scope');
+    expect(WikiSource::query()->count())->toBe(0);
+});
+
+it('rejects convert and omitted processing on a direct staging run with managed wiki disabled', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    auth()->logout();
+    WikiFixtures::bindContext($this->workspace, $this->key->id);
+    $file = UploadedFile::fake()->createWithContent('direct.md', 'direct');
+
+    expect(fn () => UploadSourceWikiAction::run(collect(['file' => $file, 'idempotency_key' => 'direct-convert', 'processing' => 'convert']), $this->workspace))->toThrow(WikiException::class, 'invalid processing')
+        ->and(fn () => UploadSourceWikiAction::run(collect(['file' => $file, 'idempotency_key' => 'direct-omitted']), $this->workspace))->toThrow(WikiException::class, 'invalid processing');
+    expect(WikiSource::query()->count())->toBe(0)->and(WikiUploadIntent::query()->count())->toBe(0);
+});
+
+it('keeps managed wiki routes and original download unavailable while staging originals', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $source = WikiSource::query()->findOrFail($this->withHeader('Idempotency-Key', 'managed-off')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('original.md', 'original'), 'processing' => 'original'])->assertAccepted()->json('data.file_id'));
+
+    $this->getJson($this->base.'/files/sources/'.$source->id.'/download')->assertForbidden();
+    $this->postJson($this->base.'/wiki/outbox/files', ['file_id' => $source->id])->assertForbidden();
+    $this->postJson($this->base.'/wiki/inbox/runs', ['webhook_url' => 'https://hooks.example/wiki', 'idempotency_key' => 'inbox-off'])->assertForbidden();
+    $this->postJson($this->base.'/wiki/outbox/runs', ['webhook_url' => 'https://hooks.example/wiki', 'idempotency_key' => 'outbox-off'])->assertForbidden();
+    $this->postJson($this->base.'/wiki/syncs', ['webhook_url' => 'https://hooks.example/wiki', 'idempotency_key' => 'sync-off'])->assertForbidden();
+    $this->getJson($this->base.'/wiki/categories')->assertForbidden();
+    $this->getJson($this->base.'/wiki/operations/wop_missing')->assertForbidden();
+    $this->getJson($this->base.'/wiki/categories/wcat_missing/index')->assertForbidden();
+    $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $this->project->id, 'api_key_id' => $this->key->id, 'workspace_id' => $this->workspace->id, 'actor' => [], 'action' => 'mutation_status', 'arguments' => []])->assertForbidden();
+
+    expect($source->fresh()->lifecycle)->toBe('inbox')->and(FileConversionJob::query()->count())->toBe(0);
+});
+
+it('rejects a foreign project key and a foreign workspace source while staging originals', function (): void {
+    config(['wiki.enabled' => false, 'wiki.original_sources_enabled' => true]);
+    $foreign = WikiFixtures::tenant();
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($foreign['token']);
+    $foreignSource = WikiSource::query()->findOrFail($this->withHeader('Idempotency-Key', 'foreign-staged')->post('/api/v1/workspaces/'.$foreign['workspace']->id.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('foreign.md', 'foreign'), 'processing' => 'original'])->assertAccepted()->json('data.file_id'));
+    $this->getJson($this->base.'/files/sources/'.$foreignSource->id)->assertNotFound();
+    $this->withHeader('Idempotency-Key', 'foreign-into-mine')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('foreign.md', 'foreign'), 'processing' => 'original'])->assertNotFound();
+
+    $this->app['auth']->forgetGuards();
+    $this->flushHeaders()->withHeader('X-Envai-Contract-Version', '3')->withToken($this->token);
+    $this->getJson($this->base.'/files/sources/'.$foreignSource->id)->assertNotFound();
+    $this->getJson('/api/v1/workspaces/'.$foreign['workspace']->id.'/files/sources/'.$foreignSource->id)->assertNotFound();
+
+    expect(WikiSource::query()->count())->toBe(1);
+});
+
 it('rejects changed upload replay unsupported formats missing key and byte overflow', function (): void {
     $this->post($this->base.'/files/sources', [])->assertUnprocessable();
     $this->withHeader('Idempotency-Key', 'bad')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('x.png', 'x')])->assertUnprocessable();
@@ -58,6 +172,22 @@ it('rejects changed upload replay unsupported formats missing key and byte overf
     $this->withHeader('Idempotency-Key', 'stable')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('x.txt', 'two')])->assertConflict();
     config(['wiki.max_upload_bytes' => 2]);
     $this->withHeader('Idempotency-Key', 'large')->post($this->base.'/files/sources', ['file' => UploadedFile::fake()->createWithContent('x.txt', 'three')])->assertStatus(413);
+});
+
+it('uses the larger limit only for a Wiki audio conversion upload', function (): void {
+    config(['wiki.max_upload_bytes' => 100]);
+    $path = tempnam(sys_get_temp_dir(), 'wiki-audio-limit-');
+    try {
+        (new Process(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.25', '-c:a', 'libmp3lame', '-f', 'mp3', '-y', $path]))->mustRun();
+        $url = $this->base.'/files/sources';
+        $this->withHeader('Idempotency-Key', 'large-audio-conversion')->post($url, ['file' => new UploadedFile($path, 'voice.mp3', 'audio/mpeg', null, true)])
+            ->assertAccepted()
+            ->assertJsonPath('data.conversion.status', 'queued');
+        $this->withHeader('Idempotency-Key', 'large-original-only')->post($url, ['file' => new UploadedFile($path, 'voice.mp3', 'audio/mpeg', null, true), 'processing' => 'original'])
+            ->assertStatus(413);
+    } finally {
+        unlink($path);
+    }
 });
 
 it('accepts only the durable obligation when a synchronous queue is misconfigured', function (): void {

@@ -127,16 +127,16 @@ func (r *ManagedRunner) runChildAttempts(ctx context.Context, actor wiki.Actor, 
 		if err = managedWait(ctx, time.Until(state.RetryAfter)); err != nil {
 			return "", &wiki.DomainError{Code: "agent_retry_exhausted", Message: "managed attempt deadline exceeded"}
 		}
-		model := r.SubagentModel
+		model, effort := r.SubagentModel, r.Reasoning.Subagent
 		if state.Fallback && r.FallbackSubagentModel != "" {
-			model = r.FallbackSubagentModel
+			model, effort = r.FallbackSubagentModel, r.Reasoning.FallbackSubagent
 		}
 		deadline, _ := ctx.Deadline()
 		attemptActor, err := r.Queue.StartFileAttempt(ctx, actor, file, model, time.Until(deadline))
 		if err != nil {
 			return "", err
 		}
-		output, callErr := r.runChild(ctx, attemptActor, file, model)
+		output, callErr := r.runChildWithModel(ctx, attemptActor, file, model, effort)
 		recovered, reconcileErr := r.reconcileManaged(ctx, attemptActor, file)
 		if recovered {
 			callErr = nil

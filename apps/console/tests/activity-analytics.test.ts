@@ -6,6 +6,7 @@ import {
   formatActivityAmount,
   readActivityMetric,
 } from '@/lib/activity/analytics';
+import { activityBuckets, readActivityGrouping } from '@/lib/activity/buckets';
 import { usageDay } from './overview-fixtures';
 
 describe('interactive activity measures', () => {
@@ -84,5 +85,48 @@ describe('interactive activity measures', () => {
     expect(series[2]?.value).toBeNull();
     expect(activityChartSeries([usageDay()], 'invocations', '')[0]?.height).toBe(0);
     expect(activityChartSeries([], 'spend', 'USD')).toEqual([]);
+  });
+});
+
+describe('UTC activity buckets', () => {
+  const days = [
+    usageDay({ date: '2026-11-29', totals: [{ currency: 'EUR', amount: '2' }] }),
+    usageDay({
+      date: '2026-11-30',
+      invocation_count: 7,
+      completion_count: 1,
+      totals: [{ currency: 'USD', amount: '0.100000000001' }],
+    }),
+    usageDay({
+      date: '2026-12-01',
+      invocation_count: 3,
+      completion_count: 2,
+      totals: [{ currency: 'USD', amount: '-0.2' }],
+    }),
+    usageDay({ date: '2026-12-02', invocation_count: 0 }),
+  ];
+
+  it('uses Monday-based UTC weeks and calendar months clipped to included days', () => {
+    expect(readActivityGrouping(null)).toBe('day');
+    expect(readActivityGrouping('nonsense')).toBe('day');
+    expect(readActivityGrouping('week')).toBe('week');
+    expect(readActivityGrouping('month')).toBe('month');
+    expect(activityBuckets(days, 'week').map(({ label }) => label)).toEqual([
+      '2026-11-29',
+      '2026-11-30 – 2026-12-02',
+    ]);
+    expect(activityBuckets(days, 'month').map(({ from, to }) => [from, to])).toEqual([
+      ['2026-11-29', '2026-11-30'],
+      ['2026-12-01', '2026-12-02'],
+    ]);
+  });
+
+  it('sums counts and exact amounts across shared buckets and keeps unobserved cost missing', () => {
+    expect(activityChartSeries(days, 'spend', 'USD', 'week').map(({ value }) => value)).toEqual([
+      null,
+      '-0.099999999999',
+    ]);
+    expect(activityChartSeries(days, 'turns', '', 'week')[1]?.value).toBe('3');
+    expect(activityChartSeries(days, 'invocations', '', 'week')[1]?.value).toBe('10');
   });
 });

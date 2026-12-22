@@ -241,6 +241,50 @@ describe('AgentEditorPage edit mode', () => {
     expect(screen.queryByRole('option', { name: /team_crm/ })).not.toBeInTheDocument();
   });
 
+  it('shows the estimate only for the selected catalog model that supplies it', async () => {
+    const user = userEvent.setup();
+    renderAgentsView(<AgentsView />, {
+      routes: [
+        ...agentsRoutes().map((route) =>
+          route.url === '/models'
+            ? {
+                ...route,
+                data: {
+                  object: 'list',
+                  data: [
+                    {
+                      id: testAgentPrimary.model,
+                      object: 'model',
+                      type: 'llm',
+                      cost_estimate: {
+                        currency: 'EUR',
+                        aggregate: { status: 'insufficient_data' },
+                        by_reasoning: {},
+                      },
+                    },
+                    { id: 'vendor/without-estimate', object: 'model', type: 'llm' },
+                  ],
+                  defaults: {},
+                },
+              }
+            : route,
+        ),
+        agentDetailRoute(testAgentPrimary),
+      ],
+    });
+
+    const card = await screen.findByRole('region', { name: 'Costo stimato per richiesta' });
+    expect(within(card).getByRole('status')).toHaveTextContent('Dati insufficienti');
+
+    await user.click(modelField());
+    await user.click(
+      within(screen.getByRole('listbox', { name: 'Modello' })).getByRole('option', {
+        name: 'vendor/without-estimate',
+      }),
+    );
+    expect(screen.queryByRole('region', { name: 'Costo stimato per richiesta' })).toBeNull();
+  });
+
   it('saves only the changed prompt without touching the model or the config', async () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, {

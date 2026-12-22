@@ -23,7 +23,6 @@ describe('Vertex result finalization', function (): void {
         $record->model = 'vertex/google/nano-banana-2';
         $record->status = GenerationStatus::Accepted;
         $record->request_payload = ['prompt' => 'test prompt'];
-        $record->expires_at = now()->addHours(2);
         $record->save();
 
         $modelDriver = app(NanoBanana2::class);

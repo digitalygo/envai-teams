@@ -1,24 +1,57 @@
 ---
 status: completed
 created_at: 2026-11-04
-updated_at: 2026-11-10
+updated_at: 2026-11-20
 files_edited:
+  - apps/control-plane/app/Services/Billing/FallbackBillingPolicy.php
+  - apps/control-plane/app/Services/Billing/SourceBindingValidator.php
+  - apps/control-plane/app/Services/AI/Lifecycle/StateTransitionService.php
+  - apps/control-plane/app/Services/AI/Exceptions/ProviderResponseException.php
+  - apps/control-plane/tests/Feature/Services/Billing/FallbackImageBillingPolicyTest.php
+  - apps/control-plane/tests/Unit/Services/AI/BlackForestLabs/BflProviderDriverTest.php
+  - apps/control-plane/tests/Unit/Services/AI/Fal/FalProviderDriverTest.php
+  - apps/control-plane/tests/Unit/Services/AI/Vertex/VertexPayloadMappingTest.php
+  - packages/contracts/openapi.yaml
+  - docs/openapi.yaml
+  - apps/control-plane/app/Actions/v1/ProviderWebhook/Handle.php
+  - apps/control-plane/app/Jobs/AI/ProcessProviderWebhookEvent.php
+  - apps/control-plane/app/Services/AI/Lifecycle/ProviderWebhookProcessor.php
+  - apps/control-plane/app/Console/Commands/RecoverProviderWebhookEvents.php
+  - apps/control-plane/app/Services/AI/Enums/ProviderEventStatus.php
+  - apps/control-plane/routes/console.php
+  - apps/control-plane/substrate/directives/images/DRC-async-image-generation-lifecycle.md
+  - apps/control-plane/tests/Feature/Http/Actions/v1/ProviderWebhook/HandleTest.php
+  - apps/control-plane/tests/Unit/Jobs/AI/ProcessProviderWebhookEventTest.php
+  - apps/control-plane/tests/Feature/Console/Commands/RecoverProviderWebhookEventsTest.php
+  - apps/control-plane/tests/Feature/Http/HttpRuntimeConcurrencyTest.php
+  - apps/control-plane/tests/Feature/Services/Media/MediaConcurrencyTest.php
+  - apps/control-plane/tests/Feature/Console/Commands/PruneExpiredArtifactsTest.php
+  - apps/control-plane/tests/Support/ConcurrentDatabaseWorker.php
   - apps/control-plane/docker/8.5/Dockerfile
   - substrate/traces/operations/2026-11-04-local-stack-startup.md
   - /var/home/cristian/.cache/envai-teams-local/runtime.mk
   - /var/home/cristian/.cache/envai-teams-local/mailpit.compose.yaml
+  - apps/console/bun.lock
+  - apps/control-plane/substrate/directives/infrastructure/DRC-console-follow-redirects-security-patch.md
+  - tmp/teams-local-api-20261118/runtime/
+  - substrate/traces/plans/2026-11-18-local-image-api-collaudo.md
 rationale:
   - Avviare lo stack locale richiesto sul branch approvato, senza interferire con gli altri progetti.
   - Sostituire il pin MongoDB non più disponibile con la versione pubblicata nello stesso repository.
   - Consegnare le email applicative al Mailpit locale invece del driver log, senza avviare ResendBox.
   - Conservare le impostazioni SMTP nel processo HTTP figlio di artisan serve, oltre che nei comandi CLI.
+  - Fornire una nuova istanza locale isolata per configurazione e collaudo API immagini, preservando ambienti e dati precedenti.
 supporting_docs:
+  - ../../../../1-1-1-envai-be/substrate/traces/plans/2026-11-20-image-callback-cost-followup.md
+  - /tmp/envai-image-followup-20261120/runtime-activation.txt
   - ../../../docs/getting-started/installation.md
   - ../../../docs/contributing/development.md
   - ../../../docs/contributing/resendbox.md
   - ../../../.github/CONTRIBUTING.md
   - ../../../apps/control-plane/substrate/directives/infrastructure/DRC-envai-aaas-control-execution-plane.md
   - ../../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md
+  - ../plans/2026-11-18-local-image-api-collaudo.md
+  - ../../../apps/control-plane/substrate/directives/infrastructure/DRC-console-follow-redirects-security-patch.md
 ---
 
 # Avvio dello stack locale
@@ -263,3 +296,150 @@ Il delegato backend si è fermato prima di creare l'override o invocare la ricre
 - Evidenza privata e sanitizzata in `~/.cache/envai-teams-local/gateway-reload-20261110T102358Z/`, directory `0700` e file `0600`. Nessun valore o fingerprint di singole credenziali conservato negli output.
 
 Il delta posseduto è solo documentale e il tentativo operativo si è fermato senza applicazione: test, copertura e quality/security gate implementativi N/A. Nessun esito viene presentato come reload riuscito o risoluzione del precedente incidente BudgetMind. Occorre recuperare l'immagine originale da una fonte fidata oppure autorizzare la verifica e l'uso di un'immagine differente. Nessuna risorsa temporanea creata.
+
+## Aggiornamento 2026-11-18: istanza dedicata per il collaudo immagini
+
+### Modifiche e motivazione
+
+Su richiesta dell'utente è stata creata una nuova istanza Podman `teams-local-api-20261118`, distinta dallo stack Docker descritto sopra e dal collaudo Envai BE già esistente. Il branch `alpha`, default risolto e approvato, era sincronizzato a `83979ec1ce939f0313dffefcc586cac7d3426301`. La procedura e le evidenze complete sono nel [piano eseguito](../plans/2026-11-18-local-image-api-collaudo.md).
+
+L'unica modifica al codice di prodotto è la correzione autorizzata di `follow-redirects 1.16.1` a `1.16.2` nel lockfile console, con relativa integrità; manifest e altre risoluzioni restano invariati. La decisione è registrata nella [direttiva circoscritta](../../../apps/control-plane/substrate/directives/infrastructure/DRC-console-follow-redirects-security-patch.md). La console usa un'immagine separata ricostruita con tale lockfile, non il vecchio artefatto.
+
+Configurazione, seeder locale e test del nuovo ambiente risiedono soltanto sotto `tmp/teams-local-api-20261118/`, già ignorato da Git. Le migrazioni Laravel esistenti sono state applicate una volta al nuovo database; i dati di prova sono stati creati tramite un seeder esplicito, attivo solo in locale. Nessun reset, seed o migrazione fa parte del normale avvio dell'istanza conservata. Non sono state modificate configurazioni o credenziali di altri ambienti.
+
+### Accesso e uso
+
+- Console: [accesso all'istanza dedicata](http://127.0.0.1:8121/console/login/).
+- API dal computer host: `http://127.0.0.1:8121/api/v1`.
+- Account: `images-owner@envai.local`, email verificata e ruolo amministratore della sola azienda di prova, non super amministratore globale.
+- Progetto: `Collaudo immagini`, ID `prj_01M7Q0K804G8RVR6KX7CMCZZ9H`.
+- Password: file privato `tmp/teams-local-api-20261118/.secrets/owner-credentials.env`, campo `BOOTSTRAP_OWNER_PASSWORD`.
+- Chiave API di progetto, emessa dal servizio nativo con durata 30 giorni: file privato `tmp/teams-local-api-20261118/.secrets/project-api-key.txt`. Il suo ID pubblico è `key_01M7Q0K80BGRFTTXSKMHN8XF9Q`; il valore non è riportato nelle trace.
+
+Dalla root di `envai-teams`, per verificare lo stato:
+
+```bash
+make -f Makefile -f tmp/teams-local-api-20261118/runtime/runtime.mk local-status
+```
+
+Per avviare o riprendere esclusivamente questa istanza, con verifica dell'identità del database e senza ricreare dati:
+
+```bash
+make -f Makefile -f tmp/teams-local-api-20261118/runtime/runtime.mk local-up
+```
+
+Per fermarla conservando il volume PostgreSQL:
+
+```bash
+make -f Makefile -f tmp/teams-local-api-20261118/runtime/runtime.mk local-down
+```
+
+Non usare i target generici `fresh` o `clean`, non cancellare la directory privata e non sostituire il profilo con il Compose dello stack precedente. `local-init` ora verifica soltanto l'istanza conservata; non la reinizializza. L'indirizzo host non è un endpoint remoto già configurato per i container di Envai BE.
+
+### Verifiche e protezioni locali
+
+Il leader ha verificato indipendentemente login e modifica del progetto nel browser reale, persistenza dopo ricaricamento e ripristino della descrizione originale, oltre alla lista della singola chiave attiva senza mostrarne il valore. La sessione di verifica è stata chiusa esplicitamente.
+
+Il risultato finale comprende 41 test runtime con 433 asserzioni, 44 controlli eseguibili dei comandi Make, 17 verifiche HTTP reali e Pint su 14 file. La copertura delle righe PHP, includendo anche gli entrypoint non coperti unitariamente, è `484/549`, 88,1%. Sono passati anche 67 test indipendenti dei servizi auth nativi con 241 asserzioni. La console invariata dopo la patch ha superato 2272 test unitari, con copertura righe 97,05%, build di produzione e 226 test browser.
+
+Quality gate finale `quality-gate-a`: PASS. Security finale `security-review-specialist-a`: PASS sul manifest dei 19 file runtime, SHA-256 `21fb0679b447270fa9b3b947e8308ecddd73281a7397a7c4e46ddca9fa718082`. I precedenti blocchi sono stati corretti, non ignorati perché l'ambiente è locale: variabili segrete ereditate escluse, identità verificata su connessione e riconnessione Laravel e prima dei job, upload temporanei nativi in tmpfs e cache di configurazione obsoleta resa inutilizzabile tramite percorso fissato sotto mount in sola lettura. I riavvii automatici `unless-stopped` sono mantenuti.
+
+La scansione filesystem Trivy 0.76.2 con database aggiornato del 18 novembre ha confermato la correzione della HIGH nell'inventario console canonico. Le quattro HIGH residue nel report sono metadati di sviluppo del lockfile di una dipendenza pubblicata nella cache, distinti dal grafo effettivamente risolto, senza ignore o deroghe di raggiungibilità. Restano dichiarate le incertezze di applicabilità di livello inferiore su HtmlSanitizer meta-refresh e OpenTelemetry. La scansione non attesta le immagini binarie, i pacchetti OS o l'assenza di problemi nei tool di sviluppo. Evidenze sanificate sotto `tmp/teams-local-api-20261118/evidence/`.
+
+### Impatto e limiti
+
+Restano avviati soltanto i sette servizi richiesti nella nuova istanza: PostgreSQL, Redis volatile senza volume, control plane, worker, scheduler, console ed edge. Solo edge pubblica `127.0.0.1:8121`. I tre servizi PHP usano la rete interna senza uscita e il sorgente in sola lettura; directory segreti `0700`, quattro file `0600`. Nessun server o container di test effimero rimane avviato.
+
+Provider, bucket e credenziali S3 restano vuoti; sono selezionati S3 privato e cifratura, senza fallback locale in chiaro. Fatturazione disattivata, mailer array, nessun Go gateway o fake filesystem avviato. Questo consegna API, console e gestione del progetto, non una generazione reale o una chat operativa. Collegamento a Envai BE, callback HTTPS e configurazione autorizzata di provider e storage restano necessari per il collaudo completo. Nessuna chiamata a pagamento, scrittura S3 reale, invio email esterno, pubblicazione, commit o push.
+
+## Aggiornamento 2026-11-18: caricamento delle chiavi provider
+
+### Configurazione e limiti
+
+L'utente ha inserito le chiavi nel file privato canonico e ne ha confermato l'applicazione. Caricate nei soli tre servizi PHP le sei chiavi presenti: OpenAI, Vertex, Fal, Replicate, Recraft e BytePlus; Black Forest Labs rimane vuoto. Il controllo confronta in memoria input privato, ambiente e configurazione Laravel senza mostrare valori o fingerprint di credenziali. I tre segreti originari e i dati rimangono invariati. Sono stati ricreati soltanto i tre container PHP; gli altri undici servizi BE/Teams hanno conservato gli ID.
+
+I placeholder espliciti in Compose usano la singola sorgente privata, senza env_file; Make elimina le sette variabili provider ereditate prima dell'interpolazione. PHPUnit usa chiavi fittizie in tutti gli adapter e le asserzioni confrontano booleani per non stampare valori reali in caso di errore. Nessuna credenziale provider è copiata in BE, frontend o servizi non PHP.
+
+Il checker di readiness è stato eseguito senza HTTP. OpenAI, Vertex, Recraft e BytePlus non segnalano configurazione mancante; Fal richiede FAL_WEBHOOK_USER_ID e Replicate REPLICATE_WEBHOOK_SECRET. Questa prova non attesta validità o credito degli account. Storage S3/bucket e callback pubbliche restano da configurare, i 34 modelli BE sono inattivi e la rete PHP rimane senza egress. Nessuna chiamata provider, upload reale, scrittura S3 o generazione paid.
+
+### Verifier e verifica finale
+
+La security ha identificato che il precedente mount read-only della directory segreti dava al verifier accesso non necessario alle nuove chiavi finanziarie. Il blocco è stato corretto, non derogato: il verifier monta soltanto owner credential, chiave progetto e marker, come tre file read-only sotto tmpfs privata 0700, e usa solo la rete interna. Il controllo metadata del file canonico è stato spostato nel contesto Make autorizzato. Un probe indipendente conferma le tre sole presenze, l'assenza del file canonico e dell'env applicativo, l'assenza delle variabili provider e i modi 0700/0600. I container effimeri vengono rimossi.
+
+Il leader ha rieseguito root Make: 45 test/549 asserzioni, copertura PHP completa 483/548 (88,1%), 65 controlli Make, 17 verifiche HTTP e Pint su 14 file. Quality-gate-a e security-review-specialist-a: PASS sul manifest finale di 19 file, SHA-256 `b906500889d23007f804aa1934c97d093636df9f582454e1ca69db7c6fdf1ab3`. Il fallback B aveva terminato senza implementare; C ha completato soltanto questa correzione preservando il lavoro utile.
+
+Nuova scansione filesystem Trivy 0.76.2 con database corrente: report SHA-256 `013a6483f3b8b7dd5d0b16ff79f30ebdcf6d018e0c330a6d71d63e92f5bdc977`, stessi sei hash di dipendenza e stesse limitazioni di inventario già documentate. Nessun ignore, downgrade o pretesa di scansione OS/immagini. Evidenze sanificate in `tmp/teams-local-api-20261118/evidence/providers-20261118/`; il [piano eseguito](../plans/2026-11-18-local-image-api-collaudo.md) distingue questa configurazione dall'integrazione immagini E2E ancora incompleta.
+
+## Aggiornamento 2026-11-18: caricamento della configurazione Contabo
+
+### Configurazione e impatto
+
+L'utente ha indicato endpoint `https://eu2.contabostorage.com` e bucket `cristian-prati-dev`, quindi inserito le due credenziali S3 nel file privato canonico. I soli tre servizi PHP ora caricano tali credenziali, regione `eu2`, indirizzamento path-style e URL pubblico vuoto. Rimangono cifratura, visibilità privata, IMDS disabilitato, Redis volatile e guardie dell'identità database. Nessun file privato è stato riscritto o mostrato.
+
+Sette file runtime ignorati modificati; nessuna modifica a codice applicativo, schema, dipendenze, BE o FE. Make esclude anche le due variabili AWS ereditate. Il preflight riconosce il target privato autorizzato invece di richiedere S3 vuoto. PHPUnit forza credenziali fittizie in tutti gli adapter. Il flag facoltativo `LOCAL_CONFIG_ONLY=1` limita l'applicazione ai tre servizi PHP senza cambiare il normale avvio o saltare la verifica database; i test PHP usano un container effimero e il database `testing` già verificato.
+
+Sono stati ricreati soltanto i tre servizi PHP; gli altri undici servizi BE/Teams conservano ID e orari di avvio, e tutti e quattordici rimangono attivi. La rete PHP resta interna senza uscita. Nessun provider o S3 è stato contattato e non è stata attivata alcuna generazione.
+
+### Verifiche e limiti
+
+Il leader ha rieseguito root Make: 47 test con 688 asserzioni, copertura PHP runtime completa `489/554` (88,2%), 77 casi Make, 17 verifiche HTTP e Pint su 14 file. Gli audit indipendenti confrontano solo in memoria file privato, ambiente e configurazione dei tre servizi per AWS, sei provider e tre segreti originari. Verificati anche rete interna, assenza di credenziali nei servizi ausiliari, tre soli mount privati del verifier e pulizia delle risorse effimere.
+
+Quality-gate-a e security-review-specialist-a: PASS sul pacchetto di 23 file runtime e audit, SHA-256 `79568bfb27e6fbf67161059be3774a0ec7dccf815c2c705a2918f34fa9b2cbef`. Il manifest dei soli 19 file runtime è `a01f6934a4c5d815994315e5ab70cc4e30c633ef119ab7d814949a0c167681c5`. La scansione Trivy filesystem aggiornata produce `90177d54a8965714c9f0d5791005f4e7c7808fd2dd84c2060cf751b2638d4407`, con sei hash canonici invariati e le limitazioni già dichiarate, senza nuova pretesa di scansione OS o immagini. Evidenze in `tmp/teams-local-api-20261118/evidence/s3-20261118/`.
+
+Questo risultato attesta caricamento della configurazione, non validità delle credenziali o raggiungibilità di Contabo. Privacy, versioning e object lock del bucket restano da verificare. Uscita Internet, callback HTTPS, attivazione dei modelli e chiamate a pagamento richiedono le rispettive autorizzazioni. Il [piano aggiornato](../plans/2026-11-18-local-image-api-collaudo.md) conserva il blocco esplicito sulla connettività e non dichiara concluso il collaudo E2E.
+
+## Aggiornamento 2026-11-19: connettività e GPT Image 2 configurati
+
+### Configurazione verificata
+
+Completata la connettività applicativa autorizzata senza modificare Pi o dotfiles. I tre servizi PHP Teams raggiungono provider e Contabo. Il tunnel temporaneo espone soltanto il callback Envai firmato e quello Replicate protetto dalla firma nativa; Fal, Black Forest Labs e le altre API, console e download restano esclusi dall'ingresso pubblico. L'origine interna SDK e gli artefatti firmati relativi rimangono invariati.
+
+La chiave di firma Replicate, necessaria anche al controllo nativo dell'intera catena di fallback, è stata recuperata tramite endpoint account in sola lettura e registrata in un solo campo del file privato canonico. Non sono stati mostrati valori o passati segreti negli argomenti. La rotazione o rimozione della configurazione ferma e verifica chiuso il gateway prima di applicare PHP, quindi controlla convergenza e readiness prima della riapertura; una breve indisponibilità callback durante l'applicazione è intenzionale.
+
+Verificati accesso, privacy, versioning e object lock Contabo, oltre a una piccola prova nativa di cifratura, scrittura, lettura, decifratura e cancellazione dell'esatto oggetto sintetico. Nessun record media persistito o chiave Redis di prova rimane. Un seeder Laravel esplicito, locale e vincolato al database di collaudo rende selezionabile `teams:openai/gpt-image-2`, preservando gli altri 47 modelli e il prezzo indicativo `0.128000`. L'API picker autorizzata in-process restituisce 200 e un solo modello con generazione e modifica immagini; non viene dichiarato un login o test browser.
+
+### Verifiche e blocco esterno
+
+Verifiche indipendenti finali: 155 test Pest con 1037 asserzioni, copertura PHP completa 88,8%, 126 casi CLI, 17 controlli HTTP e Pint su 21 file; curation BE 8 test/101 asserzioni con copertura classi 96,0%, callback 3/20 con 88,8%, connection 43/189. Helper importazione segreto: 6 test e 89,1% delle righe eseguibili tracciate. Quality-gate-a e security-review-specialist-a: PASS sul manifest finale di 47 file `eaf45c7c0d36f612055059d04d56dde98c88a553e6d04aec713b60166456712c`. I blocchi precedenti sono corretti e conservati nel piano, non derogati. Le scansioni filesystem aggiornate mantengono hash canonici invariati e limiti di inventario dichiarati, senza attestazione OS/immagini.
+
+Sedici servizi richiesti restano attivi, inclusi gateway e tunnel temporanei; nessun container di verifica rimane. Per riconciliare il collegamento usare il Makefile root con il profilo runtime e target `callback-up`; per fermare soltanto il tunnel e il gateway usare `callback-down`. Nessun commit, push, merge o reset dati.
+
+La generazione reale non è dichiarata riuscita: durante la verifica finale risulta un'operazione fallita delle 12:29 CET, associata all'owner ma con origine iniziante non stabilita. OpenAI registra `429 / credit_balance_exhausted`, e la prediction Replicate è fallita. Non è stata rilanciata, cancellata o riprezzata; la contabilità incerta resta tale. Serve verifica del credito API dell'account operatore prima di un nuovo test avviato separatamente. Evidenze e limiti completi nel [piano di collaudo](../plans/2026-11-18-local-image-api-collaudo.md) e in `tmp/teams-local-api-20261118/evidence/connectivity-policy-correction-20261119/`.
+
+## Aggiornamento 2026-11-20: callback asincroni e HTTP concorrente
+
+### Riepilogo e motivazione
+
+Corretto il collo di bottiglia immagini approvato dopo la verifica dei 93 secondi di blocco: il callback autentica e persiste l'evento cifrato, poi accoda soltanto l'identificatore. Interpretazione, download, trasformazione, storage e finalizzazione rimangono nel worker, con i guard nativi e senza contenuto nella coda. Recovery limitato agli eventi attivi e all'originale deadline, senza nuovi endpoint, schema, dipendenze o policy finanziarie.
+
+### Correzioni e verifiche
+
+Lock ordinati request/attempt/event, timeout job 180 secondi, lease e overlap 240 e visibilità database locale 240 proteggono duplicati e worker interrotti. Il test negativo reale ha mostrato perché la vecchia visibilità 90 poteva causare MaxAttemptsExceeded prima del middleware. Quattro worker HTTP locali evitano il monopolio del singolo processo anche per il download degli artefatti.
+
+Il primo security gate ha bloccato un'ulteriore race: l'errore dispatch HTTP poteva sovrascrivere il claim Processing di un worker. Corretto il solo predicato a Queued; regressione con DatabaseJob/Fiber dimostra claim conservato, Accepted finale, una sola transizione e nessuna ripresa superflua. Il finding è corretto, non derogato.
+
+Leader root Make: 184 test nativi/1185 asserzioni, 157 runtime/1072, Pint esplicito quattordici file e diff check passano. Coverage delta conservativa 195/207, 94,20%, Action 93,92%. Quality e security source PASS sul manifest di sedici file `3900c584020f23b15dbcb6ffe06c5e0d8c59829fdcddfafb764afa3c1dcf69cf`. Trivy 0.76.2, DB del 20 novembre e inventari canonici: zero HIGH/CRITICAL; residui inferiori valutati senza certificazione OS/immagine.
+
+### Attivazione e limiti
+
+Applicazione canonica config-only con gateway chiuso prima del refresh e riconciliazione prima della riapertura. Ricreati i tre servizi PHP nativi; la riconciliazione ha richiesto anche il refresh dei tre consumer BE API/Horizon/scheduler. Volumi, chiavi, dati, console, edge, tunnel, Reverb e frontend preservati. Il leader verifica master PHP più quattro worker, visibilità 240, health 200, sorgenti corrispondenti e sedici servizi attivi.
+
+Nessuna nuova generazione, chiamata provider o mutazione finanziaria. Tre hold storici da 0,128 EUR rimangono pendenti per costo sconosciuto: dettagli individuali già purgati e ricerca ufficiale non forniscono prova di costo zero. La scelta sullo storno eccezionale è stata richiesta ma non presunta. La correzione callback è conclusa; il seguito contabile non è dichiarato risolto. Evidenze e stato nel piano collegato e sotto `/tmp/envai-image-followup-20261120/`.
+
+## Aggiornamento 2026-11-20: nuova regola cliente per i fallback futuri
+
+### Riepilogo e confini
+
+Dopo consenso esplicito del developer, verified-fallback-v1 addebita soltanto i componenti verificati dei nuovi fallback immagini. Tentativi certamente falliti senza costo settled sono assorbiti dall'applicazione, con fonte fornitore ancora unknown, mai zero. La regola è server-pinned e non retroattiva; le tre vecchie prenotazioni restano sospese. Normativa e aspettativa billing aggiornate come eccezione stretta, nessun nuovo ruolo, API, schema o dipendenza.
+
+### Correzioni verificate
+
+Pin e set assorbito nei JSON privati esistenti, contabilità cliente separata dagli aggregati source unknown e customer_charge opzionale nel GET. L'SDK consumer usa gli extra nativi. Non sono assorbiti timeout/esiti incerti, errori sintetici di recupero risultati, withholding locale, successo senza prezzo o dati prezzo respinti. FAL distingue il proprio ERROR dalle risposte sintetiche dopo COMPLETED; Vertex distingue rating locale da SAFETY/blocked booleano esplicito. BFL conserva osservazioni quote non settled attraverso ACK/errori/risultato, senza promuoverle a prezzi effettivi; dati respinti non diventano stime USD. Un prezzo settled esplicito rimane conservato, e non viene nascosto dall'assorbimento.
+
+La pubblicazione del prezzo usa l'ultimo marker sotto lock dopo I/O degli artefatti, evitando una race che cancellava un rifiuto concorrente. Brick Math controlla lo scaling dei crediti prima del cast intero; overflow non diventa zero. Il mirror legacy cost_usd viene scritto solo nel range DECIMAL(16,8), mantenendo il prezzo esatto e la finalizzazione anche per valori superiori. Il backend rifiuta importi positivi quando non esiste alcun componente prezzato e non ripiega sul totale fornitore dopo un settlement con set assorbito.
+
+### Verifiche, attivazione e pubblicazione
+
+Leader root Make: 1483 test/7307 asserzioni, backend Sail 320/2274; Pint 38/76. Delta eseguibile 97,09% native e 99,65% BE, Generate 95,83%, Resource 100%. Qualità e sicurezza PASS sul pacchetto native e7d226ad8b7366cb1e32e0312461940ac278e4e1ff8d0209a5a37aaa7ce97968 e consumer f3c52f40d82f62c23d7527fe2728f077c547f0951033cafbf48baabd1b58a738, con snapshot ricontrollate. Inventari canonici e limitazioni scan restano documentati, senza certificazione OS/immagine.
+
+Riavvio del worker nativo e riconciliazione dei consumer BE tramite callback gate chiuso/verificato e riaperto soltanto dopo convergenza. Processi sorgente corrente, SDK v1.6.0, health 200 e sedici servizi; nessuna nuova inferenza, mutazione storica, schema, chiave o Pi. Il developer autorizza separatamente commit e push delle modifiche implementative FE/BE/Teams sui branch correnti dopo il controllo segreti. Prove finali sotto /tmp/envai-new-fallback-billing-20261120/, piano esecutivo BE collegato preserva tutte le baseline e i finding risolti.

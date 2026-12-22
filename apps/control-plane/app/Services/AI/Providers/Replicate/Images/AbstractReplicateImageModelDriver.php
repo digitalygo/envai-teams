@@ -13,6 +13,7 @@ use App\Services\AI\Data\Responses\ImageGenerationResponseData;
 use App\Services\AI\Data\Responses\NormalizedFailureData;
 use App\Services\AI\Enums\GenerationStatus;
 use App\Services\AI\Exceptions\ProviderResponseException;
+use App\Services\AI\Providers\Replicate\ReplicateFailureClassifier;
 
 abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDriver
 {
@@ -446,6 +447,7 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
             return new LifecycleUpdateData(
                 status: $status,
                 failure: $this->normalizeFailure($payload, $record),
+                providerConfirmedFailure: $status === GenerationStatus::Failed,
             );
         }
 
@@ -495,25 +497,16 @@ abstract class AbstractReplicateImageModelDriver extends AbstractImageModelDrive
      */
     public function normalizeFailure(array $payload, ImageGenerationRequestRecord $record): NormalizedFailureData
     {
-        $error = $payload['error'] ?? null;
-        $status = $payload['status'] ?? null;
-        $rawMessage = is_string($error) ? $error : ($status ?? 'Unknown error');
+        $failure = ReplicateFailureClassifier::classify($payload);
 
         logger()->warning('Replicate prediction failure', [
             'request_id' => (string) $record->getKey(),
             'model' => static::model(),
-            'replicate_status' => $status,
-            'error_hash' => hash('sha256', $rawMessage),
+            'replicate_status' => $failure->meta['replicate_status'] ?? null,
+            'error_hash' => $failure->meta['error_hash'] ?? null,
         ]);
 
-        return new NormalizedFailureData(
-            code: 'replicate_error',
-            message: 'Image generation failed',
-            meta: [
-                'replicate_status' => $status,
-                'error_hash' => hash('sha256', $rawMessage),
-            ],
-        );
+        return $failure;
     }
 
     protected function buildGeneratedImage(string $url, string $format): GeneratedImageData

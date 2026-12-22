@@ -16,6 +16,40 @@ import (
 	"unicode/utf8"
 )
 
+func TestOpenRouterChatAndModelsCarryEnvaiAttribution(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if referer := r.Header.Get("HTTP-Referer"); referer != "https://envai.it" {
+			t.Errorf("HTTP-Referer = %q, want https://envai.it", referer)
+		}
+		if title := r.Header.Get("X-OpenRouter-Title"); title != "envai" {
+			t.Errorf("X-OpenRouter-Title = %q, want envai", title)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "POST /chat/completions":
+			_, _ = w.Write([]byte("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}"))
+		case "GET /models":
+			_, _ = w.Write([]byte("{\"data\":[]}"))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewOpenRouterClient("test-key", server.URL+"/chat/completions")
+	if _, err := client.Chat(context.Background(), ChatRequest{
+		Model:    "test/model",
+		Messages: []ChatMessage{{Role: RoleUser, Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if _, err := client.ModelsMetadata(context.Background()); err != nil {
+		t.Fatalf("ModelsMetadata: %v", err)
+	}
+}
+
 // TestModelsMetadataNon2xxBounded pins the metadata non-2xx contract: a non-2xx
 // /models response yields a sanitized *httpStatusError whose body and rendered
 // message are bounded (never an unbounded read of an attacker-controlled body)

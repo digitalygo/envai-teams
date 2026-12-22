@@ -1,65 +1,196 @@
 'use client';
 
-import { useRef } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, ArrowUpRight } from 'lucide-react';
+import { ActivityCallData } from '@/components/activity/activity-call-data';
+import { ActivityGroupingSelect } from '@/components/activity/activity-grouping';
 import { ActivityPeriod } from '@/components/activity/activity-period';
-import {
-  ObservabilityDashboard,
-  ObservationKeyFilter,
-  ObservationVolume,
-} from '@/components/activity/observability-dashboard';
-import {
-  activityObservabilityQueryKey,
-  getActivityObservability,
-  type ActivityObservability,
-} from '@/lib/activity/observability';
-import {
-  ActivityKeyFilter,
-  ActivitySummaryView,
-} from '@/components/activity/activity-summary-view';
+import { MultiSelect, multiSelectOptions } from '@/components/multi-select';
+import { DataRefreshButton } from '@/components/data-refresh-button';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { Button } from '@/components/ui/button';
+import { Field } from '@/components/ui/field';
+import { Select } from '@/components/ui/select';
+import { toApiError } from '@/lib/api/errors';
+import { apiKeysQueryKey, listApiKeys } from '@/lib/apikeys/service';
 import {
-  activityUsageQueryKey,
-  getActivityUsage,
-  type ActivityWindow,
-} from '@/lib/activity/service';
-import { readActivityMetric, activityCurrencies } from '@/lib/activity/analytics';
+  callActivityQueryKey,
+  listCallActivity,
+  readCallActivityMetric,
+} from '@/lib/activity/call-analytics';
+import { readActivityGrouping } from '@/lib/activity/buckets';
 import { validateActivityWindow } from '@/lib/activity/summary';
+import { activityReportParams, readActivityWindow } from '@/lib/activity/url-state';
+import type { ActivityWindow } from '@/lib/activity/service';
 import {
-  activityReportParams,
-  isSafeReportKeyId,
-  readActivityWindow,
-} from '@/lib/activity/url-state';
-import type { ApiError } from '@/lib/api/errors';
-import type { UsageReportDay } from '@/lib/overview/schemas';
+  callFilterParams,
+  callOptionsQueryKey,
+  emptyCallFilters,
+  listCallOptions,
+  readCallFilters,
+  type CallFilters,
+} from '@/lib/calls/service';
+import { providerName } from '@/lib/models/directory';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import { confirmNavigationLeave, guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 import type { TenancyScope } from '@/lib/tenancy/query-keys';
+
+function reportFilters(params: URLSearchParams) {
+  const values = new URLSearchParams(params);
+  const legacyKeys = values.getAll('api_key_id');
+  if (legacyKeys.length > 1 || (legacyKeys[0] && values.has('api_key_ids[0]'))) return null;
+  if (legacyKeys[0]) values.set('api_key_ids[0]', legacyKeys[0]);
+  return readCallFilters(values);
+}
+
+function reportFilterParams(filters: CallFilters) {
+  const { api_key_ids: keys, ...others } = filters;
+  return keys.length <= 1
+    ? {
+        ...callFilterParams({ ...others, api_key_ids: [] }),
+        ...(keys[0] ? { api_key_id: keys[0] } : {}),
+      }
+    : callFilterParams(filters);
+}
+
+function ActivityFilters({
+  filters,
+  scope,
+  window,
+  onApply,
+  onReset,
+}: {
+  filters: CallFilters;
+  scope: TenancyScope;
+  window: ActivityWindow;
+  onApply: (filters: CallFilters) => void;
+  onReset: () => void;
+}) {
+  const t = useTranslations('activity');
+  const [draft, setDraft] = useState(filters);
+  const options = useQuery({
+    queryKey: callOptionsQueryKey(scope, window),
+    queryFn: ({ signal }) => listCallOptions({ projectId: scope.projectId, window, signal }),
+  });
+  const apiKeys = useQuery({
+    queryKey: apiKeysQueryKey(scope),
+    queryFn: ({ signal }) => listApiKeys({ projectId: scope.projectId, signal }),
+  });
+  const keyOptions = multiSelectOptions({
+    entries: (apiKeys.data ?? []).map(({ id, name }) => ({
+      value: id,
+      label: name,
+      secondary: id,
+    })),
+    selected: draft.api_key_ids,
+    missingLabel: (value) => t('historicalKey', { value }),
+  });
+  const keyLabel = draft.api_key_ids.length > 1 ? '__multiple' : (draft.api_key_ids[0] ?? '');
+  return (
+    <form
+      aria-label={t('usageFilters')}
+      className="grid items-end gap-3 rounded-xl border border-border bg-surface p-4 sm:grid-cols-2 xl:grid-cols-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onApply(draft);
+      }}
+    >
+      <Field id="activity-api-key" label={t('keySelection')}>
+        {(control) => (
+          <Select
+            {...control}
+            value={keyLabel}
+            onChange={(event) => {
+              const value = event.target.value;
+              setDraft((current) => ({ ...current, api_key_ids: value === '' ? [] : [value] }));
+            }}
+          >
+            <option value="">{t('allKeys')}</option>
+            {keyLabel === '__multiple' && (
+              <option value={keyLabel} disabled>
+                {t('multiCount', { count: draft.api_key_ids.length })}
+              </option>
+            )}
+            {keyOptions.map(({ value, label, secondary }) => (
+              <option key={value} value={value}>
+                {secondary ? `${label} · ${secondary}` : label}
+              </option>
+            ))}
+          </Select>
+        )}
+      </Field>
+      {(['models', 'providers'] as const).map((dimension) => (
+        <MultiSelect
+          key={dimension}
+          id={`activity-filter-${dimension}`}
+          label={t(dimension === 'models' ? 'modelSelection' : 'providerSelection')}
+          options={multiSelectOptions({
+            entries: (options.data?.[dimension] ?? []).map((value) => ({
+              value,
+              label: dimension === 'providers' ? providerName(value) : value,
+            })),
+            selected: draft[dimension],
+            missingLabel: (value) => (dimension === 'providers' ? providerName(value) : value),
+          })}
+          selected={draft[dimension]}
+          onChange={(values) =>
+            setDraft((current) => ({ ...current, [dimension]: values.slice(0, 50) }))
+          }
+          loading={options.isPending}
+          error={options.isError && options.data === undefined}
+          onRetry={() => void options.refetch()}
+          keepOptionsVisible
+        />
+      ))}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" size="sm">
+          {t('filter')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            setDraft(emptyCallFilters());
+            onReset();
+          }}
+        >
+          {t('clear')}
+        </Button>
+      </div>
+      {apiKeys.isError && apiKeys.data === undefined && (
+        <p role="status" className="text-xs text-ink-muted sm:col-span-2">
+          {t('keyCatalogUnavailable')}
+        </p>
+      )}
+    </form>
+  );
+}
 
 function ActivityReport({
   scope,
   projectName,
   window,
+  filters,
   mode,
 }: {
   scope: TenancyScope;
   projectName: string;
   window: ActivityWindow;
+  filters: CallFilters;
   mode: 'overview' | 'explore';
 }) {
   const t = useTranslations('activity');
   const router = useRouter();
   const params = useSearchParams();
   const { hrefFor } = useProjectContext();
-  const keyFilterRef = useRef<HTMLSelectElement>(null);
-  const apiKeyId = params.get('api_key_id') ?? '';
   const path = mode === 'explore' ? '/activity/explore' : '/activity';
-  const metric = readActivityMetric(params.get('metric'));
+  const metric = readCallActivityMetric(params.get('metric'));
+  const grouping = readActivityGrouping(params.get('group'));
   const requestedDay = params.get('day') ?? '';
   const day =
     validateActivityWindow(requestedDay, requestedDay) &&
@@ -67,75 +198,47 @@ function ActivityReport({
     requestedDay <= window.to
       ? requestedDay
       : '';
-  const allUsage = useQuery<UsageReportDay[], ApiError>({
-    enabled: mode === 'explore',
-    queryKey: activityUsageQueryKey(scope, window),
-    queryFn: ({ signal }) => getActivityUsage({ projectId: scope.projectId, window, signal }),
-  });
-  const usage = useQuery<UsageReportDay[], ApiError>({
-    enabled: mode === 'explore',
-    queryKey: activityUsageQueryKey(scope, window, apiKeyId),
+  const report = useQuery({
+    queryKey: callActivityQueryKey(scope, window, filters),
     queryFn: ({ signal }) =>
-      getActivityUsage({ projectId: scope.projectId, window, apiKeyId, signal }),
+      listCallActivity({ projectId: scope.projectId, window, filters, signal }),
   });
-  const observations = useQuery<ActivityObservability, ApiError>({
-    enabled: mode === 'overview',
-    queryKey: activityObservabilityQueryKey(scope, window, apiKeyId),
-    queryFn: ({ signal }) =>
-      getActivityObservability({ projectId: scope.projectId, window, apiKeyId, signal }),
-  });
-  const detailWindow = day === '' ? window : { from: day, to: day };
-  const focusedObservations = useQuery<ActivityObservability, ApiError>({
-    enabled: mode === 'overview' && day !== '',
-    queryKey: activityObservabilityQueryKey(scope, detailWindow, apiKeyId),
-    queryFn: ({ signal }) =>
-      getActivityObservability({
-        projectId: scope.projectId,
-        window: detailWindow,
-        apiKeyId,
-        signal,
-      }),
-  });
-  const focusedReport = day === '' ? observations : focusedObservations;
-  const currencies = activityCurrencies(usage.data ?? []);
-  const currency = params.get('currency') ?? currencies[0] ?? '';
 
-  function navigate(changes: Record<string, string>, nextWindow = window) {
-    if (!confirmNavigationLeave()) return;
-    if ('api_key_id' in changes) keyFilterRef.current?.focus();
-    const next = {
-      ...activityReportParams(nextWindow, apiKeyId),
-      metric,
-      currency,
-      day,
-      ...changes,
-    };
-    const query = Object.fromEntries(Object.entries(next).filter(([, value]) => value !== ''));
-    const href = hrefFor(path, query);
-    router.push(href, { scroll: false });
+  function urlParams(
+    nextWindow: ActivityWindow,
+    nextFilters: CallFilters,
+    changes: Record<string, string> = {},
+  ) {
+    return Object.fromEntries(
+      Object.entries({
+        ...activityReportParams(nextWindow),
+        ...reportFilterParams(nextFilters),
+        metric,
+        day,
+        group: grouping === 'day' ? '' : grouping,
+        ...changes,
+      }).filter(([, value]) => value !== ''),
+    );
   }
 
-  function refresh() {
-    if (mode === 'overview') {
-      void observations.refetch();
-      if (day !== '') void focusedObservations.refetch();
+  function navigate(changes: Record<string, string>, nextWindow = window, nextFilters = filters) {
+    if (confirmNavigationLeave())
+      router.push(hrefFor(path, urlParams(nextWindow, nextFilters, changes)), { scroll: false });
+  }
+
+  function apply(next: CallFilters) {
+    if (JSON.stringify(callFilterParams(next)) === JSON.stringify(callFilterParams(filters))) {
+      void report.refetch();
     } else {
-      void usage.refetch();
-      if (apiKeyId !== '') void allUsage.refetch();
+      navigate({ day: '' }, window, next);
     }
   }
 
-  const visibleWindow = detailWindow;
-  const reportParams = {
-    ...activityReportParams(window, apiKeyId),
-    metric,
-    ...(currency === '' ? {} : { currency }),
-  };
   return (
-    <div className="flex min-w-0 flex-col gap-6">
+    <div className="flex min-w-0 flex-col gap-5">
       {mode === 'explore' && (
         <Link
-          href={hrefFor('/activity', reportParams)}
+          href={hrefFor('/activity', urlParams(window, filters))}
           onClick={guardNavigationClick}
           className="inline-flex min-h-11 items-center gap-2 self-start rounded-lg text-sm text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
@@ -153,132 +256,96 @@ function ActivityReport({
             {t(mode === 'explore' ? 'exploreSubtitle' : 'overviewSubtitle')}
           </p>
         </div>
-        <ActivityPeriod
-          window={window}
-          onApply={(next) => {
-            if (next.from === window.from && next.to === window.to) refresh();
-            else navigate({ day: '' }, next);
-          }}
-        />
+        <div className="ml-auto flex max-w-full items-center gap-2">
+          <DataRefreshButton
+            label={t('refresh')}
+            refreshing={report.isFetching}
+            onRefresh={() => void report.refetch()}
+          />
+          <ActivityPeriod
+            window={window}
+            onApply={(next) => {
+              if (next.from === window.from && next.to === window.to) void report.refetch();
+              else navigate({ day: '' }, next);
+            }}
+          />
+        </div>
       </header>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-ink-muted">
           {window.from} → {window.to} · {t('timezone')}
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="secondary"
-            disabled={
-              mode === 'overview'
-                ? observations.isFetching || focusedObservations.isFetching
-                : usage.isFetching
-            }
-            onClick={refresh}
-          >
-            {t('refresh')}
-          </Button>
-          {mode === 'overview' && (
-            <Link
-              href={hrefFor('/activity/explore', reportParams)}
-              onClick={guardNavigationClick}
-              className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-ink-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {t('openUsageAnalysis')}
-            </Link>
-          )}
           <Link
-            href={hrefFor('/events', activityReportParams(visibleWindow, apiKeyId))}
+            href={hrefFor('/calls', {
+              ...activityReportParams(day === '' ? window : { from: day, to: day }),
+              ...callFilterParams(filters),
+            })}
             onClick={guardNavigationClick}
             className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            {t('openEvents')}
+            {t('openCalls')}
             <ArrowUpRight aria-hidden="true" className="size-4" />
           </Link>
         </div>
       </div>
-      {mode === 'explore' && (
-        <ActivityKeyFilter
-          days={allUsage.data ?? usage.data ?? []}
-          apiKeyId={apiKeyId}
-          selectedDay={day}
-          keysUnavailable={allUsage.error !== null}
-          onChange={navigate}
-          selectRef={keyFilterRef}
-        />
+      {report.isRefetchError && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-2 text-sm"
+        >
+          {t('refreshFailed')}
+          <Button
+            variant="secondary"
+            disabled={report.isFetching}
+            onClick={() => void report.refetch()}
+          >
+            {t('multiRetry')}
+          </Button>
+        </div>
       )}
-      {mode === 'overview' ? (
-        <>
-          <ObservationKeyFilter
-            apiKeyId={apiKeyId}
-            onChange={(id) => navigate({ api_key_id: id, day: '' })}
+      <ActivityFilters
+        key={JSON.stringify(callFilterParams(filters))}
+        filters={filters}
+        scope={scope}
+        window={window}
+        onApply={apply}
+        onReset={() => navigate({ day: '' }, window, emptyCallFilters())}
+      />
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-full sm:w-56">
+          <ActivityGroupingSelect
+            value={grouping}
+            onChange={(value) => navigate({ group: value === 'day' ? '' : value })}
           />
-          {observations.isPending ? (
-            <ResourceState variant="loading" title={t('observationLoading')} />
-          ) : observations.error !== null ? (
-            <ResourceErrorState error={observations.error} onRetry={refresh} />
-          ) : (
-            <>
-              <ObservationVolume
-                report={observations.data}
-                selectedDay={day}
-                onSelectDay={(next) => navigate({ day: next })}
-              />
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold">
-                  {day === '' ? t('observationFullPeriod') : t('observationSelectedDay', { day })}
-                </h2>
-                {day !== '' && (
-                  <Button variant="secondary" onClick={() => navigate({ day: '' })}>
-                    {t('clearDay')}
-                  </Button>
-                )}
-              </div>
-              {focusedReport.isPending ? (
-                <ResourceState variant="loading" title={t('observationLoading')} />
-              ) : focusedReport.error !== null ? (
-                <ResourceErrorState error={focusedReport.error} onRetry={refresh} />
-              ) : (
-                <ObservabilityDashboard
-                  report={focusedReport.data}
-                  eventsHref={(type) =>
-                    hrefFor('/events', {
-                      ...activityReportParams(detailWindow, apiKeyId),
-                      ...(type === undefined ? {} : { type }),
-                    })
-                  }
-                />
-              )}
-              <aside className="rounded-lg border border-border bg-surface px-5 py-4">
-                <h2 className="text-sm font-medium">{t('observationCoverage')}</h2>
-                <p className="mt-2 text-xs leading-relaxed text-ink-muted">
-                  {t('observationCoverageHint', {
-                    days: observations.data.coverage.configured_retention_days,
-                  })}
-                </p>
-                <p className="mt-2 text-xs text-ink-muted">
-                  {t('observationWindow', {
-                    count: observations.data.coverage.observed_event_count,
-                    from: window.from,
-                    to: window.to,
-                  })}
-                </p>
-              </aside>
-            </>
-          )}
-        </>
-      ) : usage.isPending ? (
+        </div>
+        {day && (
+          <Button variant="secondary" onClick={() => navigate({ day: '' })}>
+            {t('clearSelectedDay', { day })}
+          </Button>
+        )}
+      </div>
+      {report.isPending ? (
         <ResourceState variant="loading" title={t('loading')} />
-      ) : usage.error !== null ? (
-        <ResourceErrorState error={usage.error} onRetry={refresh} />
+      ) : report.data === undefined ? (
+        <ResourceErrorState
+          error={toApiError(report.error)}
+          onRetry={() => void report.refetch()}
+        />
       ) : (
-        <ActivitySummaryView
-          days={usage.data}
-          allDays={allUsage.data ?? usage.data}
-          apiKeyId={apiKeyId}
-          selectedDay={day}
-          metric={metric}
-          currency={currency}
-          onChange={navigate}
+        <ActivityCallData
+          days={report.data.daily}
+          day={day}
+          grouping={grouping}
+          exploreMetric={mode === 'explore' ? metric : undefined}
+          exploreHref={(nextMetric) =>
+            hrefFor('/activity/explore', urlParams(window, filters, { metric: nextMetric }))
+          }
+          onSelect={(bucket) => {
+            if (bucket.from === bucket.to)
+              navigate({ day: day === bucket.from ? '' : bucket.from });
+            else navigate({ day: '', group: '' }, bucket);
+          }}
         />
       )}
     </div>
@@ -291,12 +358,13 @@ export function ActivityView({ mode = 'overview' }: { mode?: 'overview' | 'explo
   const params = useSearchParams();
   const router = useRouter();
   const window = readActivityWindow(params);
+  const filters = reportFilters(params);
   if (scope === null || project === null) return null;
-  if (window === null || !isSafeReportKeyId(params.get('api_key_id') ?? ''))
+  if (window === null || filters === null)
     return (
       <ResourceState
         variant="error"
-        title={t(window === null ? 'windowError' : 'secretKeyError')}
+        title={t(window === null ? 'windowError' : 'invalidCallFilters')}
         action={{
           label: t('resetPeriod'),
           onClick: () => {
@@ -306,6 +374,7 @@ export function ActivityView({ mode = 'overview' }: { mode?: 'overview' | 'explo
         }}
       />
     );
+
   return (
     <ActivityReport
       key={`${scope.companyId}:${scope.projectId}`}
@@ -313,6 +382,7 @@ export function ActivityView({ mode = 'overview' }: { mode?: 'overview' | 'explo
       mode={mode}
       projectName={project.name}
       window={window}
+      filters={filters}
     />
   );
 }

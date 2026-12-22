@@ -746,6 +746,379 @@ paths:
                       message: model catalog unavailable
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/messages-with-model:
+    post:
+      operationId: sendChatMessageWithModel
+      summary: Send a message with a required exact model override
+      description: 'Dedicated turn-admission route matching `POST /atp/v3/chats/{chat_id}/messages` while requiring an
+        explicit non-empty `model` field (`422 validation_error` / `invalid_model` when omitted). Leaves the plain
+        legacy `POST /atp/v3/chats/{chat_id}/messages` route intact for callers where `model` is optional.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: ^[!-~]+$
+        description: Required with attachment_ids; reuse on deliberate retry to recover the same accepted turn.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageWithModelRequest'
+      responses:
+        '202':
+          description: Message accepted, turn started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageAccepted'
+        '400':
+          description: Malformed JSON body or unsupported contract selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Missing or invalid model, validation failure, or policy error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Gateway draining or Teams model catalog unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/client-inference:
+    get:
+      operationId: connectClientInferenceSimulator
+      summary: Bound WebSocket for Smidja local-only client inference simulation
+      description: 'Optional WebSocket upgrade endpoint gated by the full simulator fence
+        (`SMIDJA_PLAN_SIMULATION_ENABLED=true`, exact disposable canonical `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and
+        comma-separated lowercase 64-hex `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` digests of the ASCII base64url-encoded
+        device secret; returns `404` when disabled or incomplete). When configured, v3 capabilities advertise
+        `smidja_client_inference_simulation` only to the matching `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped
+        capability, not real auth). Requires `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`, and
+        a single separate `X-Envai-Simulator-Device` header carrying an unpadded base64url-encoded 32-byte random secret
+        (43 ASCII characters). Rejects missing, duplicate, comma-joined, malformed, or mismatched
+        `X-Envai-Simulator-Device` (`401`), URL query credentials (`401`), project mismatch against
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (`403`), and browser `Origin` headers (`403`). Intended only for TLS or
+        loopback non-browser client testing; never log, expose to browsers, or pass the secret in inline command
+        arguments. Neither a shared nor a personal project key authorizes any OpenAI account. Distinct from
+        `GET /atp/v3/chats/{chat_id}/events` SSE streams.
+
+        The client starts a turn explicitly by sending a `begin` JSON frame (`mode: "simulation"`, `message`,
+        `root_source: "project" | "chatgpt_plan"`, optional `root_model`). Device inference over the bound socket
+        incurs no provider credit holds and is not charged as provider inference in the ledger (`root_source:
+        "chatgpt_plan"` skips `Billing.AdmissionCheck` and provider charges). Other normal platform and project costs
+        still apply as usual (`root_source: "project"` uses normal project billing, and non-plan server-side subagents
+        or normal tool/sandbox execution remain metered). External client tools, `steer`, queued/synthetic deliveries,
+        background/detached plan calls, and native file attachments are not supported on a bound turn.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: X-Envai-Simulator-Device
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 43
+          maxLength: 43
+          pattern: ^[A-Za-z0-9_-]{43}$
+        description: Single separate header carrying an unpadded base64url-encoded 32-byte random device secret for
+          local TLS or loopback simulation testing (project-scoped fence, not real auth).
+      responses:
+        '101':
+          description: Switching Protocols to the bound client-inference WebSocket
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header not allowed or simulator project mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Chat not found or simulation feature disabled/incompletely configured (`SMIDJA_PLAN_SIMULATION_*`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/client-inference-live:
+    get:
+      operationId: connectClientInferenceRelay
+      summary: Relay foreground client inference with server-owned orchestration
+      description: >-
+        Optional WebSocket upgrade advertised by the ATP v3 client_inference_relay capability.
+        The client supplies one model response per inference request and Teams owns the turn,
+        including server tools and allowed client tools. For the frame protocol and data boundary,
+        see the client inference relay guide. This endpoint does not enable the simulator.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      responses:
+        '101':
+          description: Switching Protocols to the foreground client inference relay
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header is not allowed or caller is not authorized
+        '404':
+          description: Chat not found or client inference relay disabled
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/local-operations:
+    post:
+      operationId: executeLocalOperation
+      summary: Execute a local-first server operation or resolve a client subagent assignment
+      description: 'Requires `X-Envai-Contract-Version: 3` and `X-Envai-Extensions: native-tasks-v1` (advertised as
+        `local_first_operations` on `GET /atp/v3/capabilities` when `native-tasks-v1` is requested; requests without
+        `native-tasks-v1` fail with `422 native_tasks_required`). Allows a local-first client that already holds the
+        conversation to invoke one explicit, whitelisted server operation per request: read-only knowledge and utility
+        tools (`wiki_list_categories`, `wiki_get_category_index`, `wiki_search_artifacts`, `wiki_read_artifact`,
+        `calculator`, `exa_search`
+        with a single `query` argument) or foreground `delegate_task` (`background` false/omitted, `task_id` and
+        `scheduling` empty/omitted). Raw command execution (`execute`), raw file reads and writes, URL fetching
+        (`exa_contents`), background or scheduled delegation, and writes of any kind are rejected (`422
+        invalid_local_operation`) before any turn is created.
+
+        Requests for `delegate_task` require `expected_source` (`client` or `project`) and `expected_model` and fail
+        closed with `409 local_operation_conflict` when the bound team member''s per-agent configuration disagrees.
+        Direct native tools reject `expected_source` and `expected_model` (`422 invalid_local_operation`), and accept
+        optional `member` to gate against per-agent derived permissions (`(*turnState).derivePermissions` delegating to `subagent.DeriveSubagentPermission`) instead of only
+        the root orchestrator. When `member` is supplied on `delegate_task`, it must match `arguments.subagent_type`.
+
+        No root model runs on the initiating side; no local model history, streamed tokens, automatic local execution
+        results, or private local context are accepted or returned. Every `POST /local-operations` request requires a
+        single `X-Envai-Turn-Proof` header (`32` to `128` characters from `[A-Za-z0-9_-]`); missing, duplicate, or
+        malformed headers fail closed with `401 invalid_turn_proof` before body decoding or team precheck. The gateway
+        hashes the proof with SHA-256 without logging and binds the digest to any resulting turn; any resulting
+        `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` call during that turn must carry a matching single
+        `X-Envai-Turn-Proof` header (`409 local_delegation_unavailable` on missing, mismatched, oversized, or
+        ended-turn proof). Bound turns forbid all background and detached delegation (`foregroundOnlyBoundTurn`), while
+        ordinary turns remain unaffected.
+
+        Direct server tools and project-hosted subagent delegations return `202 Accepted` (`turn_id`) and emit standard
+        ATP v3 events on the SSE stream. Delegating to a client subagent configured with `config.smidja_plan_model`
+        returns `200 OK` with a content-free `client_assignment` descriptor (`status`, `agent`, `model`) and creates no
+        turn or transcript; the local PC produces its own provider requests and never sends OAuth tokens or
+        subscription credentials to Teams. Separate from and does not enable the disabled-by-default
+        `client-inference` WebSocket simulator.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      - name: X-Envai-Turn-Proof
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 32
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]+$
+        description: Required per-turn proof secret (`32` to `128` characters from `[A-Za-z0-9_-]`). Hashed server-side with SHA-256 without logging and bound to any resulting turn so subsequent `tool-output` calls on that turn must present the matching header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocalOperationRequest'
+      responses:
+        '200':
+          description: Content-free client subagent assignment descriptor (no server turn created)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalClientAssignment'
+        '202':
+          description: Accepted server-side native tool or project subagent turn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalOperationAccepted'
+        '400':
+          description: Malformed JSON, unknown top-level field, duplicate field, oversized body, or unsupported contract version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Missing or invalid bearer token, or missing, duplicate, or malformed `X-Envai-Turn-Proof` header (`invalid_turn_proof`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '402':
+          $ref: '#/components/responses/BillingErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: A turn is already in progress for this chat (`turn_in_progress`) or `expected_source`/`expected_model` does not match the bound agent configuration (`local_operation_conflict`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Missing `native-tasks-v1` extension (`native_tasks_required`), non-whitelisted tool or arguments or invalid expectation fields (`invalid_local_operation`), unknown member (`unknown_agent`), or malformed `smidja_plan_model` (`client_inference_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Gateway draining, billing control-plane unavailable, or local operation unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /atp/v3/chats/{chat_id}/local-delegations:
+    get:
+      operationId: connectLocalDelegations
+      summary: Bound WebSocket for local delegation receipts and opt-in final results
+      description: 'Bound WebSocket upgrade endpoint (`101 Switching Protocols`) requiring `X-Envai-Contract-Version: 3`
+        and `X-Envai-Extensions: native-tasks-v1` (advertised as `local_first_delegations` on
+        `GET /atp/v3/capabilities` when `native-tasks-v1` is requested). Supports a project-hosted parent agent
+        delegating in the foreground to a client-executed child (`config.smidja_plan_model`). Rejects browser `Origin`
+        headers (`403`) and URL query credentials (`401`).
+
+        The client sends a `begin` frame (`message`, optional `model`, optional `turn_proof` secret of 32 to 128
+        characters from `[A-Za-z0-9_-]`, optional `share_final_result` boolean, and `members`), receives `accepted`
+        (`turn_id`) and `assign` (`id`, `agent`, `model`, `task`) frames, and answers with a `done` frame
+        (`id`, `status`: `completed` or `failed`). With `share_final_result: true`, the begin frame requires
+        `turn_proof` and a successful done frame must include non-blank `result` text of at most 60,000 UTF-8 bytes.
+        The result becomes a tool result for the requesting orchestrator. Without opt-in, or on failure,
+        the done frame must omit `result`. The server may send an `error` frame. When `turn_proof` is provided on `begin`, the server hashes it with SHA-256 without
+        logging, binds the digest to the turn, revokes it when the initiating WebSocket closes or the turn ends, and
+        requires a matching single `X-Envai-Turn-Proof` header on `POST /atp/v3/chats/{chat_id}/tool-output` during
+        that turn; if `turn_proof` is omitted on `begin`, bound `tool-output` calls fail closed with `409
+        local_delegation_unavailable`. Bound turns (`local-delegations` and `local-operations`) forbid all background
+        and detached delegation (`run_in_background`, detached delegation, `task_id` wake); ordinary turns are unaffected.
+
+        Exposes projected delegation state, content-free receipts and explicitly shared final replies, never a server-to-client
+        command queue or remote execution bus. Intermediate output, transcripts, and OAuth or subscription credentials
+        are not part of this protocol. Client-owned shell access is never granted to the server; if a
+        server-side reviewer requires an approved local file read or git diff, it requests a signed client tool
+        (`kind: "client"`) verified against `/.well-known/jwks.json` and receives only the user-approved output via
+        `POST /atp/v3/chats/{chat_id}/tool-output`.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - $ref: '#/components/parameters/NativeTasksExtension'
+      responses:
+        '101':
+          description: Switching Protocols to the bound local-delegations WebSocket
+        '400':
+          $ref: '#/components/responses/UnsupportedContractVersion'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          description: Browser Origin header is not allowed on the local-delegations WebSocket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          description: Missing `native-tasks-v1` extension (`native_tasks_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Gateway draining or local delegation service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /atp/v3/chats/{chat_id}/dictionary:
+    get:
+      operationId: recoverChatDictionary
+      summary: Recover the current or turn dictionary
+      description: 'Returns the current chat dictionary scoped to the authenticated caller''s project, or the delta committed for a specific turn when `turn_id` is supplied. Responses are never cached. Unknown or foreign-project chats and turns are indistinguishable.
+
+        '
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: turn_id
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        description: Return the persisted mapping delta for this turn instead of the current full dictionary.
+      responses:
+        '200':
+          description: Recovered chat dictionary or turn delta
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictionaryRecoveryResponse'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            X-Envai-Contract-Version:
+              schema:
+                type: string
+                const: '3'
+            Vary:
+              schema:
+                type: string
+                example: X-Envai-Contract-Version
+        '400':
+          $ref: '#/components/responses/UnsupportedContractVersion'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Dictionary state is missing, expired, corrupt, or unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /atp/v3/chats/{chat_id}/events:
     get:
       operationId: streamChatEvents
@@ -912,7 +1285,12 @@ paths:
         because duplicates do not return the original success response. A duplicate while the turn is active answers
         409 `tool_already_resolved`, a late output after the timeout answers 409 `tool_timed_out`; after the terminal
         event the same `call_id` answers 404, as does an unknown `call_id` or one belonging to a different chat,
-        without leaking existence. Success answers 204 No Content and echoes `agent.tool.result` on the stream.
+        without leaking existence. On a bound `local-delegations` or `local-operations` turn, the request must carry a
+        single `X-Envai-Turn-Proof` header matching the `turn_proof` secret from `begin` or the initial
+        `POST /local-operations` header (verified against its server-side SHA-256 digest without logging); missing,
+        mismatched, oversized, or revoked proofs fail closed with 409 `local_delegation_unavailable`. Ordinary turns do
+        not require `X-Envai-Turn-Proof`. On a bound `client-inference` simulator turn, `tool-output` is rejected with
+        409 `client_inference_unavailable`. Success answers 204 No Content and echoes `agent.tool.result` on the stream.
 
         '
       tags:
@@ -920,6 +1298,15 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ChatId'
       - $ref: '#/components/parameters/ContractVersion'
+      - name: X-Envai-Turn-Proof
+        in: header
+        required: false
+        schema:
+          type: string
+          minLength: 32
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]+$
+        description: Optional per-turn proof secret matching the `turn_proof` value sent on the initiating `local-delegations` WebSocket `begin` frame or the `X-Envai-Turn-Proof` header sent on the initial `POST /local-operations` request. Required for `tool-output` during an active `local-delegations` or `local-operations` turn; hashed server-side and never logged.
       requestBody:
         required: true
         content:
@@ -945,7 +1332,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: The tool call is already resolved or timed out
+          description: The tool call is already resolved (`tool_already_resolved`), timed out (`tool_timed_out`), missing/mismatched/revoked `X-Envai-Turn-Proof` on a bound turn (`local_delegation_unavailable`), or called on a bound `client-inference` simulator turn (`client_inference_unavailable`)
           content:
             application/json:
               schema:
@@ -1152,6 +1539,20 @@ paths:
         cohort synthesis and final task output semantics. Workflows relying on these semantics must require that feature
         in addition to cross_team_delegation. The delegation_notify_origin feature allows optional notification
         suppression without changing final-job results. These additive features do not change contract version 3.
+        The turn_model_override feature is an additive discovery marker advertised on every v3 response, independent of
+        native-tasks-v1 (legacy v2 never advertises it), for clients meeting both old and new server deployments. It is
+        not a mandatory negotiation switch for existing callers of the exact model field and is not a precondition
+        enforced by the server. Because old gateway builds ignore unknown model fields and a different replica
+        receiving POST can disagree, deploy homogeneous gateway fleets before new clients rely on GET capabilities.
+        When `X-Envai-Contract-Version: 3` and `X-Envai-Extensions: native-tasks-v1` are present, v3 capabilities
+        also advertise both `local_first_operations` (for `POST /atp/v3/chats/{chat_id}/local-operations`) and
+        `local_first_delegations` (for `GET /atp/v3/chats/{chat_id}/local-delegations`). Both capabilities are
+        separate from and do not enable the disabled-by-default `smidja_client_inference_simulation` WebSocket
+        simulator.
+        When `SMIDJA_PLAN_SIMULATION_ENABLED=true`, valid `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and valid
+        `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` are configured, v3 capabilities also advertise
+        `smidja_client_inference_simulation` only when the authenticated project matches
+        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped capability, not real auth).
 
         '
       tags:
@@ -2028,10 +2429,12 @@ paths:
       summary: Create a workspace file
       description: 'Creates a file at the given absolute workspace-relative path, creating missing parent directories.
         The response is the 201 descriptor without `content`. An existing file or directory at the path answers
-        409 with type `file_conflict`. Content must be non empty, valid UTF-8, at most 1048576 bytes and at most
-        1000 lines; `/MEMORY.md` is additionally capped at 12000 characters. The root `/` and the protected `/wiki`
+        409 with type `file_conflict`. Content must be non empty, valid UTF-8, at most 10485760 bytes and at most
+        10000 lines by default; `/MEMORY.md` is additionally capped at 24000 characters. The root `/` and the protected `/wiki`
         and `/skills` paths are accepted as existing directories only, so create answers 409 for them. Protected
-        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. A missing
+        managed wiki namespaces reject generic writes with 403 and type `managed_wiki_namespace`. Skill definitions
+        at `/skills/<title>` or `/skills/<title>/SKILL.md` require a non-blank string description in their YAML frontmatter.
+        A missing
         workspace answers 404 with type `not_found`.
 
         '
@@ -2072,8 +2475,9 @@ paths:
       summary: Update a workspace file
       description: 'Overwrites the content of an existing file. The response is the 200 descriptor without `content`.
         A missing file answers 404 with type `file_not_found`; targeting a directory answers 409 with type `file_conflict`.
-        Content validation matches create: non empty, valid UTF-8, at most 1048576 bytes and 1000 lines, and 12000
-        characters for `/MEMORY.md`. A missing workspace answers 404 with type `not_found`.
+        Content validation matches create: non empty, valid UTF-8, at most 10485760 bytes and 10000 lines, and 24000
+        characters for `/MEMORY.md`. A legacy skill remains readable, but updating a skill definition requires a
+        non-blank string description in its YAML frontmatter. A missing workspace answers 404 with type `not_found`.
 
         '
       tags:
@@ -2567,9 +2971,9 @@ paths:
       description: 'Returns the global LLM model catalog with team entries and the platform defaults per role.
         LLM entries report `deprecated`, `selectable` and `sunset_at` and carry the informational OpenRouter metadata synchronized
         from the upstream catalog; models unavailable upstream and models past sunset never appear, deprecated models
-        appear with `deprecated: true`. The catalog itself is platform level and never project scoped; team entries
-        are filtered to the teams of the caller project when the request carries a project context. The optional
-        project header is accepted here and nowhere else changes the catalog rows. `selectable` is technical guidance for llm
+        appear with `deprecated: true`. The LLM catalog list is platform level; team entries and optional
+        `observed_cache_read`, `observed_team_performance` and `observed_team_availability` statistics are scoped to the caller project when the
+        request carries a project context. Without project context, no project statistics are returned. `selectable` is technical guidance for llm
         entries only, never permission, filtering or client-list membership; `owned_by` remains the model vendor, not the
         execution adapter. The response is a top-level
         `{object, data, defaults}` object without a data wrapper.
@@ -2710,6 +3114,91 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequestsError'
   /images/generations:
+    get:
+      operationId: listImageGenerations
+      summary: List project image generation metadata summaries
+      description: 'Lists permanent non-content metadata summaries of image generations for the live project
+        named by `X-Envai-Project-Id`. Requires a verified human session authorized on the project; project API
+        key bearer tokens are rejected with 401. Ordered by `created_at DESC, id DESC` with opaque cursor
+        pagination. Supports filtering by `status` (canonical lifecycle status, `in_progress`, or
+        `expired_without_result`), `model`, `created_after` (inclusive strict absolute RFC 3339 with at most
+        6 fractional digits, rejected when `created_after` is not before `created_before`), and `created_before`
+        (exclusive strict absolute RFC 3339). The cursor is canonical base64url JSON holding a strict ISO
+        datetime and a canonical `igr_<ulid>` id and is scoped to the live project on every page. Responses
+        carry `Cache-Control: private, no-store`. Live `cost` is the exact priced `billing_contribution_amount`
+        with a valid currency, preserved without truncation, resolved from the active generation graph only
+        while the database clock is before `expires_at` and the generation key is available, and is `null`
+        otherwise.
+
+        '
+      tags:
+      - Images
+      parameters:
+      - $ref: '#/components/parameters/ProjectHeader'
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - accepted
+          - submitted
+          - queued
+          - processing
+          - succeeded
+          - failed
+          - cancelled
+          - in_progress
+          - expired_without_result
+      - name: model
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+      - name: created_after
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: created_before
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 512
+      - name: per_page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 20
+      security:
+      - session: []
+      responses:
+        '200':
+          description: Project image generation metadata summaries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageGenerationSummaryListResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
     post:
       operationId: createImageGeneration
       summary: Create an asynchronous image generation
@@ -2779,7 +3268,10 @@ paths:
         lifecycle phase happens; `result`, `error`, `files`, `price`, `usage`, `cost_usd` and `duration_ms` appear
         only when available. Per-generation billing metadata lives only inside the live generation graph: at the
         two-hour purge it is hard-deleted together with the encrypted content and no per-generation log survives;
-        only the project, key, day, currency and cost category aggregate remains.
+        only the project, key, day, currency and cost category aggregate remains. Passing `require_encryption=1`
+        opts into strict encrypted-runtime enforcement: if media encryption is disabled or the generation key is
+        missing, the endpoint returns 404 before loading any payload, and successful responses carry
+        `Cache-Control: private, no-store`.
 
         '
       tags:
@@ -2787,6 +3279,14 @@ paths:
       parameters:
       - $ref: '#/components/parameters/ImageGenerationRecordId'
       - $ref: '#/components/parameters/ProjectHeader'
+      - name: require_encryption
+        in: query
+        required: false
+        description: 'Optional opt-in (`1`) requiring media encryption with a valid generation key and `Cache-Control: private, no-store` response headers.'
+        schema:
+          type: string
+          enum:
+          - '1'
       security:
       - session: []
       - bearerAuth: []
@@ -2803,6 +3303,39 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '500':
           $ref: '#/components/responses/ServerError'
+  /images/history/{record}:
+    get:
+      operationId: getImageGenerationHistory
+      summary: Get image generation metadata summary
+      description: 'Returns the permanent non-content metadata summary for a single image generation in the live
+        project named by `X-Envai-Project-Id`. Requires a verified human session authorized on the project;
+        project API key bearer tokens are rejected with 401. Responses carry `Cache-Control: private, no-store`.
+        Live `cost` is resolved from the active generation graph only while `now < expires_at` and the generation
+        key is available, and is `null` otherwise.
+
+        '
+      tags:
+      - Images
+      parameters:
+      - $ref: '#/components/parameters/ImageGenerationRecordId'
+      - $ref: '#/components/parameters/ProjectHeader'
+      security:
+      - session: []
+      responses:
+        '200':
+          description: Image generation metadata summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageGenerationSummaryResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
   /images/uploads:
     post:
       operationId: uploadImage
@@ -3328,7 +3861,7 @@ paths:
                 type: integer
                 const: 30
         '413':
-          description: Original exceeds 1,000,000,000 bytes
+          description: Original exceeds the limit for its format and processing mode
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
         '400':
@@ -3345,7 +3878,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Original up to 1,000,000,000 bytes inclusive; MD TXT CSV XLSX PDF DOCX MP3 MP4 only.
+                  description: MP3/MP4 with conversion up to 3,000,000,000 bytes inclusive; all other supported originals up to 1,000,000,000 bytes inclusive. Supported formats are MD TXT CSV XLSX PDF DOCX MP3 MP4.
                     MP4 audio only.
                 processing:
                   type: string
@@ -4495,7 +5028,7 @@ paths:
       operationId: getCompanyUsage
       summary: Aggregated company usage
       description: 'Reserved to admins of the company and the global super admin; a plain member answers 403.
-        Returns one item per UTC calendar day in the inclusive `from`/`to` window (default 30 days, maximum 90,
+        Returns one item per UTC calendar day in the inclusive `from`/`to` window (default 30 days, default maximum 365,
         validated with 422), paginated. Totals are exact decimal strings grouped per currency with unknown currency
         observations and unknown-cost invocations counted separately, never mixed and never stored as zero. Media
         contributions come from the project, key, day, currency and cost category aggregates that survive media
@@ -4513,7 +5046,7 @@ paths:
       - $ref: '#/components/parameters/ReportTo'
       - $ref: '#/components/parameters/ReportApiKeyId'
       - $ref: '#/components/parameters/PageQuery'
-      - $ref: '#/components/parameters/PerPageQuery'
+      - $ref: '#/components/parameters/ReportingPerPage'
       responses:
         '200':
           description: Daily company usage
@@ -5414,7 +5947,7 @@ paths:
     post:
       operationId: createProjectSkill
       summary: Create a project skill
-      description: Creates a shared project skill. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
+      description: Creates a shared project skill with a non-blank description. The project and creator audit fields are derived from the authorized principal and cannot be supplied in the body.
       tags:
       - Project skills
       x-youtrack-issue: ENVAS-83
@@ -5639,7 +6172,7 @@ paths:
       summary: Project usage
       description: 'Authorized by project: a project key may read only its own project and a human session needs
         visibility of the project. Returns one item per UTC calendar day in the inclusive `from`/`to` window
-        (default 30 days, maximum 90), paginated. Totals are exact decimal strings per currency with unknown-cost
+        (default 30 days, default maximum 365), paginated. Totals are exact decimal strings per currency with unknown-cost
         invocations and unknown currency media observations counted separately. Media contributions come from the
         project, key, day, currency and cost category aggregates that survive media purge.
 
@@ -5656,7 +6189,7 @@ paths:
       - $ref: '#/components/parameters/ReportTo'
       - $ref: '#/components/parameters/ReportApiKeyId'
       - $ref: '#/components/parameters/PageQuery'
-      - $ref: '#/components/parameters/PerPageQuery'
+      - $ref: '#/components/parameters/ReportingPerPage'
       responses:
         '200':
           description: Daily project usage
@@ -5672,6 +6205,289 @@ paths:
           $ref: '#/components/responses/NotFoundError'
         '422':
           $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/calls:
+    get:
+      operationId: getProjectCallHistory
+      summary: Project AI call history, daily activity and filter choices
+      description: Requires a verified human session with project visibility. Returns up to 30 terminal provider calls
+        in the UTC window, newest first by start time and invocation ID. Use next_cursor with the same filters to read
+        more. Within each indexed filter list values are ORed, while different lists are ANDed. Calls that did not
+        reach the provider are excluded. Observed cost may be null or zero and is not the final wallet debit.
+        The filters view returns the available models and providers for the window without call rows. The analytics
+        view summarizes the same filtered calls by start date, one row per UTC day. Prompts and responses are not returned.
+      tags:
+      - Reporting
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectHeader'
+      - $ref: '#/components/parameters/ReportFrom'
+      - $ref: '#/components/parameters/ReportTo'
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum: [filters, analytics]
+      - name: cursor
+        in: query
+        description: Opaque cursor from the preceding response. Only supported for call history.
+        schema:
+          type: string
+          maxLength: 250
+      - name: models
+        in: query
+        description: Indexed query names, e.g. models[0]. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      - name: providers
+        in: query
+        description: Indexed query names, e.g. providers[0]. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      - name: api_key_ids
+        in: query
+        description: Indexed project API key IDs, not credentials. Not supported in the filters view.
+        schema:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+      responses:
+        '200':
+          description: A page of project calls, daily activity or the available filter choices.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  required: [data, next_cursor]
+                  properties:
+                    next_cursor:
+                      type: string
+                      nullable: true
+                    data:
+                      type: array
+                      maxItems: 30
+                      items:
+                        type: object
+                        required: [id, started_at, model, provider, input_tokens, output_tokens, cached_input_tokens, cost, customer_cost, status, duration_ms, error_code, api_key_label]
+                        properties:
+                          id:
+                            type: string
+                          started_at:
+                            type: string
+                            format: date-time
+                          model:
+                            type: string
+                            nullable: true
+                          provider:
+                            type: string
+                          input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                          output_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                          cached_input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Explicitly observed input tokens read from cache, already included in input_tokens.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Recorded customer wallet charge, separate from the observed provider cost; null if unavailable.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
+                          cost:
+                            type: object
+                            nullable: true
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                pattern: '^[A-Z]{3}$'
+                          status:
+                            type: string
+                            enum: [completed, failed, cancelled, other]
+                          duration_ms:
+                            type: integer
+                            nullable: true
+                          error_code:
+                            type: string
+                            nullable: true
+                          api_key_label:
+                            type: string
+                            nullable: true
+                - type: object
+                  required: [data]
+                  properties:
+                    data:
+                      type: object
+                      required: [models, providers]
+                      properties:
+                        models:
+                          type: array
+                          items:
+                            type: string
+                        providers:
+                          type: array
+                          items:
+                            type: string
+                - type: object
+                  required: [window, daily]
+                  properties:
+                    window:
+                      type: object
+                      required: [from, to, timezone]
+                      properties:
+                        from:
+                          type: string
+                          format: date
+                        to:
+                          type: string
+                          format: date
+                        timezone:
+                          type: string
+                          enum: [UTC]
+                    daily:
+                      type: array
+                      items:
+                        type: object
+                        required: [date, call_count, input_tokens, output_tokens, measured_input_calls, measured_output_calls, customer_cost, charged_calls]
+                        properties:
+                          date:
+                            type: string
+                            format: date
+                          call_count:
+                            type: integer
+                            minimum: 0
+                            description: Number of terminal, recorded provider calls matching the filters; excludes known unsent requests.
+                          input_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded input tokens, including cached reads; null when calls exist but none report input tokens. Zero for an empty day.
+                          output_tokens:
+                            type: integer
+                            minimum: 0
+                            nullable: true
+                            description: Sum of recorded output tokens; null when calls exist but none report output tokens. Zero for an empty day.
+                          measured_input_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed input token count.
+                          measured_output_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with an observed output token count.
+                          customer_cost:
+                            type: object
+                            nullable: true
+                            description: Sum of observed wallet charges in EUR; null if no charge was recorded.
+                            required: [amount, currency]
+                            properties:
+                              amount:
+                                type: string
+                              currency:
+                                type: string
+                                enum: [EUR]
+                          charged_calls:
+                            type: integer
+                            minimum: 0
+                            description: Calls with a recorded wallet charge.
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /projects/{project_id}/recent-calls:
+    get:
+      operationId: getRecentProjectCalls
+      summary: Recent AI calls with observed or settled cost
+      description: Returns up to five project calls with observed or settled cost, newest first by start time.
+        Observed provider cost takes precedence over a tariff estimate and is not the final wallet debit.
+        Customer cost reports the independent settled EUR amount; an observed or settled zero is kept.
+        A verified human session with project visibility is required. No prompt or response content is returned.
+      tags:
+      - Reporting
+      security:
+      - session: []
+      parameters:
+      - $ref: '#/components/parameters/ProjectIdParam'
+      - $ref: '#/components/parameters/ProjectHeader'
+      responses:
+        '200':
+          description: Recent AI calls with recorded cost
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 5
+                    items:
+                      type: object
+                      required: [id, started_at, model, provider, input_tokens, output_tokens, cost, customer_cost]
+                      properties:
+                        id:
+                          type: string
+                        started_at:
+                          type: string
+                          format: date-time
+                        model:
+                          type: string
+                          nullable: true
+                        provider:
+                          type: string
+                        input_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        output_tokens:
+                          type: integer
+                          minimum: 0
+                          nullable: true
+                        customer_cost:
+                          $ref: '#/components/schemas/SettledCustomerCost'
+                        cost:
+                          type: object
+                          nullable: true
+                          required: [amount, currency]
+                          properties:
+                            amount:
+                              type: string
+                              description: Exact observed decimal amount.
+                            currency:
+                              type: string
+                              pattern: '^[A-Z]{3}$'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
   /projects/{project_id}/logs:
     get:
       operationId: getProjectLogs
@@ -5698,7 +6514,7 @@ paths:
         bounded to 1000 types and fails the whole response with 422 when a window exceeds the cap or contains an
         empty or oversized type, rather than returning a partial or unfilterable list. Query cost is bounded
         with a transaction-local statement timeout, and a query failure fails the whole response. Filters and
-        analytics are limited to 90 UTC days even if the general report limit is configured higher. Event
+        analytics are limited to 365 UTC days even if the general report limit is configured higher. Event
         retention defaults to 30 days and trace persistence is best-effort; complete retained-row aggregation
         is not complete execution history. Empty days mean no stored matching events, not proof of no application
         activity. Tool counts are observed opening events, failures are separate recorded event levels, and
@@ -5723,7 +6539,7 @@ paths:
       - $ref: '#/components/parameters/ReportWorkspaceIds'
       - $ref: '#/components/parameters/ReportApiKeyIds'
       - $ref: '#/components/parameters/PageQuery'
-      - $ref: '#/components/parameters/PerPageQuery'
+      - $ref: '#/components/parameters/ReportingPerPage'
       responses:
         '200':
           description: Project log page, complete event type filter catalog or complete retained-row analytics
@@ -6012,15 +6828,34 @@ paths:
     post:
       operationId: internalChatAttachmentResolve
       summary: Internal chat attachment resolve
-      description: 'Service-to-service endpoint that prepares a chat message referencing attachments for the Go
-        execution plane. Authenticated with the internal service bearer (a public project key is rejected). The
-        request carries the project and key provenance of the turn, never a user id: `project_id` and `api_key_id`
-        must match the persisted chat and its attachments. Attachments must be ready, unexpired and belong to the
-        chat project; the answer records the prepared message, the manifest with sha256 and revision per attachment
-        and whether the turn input is newly accepted. Replayed inputs answer with the original preparation, so an
-        idempotent retry keeps the original attribution.
+      description: >-
+        Service-to-service endpoint for message preparation, accepted snapshot reads and protected OCR polling.
+        It requires the internal service bearer, not a public project key, and the project and API key provenance
+        of the turn, not a user id.
 
-        '
+        Preparation requires ready, unexpired attachments in the chat's project and records the message, pinned
+        manifest and acceptance state. Idempotent replay retains the original attribution. New `anonymize: true`
+        preparations encrypt their message and prepared input. Legacy plaintext rows remain readable until retention
+        expires and are not backfilled. A sealed row without its envelope fails closed. Protected or sealed replays
+        with expired or uncertain retention fail closed with `503 attachment_input_preparation_pending`. Protected
+        entries require their feature flag and `anonymize: true`. They do not append source bytes, names or
+        extracted text to the prepared input.
+
+        A native `content` read omits purpose and turn binding and returns accepted bytes only for native entries.
+        A legacy `purpose: protected_text` read returns accepted PDF bytes under the neutral name `protected.pdf`.
+        Its completed conversion status means bounded local PDF validation, not OCR.
+
+        A `purpose: ocr_text` request polls protected OCR for a pinned source revision. Both protected purposes
+        require the `turn_id`, `claim_token` and `fence` of the current running, unexpired `anonymize: true` turn.
+        A `purpose: direct_text` read returns the accepted snapshot bytes of a canonical TXT or Markdown entry
+        under the neutral name `protected.txt`, under the same turn binding. The execution plane validates and
+        normalizes the text and anonymizes it before model use; no OCR is created for these entries. Preparation
+        only classifies `direct_text` when the internal `direct_text_supported` signal is present and the
+        control-plane direct-text flag is enabled; replay never reclassifies an accepted entry.
+        OCR polling returns HTTP 200 with `status: pending`, `ready` or `failed`, and only `ready` includes `text`.
+        The result echoes the original source binding, not the claim token or fence, and never includes snapshot
+        bytes or worker metadata. The execution plane must anonymize the OCR text before model use.
+        Successful responses carry `Cache-Control: no-store`.
       tags:
       - Internal services
       security:
@@ -6033,7 +6868,15 @@ paths:
               $ref: '#/components/schemas/InternalAttachmentResolveRequest'
       responses:
         '200':
-          description: Prepared message
+          description: Prepared message, accepted snapshot bytes or protected OCR status
+          headers:
+            Cache-Control:
+              required: true
+              description: Always includes the no-store directive.
+              schema:
+                type: string
+                pattern: '(?:^|,\s*)no-store(?:\s*,|$)'
+                example: no-store, private
           content:
             application/json:
               schema:
@@ -6048,12 +6891,20 @@ paths:
           $ref: '#/components/responses/ConflictError'
         '422':
           $ref: '#/components/responses/ValidationError'
-        '503':
-          description: Attachment service unavailable
+        '426':
+          description: Protected attachment handling disabled (`chat_attachments_unavailable`)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/InternalAttachmentResolveError'
+        '503':
+          description: Attachment service unavailable, including `attachment_input_preparation_pending` for an invalid or mismatched OCR worker result
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/Error'
+                - $ref: '#/components/schemas/InternalAttachmentResolveError'
   /internal/v1/billing/admissions/check:
     servers:
     - url: http://control-plane
@@ -6770,6 +7621,15 @@ components:
         minimum: 1
         maximum: 100
         default: 25
+    ReportingPerPage:
+      name: per_page
+      in: query
+      required: false
+      description: Items per page for usage reports or event logs; default 100 and default maximum 200.
+      schema:
+        type: integer
+        minimum: 1
+        default: 100
     ProjectLogsView:
       name: view
       in: query
@@ -6792,7 +7652,7 @@ components:
       in: query
       required: false
       description: 'Inclusive range start as a UTC calendar date `YYYY-MM-DD`, default 29 days before `to`.
-        A start after the end or a range beyond the maximum window of 90 days is rejected with 422.
+        A start after the end or a range beyond the configured maximum window (365 days by default) is rejected with 422.
 
         '
       schema:
@@ -7099,6 +7959,82 @@ components:
           description: Initial target coordinator turn only; its terminal need not be the job outcome.
           type: string
           minLength: 1
+    LocalOperationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - tool
+      - arguments
+      properties:
+        tool:
+          type: string
+          minLength: 1
+          enum:
+          - wiki_list_categories
+          - wiki_get_category_index
+          - wiki_search_artifacts
+          - wiki_read_artifact
+          - calculator
+          - exa_search
+          - delegate_task
+        arguments:
+          type: object
+          additionalProperties: true
+          description: Strict JSON object (no duplicate keys) matching the whitelisted tool arguments.
+        expected_source:
+          type: string
+          enum:
+          - client
+          - project
+          description: Required for `delegate_task`; fails closed with `409 local_operation_conflict` on mismatch
+            with the resolved member's authoritative execution source (`client` when `config.smidja_plan_model` is set,
+            otherwise `project`). Rejected on direct native tools.
+        expected_model:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: Required for `delegate_task`; fails closed with `409 local_operation_conflict` on mismatch with
+            the resolved member's exact configured model (`config.smidja_plan_model` or `model`). Rejected on direct
+            native tools.
+        member:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Optional team member name for native tools (gated against `(*turnState).derivePermissions`, delegating to `subagent.DeriveSubagentPermission`); when
+            supplied on `delegate_task`, must match `arguments.subagent_type`.
+    LocalOperationAccepted:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - turn_id
+      properties:
+        status:
+          type: string
+          const: accepted
+        turn_id:
+          type: string
+          minLength: 1
+          example: cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV
+    LocalClientAssignment:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - agent
+      - model
+      properties:
+        status:
+          type: string
+          const: client_assignment
+        agent:
+          type: string
+          minLength: 1
+          description: Exact configured subagent member name from the bound team.
+        model:
+          type: string
+          minLength: 1
+          description: Exact configured `config.smidja_plan_model` value for the client subagent.
     DetachedTaskSnapshot:
       type: object
       required:
@@ -7804,6 +8740,9 @@ components:
           type: string
         canonical_path:
           type: string
+        original_name:
+          type: string
+          description: Original upload filename, present for raw source entries.
         description:
           type: string
         inserted_at:
@@ -9536,6 +10475,17 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/CleanupResult'
+    SettledCustomerCost:
+      type: [object, 'null']
+      description: Verified EUR settlement total; null when there is no verified settlement, not zero.
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          enum: [EUR]
+        amount:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{12}$'
     UsageMoney:
       type: object
       description: Exact decimal amount of one currency; unknown costs are never stored as zero
@@ -9624,12 +10574,15 @@ components:
       type: object
       description: Media aggregate totals of one report day or project; no per-generation log survives purge
       required:
+      - customer_cost
       - totals
       - priced_observations
       - unknown_observations
       - unknown_currency_observations
       - by_api_key
       properties:
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
@@ -9654,10 +10607,12 @@ components:
       description: 'Usage and cost totals of one UTC calendar day. Invocation cost observations are grouped per
         currency as exact decimals with unknown-cost and not-submitted invocations counted separately; media
         contributions come from the surviving project, key, day, currency and cost category aggregates.
+        Customer cost is settled EUR for invocations and excludes the separate media settlements.
 
         '
       required:
       - date
+      - customer_cost
       - totals
       - invocation_count
       - unknown_invocations
@@ -9671,6 +10626,8 @@ components:
           type: string
           format: date
           description: UTC calendar day
+        customer_cost:
+          $ref: '#/components/schemas/SettledCustomerCost'
         totals:
           type: array
           items:
@@ -9983,26 +10940,59 @@ components:
           description: Action specific domain outcome
     InternalAttachmentResolveRequest:
       type: object
+      description: Either a preparation request (message, idempotency_key and attachment_ids, without content) or a content request (content, without message, idempotency_key and attachment_ids).
       required:
       - project_id
       - api_key_id
       - workspace_id
       - chat_id
-      - message
-      - idempotency_key
-      - attachment_ids
+      oneOf:
+      - required: [message, idempotency_key, attachment_ids]
+        not:
+          required: [content]
+      - required: [content]
+        not:
+          anyOf:
+          - required: [message]
+          - required: [idempotency_key]
+          - required: [attachment_ids]
+      if:
+        required: [content]
+        properties:
+          content:
+            required: [purpose]
+            properties:
+              purpose:
+                const: ocr_text
+      then:
+        not:
+          anyOf:
+          - required: [anonymize]
+          - required: [dictionary]
+          - required: [model]
+          - required: [native_tasks]
+          - required: [strict_model]
+          - required: [user_id]
       properties:
         project_id:
           type: string
+          minLength: 1
+          maxLength: 30
           description: Project id `prj_<ulid>` of the turn, must match the persisted chat and attachments
         api_key_id:
           type: string
+          minLength: 1
+          maxLength: 30
           description: Api key id `key_<ulid>` that starts the turn; no user identifier is accepted
         workspace_id:
           type: string
+          minLength: 1
+          maxLength: 40
           description: Workspace id `wsp_<ulid>`
         chat_id:
           type: string
+          minLength: 1
+          maxLength: 40
           description: Chat id `cht_<ulid>`
         message:
           type: string
@@ -10019,53 +11009,326 @@ components:
           items:
             type: string
             maxLength: 40
+        direct_text_supported:
+          type: boolean
+          description: Internal execution-plane signal sent only when the gateway direct-text flag and anonymize are enabled. Absence fails closed for direct-text classification and replay. Older control planes ignore this optional field.
+        content:
+          description: Read accepted snapshot bytes for a native, legacy protected-text or direct-text entry, or poll OCR text for a turn-bound source. A protected entry is never readable through the native alternative.
+          oneOf:
+          - type: object
+            description: Native content read. Only native entries are readable through this alternative.
+            required:
+            - input_id
+            - attachment_id
+            - revision
+            - sha256
+            - bytes
+            additionalProperties: false
+            properties:
+              input_id:
+                type: string
+                description: Turn input id `cmi_<ulid>` of the accepted message input
+              attachment_id:
+                type: string
+                description: Attachment id `att_<ulid>` from the accepted manifest
+              revision:
+                type: integer
+                minimum: 1
+                description: Source revision bound to the turn
+              sha256:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+                description: Hex encoded sha256 of the attachment content
+              bytes:
+                type: integer
+                minimum: 0
+                description: Exact byte length of the attachment content
+          - type: object
+            description: Protected-text content read. Only protected-text entries are readable through this alternative, and only for the supplied current turn binding.
+            required:
+            - input_id
+            - attachment_id
+            - revision
+            - sha256
+            - bytes
+            - purpose
+            - turn_id
+            - claim_token
+            - fence
+            additionalProperties: false
+            properties:
+              input_id:
+                type: string
+                description: Turn input id `cmi_<ulid>` of the accepted message input
+              attachment_id:
+                type: string
+                description: Attachment id `att_<ulid>` from the accepted manifest
+              revision:
+                type: integer
+                minimum: 1
+                description: Source revision bound to the turn
+              sha256:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+                description: Hex encoded sha256 of the attachment content
+              bytes:
+                type: integer
+                minimum: 0
+                description: Exact byte length of the attachment content
+              purpose:
+                type: string
+                const: protected_text
+                description: Purpose selecting the protected-text read. A native read never carries this value.
+              turn_id:
+                type: string
+                maxLength: 80
+                description: Turn id `cmpl_<ulid>` of the current running turn, matching the accepted input
+              claim_token:
+                type: string
+                maxLength: 80
+                description: Claim token of the current running turn journal row
+              fence:
+                type: integer
+                minimum: 1
+                description: Fence of the current running turn journal row
+          - type: object
+            description: Direct-text content read. Only direct-text entries are readable through this alternative, and only for the supplied current turn binding.
+            required:
+            - input_id
+            - attachment_id
+            - revision
+            - sha256
+            - bytes
+            - purpose
+            - turn_id
+            - claim_token
+            - fence
+            additionalProperties: false
+            properties:
+              input_id:
+                type: string
+                description: Turn input id `cmi_<ulid>` of the accepted message input
+              attachment_id:
+                type: string
+                description: Attachment id `att_<ulid>` from the accepted manifest
+              revision:
+                type: integer
+                minimum: 1
+                description: Source revision bound to the turn
+              sha256:
+                type: string
+                pattern: ^[a-f0-9]{64}$
+                description: Hex encoded sha256 of the attachment content
+              bytes:
+                type: integer
+                minimum: 1
+                description: Exact byte length of the attachment content
+              purpose:
+                type: string
+                const: direct_text
+                description: Purpose selecting the direct-text read. A native read never carries this value.
+              turn_id:
+                type: string
+                maxLength: 80
+                description: Turn id `cmpl_<ulid>` of the current running turn, matching the accepted input
+              claim_token:
+                type: string
+                maxLength: 80
+                description: Claim token of the current running turn journal row
+              fence:
+                type: integer
+                minimum: 1
+                description: Fence of the current running turn journal row
+          - $ref: '#/components/schemas/InternalAttachmentOcrPollRequest'
+    InternalAttachmentOcrPollRequest:
+      type: object
+      description: Poll for text for the pinned original attachment and active turn claim.
+      additionalProperties: false
+      required: [input_id, attachment_id, revision, sha256, bytes, purpose, turn_id, claim_token, fence]
+      properties:
+        input_id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        attachment_id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        revision:
+          type: integer
+          minimum: 1
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[a-f0-9]{64}$
+          description: SHA-256 of the original source, not a derivative.
+        bytes:
+          type: integer
+          minimum: 1
+          description: Exact byte length of the original source. Subject to the configured source size limit.
+        purpose:
+          type: string
+          const: ocr_text
+        turn_id:
+          type: string
+          minLength: 1
+          maxLength: 80
+        claim_token:
+          type: string
+          minLength: 1
+          maxLength: 80
+          writeOnly: true
+        fence:
+          type: integer
+          minimum: 1
     InternalAttachmentResolveResource:
       type: object
-      description: '`{data: ...}` envelope with the prepared message, its manifest and the immutable turn
-        provenance.
-
-        '
+      additionalProperties: false
       required:
       - data
       properties:
         data:
+          oneOf:
+          - $ref: '#/components/schemas/InternalAttachmentResolveLegacyData'
+          - $ref: '#/components/schemas/InternalAttachmentOcrPollData'
+    InternalAttachmentResolveLegacyData:
+      type: object
+      description: A preparation result with turn provenance, or an accepted snapshot read with mode only for legacy protected-text and direct-text reads.
+      additionalProperties: false
+      anyOf:
+      - required: [project_id, api_key_id, input_id, turn_id, message, prepared_input, manifest, accepted]
+      - required: [input_id, attachment_id, original_name, mime_type, revision, sha256, bytes, data_base64]
+      properties:
+        project_id:
+          type: string
+          description: Project id `prj_<ulid>` echoed from the request and the persisted chat
+        api_key_id:
+          type: string
+          description: Api key id `key_<ulid>` echoed from the request; attribution of the turn
+        input_id:
+          type: string
+          description: Turn input id of the prepared message or the accepted snapshot input
+        turn_id:
+          type: string
+          description: Turn id `cmpl_<ulid>` reserved for this input
+        message:
+          type: string
+          description: Message echoed from the request. For anonymize inputs the durable record stores this text encrypted and it is returned only on this private internal route.
+        prepared_input:
+          type: string
+          description: Prepared message input with attachment content resolved for the orchestrator. Protected attachments never append bytes, file name or extracted text here.
+        anonymize:
+          type: boolean
+        native_tasks:
+          type: boolean
+        strict_model:
+          type: boolean
+        model:
+          type: [string, 'null']
+        mode:
+          type: string
+          enum:
+          - protected_text
+          - direct_text
+          description: Present only for protected-text and direct-text content reads. Preparation and native reads never return this field.
+        manifest:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalAttachmentManifest'
+        accepted:
+          type: boolean
+          description: True when this resolve newly accepted the turn input, false when replaying a previously
+            accepted input
+        attachment_id:
+          type: string
+          description: Attachment id `att_<ulid>` for content reads
+        original_name:
+          type: string
+          description: Original file name for native content reads, the neutral name protected.pdf for protected-text content reads, or the neutral name protected.txt for direct-text content reads
+        mime_type:
+          type: string
+          description: MIME type of the original for content reads
+        revision:
+          type: integer
+          minimum: 1
+          description: Source revision bound to the turn for content reads
+        sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Hex encoded sha256 of the attachment content for content reads
+        bytes:
+          type: integer
+          minimum: 0
+          description: Exact byte length of the attachment content for content reads
+        data_base64:
+          type: string
+          description: Base64 encoded accepted snapshot bytes for content reads
+    InternalAttachmentOcrPollData:
+      type: object
+      description: Protected OCR status bound to the input, pinned original source and turn from the request.
+      additionalProperties: false
+      required: [status, input_id, attachment_id, revision, sha256, bytes, turn_id]
+      properties:
+        status:
+          type: string
+        input_id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        attachment_id:
+          type: string
+          minLength: 1
+          maxLength: 40
+        revision:
+          type: integer
+          minimum: 1
+        sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          pattern: ^[a-f0-9]{64}$
+        bytes:
+          type: integer
+          minimum: 1
+        turn_id:
+          type: string
+          minLength: 1
+          maxLength: 80
+        text:
+          type: string
+          minLength: 1
+          maxLength: 8388608
+          description: Text-only OCR output, limited to 8 MiB in UTF-8. Not yet anonymized.
+      oneOf:
+      - properties:
+          status:
+            const: pending
+        not:
+          required: [text]
+      - properties:
+          status:
+            const: ready
+        required: [text]
+      - properties:
+          status:
+            const: failed
+        not:
+          required: [text]
+    InternalAttachmentResolveError:
+      type: object
+      required: [error]
+      properties:
+        error:
           type: object
-          required:
-          - project_id
-          - api_key_id
-          - input_id
-          - turn_id
-          - message
-          - prepared_input
-          - manifest
-          - accepted
+          required: [type, code, message]
           properties:
-            project_id:
+            type:
               type: string
-              description: Project id `prj_<ulid>` echoed from the request and the persisted chat
-            api_key_id:
+            code:
               type: string
-              description: Api key id `key_<ulid>` echoed from the request; attribution of the turn
-            input_id:
-              type: string
-              description: Turn input id of the prepared message
-            turn_id:
-              type: string
-              description: Turn id `cmpl_<ulid>` reserved for this input
             message:
               type: string
-              description: Message echoed from the request
-            prepared_input:
-              type: string
-              description: Prepared message input with attachment content resolved for the orchestrator
-            manifest:
-              type: array
-              items:
-                $ref: '#/components/schemas/InternalAttachmentManifest'
-            accepted:
-              type: boolean
-              description: True when this resolve newly accepted the turn input, false when replaying a previously
-                accepted input
     InternalAttachmentManifest:
       type: object
       required:
@@ -10081,7 +11344,7 @@ components:
           description: Attachment id `att_<ulid>`
         original_name:
           type: string
-          description: Original file name
+          description: Original file name for native and legacy converted entries, `protected.pdf` for protected-text entries, `protected.txt` for direct-text entries, or `protected-document` for protected OCR entries.
         revision:
           type: integer
           minimum: 1
@@ -10094,8 +11357,28 @@ components:
         bytes:
           type: integer
           minimum: 0
+        mime_type:
+          type: string
+          description: MIME type of the original; present on native, protected-text and protected OCR entries.
+        mode:
+          type: string
+          enum:
+          - native
+          - protected_text
+          - ocr_text
+          - direct_text
+          description: >-
+            Internal handling selected at preparation. Legacy converted entries omit mode. Native originals use
+            conversion status `not_required`, legacy protected-text PDFs use `completed` for local validation,
+            protected OCR entries use `pending` until polled separately with purpose `ocr_text`,
+            and direct-text TXT or Markdown entries use `completed` and are read separately with purpose `direct_text`.
         conversion:
-          $ref: '#/components/schemas/AttachmentConversion'
+          type: object
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [not_required, completed, pending]
     InternalBillingToolLimits:
       type: object
       description: 'Physical execution bound carried only by a Sprite reserve response. model and Exa reservations omit
@@ -10803,6 +12086,7 @@ components:
           - completed
           - failed
           - not_required
+          description: Native originals use not_required. Protected-text PDFs use completed as a reserved value meaning bounded local PDF validation only, not OCR or analysis. Legacy derived entries use completed only when derived conversion completed.
         error_code:
           type:
           - string
@@ -10899,6 +12183,12 @@ components:
           format: date-time
         usage_cost:
           $ref: '#/components/schemas/UsageCost'
+        mode:
+          type: string
+          enum:
+          - protected_text
+          deprecated: true
+          description: Present only for protected-text PDF attachments. Native attachments never return this field. A protected attachment reports conversion status completed reserved for bounded local PDF validation, never OCR or analysis, and cannot be downgraded to native or prepared as a native original.
       additionalProperties: true
     ChatAttachmentResource:
       type: object
@@ -10930,14 +12220,24 @@ components:
           type: string
           format: binary
           description: Native original; MD TXT CSV PDF MP3 MP4 only. The configured per-file native byte limit applies
-            and no conversion, OCR or transcription is scheduled.
+            and no conversion, OCR or transcription is scheduled. With mode protected_text the file must be a digital PDF only (see mode).
+        mode:
+          type: string
+          enum:
+          - native
+          - protected_text
+          default: native
+          description: Optional upload handling mode. Omitting it or using native stores the original unchanged and reports conversion status not_required. The deprecated protected_text mode accepts digital PDFs only (at most 5 MiB and 200 pages, every page must carry extractable text and no raster image may be detected) and marks the attachment so it is never projected into turn input as native content. The mode participates in upload idempotency; a protected upload cannot be replayed as native nor the reverse. Successful protected responses add mode protected_text and report conversion status completed reserved for bounded local PDF validation, never OCR or analysis; native responses omit mode and remain not_required.
       additionalProperties: false
     ChatMessageRequest:
       type: object
-      description: User text and IDs of ready native original attachments from this chat. Requires chat_attachments
-        capability and Idempotency-Key when IDs are supplied. Native originals are delivered to compatible models as
-        private content parts; no conversion, OCR or transcription is requested and no file is silently omitted.
-        Optional `model` is an exact catalog id and never a provider selector.
+      description: User text and IDs of ready native original attachments from this chat, scoped by project. Requires
+        chat_attachments capability and Idempotency-Key when IDs are supplied. When anonymize is absent or false,
+        native originals are delivered to compatible models as private content parts; no conversion, OCR or
+        transcription is requested and no file is silently omitted. When anonymize is true, protected native original
+        attachments are rejected rather than passed through. Optional anonymize is a strict boolean defaulting to
+        false. The protected route accepts up to 8 MiB; the legacy body limit remains unchanged when anonymize is
+        absent or false. Optional `model` is an exact catalog id and never a provider selector.
       required:
       - message
       properties:
@@ -10958,7 +12258,7 @@ components:
           minLength: 1
           not:
             pattern: "^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$"
-          description: Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
+          description: Optional per-turn model override (advertised by the additive turn_model_override capability for clients meeting both old and new deployments, not a server-enforced precondition or mandatory negotiation switch for existing callers). Exact case-sensitive nonempty llm catalog id that pins this turn. Omitted keeps the configured or default cascade. No trimming, coercion, normalization, prefix stripping, provider, host or route selection is applied.
           example: vendor/not-in-client-list
         strict_model:
           type: boolean
@@ -10968,6 +12268,26 @@ components:
             model is exact with strict_model omitted, false or true, does not require the configured root and pins the root without fallback.
             Children keep their existing cascade. The effective flag participates in idempotency; omitted and false are equivalent, and
             a changed policy returns 409.
+        anonymize:
+          type: boolean
+          default: false
+          description: Strict opt-in. Non-boolean values are rejected with 422 invalid_anonymize.
+        dictionary:
+          type: object
+          maxProperties: 10000
+          description: Optional seed overlay of up to 10000 canonical placeholders, with values up to 4096 runes and an aggregate limit of 1048576 runes. Non-empty mappings require anonymize=true.
+          propertyNames:
+            pattern: ^\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\]$
+          additionalProperties:
+            type: string
+            minLength: 1
+            maxLength: 4096
+    ChatMessageWithModelRequest:
+      allOf:
+      - $ref: '#/components/schemas/ChatMessageRequest'
+      - type: object
+        required:
+        - model
     ChatMessageAccepted:
       type: object
       description: 'Acknowledgment for an accepted message. The message opened a turn identified by `turn_id` (the
@@ -10995,6 +12315,59 @@ components:
           maxItems: 10
           items:
             type: string
+        anonymize:
+          type: boolean
+          const: true
+          description: Present and true when the accepted turn has privacy protection enabled.
+    DictionaryRecoveryResponse:
+      oneOf:
+      - $ref: '#/components/schemas/ChatDictionaryResponse'
+      - $ref: '#/components/schemas/TurnDictionaryResponse'
+    ChatDictionaryResponse:
+      type: object
+      required:
+      - chat_id
+      - dictionary
+      - dictionary_revision
+      properties:
+        chat_id:
+          type: string
+          pattern: ^cht_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        dictionary:
+          $ref: '#/components/schemas/PIIDictionary'
+        dictionary_revision:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    TurnDictionaryResponse:
+      type: object
+      required:
+      - chat_id
+      - turn_id
+      - dictionary_delta
+      - dictionary_revision
+      properties:
+        chat_id:
+          type: string
+          pattern: ^cht_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        turn_id:
+          type: string
+          pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        dictionary_delta:
+          $ref: '#/components/schemas/PIIDictionary'
+        dictionary_revision:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    PIIDictionary:
+      type: object
+      maxProperties: 10000
+      propertyNames:
+        pattern: ^\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\]$
+      additionalProperties:
+        type: string
+        minLength: 1
+        maxLength: 4096
     TurnAccepted:
       type: object
       description: 'Acknowledgment for an accepted asynchronous chat control operation (cancel, steer). Carries
@@ -11141,6 +12514,23 @@ components:
           type: string
           description: Compacted context summary or assistant message content
           example: 'Ecco l''analisi del traffico: 12k visitatori, +8% rispetto alla scorsa settimana.'
+        tool_calls:
+          type: array
+          description: Optional provider tool calls retained for assistant entries; omit from the compacted entry.
+          items:
+            type: object
+            required:
+            - id
+            - name
+            - arguments
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              arguments:
+                type: string
+            additionalProperties: false
     RestoreChatRequest:
       type: object
       description: 'Payload to restore a chat from client held context. The `orchestrator_context` lists the compacted
@@ -11227,6 +12617,9 @@ components:
             type: string
           example:
           - ping
+          - turn.anonymization.started
+          - turn.anonymization.finished
+          - turn.dictionary.delta
           - turn.started
           - chat.title.updated
           - turn.completed
@@ -11256,10 +12649,19 @@ components:
             - code
         features:
           type: array
-          description: Optional protocol features implemented by the server. Require delegated_job_lifecycle before
-            enabling workflows that use complete delegated-job outcomes; cross_team_delegation alone is insufficient.
+          description: >-
+            Optional protocol features implemented by the server. Require `delegated_job_lifecycle` before enabling
+            workflows that use complete delegated-job outcomes; `cross_team_delegation` alone is insufficient.
+            `chat_attachment_ocr_pii` advertises protected OCR for supported attachments on `anonymize: true` turns.
+            It requires chat attachments and protected OCR to be enabled, with an OCR resolver and PII service configured.
+            It does not add a public upload mode.
+            `chat_attachment_direct_text_pii` advertises protected direct text for canonical TXT and Markdown attachments on `anonymize: true` turns.
+            It requires chat attachments and the direct-text flag to be enabled on both planes, with a direct-text resolver and PII service configured, and is off by default.
+            It is independent of OCR, creates no OCR attempt or charge for TXT or Markdown, and does not add a public upload mode.
+            ATP v3 with native tasks may advertise local-first operations and delegations; simulator availability is project-scoped. The client_inference_relay feature is advertised when the foreground relay is enabled.
           items:
             type: string
+            examples: [chat_attachment_ocr_pii]
         contract_version:
           type: integer
           const: 3
@@ -11619,7 +13021,7 @@ components:
           - string
           - 'null'
           maxLength: 65535
-          description: Nullable free-text description without NUL bytes
+          description: Free-text description without NUL bytes; null is retained in reads of legacy records.
         content:
           type: string
           minLength: 1
@@ -11652,7 +13054,7 @@ components:
             $ref: '#/components/schemas/ProjectSkill'
     ProjectSkillCreateRequest:
       type: object
-      description: Project skill payload. `name` and Markdown `content` are required. Ownership and audit fields cannot be supplied.
+      description: Project skill payload. `name`, a non-blank `description`, and Markdown `content` are required. Ownership and audit fields cannot be supplied.
       additionalProperties: true
       not:
         anyOf:
@@ -11674,6 +13076,7 @@ components:
           - updated_at
       required:
       - name
+      - description
       - content
       properties:
         name:
@@ -11693,11 +13096,10 @@ components:
             - create_skills
           example: incident_response
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
@@ -11709,7 +13111,7 @@ components:
         content: "# Incident response\n\nEscalate after triage.\n"
     ProjectSkillUpdateRequest:
       type: object
-      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. Leading and trailing Markdown whitespace is preserved.
+      description: Partial project skill update. Only `name`, `description` and `content` are accepted; ownership and audit fields are prohibited. An omitted `description` preserves an existing non-blank value. Legacy skills without one require a non-blank `description` before updating. Leading and trailing Markdown whitespace is preserved.
       additionalProperties: true
       not:
         anyOf:
@@ -11746,11 +13148,10 @@ components:
             - write_wiki
             - create_skills
         description:
-          type:
-          - string
-          - 'null'
+          type: string
+          minLength: 1
           maxLength: 65535
-          description: Optional text without NUL bytes
+          description: Non-blank UTF-8 text without NUL bytes.
         content:
           type: string
           minLength: 1
@@ -12967,15 +14368,16 @@ components:
             - completions:write
         expires_at:
           type: string
-          description: 'Expiration window, default `30d`: `1h` (one hour), `30d` (30 days), `90d` (90 days),
-            `1y` (one year), `never` (no expiry, valid until revocation).
-
-            '
+          description: 'Expiration window, default `30d` when omitted: `1h`, `1d`, `7d`, `30d`,
+            `90d`, `180d`, `1y`, or `never` (no expiration).'
           default: 30d
           enum:
           - 1h
+          - 1d
+          - 7d
           - 30d
           - 90d
+          - 180d
           - 1y
           - never
         spend_limit:
@@ -13067,7 +14469,7 @@ components:
       description: 'LLM entry of the catalog. `owned_by` is the model provider. Models that are unavailable upstream
         or past sunset are removed from the catalog and never appear; deprecated models appear with `deprecated:
         true` until sunset. `owned_by` is the model vendor, not the execution adapter. The OpenRouter metadata fields are informational copies of the upstream catalog: `pricing`
-        never drives billing, which uses the provider `usage.cost`.
+        is separate from `catalog_pricing` and the derived request cost estimate.
 
         '
       required:
@@ -13119,13 +14521,13 @@ components:
           type:
           - string
           - 'null'
-          description: Human readable model name from the upstream catalog
+          description: Human readable model name from the curated catalog when available
           example: Claude Sonnet 4.5
         description:
           type:
           - string
           - 'null'
-          description: Model description from the upstream catalog
+          description: Model description from the curated catalog when available
         canonical_slug:
           type:
           - string
@@ -13146,10 +14548,111 @@ components:
           type:
           - integer
           - 'null'
-          description: Maximum completion tokens reported by the top provider
+          description: Completion-token limit derived from the allowed endpoints when restricted
           example: 8192
         pricing:
           $ref: '#/components/schemas/OpenRouterPricing'
+        catalog_pricing:
+          type:
+          - object
+          - 'null'
+          description: Curated numeric list rates per million tokens, or null when not configured. No currency is stored in this catalog field.
+          additionalProperties:
+            type: number
+            minimum: 0
+        routing_only:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: Configured OpenRouter endpoint slugs. An empty array imposes no endpoint filter; null means that no curated policy is recorded.
+        open_weights:
+          type:
+          - boolean
+          - 'null'
+          description: Whether weights are reported as open by the curated catalog. Null means not reported.
+        cost_estimate:
+          oneOf:
+          - $ref: '#/components/schemas/LlmModelCostEstimate'
+          - type: 'null'
+          description: Historical per-request estimate in EUR, or null when the estimate service is unavailable.
+        observed_providers:
+          type: array
+          description: Serving provider names actually observed in completed calls in the caller project over the last 30 days. Omitted without verified provider names or project context. Never inferred from catalog routing rules.
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 80
+        observed_cache_read:
+          type: object
+          description: Project-only cache-read share for the requested model on completed OpenRouter calls in the last rolling 30 UTC days, based on call start time.
+            Weighted by total input tokens including the tokens read from cache. Only calls with positive total
+            input and an explicit, consistent cache-read counter are measured. Omitted without measurements or
+            project scope. Zero means the measured calls served no input tokens from cache.
+          required: [percentage, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times the total measured cache-read tokens divided by the total measured input tokens.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of completed calls included in the calculation.
+            window_days:
+              type: integer
+              const: 30
+        observed_team_performance:
+          type: object
+          description: Project-only end-to-end duration of successfully completed Teams turns with this orchestrator model.
+            Measures turn execution, including orchestration and tools, from Teams turn start to finish, not provider
+            TTFT, inference throughput, or client-network timing. Includes positively timed turns confirmed by the
+            execution journal, based on starts in the last rolling 30 UTC days. Omitted without measurements or project scope.
+          required: [window_days, measured_turns, duration_p50_ms, duration_p95_ms]
+          properties:
+            window_days:
+              type: integer
+              const: 30
+            measured_turns:
+              type: integer
+              minimum: 1
+            duration_p50_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: Median end-to-end duration, in milliseconds.
+            duration_p95_ms:
+              type: number
+              exclusiveMinimum: 0
+              description: 95th percentile end-to-end duration, in milliseconds.
+        observed_team_availability:
+          type: object
+          description: Percentage of classifiable calls made by Teams for this requested model and project.
+            Uses durable OpenRouter-adapter call records started in the last rolling 30 UTC days, not published
+            provider uptime. Requires a completed response with a provider response ID and both token counts
+            to count as success. The denominator also includes explicit HTTP 5xx and 429 responses and known
+            invalid responses. Excludes unsent requests, cancellations, other request errors, and indeterminate
+            outcomes without a known failure response. Omitted without measurements or project scope.
+          required: [percentage, successful_calls, measured_calls, window_days]
+          properties:
+            percentage:
+              type: number
+              minimum: 0
+              maximum: 100
+              description: 100 times successful_calls divided by measured_calls.
+            successful_calls:
+              type: integer
+              minimum: 0
+              description: Number of successful calls, always at most measured_calls.
+            measured_calls:
+              type: integer
+              minimum: 1
+              description: Number of classifiable successful and unsuccessful calls.
+            window_days:
+              type: integer
+              const: 30
         architecture:
           $ref: '#/components/schemas/OpenRouterArchitecture'
         supported_parameters:
@@ -13201,13 +14704,71 @@ components:
           - 'null'
           format: date-time
           description: When the entry was last synchronized from the upstream catalog
+    LlmModelCostEstimate:
+      type: object
+      required:
+      - currency
+      - aggregate
+      - by_reasoning
+      properties:
+        currency:
+          type: string
+          enum:
+          - EUR
+        aggregate:
+          $ref: '#/components/schemas/LlmModelCostPercentiles'
+        by_reasoning:
+          type: object
+          description: Estimates keyed by the exact selected reasoning level when recorded.
+          additionalProperties:
+            $ref: '#/components/schemas/LlmModelCostPercentiles'
+    LlmModelCostPercentiles:
+      oneOf:
+      - type: object
+        required:
+        - status
+        properties:
+          status:
+            type: string
+            enum:
+            - insufficient_data
+      - type: object
+        required:
+        - status
+        - p25
+        - p75
+        - p95
+        - band
+        properties:
+          status:
+            type: string
+            enum:
+            - available
+          p25:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p75:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          p95:
+            $ref: '#/components/schemas/LlmModelCostAmount'
+          band:
+            type: string
+            description: Cost band derived from P95.
+            enum:
+            - low
+            - medium
+            - high
+            - very_high
+    LlmModelCostAmount:
+      type: string
+      pattern: '^[0-9]{1,18}(\.[0-9]{1,12})?$'
+      example: '0.001250000000'
     OpenRouterPricing:
       type:
       - object
       - 'null'
       description: 'Informational pricing copied verbatim from the upstream catalog. Values are exact decimal strings
-        and are never converted to floats; nested provider overrides are preserved as published. Billing uses the
-        provider `usage.cost`, not this object.
+        and are never converted to floats; nested provider overrides are preserved as published. This is separate from the
+        curated per-million-token list rates.
 
         '
       additionalProperties:
@@ -13847,6 +15408,8 @@ components:
                 description: 'Relative signed download URL carrying the opaque generation and artifact identifiers.
 
                   '
+        billing:
+          $ref: '#/components/schemas/ImageGenerationBilling'
         price:
           $ref: '#/components/schemas/ImagePrice'
         usage:
@@ -13866,6 +15429,16 @@ components:
 
             '
           example: 1542
+        idempotency_key_hash:
+          type: string
+          readOnly: true
+          minLength: 64
+          maxLength: 64
+          pattern: '^[a-f0-9]{64}$'
+          description: 'Lowercase hexadecimal SHA-256 correlation nonce hash of the original Idempotency-Key header
+            within the 2-hour generation-scoped retention window. Omitted for legacy or non-idempotent generations.
+
+            '
     ImageGenerationStatusResource:
       type: object
       description: Laravel JsonResource wrapper for a generation status
@@ -13874,6 +15447,231 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/ImageGenerationStatusRecord'
+    ImageGenerationBilling:
+      type: object
+      description: 'Generation-scoped billing observation and optional verified fallback customer charge.
+        Original supplier fields remain unchanged when an eligible fallback generation absorbs confirmed
+        unpriced failed attempts.
+
+        '
+      required:
+      - observation_unit
+      - provenance
+      - amount
+      - currency
+      - currency_kind
+      - cost_category
+      properties:
+        observation_unit:
+          type: string
+          enum:
+          - generation
+        provenance:
+          type: string
+          enum:
+          - unknown
+          - priced
+        amount:
+          type:
+          - string
+          - 'null'
+          pattern: '^\d+(?:\.\d{1,12})?$'
+        currency:
+          type: string
+          description: ISO 4217 currency code or `XXX` when unknown
+        currency_kind:
+          type: string
+          enum:
+          - currency
+          - non_currency_unknown_bucket
+        cost_category:
+          type: string
+          enum:
+          - image_generation
+        customer_charge:
+          $ref: '#/components/schemas/ImageGenerationCustomerCharge'
+    ImageGenerationCustomerCharge:
+      type: object
+      description: 'Customer-billable charge for an eligible server-pinned fallback image generation that
+        absorbed at least one confirmed unpriced failed attempt.
+
+        '
+      required:
+      - version
+      - scope
+      - provenance
+      - amount
+      - currency
+      - currency_kind
+      - observation_unit
+      - cost_category
+      - attempts_total
+      - submitted_attempts
+      - priced_attempts
+      - absorbed_unknown_failed_attempts
+      - unresolved_attempts
+      - absorption_frozen
+      - source_cost_provenance
+      properties:
+        version:
+          type: string
+          enum:
+          - verified-fallback-v1
+        scope:
+          type: string
+          enum:
+          - verified_components
+        provenance:
+          type: string
+          enum:
+          - priced
+        amount:
+          type: string
+          pattern: '^\d+(?:\.\d{1,12})?$'
+        currency:
+          type: string
+          enum:
+          - USD
+          - EUR
+        currency_kind:
+          type: string
+          enum:
+          - currency
+        observation_unit:
+          type: string
+          enum:
+          - generation
+        cost_category:
+          type: string
+          enum:
+          - image_generation
+        attempts_total:
+          type: integer
+          minimum: 2
+        submitted_attempts:
+          type: integer
+          minimum: 1
+        priced_attempts:
+          type: integer
+          minimum: 0
+        absorbed_unknown_failed_attempts:
+          type: integer
+          minimum: 1
+        unresolved_attempts:
+          type: integer
+          minimum: 0
+          maximum: 0
+        absorption_frozen:
+          type: boolean
+          enum:
+          - true
+        source_cost_provenance:
+          type: string
+          enum:
+          - unknown
+          - priced
+    ImageGenerationSummaryCost:
+      type: object
+      nullable: true
+      description: Exact priced billing contribution amount with a valid currency, available only while the database clock is before expiry and the generation key is available
+      required:
+      - amount
+      - currency
+      properties:
+        amount:
+          type: string
+          pattern: ^\d+\.\d{12}$
+          example: '0.040000000000'
+        currency:
+          type: string
+          example: USD
+    ImageGenerationSummaryRecord:
+      type: object
+      description: Non-content image generation metadata summary
+      required:
+      - id
+      - project_id
+      - model
+      - provider
+      - status
+      - created_at
+      - submitted_at
+      - completed_at
+      - expires_at
+      - queue_ms
+      - run_ms
+      - total_ms
+      - cost
+      properties:
+        id:
+          type: string
+          pattern: ^[iI][gG][rR]_[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}$
+          example: igr_01j5abcdefghjkmnpqrstvwxyz
+        project_id:
+          type: string
+          example: prj_01j5abcdefghjkmnpqrstvwxyz
+        model:
+          type: string
+          example: google/nano-banana-2
+        provider:
+          type: string
+          nullable: true
+          example: replicate
+        status:
+          $ref: '#/components/schemas/ImageGenerationLifecycleStatus'
+        created_at:
+          type: string
+          format: date-time
+        submitted_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+        queue_ms:
+          type: integer
+          nullable: true
+          example: 1000
+        run_ms:
+          type: integer
+          nullable: true
+          example: 4000
+        total_ms:
+          type: integer
+          nullable: true
+          example: 5000
+        cost:
+          $ref: '#/components/schemas/ImageGenerationSummaryCost'
+    ImageGenerationSummaryListResource:
+      type: object
+      required:
+      - data
+      - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageGenerationSummaryRecord'
+        meta:
+          type: object
+          required:
+          - next_cursor
+          properties:
+            next_cursor:
+              type: string
+              nullable: true
+    ImageGenerationSummaryResource:
+      type: object
+      required:
+      - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ImageGenerationSummaryRecord'
     ImagePrice:
       type: object
       description: 'Price persisted with the generation record and calculated at finalization. The amount is a decimal
@@ -14378,8 +16176,8 @@ components:
     WorkspaceFileRequest:
       type: object
       description: 'Shared payload of create and update. `path` is an absolute workspace-relative path, `content`
-        is the file body. Content must be non empty, valid UTF-8, at most 1048576 bytes and at most 1000 lines;
-        writing `/MEMORY.md` additionally caps the content at 12000 characters.
+        is the file body. Content must be non empty, valid UTF-8, at most 10485760 bytes and at most 10000 lines by default;
+        writing `/MEMORY.md` additionally caps the content at 24000 characters.
 
         '
       required:
@@ -14397,7 +16195,7 @@ components:
           example: /wiki/guide.md
         content:
           type: string
-          description: File content, non empty, at most 1048576 bytes and 1000 lines
+          description: File content, non empty, at most 10485760 bytes and 10000 lines by default
           minLength: 1
           example: '# Guide'
     ConvertToPdfRequest:

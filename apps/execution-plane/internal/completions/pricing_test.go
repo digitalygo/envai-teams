@@ -19,8 +19,8 @@ func TestCostLLMPassthrough(t *testing.T) {
 		{"llm cost passthrough", Usage{CostUSD: 0.000023}, 0.000023},
 		{"llm cost added to sprite", Usage{CostUSD: 0.000023, SpriteCPUMs: 3_600_000}, 0.000023 + 0.0385},
 		{"llm cost added to ram", Usage{CostUSD: 0.000023, SpriteRAMGBMs: 3_600_000}, 0.000023 + 0.021875},
-		{"flat tool call cost", Usage{ToolCalls: 3}, 0.003},
-		{"tool call added to llm", Usage{CostUSD: 0.000023, ToolCalls: 2}, 0.000023 + 0.002},
+		{"no default markup on tools", Usage{ToolCalls: 3}, 0},
+		{"llm cost with unpriced tools", Usage{CostUSD: 0.000023, ToolCalls: 2}, 0.000023},
 	}
 
 	for _, tt := range tests {
@@ -46,7 +46,7 @@ func TestCostNoRoundToCents(t *testing.T) {
 func TestCostToolCall(t *testing.T) {
 	t.Parallel()
 
-	p := DefaultPricing()
+	p := Pricing{ToolCallUSD: 0.001}
 	if got := p.Cost(Usage{ToolCalls: 100}); math.Abs(got-0.1) > 1e-9 {
 		t.Errorf("Cost(100 tool calls) = %.10f, want 0.1", got)
 	}
@@ -130,7 +130,10 @@ func TestDefaultPricingEnvDefaults(t *testing.T) {
 	if p.SpriteRAMUSDPerGBHour != 0.021875 {
 		t.Errorf("SpriteRAMUSDPerGBHour = %v, want 0.021875", p.SpriteRAMUSDPerGBHour)
 	}
-	if p.ToolCallUSD != 0.001 {
-		t.Errorf("ToolCallUSD = %v, want default 0.001", p.ToolCallUSD)
+	if p.Cost(Usage{ToolCalls: 10}) != 0 {
+		t.Fatal("tool calls must not contribute to cost by default")
+	}
+	if p.ToolCallUSD != 0 {
+		t.Errorf("ToolCallUSD = %v, want default 0", p.ToolCallUSD)
 	}
 }

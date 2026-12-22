@@ -59,14 +59,14 @@ describe('Store project skill endpoint', function (): void {
         $response = $this->actingAs($user)
             ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                 'name' => 'handoff',
-                'description' => null,
+                'description' => '  Explains handoff steps  ',
                 'content' => '# Handoff',
             ]);
 
         $response->assertCreated()
             ->assertJsonPath('data.project_id', $project->getKey())
             ->assertJsonPath('data.created_by_user_id', $user->getKey())
-            ->assertJsonPath('data.description', null);
+            ->assertJsonPath('data.description', '  Explains handoff steps  ');
     });
 
     it('allows the same name in another project and rejects duplicates in the current project', function (): void {
@@ -81,6 +81,7 @@ describe('Store project skill endpoint', function (): void {
             ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                 'name' => 'operations',
                 'content' => '# Duplicate',
+                'description' => 'A relevant description.',
             ])
             ->assertUnprocessable()
             ->assertJsonPath('error.details.name.0', 'The name has already been taken.');
@@ -90,6 +91,7 @@ describe('Store project skill endpoint', function (): void {
             ->postJson('/api/v1/projects/'.$otherProject->getKey().'/skills', [
                 'name' => 'operations',
                 'content' => '# Other project',
+                'description' => 'Helps with operations in the other project.',
             ])
             ->assertCreated()
             ->assertJsonPath('data.name', 'operations');
@@ -104,6 +106,7 @@ describe('Store project skill endpoint', function (): void {
                 ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                     'name' => $name,
                     'content' => '# Reserved',
+                    'description' => 'A relevant description.',
                 ])
                 ->assertUnprocessable()
                 ->assertJsonPath('error.details.name', ['The name is reserved.']);
@@ -121,6 +124,7 @@ describe('Store project skill endpoint', function (): void {
                 ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                     'name' => $name,
                     'content' => '# Invalid name',
+                    'description' => 'A relevant description.',
                 ])
                 ->assertUnprocessable()
                 ->assertJsonPath('error.type', 'validation_error');
@@ -130,6 +134,7 @@ describe('Store project skill endpoint', function (): void {
             ->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
                 'name' => 'a-z_09',
                 'content' => '# Valid name',
+                'description' => 'Explains work with a valid title.',
             ])
             ->assertCreated()
             ->assertJsonPath('data.name', 'a-z_09');
@@ -148,11 +153,30 @@ describe('Store project skill endpoint', function (): void {
 
         foreach ($payloads as $payload) {
             $this->withToken($token)
-                ->postJson('/api/v1/projects/'.$project->getKey().'/skills', $payload)
+                ->postJson('/api/v1/projects/'.$project->getKey().'/skills', $payload + ['description' => 'A relevant description.'])
                 ->assertUnprocessable()
                 ->assertJsonPath('error.type', 'validation_error');
         }
 
+        expect(ProjectSkill::query()->count())->toBe(0);
+    });
+
+    it('rejects missing and Unicode-blank descriptions for new project skills', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        foreach ([
+            [],
+            ['description' => null],
+            ['description' => ''],
+            ['description' => "\u{2003}\u{00a0}\u{200B}\u{FEFF}"],
+            ['description' => "\x00"],
+        ] as $description) {
+            $this->withToken($token)->postJson('/api/v1/projects/'.$project->getKey().'/skills', [
+                'name' => 'new_skill',
+                'content' => '# Valid text',
+            ] + $description)->assertUnprocessable()
+                ->assertJsonStructure(['error' => ['details' => ['description']]]);
+        }
         expect(ProjectSkill::query()->count())->toBe(0);
     });
 
@@ -174,7 +198,7 @@ describe('Store project skill endpoint', function (): void {
 
         foreach ($invalidPayloads as $payload) {
             $this->withToken($token)
-                ->postJson('/api/v1/projects/'.$project->getKey().'/skills', $payload)
+                ->postJson('/api/v1/projects/'.$project->getKey().'/skills', $payload + ['description' => 'A relevant description.'])
                 ->assertUnprocessable()
                 ->assertJsonPath('error.type', 'validation_error');
         }
@@ -231,7 +255,7 @@ describe('Store project skill endpoint', function (): void {
 
         $skill = $action->handle(new Collection([
             'name' => 'direct_action',
-            'description' => null,
+            'description' => 'Helps when called directly.',
             'content' => "# Direct\n",
             'project_id' => $otherProject->getKey(),
             'created_by_user_id' => $otherProject->getKey(),

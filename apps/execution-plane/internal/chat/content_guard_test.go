@@ -44,8 +44,14 @@ func TestWorkspaceFSRunsMutationsUnderContentGuard(t *testing.T) {
 	if err := wrapped.Write(context.Background(), "/skills/note.md", []byte("content")); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
-	if spy.calls != 3 {
-		t.Fatalf("guard saw %d calls, want 3 (creation provisioning + ensure + write)", spy.calls)
+	if err := fakesystem.RemoveWorkspaceFile(context.Background(), c.fs, "/skills/note.md"); err != nil {
+		t.Fatalf("RemoveWorkspaceFile() error = %v", err)
+	}
+	if _, err := c.fs.Stat(context.Background(), "/skills/note.md"); !errors.Is(err, fakesystem.ErrNotFound) {
+		t.Fatalf("deleted skill Stat() error = %v, want ErrNotFound", err)
+	}
+	if spy.calls != 4 {
+		t.Fatalf("guard saw %d calls, want 4 (creation provisioning + ensure + write + remove)", spy.calls)
 	}
 	if spy.projectID != testProjectID || spy.workspaceID != testWSPID {
 		t.Errorf("guard scope = (%q, %q), want the chat project and workspace", spy.projectID, spy.workspaceID)

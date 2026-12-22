@@ -23,6 +23,7 @@ use App\Models\WikiWebhookEvent;
 use App\Models\WikiWorkspaceState;
 use App\Services\ChatAttachments\AcceptedInputStore;
 use App\Services\ChatAttachments\AttachmentService;
+use App\Services\ChatAttachments\ProtectedOcrProviderInput;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemException;
 use App\Services\FakeFilesystem\Exceptions\FakeFilesystemFailure;
 use App\Services\FakeFilesystem\FakeFilesystemClient;
@@ -38,7 +39,10 @@ use Throwable;
 
 final class WorkspaceContentCleanup
 {
-    public function __construct(private readonly TraceMetadata $trace) {}
+    public function __construct(
+        private readonly TraceMetadata $trace,
+        private readonly ProtectedOcrProviderInput $protectedOcr,
+    ) {}
 
     public function cleanupWorkspace(ContentCleanupIntent $intent): void
     {
@@ -48,16 +52,17 @@ final class WorkspaceContentCleanup
             throw new CleanupException('cleanup_target_missing');
         }
 
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId);
         $chatIds = Chat::withTrashed()->where('workspace_id', $workspaceId)->pluck('id')->all();
         $this->purgeAttachments(ChatAttachment::query()->where('workspace_id', $workspaceId));
         $this->purgeChatDatabase($chatIds);
         $this->purgeCronContent((string) $intent->project_id, $workspaceId, $chatIds);
         $this->purgeWikiStorage($intent, $workspaceId);
         $this->purgeWikiDatabase($workspaceId);
-        $this->purgeRawWorkspace($workspaceId);
-        $this->purgeManagedWorkspace($intent, $workspaceId);
+        $managedShell = $this->purgeRawWorkspace($workspaceId);
+        $this->purgeManagedWorkspace($intent, $workspaceId, $managedShell);
 
-        $this->assertWorkspaceClean($workspaceId);
+        $this->assertWorkspaceClean($workspaceId, $managedShell);
     }
 
     public function cleanupChat(ContentCleanupIntent $intent): void
@@ -69,6 +74,7 @@ final class WorkspaceContentCleanup
         }
 
         $workspaceId = (string) $intent->workspace_id;
+        $this->protectedOcr->purgeForParent((string) $intent->project_id, $workspaceId, $chatId);
         $this->purgeAttachments(ChatAttachment::query()->where('chat_id', $chatId));
         $this->purgeChatDatabase([$chatId]);
         $this->purgeCronContent((string) $intent->project_id, $workspaceId, [$chatId]);
@@ -185,6 +191,10 @@ final class WorkspaceContentCleanup
             if (! app(AcceptedInputStore::class)->purgeForParent((string) $inputId)) {
                 throw new CleanupException('cleanup_purge_unconfirmed');
             }
+        });
+        DB::transaction(function () use ($chatIds): void {
+            DB::table('pii_dictionary_turns')->whereIn('chat_id', $chatIds)->delete();
+            DB::table('pii_dictionary_scopes')->whereIn('chat_id', $chatIds)->delete();
         });
         $this->scrubChatEvents($chatIds);
         $this->scrubTurnJournal($chatIds);
@@ -306,7 +316,7 @@ final class WorkspaceContentCleanup
         return $storage->exists($key);
     }
 
-    private function purgeRawWorkspace(string $workspaceId): void
+    private function purgeRawWorkspace(string $workspaceId): bool
     {
         $client = FakeFilesystemClient::fromConfig();
 
@@ -316,14 +326,49 @@ final class WorkspaceContentCleanup
 
         try {
             $client->delete($workspaceId, '/', true);
+
+            return false;
         } catch (FakeFilesystemException $exception) {
-            if ($exception->failure() !== FakeFilesystemFailure::NotFound) {
+            if ($exception->failure() === FakeFilesystemFailure::NotFound) {
+                return false;
+            }
+
+            if ($exception->failure() !== FakeFilesystemFailure::ManagedNamespace) {
                 throw new CleanupException('cleanup_storage_unknown');
             }
         }
+
+        if (! $this->managedConfigured()) {
+            throw new CleanupException('cleanup_storage_unavailable');
+        }
+
+        foreach ($this->rawWorkspaceEntries($client, $workspaceId) as $name) {
+            try {
+                $client->delete($workspaceId, '/'.$name, true);
+            } catch (FakeFilesystemException $exception) {
+                if ($exception->failure() !== FakeFilesystemFailure::NotFound) {
+                    throw new CleanupException('cleanup_storage_unknown');
+                }
+            }
+        }
+
+        return true;
     }
 
-    private function purgeManagedWorkspace(ContentCleanupIntent $intent, string $workspaceId): void
+    private function rawWorkspaceEntries(FakeFilesystemClient $client, string $workspaceId): array
+    {
+        try {
+            return $client->listWorkspaceRootForCleanup($workspaceId);
+        } catch (FakeFilesystemException $exception) {
+            if ($exception->failure() === FakeFilesystemFailure::NotFound) {
+                return [];
+            }
+
+            throw new CleanupException('cleanup_storage_unknown');
+        }
+    }
+
+    private function purgeManagedWorkspace(ContentCleanupIntent $intent, string $workspaceId, bool $managedShell): void
     {
         $baseUrl = (string) config('wiki.ffs.base_url');
         $token = (string) config('wiki.ffs.service_token');
@@ -337,7 +382,7 @@ final class WorkspaceContentCleanup
         }
 
         for ($round = 0; $round < 6; $round++) {
-            $entries = $this->managedEntries($workspaceId);
+            $entries = $this->managedEntries($workspaceId, $managedShell);
 
             if ($entries === []) {
                 return;
@@ -381,7 +426,7 @@ final class WorkspaceContentCleanup
             }
         }
 
-        if ($this->managedEntries($workspaceId) !== []) {
+        if ($this->managedEntries($workspaceId, $managedShell) !== []) {
             throw new CleanupException('cleanup_storage_unconfirmed');
         }
     }
@@ -391,10 +436,11 @@ final class WorkspaceContentCleanup
         return (string) config('wiki.ffs.base_url') !== '' && (string) config('wiki.ffs.service_token') !== '';
     }
 
-    private function managedEntries(string $workspaceId): array
+    private function managedEntries(string $workspaceId, bool $requireRegisteredScope): array
     {
         $cursor = null;
         $revision = null;
+        $total = null;
         $entries = [];
         $seen = [];
 
@@ -408,7 +454,7 @@ final class WorkspaceContentCleanup
             try {
                 $page = app(ManagedFilesystem::class)->inventory($workspaceId, $filters);
             } catch (WikiException $exception) {
-                if ($exception->errorCode === 'not_found') {
+                if ($exception->errorCode === 'not_found' && ! $requireRegisteredScope) {
                     return [];
                 }
 
@@ -417,6 +463,27 @@ final class WorkspaceContentCleanup
                 }
 
                 throw new CleanupException('cleanup_storage_unknown');
+            }
+
+            if ($requireRegisteredScope) {
+                $pageEntries = $page['entries'] ?? null;
+                $pageRevision = $page['inventory_revision'] ?? null;
+                $pageTotal = $page['total_count'] ?? null;
+
+                if (
+                    ! is_array($pageEntries)
+                    || ! array_is_list($pageEntries)
+                    || ! is_int($pageRevision)
+                    || $pageRevision < 1
+                    || ! is_int($pageTotal)
+                    || $pageTotal < 0
+                    || ! is_bool($page['is_complete'] ?? null)
+                    || ($total !== null && $pageTotal !== $total)
+                ) {
+                    throw new CleanupException('cleanup_storage_unknown');
+                }
+
+                $total = $pageTotal;
             }
 
             if ($revision === null) {
@@ -428,6 +495,8 @@ final class WorkspaceContentCleanup
             foreach ($page['entries'] ?? [] as $entry) {
                 if (is_array($entry)) {
                     $entries[] = $entry;
+                } elseif ($requireRegisteredScope) {
+                    throw new CleanupException('cleanup_storage_unknown');
                 }
             }
 
@@ -443,6 +512,10 @@ final class WorkspaceContentCleanup
                 $cursor = $next;
             }
         } while (! $complete);
+
+        if ($requireRegisteredScope && ($next !== null || count($entries) !== $total)) {
+            throw new CleanupException('cleanup_storage_unconfirmed');
+        }
 
         return $entries;
     }
@@ -460,6 +533,7 @@ final class WorkspaceContentCleanup
         WikiWebhookEvent::query()->where('workspace_id', $workspaceId)->delete();
         WikiClassification::query()->whereIn('operation_id', $operationIds)->delete();
         WikiOperationFile::query()->where('workspace_id', $workspaceId)->delete();
+        DB::table('wiki_file_attempts')->whereIn('operation_id', $operationIds)->delete();
         WikiOperation::query()->where('workspace_id', $workspaceId)->delete();
         WikiCategoryEntry::query()->where('workspace_id', $workspaceId)->delete();
         WikiCategory::query()->where('workspace_id', $workspaceId)->delete();
@@ -477,7 +551,7 @@ final class WorkspaceContentCleanup
             || WikiMutationIntent::query()->where('workspace_id', $workspaceId)->exists();
     }
 
-    private function assertWorkspaceClean(string $workspaceId): void
+    private function assertWorkspaceClean(string $workspaceId, bool $managedShell): void
     {
         $chatIds = Chat::withTrashed()->where('workspace_id', $workspaceId)->pluck('id');
         $projectId = (string) DB::table('workspaces')->where('id', $workspaceId)->value('project_id');
@@ -488,6 +562,8 @@ final class WorkspaceContentCleanup
 
         $dirty = DB::table('chat_contexts')->whereIn('chat_id', $chatIds)->exists()
             || DB::table('chat_message_inputs')->whereIn('chat_id', $chatIds)->exists()
+            || DB::table('pii_dictionary_turns')->where('workspace_id', $workspaceId)->exists()
+            || DB::table('pii_dictionary_scopes')->where('workspace_id', $workspaceId)->exists()
             || ChatAttachment::query()->where('workspace_id', $workspaceId)->exists()
             || WikiSource::query()->where('workspace_id', $workspaceId)->exists()
             || WikiOperation::query()->where('workspace_id', $workspaceId)->exists()
@@ -506,13 +582,13 @@ final class WorkspaceContentCleanup
             throw new CleanupException('cleanup_paid_work_pending');
         }
 
-        $this->assertRawWorkspaceAbsent($workspaceId);
+        $this->assertRawWorkspaceClean($workspaceId, $managedShell);
 
         if (! $this->managedConfigured()) {
             if ($this->managedRowsExist($workspaceId)) {
                 throw new CleanupException('cleanup_storage_unavailable');
             }
-        } elseif ($this->managedEntries($workspaceId) !== []) {
+        } elseif ($this->managedEntries($workspaceId, $managedShell) !== []) {
             throw new CleanupException('cleanup_storage_unconfirmed');
         }
     }
@@ -526,6 +602,8 @@ final class WorkspaceContentCleanup
             ->pluck('id');
         $dirty = DB::table('chat_contexts')->where('chat_id', $chatId)->exists()
             || DB::table('chat_message_inputs')->where('chat_id', $chatId)->exists()
+            || DB::table('pii_dictionary_turns')->where('chat_id', $chatId)->exists()
+            || DB::table('pii_dictionary_scopes')->where('chat_id', $chatId)->exists()
             || ChatAttachment::query()->where('chat_id', $chatId)->exists()
             || DB::table('chat_crons')->where('project_id', $projectId)->where('workspace_id', $workspaceId)->where('origin_chat_id', $chatId)->where('prompt', '!=', '')->exists()
             || DB::table('chat_cron_occurrences')->where('project_id', $projectId)->where(function ($query) use ($cronIds, $chatId): void {
@@ -541,12 +619,20 @@ final class WorkspaceContentCleanup
         }
     }
 
-    private function assertRawWorkspaceAbsent(string $workspaceId): void
+    private function assertRawWorkspaceClean(string $workspaceId, bool $managedShell): void
     {
         $client = FakeFilesystemClient::fromConfig();
 
         if (! $client->configured()) {
             throw new CleanupException('cleanup_storage_unavailable');
+        }
+
+        if ($managedShell) {
+            if ($this->rawWorkspaceEntries($client, $workspaceId) !== []) {
+                throw new CleanupException('cleanup_residual_content');
+            }
+
+            return;
         }
 
         try {

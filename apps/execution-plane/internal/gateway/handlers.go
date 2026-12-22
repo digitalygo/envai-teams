@@ -4,28 +4,39 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/go-chi/chi/v5"
 )
 
 // api carries the chat manager and the auth database into the HTTP handlers.
 type api struct {
-	classifier    *phaseClassifier
-	mgr           *chat.Manager
-	authDB        chatTargetResolver
-	modelCatalog  modelCatalogValidator
-	cronClient    *cron.Client
-	cronAuth      *cron.Authenticator
-	attachments   attachments.Resolver
-	messageInputs attachments.Resolver
+	classifier                  *phaseClassifier
+	mgr                         *chat.Manager
+	authDB                      chatTargetResolver
+	modelCatalog                modelCatalogValidator
+	cronClient                  *cron.Client
+	cronAuth                    *cron.Authenticator
+	attachments                 attachments.Resolver
+	messageInputs               attachments.Resolver
+	piiService                  *pii.Service
+	clientToolSignerConfigured  bool
+	messageBodyLimit            int64
+	startClientInference        clientInferenceStarter
+	startLocalDelegation        localDelegationStarter
+	clientInferencePingInterval time.Duration
 }
 
 type chatTargetResolver interface {
@@ -45,6 +56,17 @@ func writeErrorCode(w http.ResponseWriter, status int, typ, code, message string
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": typ, "code": code, "message": message}})
+}
+
+func decodeStrictJSONRequest(r *http.Request, destination any) error {
+	if r.Body == nil {
+		return errors.New("invalid request")
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	return decodeStrictJSON(body, destination)
 }
 
 func (a *api) authorizedTarget(w http.ResponseWriter, r *http.Request) (auth.Identity, auth.ChatTarget, bool) {
@@ -91,6 +113,53 @@ func (a *api) loadChat(w http.ResponseWriter, r *http.Request, target auth.ChatT
 	return c, true
 }
 
+func invalidDictionaryError(err error) bool {
+	return errors.Is(err, pii.ErrDictionaryConflict) || errors.Is(err, pii.ErrInvalidDictionary) || errors.Is(err, pii.ErrInvalidKey) || errors.Is(err, pii.ErrDictionaryLimit)
+}
+
+func protectedTextUsable(a *api) bool {
+	if os.Getenv("CHAT_PROTECTED_TEXT_ATTACHMENTS_ENABLED") != "true" {
+		return false
+	}
+	if attachments.ProtectedOCREnabled() {
+		return false
+	}
+	if !attachments.Enabled() {
+		return false
+	}
+	if a == nil || a.piiService == nil || !a.piiService.HasFileAnalyzer() {
+		return false
+	}
+	if a.attachments == nil {
+		return false
+	}
+	return true
+}
+
+func directTextUsable(a *api) bool {
+	if !attachments.DirectTextEnabled() {
+		return false
+	}
+	if a == nil || a.piiService == nil {
+		return false
+	}
+	if a.attachments == nil {
+		return false
+	}
+	if _, ok := a.attachments.(chat.DirectTextResolver); !ok {
+		return false
+	}
+	return true
+}
+
+func (a *api) protectedOCRResolver() chat.ProtectedOCRResolver {
+	if !attachments.OCRAttachmentsEnabled() || a.piiService == nil {
+		return nil
+	}
+	resolver, _ := a.attachments.(chat.ProtectedOCRResolver)
+	return resolver
+}
+
 func writeChatLoadError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, chat.ErrChatNotFound), errors.Is(err, chat.ErrWorkspaceMismatch):
@@ -110,10 +179,14 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return a.loadChat(w, r, target, false)
 }
 
-func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string) {
+func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
-	_ = json.NewEncoder(w).Encode(map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs})
+	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs}
+	if anonymize {
+		response["anonymize"] = true
+	}
+	_ = json.NewEncoder(w).Encode(response)
 }
 
 // parseAfter reads the SSE replay cursor; a missing value means 0, and any
@@ -131,6 +204,14 @@ func parseAfter(r *http.Request) (int64, bool) {
 }
 
 func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, false)
+}
+
+func (a *api) messagesWithModelChat(w http.ResponseWriter, r *http.Request) {
+	a.messagesChatWithPolicy(w, r, true)
+}
+
+func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, requireModel bool) {
 	version, ok := negotiate(w, r, true)
 	if !ok {
 		return
@@ -144,17 +225,71 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	req, err := decodeMessageRequest(r.Body)
-	if err != nil {
-		if errors.Is(err, errInvalidMessageModel) {
-			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+	var req messageRequest
+	anonymize := false
+	var dictionary map[string]string
+	if strings.HasPrefix(r.URL.Path, protocol.V3Prefix) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			return
 		}
-		writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+		decoded, err := decodeV3MessageRequest(raw)
+		if err != nil {
+			switch {
+			case errors.Is(err, errInvalidMessageModel):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+			case errors.Is(err, errInvalidAnonymize):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_anonymize", "anonymize must be a boolean")
+			case errors.Is(err, errInvalidDictionary):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary must be a valid object and requires anonymize=true")
+			default:
+				writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+			}
+			return
+		}
+		req = messageRequest{
+			Message:     decoded.Message,
+			Attachments: decoded.Attachments,
+			StrictModel: decoded.StrictModel,
+			Model:       decoded.Model,
+			ModelSet:    decoded.ModelSet,
+		}
+		anonymize = decoded.Anonymize
+		dictionary = decoded.Dictionary
+		limit := a.messageBodyLimit
+		if limit <= 0 {
+			limit = auth.DefaultCompletionBodyLimit
+		}
+		if anonymize {
+			limit = pii.MaxRequestBytes
+		}
+		if int64(len(raw)) > limit {
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+			return
+		}
+	} else {
+		var err error
+		req, err = decodeMessageRequest(r.Body)
+		if err != nil {
+			if errors.Is(err, errInvalidMessageModel) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+				return
+			}
+			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
+			return
+		}
+	}
+	if requireModel && !req.ModelSet {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is required")
 		return
 	}
 	if req.Attachments == nil {
 		req.Attachments = []string{}
+	}
+	if anonymize && a.piiService == nil {
+		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
+		return
 	}
 	var prepared *attachments.Prepared
 	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
@@ -178,14 +313,40 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 		if req.ModelSet {
 			exactModel = &req.Model
 		}
-		value, err := resolver.Prepare(r.Context(), attachments.Request{NativeTasks: nativeTasks, StrictModel: req.StrictModel, Model: exactModel, ProjectID: identity.ProjectID, APIKeyID: identity.KeyID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID, Message: req.Message, IDs: req.Attachments, Key: r.Header.Get("Idempotency-Key")})
+		value, err := resolver.Prepare(r.Context(), attachments.Request{
+			NativeTasks:         nativeTasks,
+			StrictModel:         req.StrictModel,
+			Model:               exactModel,
+			ProjectID:           identity.ProjectID,
+			APIKeyID:            identity.KeyID,
+			WorkspaceID:         target.WorkspaceID,
+			ChatID:              target.ChatID,
+			Message:             req.Message,
+			IDs:                 req.Attachments,
+			Key:                 r.Header.Get("Idempotency-Key"),
+			Anonymize:           anonymize,
+			DirectTextSupported: attachments.DirectTextEnabled() && anonymize,
+			Dictionary:          dictionary,
+		})
 		if err != nil {
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
-				writeErrorCode(w, failure.Status, "validation_error", failure.Code, "attachment preparation failed")
+				code := failure.Code
+				if code == "attachment_native_anonymize_unsupported" {
+					code = "attachment_anonymization_unsupported"
+				}
+				writeErrorCode(w, failure.Status, "validation_error", code, "attachment preparation failed")
 			} else {
 				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
 			}
+			return
+		}
+		if anonymize && !value.Anonymize {
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "privacy_preparation_unavailable", "privacy-protected message preparation is unavailable")
+			return
+		}
+		if !anonymize && value.Anonymize {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "anonymize differs from the prepared input policy")
 			return
 		}
 		if value.NativeTasks != nativeTasks {
@@ -200,10 +361,60 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
 			return
 		}
+		if attachments.HasOCRText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected OCR attachments require anonymize=true")
+				return
+			}
+			if a.protectedOCRResolver() == nil {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+				return
+			}
+		}
+		if attachments.HasProtectedText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
+				return
+			}
+			if !protectedTextUsable(a) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_attachments_unavailable", "protected text attachments are unavailable")
+				return
+			}
+		}
+		if attachments.HasDirectText(value.Manifest) {
+			if !anonymize {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "direct text attachments require anonymize=true")
+				return
+			}
+			if !directTextUsable(a) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_attachments_unavailable", "direct text attachments are unavailable")
+				return
+			}
+		}
+		validManifestModes := attachments.ManifestModesValid(value.Manifest)
+		if anonymize && attachments.ProtectedOCREnabled() && (!validManifestModes || len(value.Manifest) != len(req.Attachments) || !attachments.AllOCROrDirectText(value.Manifest)) {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+			return
+		}
+		if !validManifestModes {
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_manifest_invalid", "attachment manifest is invalid")
+			return
+		}
 		prepared = &value
 	}
+	if anonymize && (prepared == nil || !prepared.Accepted) {
+		err := a.piiService.ValidateSeed(r.Context(), pii.Scope{ProjectID: identity.ProjectID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID}, dictionary)
+		if err != nil {
+			if invalidDictionaryError(err) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
+			} else {
+				writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
+			}
+			return
+		}
+	}
 	if prepared != nil && prepared.Accepted {
-		writeMessageAccepted(w, prepared.TurnID, req.Attachments)
+		writeMessageAccepted(w, prepared.TurnID, req.Attachments, anonymize)
 		return
 	}
 	if req.ModelSet {
@@ -213,7 +424,9 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var startErr error
-	if prepared != nil {
+	if anonymize {
+		startErr = c.StartAnonymizedTurnWithModelSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model)
+	} else if prepared != nil {
 		startErr = c.StartPreparedTurnWithModelSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model)
 	} else {
 		startErr = c.StartTurnWithModelSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model)
@@ -240,6 +453,30 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "gateway_draining", "gateway draining")
 		case errors.Is(err, chat.ErrAttachmentContext):
 			writeErrorCode(w, 422, "validation_error", "attachment_context_limit_exceeded", "complete attachment context does not fit")
+		case errors.Is(err, chat.ErrPrivacyNativeAttachment):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "native file attachments are incompatible with anonymize=true")
+		case errors.Is(err, chat.ErrProtectedTextUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_attachments_unavailable", "protected text attachments are unavailable")
+		case errors.Is(err, chat.ErrProtectedTextRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected text attachments require anonymize=true")
+		case errors.Is(err, chat.ErrProtectedTextInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_text_invalid", "protected text input is invalid")
+		case errors.Is(err, chat.ErrProtectedOCRUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_attachments_unavailable", "protected OCR attachments are unavailable")
+		case errors.Is(err, chat.ErrProtectedOCRRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "protected OCR attachments require anonymize=true")
+		case errors.Is(err, chat.ErrProtectedOCRInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "protected_ocr_invalid", "protected OCR input is invalid")
+		case errors.Is(err, chat.ErrDirectTextUnavailable):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_attachments_unavailable", "direct text attachments are unavailable")
+		case errors.Is(err, chat.ErrDirectTextRequiresAnonymize):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "attachment_anonymization_unsupported", "direct text attachments require anonymize=true")
+		case errors.Is(err, chat.ErrDirectTextInvalid):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "direct_text_invalid", "direct text input is invalid")
+		case invalidDictionaryError(err):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary is invalid or conflicts with existing chat state")
+		case errors.Is(err, chat.ErrPrivacyUnavailable):
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
 		case errors.Is(err, attachments.ErrAttributionMismatch):
 			writeErrorCode(w, http.StatusConflict, "conflict", "message_attribution_mismatch", "message attribution does not match the persisted input")
 		case errors.Is(err, chat.ErrBillingUnavailable):
@@ -258,11 +495,49 @@ func (a *api) messagesChat(w http.ResponseWriter, r *http.Request) {
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	writeMessageAccepted(w, turnID, req.Attachments)
+	writeMessageAccepted(w, turnID, req.Attachments, anonymize)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
 // events with Seq greater than the after cursor.
+func (a *api) dictionaryChat(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := negotiate(w, r, false); !ok {
+		return
+	}
+	identity, target, ok := a.authorizedTarget(w, r)
+	if !ok {
+		return
+	}
+	if a.piiService == nil {
+		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy dictionary is unavailable")
+		return
+	}
+	turnID := r.URL.Query().Get("turn_id")
+	if len(turnID) > 80 {
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_turn_id", "turn_id is invalid")
+		return
+	}
+	snapshot, err := a.piiService.Recover(r.Context(), pii.Scope{ProjectID: identity.ProjectID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID}, turnID)
+	if err != nil {
+		switch {
+		case errors.Is(err, pii.ErrNotFound), errors.Is(err, pii.ErrInvalidScope):
+			writeError(w, http.StatusNotFound, "not_found", "dictionary not found")
+		case errors.Is(err, pii.ErrExpired), errors.Is(err, pii.ErrCorrupt):
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "dictionary_unavailable", "privacy dictionary is unavailable")
+		default:
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "dictionary_unavailable", "privacy dictionary is unavailable")
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if turnID == "" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": target.ChatID, "dictionary": snapshot.Dictionary, "dictionary_revision": snapshot.Revision})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"chat_id": target.ChatID, "turn_id": turnID, "dictionary_delta": snapshot.Delta, "dictionary_revision": snapshot.Revision})
+}
+
 func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 	version, ok := negotiate(w, r, false)
 	if !ok {
@@ -347,11 +622,16 @@ func (a *api) steerChat(w http.ResponseWriter, r *http.Request) {
 
 	identity, _ := auth.IdentityFromContext(r.Context())
 	if err := c.SteerTurn(req.Text, targetAgentID, identity.KeyID); err != nil {
-		if errors.Is(err, chat.ErrNoTurnInProgress) {
+		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "steering is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "steering is not allowed on a local delegation turn")
+		case errors.Is(err, chat.ErrNoTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "no_turn_in_progress", "no turn in progress")
-			return
+		default:
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -403,8 +683,19 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	identity, _ := auth.IdentityFromContext(r.Context())
-	if err := c.ResolveClientTool(req.CallID, req.Output, req.IsError, identity.KeyID); err != nil {
+	turnProof := ""
+	if proofValues := r.Header.Values(localDelegationTurnProofHeader); len(proofValues) == 1 {
+		turnProof = proofValues[0]
+	}
+	if len(turnProof) > localDelegationMaxProofBytes {
+		turnProof = ""
+	}
+	if err := c.ResolveClientToolWithTurnProof(req.CallID, req.Output, req.IsError, identity.KeyID, turnProof); err != nil {
 		switch {
+		case errors.Is(err, chat.ErrClientInferenceUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "client tool output is not allowed on a bound client inference turn")
+		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
+			writeErrorCode(w, http.StatusConflict, "conflict", "local_delegation_unavailable", "client tool output is not bound to the initiating client")
 		case errors.Is(err, chat.ErrClientToolNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "tool call not found")
 		case errors.Is(err, chat.ErrClientToolAlreadyResolved):
@@ -448,7 +739,7 @@ func (a *api) forkChat(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestinationChatID string `json:"destination_chat_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeStrictJSONRequest(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
@@ -499,22 +790,31 @@ func (a *api) restoreChat(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		OrchestratorContext []struct {
-			Kind    string `json:"kind"`
-			TurnID  string `json:"turn_id"`
-			Content string `json:"content"`
+			Kind      string `json:"kind"`
+			TurnID    string `json:"turn_id"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"tool_calls"`
 		} `json:"orchestrator_context"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeStrictJSONRequest(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 
 	entries := make([]chat.RestoreEntry, 0, len(req.OrchestratorContext))
 	for _, e := range req.OrchestratorContext {
-		entries = append(entries, chat.RestoreEntry{Kind: e.Kind, TurnID: e.TurnID, Content: e.Content})
+		toolCalls := make([]orchestrator.ToolCall, 0, len(e.ToolCalls))
+		for _, call := range e.ToolCalls {
+			toolCalls = append(toolCalls, orchestrator.ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+		}
+		entries = append(entries, chat.RestoreEntry{Kind: e.Kind, TurnID: e.TurnID, Content: e.Content, ToolCalls: toolCalls})
 	}
 
-	if err := c.Restore(entries); err != nil {
+	if err := c.RestoreWithContext(r.Context(), entries); err != nil {
 		switch {
 		case errors.Is(err, chat.ErrTurnInProgress):
 			writeErrorCode(w, http.StatusConflict, "conflict", "turn_in_progress", "turn already in progress")
@@ -538,5 +838,39 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	nativeTasks := protocol.NativeTasksRequested(r, version)
-	_ = json.NewEncoder(w).Encode(CapabilitiesWithExtensions(version, nativeTasks))
+	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
+	if version == 3 && a.piiService != nil {
+		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
+		capabilities.Features = append(capabilities.Features, "pii_anonymization")
+	}
+	if version == 3 && a.clientToolSignerConfigured {
+		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")
+	}
+	if version == 3 && a.messageInputs != nil {
+		capabilities.Features = append(capabilities.Features, "message_idempotency")
+	}
+	if version == 3 && protectedTextUsable(a) {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_protected_text")
+	}
+	if version == 3 && a.protectedOCRResolver() != nil {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_ocr_pii")
+	}
+	if version == 3 && directTextUsable(a) {
+		capabilities.Features = append(capabilities.Features, "chat_attachment_direct_text_pii")
+	}
+	if version == 3 && nativeTasks {
+		capabilities.Features = append(capabilities.Features, "local_first_operations")
+		capabilities.Features = append(capabilities.Features, "local_first_delegations")
+	}
+	if version == 3 {
+		if identity, ok := auth.IdentityFromContext(r.Context()); ok {
+			if liveClientInferenceEnabled() {
+				capabilities.Features = append(capabilities.Features, "client_inference_relay")
+			}
+			if config, configured := clientInferenceSimulatorConfig(); configured && identity.ProjectID == config.projectID {
+				capabilities.Features = append(capabilities.Features, "smidja_client_inference_simulation")
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(capabilities)
 }

@@ -7,6 +7,7 @@ namespace App\Actions\v1\ProjectSkill;
 use App\Http\Requests\v1\ProjectSkill\StoreProjectSkillRequest;
 use App\Http\Resources\v1\ProjectSkill\ProjectSkillResource;
 use App\Models\ProjectSkill;
+use App\Rules\SkillDescription;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -18,6 +19,8 @@ final class StoreProjectSkillAction
 
     public function handle(Collection $data, ProjectContext $context): ProjectSkill
     {
+        SkillDescription::requireValid($data->get('description'));
+
         $skill = new ProjectSkill($data->only([
             'name',
             'description',

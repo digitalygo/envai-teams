@@ -21,6 +21,7 @@ export type FileViewerProps = {
   canDelete: boolean;
   labels: {
     editor: string;
+    editorHint?: string;
     readOnly: string;
     save: string;
     saving: string;
@@ -64,7 +65,14 @@ export function FileViewer({
       </div>
       {textFile ? (
         <>
-          <Field id="filesystem-editor" label={labels.editor}>
+          <Field
+            id="filesystem-editor"
+            label={labels.editor}
+            hint={labels.editorHint}
+            error={
+              contentError === 'skillDescriptionRequired' ? labels.errors[contentError] : undefined
+            }
+          >
             {(control) => (
               <Textarea
                 {...control}
@@ -77,7 +85,7 @@ export function FileViewer({
               />
             )}
           </Field>
-          {contentError !== null && (
+          {contentError !== null && contentError !== 'skillDescriptionRequired' && (
             <p role="alert" className="text-sm text-danger">
               {labels.errors[contentError]}
             </p>

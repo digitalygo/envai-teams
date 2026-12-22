@@ -80,6 +80,7 @@ func (c *Client) Decide(ctx context.Context, request Request) (Response, error) 
 		return Response{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	openrouter.SetAppAttribution(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	result := Response{InvocationID: intent.ID}
 	observed := usage.Observation{Status: "outcome_unknown", ErrorCode: "transport_outcome_unknown"}

@@ -21,10 +21,10 @@ beforeEach(function (): void {
 });
 
 it('reads complete deterministic inclusive ranges without provider calls', function (): void {
-    $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw']);
+    $source = WikiFixtures::source($this->workspace, ['lifecycle' => 'raw', 'original_name' => 'catalog-fixture.pdf']);
     $category = app(CatalogService::class)->createWithRaw($this->workspace->id, $source->id, 'Docs', 'Documentation', 'Original');
     $url = $this->base.'/wiki/categories/'.$category['category_id'].'/index';
-    $this->getJson($url.'?from=1&to=10')->assertSuccessful()->assertJsonPath('data.total_count', 1)->assertJsonPath('data.actual_range.to', 1);
+    $this->getJson($url.'?from=1&to=10')->assertSuccessful()->assertJsonPath('data.total_count', 1)->assertJsonPath('data.actual_range.to', 1)->assertJsonPath('data.entries.0.original_name', 'catalog-fixture.pdf');
     $this->getJson($url.'?all=true')->assertSuccessful()->assertJsonPath('data.is_complete', true);
     $this->getJson($url.'?from=2&to=3')->assertSuccessful()->assertJsonPath('data.actual_range', null);
     $this->getJson($url.'?from=0')->assertUnprocessable();

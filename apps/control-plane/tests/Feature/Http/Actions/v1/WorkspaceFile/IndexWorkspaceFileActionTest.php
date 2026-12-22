@@ -50,13 +50,13 @@ describe('Index workspace file endpoint', function (): void {
     it('returns the file content for a file path', function (): void {
         [$user, $workspace, $token] = WikiFixtures::humanTenant();
         $prefix = '/workspaces/'.$workspace->getKey();
-        new FakeFilesystemHttpFake([$prefix.'/wiki/guide.md' => '# Guide'], [$prefix, $prefix.'/wiki']);
+        new FakeFilesystemHttpFake([$prefix.'/docs/guide.md' => '# Guide'], [$prefix, $prefix.'/docs']);
 
-        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/wiki/guide.md");
+        $response = $this->actingAs($user)->getJson("/api/v1/workspaces/{$workspace->getKey()}/files?path=/docs/guide.md");
 
         $response
             ->assertOk()
-            ->assertJsonPath('data.path', 'wiki/guide.md')
+            ->assertJsonPath('data.path', 'docs/guide.md')
             ->assertJsonPath('data.name', 'guide.md')
             ->assertJsonPath('data.type', 'file')
             ->assertJsonPath('data.size', strlen('# Guide'))

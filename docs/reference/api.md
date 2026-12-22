@@ -103,7 +103,7 @@ See [Authentication reference](authentication.md) for token format, claims, and 
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Verified session + CSRF | Create a project API key (`1h`, `30d`, `90d`, `1y`, or `never`); returns one-time `data.token`. |
+| `POST` | `/api/v1/api-keys` | `createApiKey` | Control | Verified session + CSRF | Create a project API key (`1h`, `1d`, `7d`, `30d`, `90d`, `180d`, `1y`, or `never`); returns one-time `data.token`. |
 | `GET` | `/api/v1/api-keys` | `listApiKeys` | Control | Verified session | List API key metadata for the project in `X-Envai-Project-Id` (never returns `token`). |
 | `DELETE` | `/api/v1/api-keys/{key_id}` | `deleteApiKey` | Control | Verified session + CSRF | Revoke a project API key (`204 No Content`). |
 
@@ -233,15 +233,21 @@ Execution-plane endpoints require `Authorization: Bearer envai_sk_...` (web sess
 
 | Method | Path from `$BASE_URL` | `operationId` | Plane | Auth | Summary |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages` | `sendChatMessage` | Execution | Bearer | Send a user message and start a turn (`202 Accepted`). |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages` | `sendChatMessage` | Execution | Bearer | Send a user message and start a turn (`202 Accepted`). Optional `attachment_ids`, strict boolean `anonymize` (default `false`), and `dictionary` seed overlay; see [PII anonymization](../guides/pii-anonymization.md). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/dictionary` | `recoverChatDictionary` | Execution | Bearer | Recover the chat's current encrypted-at-rest dictionary, or the delta of one turn with `?turn_id=<id>`. Always `Cache-Control: no-store`; `503` when PII is not configured. |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/messages-with-model` | `sendChatMessageWithModel` | Execution | Bearer | Send a user message with a required exact `model` (`422 invalid_model` when omitted). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/client-inference` | `connectClientInferenceSimulator` | Execution | Bearer + `X-Envai-Simulator-Device` | Optional bound WebSocket for Smidja local-only simulation (`SMIDJA_PLAN_SIMULATION_*` fence; single `X-Envai-Simulator-Device` header, exact disposable project, TLS/loopback only, no URL query credentials, no `Origin`). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/client-inference-live` | `connectClientInferenceRelay` | Execution | Bearer | Opt-in foreground relay. Teams orchestrates and uses the normal client-tool result endpoint. |
 | `GET` | `/api/v1/atp/v3/chats/{chat_id}/events` | `streamChatEvents` | Execution | Bearer | Stream or replay (`?after=<seq>`) ATP events over SSE (`text/event-stream`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/cancel` | `cancelChatTurn` | Execution | Bearer | Cancel the active turn (`202 Accepted`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/steer` | `steerChatTurn` | Execution | Bearer | Record guidance (`turn.steered`) for the active turn; does not inject into the running LLM loop (`steer` is not in `capabilities.features`). |
-| `POST` | `/api/v1/atp/v3/chats/{chat_id}/tool-output` | `resolveChatTool` | Execution | Bearer | Resolve a pending client tool call (`204 No Content`, single-use per `call_id`). |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/tool-output` | `resolveChatTool` | Execution | Bearer (+ `X-Envai-Turn-Proof` on bound turns) | Resolve a pending client tool call (`204 No Content`, single-use per `call_id`). Bound `local-delegations` and `local-operations` turns require a matching `X-Envai-Turn-Proof` header (`409 local_delegation_unavailable` on mismatch); ordinary turns are unaffected. |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/approval` | `resolveChatApproval` | Execution | Bearer | Reserved approval endpoint; currently returns `409 Conflict` (`approval` is not in `capabilities.features`). |
 | `POST` | `/api/v1/atp/v3/chats/{chat_id}/fork` | `forkChat` | Execution | Bearer | Copy conversation context into a newly created destination chat (`destination_chat_id`). |
-| `POST` | `/api/v1/atp/v3/chats/{chat_id}/restore` | `restoreChat` | Execution | Bearer | Rebuild in-memory orchestrator state from `orchestrator_context`. |
-| `GET` | `/api/v1/atp/v3/capabilities` | `getCapabilities` | Execution | Bearer | Advertised ATP v3 protocol version, families, 18 emitted event types, tool kinds, and features. |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/restore` | `restoreChat` | Execution | Bearer | Rebuild in-memory orchestrator state from `orchestrator_context` (assistant entries may carry `tool_calls`; `[LABEL_N]` references require a live chat dictionary). |
+| `GET` | `/api/v1/atp/v3/capabilities` | `getCapabilities` | Execution | Bearer | Advertised ATP v3 protocol version, families, 18 base emitted event types, tool kinds, and features. `turn.dictionary.delta` and the `pii_anonymization` feature appear only when the gateway has PII anonymization configured, and `chat_attachments` only when attachments are enabled. |
+| `POST` | `/api/v1/atp/v3/chats/{chat_id}/local-operations` | `executeLocalOperation` | Execution | Bearer + `native-tasks-v1` + `X-Envai-Turn-Proof` | Execute a whitelisted read-only server operation (`202`) or resolve a client subagent assignment (`200 client_assignment`) with `expected_source`/`expected_model`, optional `member` gating, required single `X-Envai-Turn-Proof` (`401 invalid_turn_proof`), and proof-bound `tool-output` (`409 local_delegation_unavailable`). |
+| `GET` | `/api/v1/atp/v3/chats/{chat_id}/local-delegations` | `connectLocalDelegations` | Execution | Bearer + `native-tasks-v1` | Bound WebSocket (`101`) exchanging content-free `done` receipts when a project parent delegates to a client child; forbids all background/detached delegation during the bound turn. |
 | `GET` | `/api/v1/chats/{chat_id}/events` | `streamChatEventsLegacy` | Execution | Bearer | Legacy finite historical SSE replay (rejects v3 or nullable-cost tails with `426`). |
 | `GET` | `/api/v1/capabilities` | `getCapabilitiesLegacy` | Execution | Bearer | Legacy capabilities read endpoint. |
 
@@ -256,8 +262,10 @@ See [Image generation](../guides/image-generation.md) for the client workflow. `
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/v1/images/models` | `listImageModels` | Control | Bearer or verified session | List the canonical image model catalog, providers, price classes, and `model_settings`. |
 | `POST` | `/api/v1/images/uploads` | `uploadImage` | Control | Bearer (project key) | Upload a staged input image (`upl_<ulid>`, 2-hour staging window, single-generation binding). |
+| `GET` | `/api/v1/images/generations` | `listImageGenerations` | Control | Verified session only | List permanent non-content image generation metadata summaries for the project (`created_at DESC, id DESC`, cursor-paginated with `per_page` default 20 and maximum 50, strict absolute RFC 3339 date bounds, canonical cursor, `Cache-Control: private, no-store`). |
 | `POST` | `/api/v1/images/generations` | `createImageGeneration` | Control | Bearer (project key) | Start an asynchronous image generation (`igr_<ulid>`, `202 Accepted`, 2-hour retention window, optional `Idempotency-Key`). |
 | `GET` | `/api/v1/images/generations/{record}` | `getImageGeneration` | Control | Bearer or verified session | Get image generation lifecycle status, normalized result, and signed artifact download URLs. |
+| `GET` | `/api/v1/images/history/{record}` | `getImageGenerationHistory` | Control | Verified session only | Get a single permanent non-content image generation metadata summary (`Cache-Control: private, no-store`). |
 | `GET` | `/api/v1/artifacts/download` | `downloadArtifact` | Control | Signed URL query | Download a generated artifact before `expires_at` (`generation`, `artifact`, `expires`, `signature`). |
 | `POST` | `/api/v1/webhooks/providers/{provider}` | `handleProviderWebhook` | Control | Provider signature | Inbound callback endpoint for upstream image providers (`fal`, `replicate`, `bfl`, etc.). |
 | `POST` | `/api/v1/tests/images/generate` | `testGenerateImage` | Control | Local/testing only | Bootstrap dry-run test route restricted to `local` and `testing` environments (`404` elsewhere). |

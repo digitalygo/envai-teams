@@ -1,20 +1,14 @@
 {
   "title": "Panoramica",
-  "breadcrumbLabel": "Contesto attivo",
-  "project": {
-    "noDescription": "Nessuna descrizione."
-  },
   "activity": {
     "title": "Attività di oggi",
-    "spendLabel": "Spesa osservata",
+    "spendLabel": "Spesa",
     "spendNoData": "Costi non disponibili per oggi.",
-    "spendUnknown": "{count, plural, one {# invocazione con costo sconosciuto} other {# invocazioni con costo sconosciuto}}",
-    "spendNotSubmitted": "{count, plural, one {# invocazione non inviata al provider} other {# invocazioni non inviate al provider}}",
     "mediaLabel": "Costi media",
     "mediaNoData": "Costi media non disponibili per oggi.",
     "mediaUnknownCost": "{count, plural, one {# osservazione media senza costo} other {# osservazioni media senza costo}}",
     "mediaUnknownCurrency": "{count, plural, one {# osservazione media con valuta sconosciuta} other {# osservazioni media con valuta sconosciuta}}",
-    "invocationsLabel": "Invocazioni",
+    "invocationsLabel": "Chiamate AI",
     "invocationsHint": "Esclusi i tentativi non inviati al provider.",
     "turnsLabel": "Turni registrati",
     "turnsHint": "Con completamento registrato oggi.",
@@ -25,24 +19,60 @@
   },
   "resources": {
     "title": "Risorse",
-    "agents": "Agenti",
+    "agents": "{count, plural, one {Agente} other {Agenti}}",
     "teams": "Team",
     "workspaces": "Workspace",
     "open": "Apri la sezione",
     "loading": "Caricamento…",
     "unavailable": "Conteggio non disponibile"
   },
-  "logs": {
-    "title": "Registrazioni recenti",
-    "listLabel": "Ultime registrazioni del progetto",
+  "calls": {
+    "title": "Chiamate recenti",
+    "listLabel": "Ultime chiamate del progetto con costo registrato",
     "columns": {
-      "when": "Data e ora",
-      "event": "Tipo",
-      "chat": "Chat",
-      "agent": "Ruolo"
+      "when": "Data e ora (UTC)",
+      "model": "Modello",
+      "provider": "Provider",
+      "input": "Token in",
+      "output": "Token out",
+      "cost": "Addebito"
     },
-    "noAgent": "Nessun ruolo",
-    "empty": "Nessuna registrazione negli ultimi 7 giorni UTC.",
-    "loading": "Caricamento delle registrazioni…"
+    "empty": "Nessuna chiamata recente con costo registrato.",
+    "loading": "Caricamento delle chiamate recenti…",
+    "missing": "–"
+  },
+  "callHistory": {
+    "title": "Chiamate",
+    "subtitle": "Le chiamate inviate nel progetto e i relativi addebiti in euro.",
+    "viewAll": "Vedi tutte le chiamate",
+    "table": "Storico delle chiamate del progetto",
+    "models": "Modello",
+    "providers": "Provider",
+    "key": "Chiave API",
+    "filterForm": "Filtra le chiamate",
+    "refresh": "Aggiorna dati",
+    "missingFilter": "Filtro non disponibile nel periodo",
+    "apply": "Applica filtri",
+    "reset": "Azzera filtri",
+    "invalid": "Periodo o filtri non validi",
+    "empty": "Nessuna chiamata per i filtri selezionati.",
+    "more": "Carica altre chiamate",
+    "retryMore": "Riprova a caricare altre chiamate",
+    "tokens": "Token in / out",
+    "inputCache": "Token di input dalla cache",
+    "cacheValue": "Cache in: {value}",
+    "details": "Dettaglio chiamata",
+    "openCall": "Dettaglio chiamata: {model}, {when}",
+    "status": "Esito",
+    "errorCode": "Codice errore",
+    "duration": "Durata complessiva",
+    "durationMs": "{duration, number} ms",
+    "close": "Chiudi",
+    "states": {
+      "completed": "Completata",
+      "failed": "Fallita",
+      "cancelled": "Annullata",
+      "other": "Altro"
+    }
   }
 }

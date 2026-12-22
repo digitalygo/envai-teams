@@ -48,6 +48,10 @@ LLM entries come from the control plane's `models` table, filtered to chat-capab
     "prompt": "0.000003",
     "completion": "0.000015"
   },
+  "catalog_pricing": {
+    "prompt": 3,
+    "completion": 15
+  },
   "architecture": {
     "input_modalities": ["text", "image"],
     "output_modalities": ["text"],
@@ -95,6 +99,8 @@ Team entries appear in `GET /api/v1/models` for discovery:
 - Catalog rows whose `architecture.output_modalities` contains `"decisions"` without `"text"` are stored in `models` so internal services (such as OpenRouter Decisions billing quotes and model-median reservations) can resolve and quote them. They are internal and quotable, not ordinary Chat-selectable models, so `GET /api/v1/models`, `defaults`, `AvailableCatalogModel`, and Chat runtime resolution exclude them while preserving legacy rows whose `architecture` is `null` or omits `output_modalities`.
 - When creating a **chat** (`POST /api/v1/workspaces/{workspace_id}/chats`), pass your team's `team_<ulid>` ID in `team_id`.
 
+Each LLM entry exposes a separate `cost_estimate` in EUR. This estimates the historical cost per request, not the per-million-token list price. Its `aggregate` combines eligible observations for that model. `by_reasoning` maps each observed, explicitly selected reasoning level to its own estimate; historical observations without a known level only contribute to the aggregate. An `available` estimate contains decimal strings `p25`, `p75` and `p95` and the P95-based cost `band`. An `insufficient_data` estimate has no range or band. A missing reasoning key has no per-level estimate; do not borrow the aggregate as a quote for that level. When the estimate service is unavailable `cost_estimate` is null, without turning a catalog response into an error. Team rows do not carry `cost_estimate`.
+
 ## 2. Selecting models for orchestrators and subagents
 
 ### Require tool-calling support (`"tools"`)
@@ -112,6 +118,10 @@ curl --fail-with-body --silent --show-error \
   | select(.type == "llm" and (.deprecated | not) and ((.supported_parameters // []) | index("tools")))
   | {id, display_name, context_length, pricing}'
 ```
+
+### OpenRouter reasoning effort
+
+A managed OpenRouter agent may set config.reasoning_effort to default, none, minimal, low, medium, high, xhigh or max. Omit the field for upstream default behavior. A child uses its own configuration, not its parent's effort. Explicit levels are forwarded only on managed server-side requests and require support from the selected OpenRouter route. Client-inference plans keep their own settings. The public ATP message body does not accept a per-message reasoning override.
 
 ### Prohibited `max_tokens` agent configuration
 
@@ -146,5 +156,5 @@ At each step of the cascade, the gateway checks whether the candidate model exis
 ## 4. Availability, pricing metadata, and catalog sync
 
 - **Catalog presence is not an upstream quota guarantee**: appearing in `GET /api/v1/models` means the model was available in OpenRouter when the catalog was last synchronized. It does not guarantee that the deployment's OpenRouter account currently has credit budget, provider key access, or rate-limit capacity for that model. If the upstream provider rejects a fatal orchestrator call during a turn, the gateway closes the turn with `turn.failed` (`data.code: "provider_error"`). A rejected child request is returned to the orchestrator as a tool error, and a failed title request falls back to a generated title.
-- **Pricing metadata**: the `pricing` field on `type: "llm"` entries (and `price_classes` on `GET /api/v1/images/models`) is upstream catalog metadata and may be `null` or contain string/object rate descriptors. It is informational and is not a customer invoice.
-- **Operator-managed synchronization**: API consumers never supply an `OPENROUTER_API_KEY` or run catalog sync commands. On self-hosted deployments, the operator runs `models:sync-openrouter`, which queries the authenticated OpenRouter endpoint `GET /models/user` (with `Authorization: Bearer $OPENROUTER_API_KEY`, `limit`, `offset`, and `output_modalities=all`) and keeps models locally where `architecture.output_modalities` includes `"text"` or `"decisions"`. Decisions-only entries remain internal and quotable for Decisions calls without appearing in `GET /api/v1/models` or ordinary Chat selection. If an upstream fetch, pagination check, snapshot validation, or shrink confirmation fails, synchronization aborts before the database write transaction and preserves existing `models` rows and their current `upstream_available` availability; see [Deployment](../self-hosting/deployment.md) and [Configuration reference](../reference/configuration.md).
+- **Pricing metadata**: LLM pricing is upstream metadata (per token) kept separately from catalog_pricing, which contains numeric tariffs **per million tokens**, or null when the curated catalog provides no tariff. Consumers calculate each token component as token count × rate ÷ 1,000,000. The separate cost_estimate concerns historical request costs in EUR, not list prices per million.
+- **Operator-managed synchronization**: models:sync-openrouter loads the GitHub catalog from digitalygo/envai-teams-models at main by default, including in self-hosted installs. Set ENVAI_MODEL_CATALOG_REPOSITORY (for example acme/team-models) and optionally ENVAI_MODEL_CATALOG_REF to use a different public GitHub repository or revision. Sync discovers openrouter model files at one immutable Git commit, then intersects their IDs with the deployment account’s OpenRouter model list and reads matching endpoint limits and capabilities for restricted entries. An empty routing.only adds no catalog provider restriction; separately protected flows retain their own protections. Decisions and the built-in Wiki summary remain internal. Failed catalog fetches, invalid snapshots and unconfirmed shrinkage leave the last database snapshot intact.

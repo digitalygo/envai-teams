@@ -71,6 +71,12 @@ func TestOpenRouterChatAndChatStreamCarryMandatoryProviderPolicy(t *testing.T) {
 	var mu sync.Mutex
 	var raws [][]byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if referer := r.Header.Get("HTTP-Referer"); referer != "https://envai.it" {
+			t.Errorf("HTTP-Referer = %q, want https://envai.it", referer)
+		}
+		if title := r.Header.Get("X-OpenRouter-Title"); title != "envai" {
+			t.Errorf("X-OpenRouter-Title = %q, want envai", title)
+		}
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Errorf("read request body: %v", err)

@@ -1,11 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { parseChatEvent, type ChatEvent } from '@/lib/test-chat/events';
-import { createChatState, markChatStopping, reduceChatEvent } from '@/lib/test-chat/reducer';
+import {
+  hasKnownPlaceholders,
+  isTurnRevealExpansionWithinLimit,
+  maximumRevealRenderedChars,
+  parseChatEvent,
+  pickUsedDictionaryEntries,
+  restorePlaceholders,
+  type ChatEvent,
+} from '@/lib/test-chat/events';
+import {
+  createChatState,
+  markChatStopping,
+  markProtectedTurnUnconfirmed,
+  reduceChatEvent,
+  reduceProtectedChatEvent,
+  resolveProtectedTurn,
+} from '@/lib/test-chat/reducer';
 import { createChatEventParser, maximumSseFrameBytes } from '@/lib/test-chat/sse';
 import {
   cancelChatTurn,
   ChatTransportError,
   checkChatCapabilities,
+  getChatDictionary,
+  maximumDictionaryResponseBytes,
   sendChatMessage,
   streamChatEvents,
 } from '@/lib/test-chat/transport';
@@ -1259,5 +1276,603 @@ describe('typed HTTP 402 billing refusal', () => {
       kind: 'billing',
       notice: null,
     });
+  });
+});
+
+describe('PII anonymization protocol contract and delta stripping', () => {
+  it('parses turn.dictionary.delta and strips dictionary_delta from delta, terminal, and unknown events', () => {
+    const deltaEvent = parseChatEvent({
+      v: 3,
+      id: id('evt', 100),
+      seq: 2,
+      ts: '2026-10-24T06:30:00Z',
+      chat_id: chatId,
+      turn_id: turnId,
+      agent: null,
+      type: 'turn.dictionary.delta',
+      data: {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+      },
+    });
+    expect(deltaEvent.kind).toBe('turn.dictionary.delta');
+    expect(deltaEvent.data).toEqual({ turn_id: turnId, dictionary_revision: 1 });
+    expect('dictionary_delta' in deltaEvent.data).toBe(false);
+
+    for (const terminalType of ['turn.completed', 'turn.cancelled', 'turn.failed'] as const) {
+      const parsed = parseChatEvent(
+        event(terminalType, 3, {
+          turn_id: turnId,
+          usage,
+          cost: null,
+          chat_usage: usage,
+          chat_cost: null,
+          finish_reason: 'stop',
+          reason: 'user_request',
+          code: 'provider_failure',
+          message: 'model failed',
+          anonymize: true,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        }),
+      );
+      expect('dictionary_delta' in parsed.data).toBe(false);
+    }
+
+    const unknown = parseChatEvent({
+      v: 3,
+      id: id('evt', 101),
+      seq: 4,
+      ts: '2026-10-24T06:30:00Z',
+      chat_id: chatId,
+      turn_id: turnId,
+      agent: null,
+      type: 'future.privacy.event',
+      data: {
+        dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        safe_flag: true,
+      },
+    });
+    expect(unknown.kind).toBe('unknown');
+    expect(unknown.data).toEqual({ safe_flag: true });
+    expect('dictionary_delta' in unknown.data).toBe(false);
+  });
+
+  it('rejects malformed turn.dictionary.delta events', () => {
+    expect(() =>
+      parseChatEvent({
+        v: 3,
+        id: id('evt', 102),
+        seq: 0,
+        ts: '2026-10-24T06:30:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: null,
+        type: 'turn.dictionary.delta',
+        data: {
+          turn_id: turnId,
+          dictionary_revision: 1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        },
+      }),
+    ).toThrow(ChatTransportError);
+
+    expect(() =>
+      parseChatEvent({
+        v: 3,
+        id: id('evt', 103),
+        seq: 2,
+        ts: '2026-10-24T06:30:00Z',
+        chat_id: chatId,
+        turn_id: turnId,
+        agent: null,
+        type: 'turn.dictionary.delta',
+        data: {
+          turn_id: turnId,
+          dictionary_revision: -1,
+          dictionary_delta: { '[EMAIL_1]': 'alice@example.test' },
+        },
+      }),
+    ).toThrow(ChatTransportError);
+
+    for (const badData of [
+      { turn_id: turnId, dictionary_revision: 1 },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: null },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: ['bad'] },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: 'bad' },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: { '[EMAIL_1]': 123 } },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: { '[EMAIL_1]': null } },
+      { turn_id: turnId, dictionary_revision: 1, dictionary_delta: {}, extra: true },
+    ]) {
+      expect(() =>
+        parseChatEvent({
+          v: 3,
+          id: id('evt', 104),
+          seq: 2,
+          ts: '2026-10-24T06:30:00Z',
+          chat_id: chatId,
+          turn_id: turnId,
+          agent: null,
+          type: 'turn.dictionary.delta',
+          data: badData,
+        }),
+      ).toThrow(ChatTransportError);
+    }
+  });
+
+  it('enforces Dictionary schema boundaries before dropping dictionary_delta without exposing contents', () => {
+    const allowedLabels = [
+      'AGE',
+      'AMOUNT',
+      'BUILDINGNUM',
+      'CATASTO',
+      'CF',
+      'CITY',
+      'CREDITCARDNUMBER',
+      'DATE',
+      'DOCID',
+      'EMAIL',
+      'FULLNAME',
+      'GENDER',
+      'IBAN',
+      'ID_DOC',
+      'IPADDR',
+      'ORG',
+      'PIVA',
+      'PROVINCE',
+      'STREET',
+      'TARGA',
+      'TELEPHONENUM',
+      'TIME',
+      'URL',
+      'ZIPCODE',
+    ] as const;
+
+    const makeDeltaEvent = (dictionaryDelta: unknown) => ({
+      v: 3,
+      id: id('evt', 105),
+      seq: 2,
+      ts: '2026-10-24T06:30:00Z',
+      chat_id: chatId,
+      turn_id: turnId,
+      agent: null,
+      type: 'turn.dictionary.delta',
+      data: {
+        turn_id: turnId,
+        dictionary_revision: 1,
+        dictionary_delta: dictionaryDelta,
+      },
+    });
+
+    const emptyDelta = parseChatEvent(makeDeltaEvent({}));
+    expect(emptyDelta.kind).toBe('turn.dictionary.delta');
+    expect(emptyDelta.data).toEqual({ turn_id: turnId, dictionary_revision: 1 });
+    expect('dictionary_delta' in emptyDelta.data).toBe(false);
+
+    const allLabelsDelta: Record<string, string> = {};
+    for (const [index, label] of allowedLabels.entries()) {
+      allLabelsDelta[`[${label}_${index + 1}]`] = 'v';
+    }
+    allLabelsDelta['[EMAIL_999999999]'] = 'alice@example.test';
+    allLabelsDelta['[FULLNAME_1]'] = 'a'.repeat(4096);
+    allLabelsDelta['[ORG_1]'] = '😀'.repeat(4096);
+    allLabelsDelta['[CITY_1]'] = `${'a'.repeat(4095)}😀`;
+
+    const validBoundary = parseChatEvent(makeDeltaEvent(allLabelsDelta));
+    expect(validBoundary.kind).toBe('turn.dictionary.delta');
+    expect(validBoundary.data).toEqual({ turn_id: turnId, dictionary_revision: 1 });
+    expect(JSON.stringify(validBoundary)).not.toContain('alice@example.test');
+    expect(JSON.stringify(validBoundary)).not.toContain('EMAIL_999999999');
+
+    const maxEntriesDelta: Record<string, string> = {};
+    for (let index = 1; index <= 10_000; index += 1) {
+      maxEntriesDelta[`[EMAIL_${index}]`] = 'x';
+    }
+    const parsedMax = parseChatEvent(makeDeltaEvent(maxEntriesDelta));
+    expect(parsedMax.kind).toBe('turn.dictionary.delta');
+    expect('dictionary_delta' in parsedMax.data).toBe(false);
+
+    const overMaxEntriesDelta: Record<string, string> = {
+      ...maxEntriesDelta,
+      '[EMAIL_10001]': 'x',
+    };
+    expect(() => parseChatEvent(makeDeltaEvent(overMaxEntriesDelta))).toThrow(ChatTransportError);
+
+    const invalidDictionaries: unknown[] = [
+      new Date(),
+      { '[EMAIL_1]': '' },
+      { '[EMAIL_1]': 'a'.repeat(4097) },
+      { '[EMAIL_1]': '😀'.repeat(4097) },
+      { '[EMAIL_1]': `${'a'.repeat(4096)}😀` },
+      { '[EMAIL_0]': 'alice@example.test' },
+      { '[EMAIL_01]': 'alice@example.test' },
+      { '[EMAIL_1000000000]': 'alice@example.test' },
+      { '[EMAIL_-1]': 'alice@example.test' },
+      { '[EMAIL_abc]': 'alice@example.test' },
+      { '[email_1]': 'alice@example.test' },
+      { '[UNKNOWN_1]': 'alice@example.test' },
+      { EMAIL_1: 'alice@example.test' },
+      { '[EMAIL_1] ': 'alice@example.test' },
+      JSON.parse('{"__proto__":"alice@example.test"}'),
+    ];
+
+    for (const invalidDelta of invalidDictionaries) {
+      let caught: unknown;
+      try {
+        parseChatEvent(makeDeltaEvent(invalidDelta));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ChatTransportError);
+      expect((caught as ChatTransportError).message).toBe('protocol');
+      expect(JSON.stringify(caught)).not.toContain('alice@example.test');
+    }
+  });
+
+  it('suppresses all cron wakeups on unconfirmed/non-processed protected turns and clears them if status is revoked, without changing standalone/legacy cron', () => {
+    let preTurnState = createChatState(chatId);
+    preTurnState = reduceProtectedChatEvent(
+      preTurnState,
+      cronWakeup(1, turnId, id('occ', 1), 'turn_injected'),
+    );
+    preTurnState = reduceProtectedChatEvent(preTurnState, start(2, turnId));
+    expect(preTurnState.turns[0]?.privacy?.status).toBe('pending');
+    expect(preTurnState.turns[0]?.cronWakeups).toEqual([]);
+    expect(preTurnState.pendingCronWakeups).toEqual([]);
+    expect(JSON.stringify(preTurnState)).not.toContain('Review the scheduled update');
+
+    let postTurnState = reduceProtectedChatEvent(createChatState(chatId), start(1, turnId));
+    postTurnState = reduceProtectedChatEvent(
+      postTurnState,
+      cronWakeup(2, turnId, id('occ', 2), 'turn_injected'),
+    );
+    postTurnState = reduceProtectedChatEvent(
+      postTurnState,
+      cronWakeup(3, turnId, id('occ', 11), 'turn_started'),
+    );
+    expect(postTurnState.turns[0]?.cronWakeups).toEqual([]);
+    expect(JSON.stringify(postTurnState)).not.toContain('Review the scheduled update');
+
+    let precedenceState = reduceChatEvent(
+      createChatState(chatId),
+      cronWakeup(1, turnId, id('occ', 12), 'turn_started'),
+    );
+    expect(precedenceState.pendingCronWakeups).toHaveLength(1);
+    precedenceState = reduceProtectedChatEvent(precedenceState, start(2, turnId, 'cron'));
+    expect(precedenceState.turns[0]).toMatchObject({
+      input: '',
+      source: 'cron',
+      privacy: { mode: 'protected', status: 'pending' },
+      cronWakeups: [],
+    });
+    expect(precedenceState.pendingCronWakeups).toEqual([]);
+    expect(JSON.stringify(precedenceState)).not.toContain('Review the scheduled update');
+
+    let processedState = reduceProtectedChatEvent(createChatState(chatId), start(1, turnId));
+    processedState = resolveProtectedTurn(processedState, turnId, '[EMAIL_1]', 1);
+    processedState = reduceProtectedChatEvent(
+      processedState,
+      cronWakeup(2, turnId, id('occ', 3), 'turn_injected'),
+    );
+    expect(processedState.turns[0]?.cronWakeups).toHaveLength(1);
+
+    const revokedState = markProtectedTurnUnconfirmed(processedState, turnId);
+    expect(revokedState.turns[0]?.privacy?.status).toBe('unconfirmed');
+    expect(revokedState.turns[0]?.cronWakeups).toEqual([]);
+
+    const preflightFailedState = reduceProtectedChatEvent(
+      processedState,
+      event('turn.failed', 3, {
+        turn_id: turnId,
+        usage,
+        cost: null,
+        chat_usage: usage,
+        chat_cost: null,
+        code: 'pii_preflight_failed',
+        message: 'preflight failed',
+      }),
+    );
+    expect(preflightFailedState.turns[0]?.privacy?.status).toBe('preflight_failed');
+    expect(preflightFailedState.turns[0]?.cronWakeups).toEqual([]);
+
+    const standaloneTurnId = id('cmpl', 9);
+    let standaloneState = reduceChatEvent(
+      createChatState(chatId),
+      cronWakeup(1, standaloneTurnId, id('occ', 4), 'turn_started'),
+    );
+    standaloneState = reduceChatEvent(standaloneState, start(2, standaloneTurnId, 'cron'));
+    expect(standaloneState.turns[0]?.source).toBe('cron');
+    expect(standaloneState.turns[0]?.privacy).toBeUndefined();
+    expect(standaloneState.turns[0]?.cronWakeups).toHaveLength(1);
+
+    const legacyTurnId = id('cmpl', 10);
+    let legacyState = reduceChatEvent(createChatState(chatId), start(1, legacyTurnId));
+    legacyState = reduceChatEvent(
+      legacyState,
+      cronWakeup(2, legacyTurnId, id('occ', 5), 'turn_injected'),
+    );
+    expect(legacyState.turns[0]?.privacy).toBeUndefined();
+    expect(legacyState.turns[0]?.cronWakeups).toHaveLength(1);
+  });
+
+  it('omits anonymize when off, sends anonymize: true when opted in, and treats missing/malformed ack as unknown outcome', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'accepted', turn_id: turnId }), {
+        status: 202,
+        headers: {
+          'content-type': 'application/json',
+          'X-Envai-Contract-Version': '3',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await sendChatMessage({ ...scope, message: 'Hello' });
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({ message: 'Hello' });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'accepted', turn_id: turnId, anonymize: true }), {
+        status: 202,
+        headers: {
+          'content-type': 'application/json',
+          'X-Envai-Contract-Version': '3',
+        },
+      }),
+    );
+    const accepted = await sendChatMessage({
+      ...scope,
+      message: 'alice@example.test',
+      anonymize: true,
+    });
+    expect(accepted.anonymize).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1]?.[1]?.body as string)).toEqual({
+      message: 'alice@example.test',
+      anonymize: true,
+    });
+
+    for (const badBody of [
+      { status: 'accepted', turn_id: turnId },
+      { status: 'accepted', turn_id: turnId, anonymize: false },
+      { status: 'accepted', turn_id: turnId, anonymize: 'yes' },
+    ]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify(badBody), {
+          status: 202,
+          headers: {
+            'content-type': 'application/json',
+            'X-Envai-Contract-Version': '3',
+          },
+        }),
+      );
+      await expect(
+        sendChatMessage({ ...scope, message: 'alice@example.test', anonymize: true }),
+      ).rejects.toMatchObject({
+        kind: 'protocol',
+        outcomeUnknown: true,
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('fetches the authoritative full chat dictionary and validates identity, minimum revision, and bounds', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        chat_id: chatId,
+        dictionary: { '[EMAIL_1]': 'alice@example.test', '[FULLNAME_1]': 'Alice' },
+        dictionary_revision: 3,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getChatDictionary({ ...scope, minimumRevision: 2 })).resolves.toEqual({
+      chatId,
+      dictionary: { '[EMAIL_1]': 'alice@example.test', '[FULLNAME_1]': 'Alice' },
+      revision: 3,
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`/api/v1/atp/v3/chats/${chatId}/dictionary`);
+    expect(url).not.toContain('turn_id');
+    expect(init.method).toBe('GET');
+    expect(init.credentials).toBe('omit');
+    expect(init.cache).toBe('no-store');
+    expect(init.redirect).toBe('error');
+    expect(init.referrerPolicy).toBe('no-referrer');
+    expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${scope.apiKey}`);
+    expect(new Headers(init.headers).get('X-Envai-Project-Id')).toBe(scope.projectId);
+    expect(new Headers(init.headers).get('X-Envai-Contract-Version')).toBe('3');
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        chat_id: id('cht', 99),
+        dictionary: { '[EMAIL_1]': 'alice@example.test' },
+        dictionary_revision: 3,
+      }),
+    );
+    await expect(getChatDictionary({ ...scope, minimumRevision: 2 })).rejects.toMatchObject({
+      kind: 'protocol',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        chat_id: chatId,
+        dictionary: { '[EMAIL_1]': 'alice@example.test' },
+        dictionary_revision: 1,
+      }),
+    );
+    await expect(getChatDictionary({ ...scope, minimumRevision: 2 })).rejects.toMatchObject({
+      kind: 'protocol',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        chat_id: chatId,
+        dictionary: { '[UNKNOWN_1]': 'alice@example.test' },
+        dictionary_revision: 3,
+      }),
+    );
+    await expect(getChatDictionary({ ...scope, minimumRevision: 2 })).rejects.toMatchObject({
+      kind: 'protocol',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { type: 'not_found', message: scope.apiKey } }), {
+        status: 404,
+        headers: { 'content-type': 'application/json', 'X-Envai-Contract-Version': '3' },
+      }),
+    );
+    const notFound = await getChatDictionary(scope).catch((err: unknown) => err);
+    expect(notFound).toMatchObject({ kind: 'notFound', status: 404 });
+    expect(String(notFound)).not.toContain(scope.apiKey);
+  });
+
+  it('restores known placeholders in exactly one pass while leaving unknown placeholders unchanged', () => {
+    expect(hasKnownPlaceholders('Hello [EMAIL_1]')).toBe(true);
+    expect(hasKnownPlaceholders('Hello [UNKNOWN_1] and [EMAIL_0]')).toBe(false);
+    expect(
+      restorePlaceholders('Contact [EMAIL_1] or [EMAIL_99] and [UNKNOWN_1]', {
+        '[EMAIL_1]': 'see [FULLNAME_1]',
+        '[FULLNAME_1]': 'Mario Rossi',
+      }),
+    ).toBe('Contact see [FULLNAME_1] or [EMAIL_99] and [UNKNOWN_1]');
+  });
+
+  it('bounds getChatDictionary decoded response bytes before parse via streamed reader with cancellation and allows valid escaped wire cap', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const escapedChunk = '\\u0041'.repeat(4096);
+    const entries: string[] = [];
+    for (let i = 1; i <= 256; i += 1) {
+      entries.push(`"[ORG_${i}]":"${escapedChunk}"`);
+    }
+    const validEscapedPayload = `{"chat_id":"${chatId}","dictionary":{${entries.join(',')}},"dictionary_revision":1}`;
+    expect(validEscapedPayload.length).toBeGreaterThan(4 * 1024 * 1024);
+    expect(validEscapedPayload.length).toBeLessThan(maximumDictionaryResponseBytes);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(validEscapedPayload, {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'X-Envai-Contract-Version': '3' },
+      }),
+    );
+    const validResult = await getChatDictionary(scope);
+    expect(validResult.dictionary['[ORG_1]']).toBe('A'.repeat(4096));
+
+    let cancelled = false;
+    let reads = 0;
+    const oversizeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        reads += 1;
+        if (reads === 1) {
+          controller.enqueue(new Uint8Array(maximumDictionaryResponseBytes));
+        } else {
+          controller.enqueue(new Uint8Array(1));
+        }
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    fetchMock.mockResolvedValueOnce(
+      new Response(oversizeStream, {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'X-Envai-Contract-Version': '3' },
+      }),
+    );
+    await expect(getChatDictionary(scope)).rejects.toMatchObject({ kind: 'protocol' });
+    expect(cancelled).toBe(true);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    let headerCancelled = false;
+    const headerOversizeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        headerCancelled = true;
+      },
+    });
+    fetchMock.mockResolvedValueOnce(
+      new Response(headerOversizeStream, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(maximumDictionaryResponseBytes + 1),
+          'X-Envai-Contract-Version': '3',
+        },
+      }),
+    );
+    await expect(getChatDictionary(scope)).rejects.toMatchObject({ kind: 'protocol' });
+    expect(headerCancelled).toBe(true);
+    expect(parseSpy).not.toHaveBeenCalled();
+    parseSpy.mockRestore();
+  });
+
+  it('minimizes retained dictionary keys and bounds combined rendered text expansion without truncation', () => {
+    const minimized = pickUsedDictionaryEntries(['Mail [EMAIL_1]'], {
+      '[EMAIL_1]': 'alice@example.test',
+      '[IBAN_1]': 'IT60X0542811101000000123456',
+    });
+    expect(minimized).toEqual({ '[EMAIL_1]': 'alice@example.test' });
+
+    const halfLimit = Math.floor(maximumRevealRenderedChars / 2);
+    const bigDict = {
+      '[EMAIL_1]': 'a'.repeat(4000),
+    };
+    const withinInput = '[EMAIL_1]'.repeat(130);
+    const withinAssistant = '[EMAIL_1]'.repeat(130);
+    expect(isTurnRevealExpansionWithinLimit(withinInput, withinAssistant, bigDict)).toBe(true);
+
+    const halfText = 'x'.repeat(halfLimit + 100);
+    expect(isTurnRevealExpansionWithinLimit(halfText, null, {})).toBe(true);
+    expect(isTurnRevealExpansionWithinLimit(halfText, halfText, {})).toBe(false);
+
+    const repeatedPlaceholders = '[EMAIL_1]'.repeat(300);
+    expect(isTurnRevealExpansionWithinLimit(repeatedPlaceholders, null, bigDict)).toBe(false);
+  });
+
+  it('tracks explicit canonical root agent.text.done final text separately from partial deltas and subagents', () => {
+    let state = createChatState(chatId);
+    state = reduceChatEvent(state, start(1, turnId));
+    state = reduceChatEvent(
+      state,
+      event(
+        'agent.started',
+        2,
+        { name: root.name, role: root.role, model: 'gpt-4o', parent_id: null },
+        { agent: root },
+      ),
+    );
+    state = reduceChatEvent(
+      state,
+      event(
+        'agent.started',
+        3,
+        { name: member.name, role: member.role, model: 'gpt-4o', parent_id: root.instance_id },
+        { agent: member },
+      ),
+    );
+    state = reduceChatEvent(
+      state,
+      event('agent.text.delta', 4, { delta: 'Partial [EMAIL_1]' }, { agent: root }),
+    );
+    expect(state.turns[0]?.assistant).toBe('Partial [EMAIL_1]');
+    expect(state.turns[0]?.assistantFinal).toBe(false);
+
+    state = reduceChatEvent(
+      state,
+      event('agent.text.done', 5, { text: 'Subagent done' }, { agent: member }),
+    );
+    expect(state.turns[0]?.assistant).toBe('Partial [EMAIL_1]');
+    expect(state.turns[0]?.assistantFinal).toBe(false);
+
+    state = reduceChatEvent(
+      state,
+      event('agent.text.done', 6, { text: 'Final [EMAIL_1]' }, { agent: root }),
+    );
+    expect(state.turns[0]?.assistant).toBe('Final [EMAIL_1]');
+    expect(state.turns[0]?.assistantFinal).toBe(true);
   });
 });

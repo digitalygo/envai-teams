@@ -9,14 +9,30 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member Member, derived subagent.PermissionSet, prompt, parentModel string, child *childTask) (string, error) {
+	if _, present, malformed := planModelSignal(member.Agent); present {
+		if malformed {
+			return "", fmt.Errorf("%w: malformed %s", ErrClientInferenceUnavailable, PlanModelConfigKey)
+		}
+		if child.clientProvider == nil || isNilStreamingProvider(child.clientProvider) {
+			return "", fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+		}
+	}
 	if err := child.st.reauthorizeAdmission(); err != nil {
 		return "", err
+	}
+	if child.clientProvider == nil {
+		reasoningCtx, err := agentReasoningContext(ctx, member.Agent)
+		if err != nil {
+			return "", err
+		}
+		ctx = reasoningCtx
 	}
 	ctx = WithProviderIdentity(ctx, ProviderIdentity{AgentName: member.Agent.Name, InstanceID: child.completion.InstanceID, TaskPrompt: prompt})
 	ctx = usage.WithPurpose(ctx, "subagent", member.Agent.ID)
@@ -28,7 +44,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	// The code executor is resolved once per child and used for both tool
 	// building and tool execution, so every execute call of this session
 	// shares the same Sprite sandbox.
-	ce := rt.CodeExecutor()
+	var ce CodeExecutor
+	if !member.wikiLookup {
+		ce = rt.CodeExecutor()
+	}
 	sessionActive := false
 	var sessionIntent usage.Intent
 	var sessionReservation billing.Reservation
@@ -75,6 +94,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	hasAttachments := false
 	childFiles := make([]Message, 0)
 	for _, message := range child.st.req.Messages {
+		if member.wikiLookup {
+			break
+		}
 		if message.Attachment && len(message.Files) == 0 {
 			hasAttachments = true
 			prompt += "\n\nAttached source context:\n" + message.Content
@@ -84,22 +106,37 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			childFiles = append(childFiles, message)
 		}
 	}
+	if child.st.req.PrivacyTurn != nil && len(nativeFiles(childFiles)) > 0 {
+		child.st.failPrivacy()
+		return "", PrivacyBoundaryError(pii.ErrUnsupportedJSON)
+	}
+	if hasAttachments && child.clientProvider != nil {
+		return "", fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
+	}
 	if hasAttachments {
 		window, err := rt.attachmentWindow(ctx, c.Model)
 		if err != nil {
 			return "", err
 		}
-		if len(prompt)+16384 > window {
+		if estimateTextTokens(prompt)+attachmentAdmissionReserveTokens > window {
 			return "", errors.New("attachment_context_limit_exceeded")
 		}
 	}
 	history := []Message{
-		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived)},
+		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived) + skillCatalogPrompt(derived.Allowed("read"), child.st.skillCatalog)},
 		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
 	}
 
-	childClientTools, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
-	logClientToolWarnings(member.Agent.Name, warnings)
+	var childClientTools []clienttools.Definition
+	if child.st.exposeClientTools() {
+		resolved, warnings := resolveClientTools(member.Agent.ExternalToolsEnabled, child.st.clientDefs)
+		for _, def := range resolved {
+			if child.st.permitsRelayClientTool(def.Name) {
+				childClientTools = append(childClientTools, def)
+			}
+		}
+		logClientToolWarnings(member.Agent.Name, warnings)
+	}
 	childClientToolByName := make(map[string]clienttools.Definition, len(childClientTools))
 	for _, def := range childClientTools {
 		childClientToolByName[def.Name] = def
@@ -116,6 +153,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			}
 			tools = append(tools, tool)
 		}
+	}
+	if member.wikiLookup {
+		history[0].Content = member.Agent.SystemPrompt
+		tools = wikiLookupTools()
 	}
 	allowedTools := map[string]bool{}
 	for _, tool := range tools {
@@ -136,7 +177,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		iter++
 
-		if hasAttachments {
+		if hasAttachments && child.clientProvider == nil {
 			if err := rt.checkAttachmentProviderInput(ctx, c.Model, history, tools); err != nil {
 				return "", err
 			}
@@ -144,18 +185,26 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		var res ProviderResponse
 		var err error
 		var streamed string
+		provider := child.st.provider
+		if child.clientProvider != nil {
+			provider = child.clientProvider
+		}
 		finishCost := usage.BeginCost(ctx)
-		if sp, ok := rt.provider.(StreamingProvider); ok {
+		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
 				streamed += delta
-				return child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
+				return child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = rt.provider.Chat(ctx, c.Model, history, tools)
+			res, err = provider.Chat(ctx, c.Model, history, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
 		if err != nil {
+			if errors.Is(err, ErrPrivacyBoundary) {
+				child.st.failPrivacy()
+				return "", err
+			}
 			if ctx.Err() != nil {
 				return "", errChildCancelled
 			}
@@ -171,7 +220,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			return "", errChildCancelled
 		}
 		content := res.Message.Content
-		if streamed != "" {
+		if streamed != "" && !child.st.req.Anonymize {
 			content = streamed
 		}
 		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: res.Message.ToolCalls})
@@ -182,7 +231,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 
 		if len(res.Message.ToolCalls) > 0 {
-			for _, tc := range res.Message.ToolCalls {
+			outboundCalls, protectErr := prepareToolDispatch(ctx, child.st.req.PrivacyTurn, res.Message.ToolCalls)
+			if protectErr != nil {
+				child.st.failPrivacy()
+				return "", protectErr
+			}
+			for i, tc := range outboundCalls {
+				originalCall := res.Message.ToolCalls[i]
 				if err := child.st.reauthorizeAdmission(); err != nil {
 					return "", err
 				}
@@ -190,9 +245,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					if tc.Name == cronToolName {
 						result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 						child.addToolCall()
-						history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+						history = append(history, approvedToolResultMessage(originalCall, result.content))
 					} else {
-						history = append(history, Message{Role: "tool", ToolCallID: tc.ID, Content: StructuredToolError("forbidden_tool", "tool is not authorized")})
+						history = append(history, approvedToolResultMessage(originalCall, StructuredToolError("forbidden_tool", "tool is not authorized")))
 					}
 					continue
 				}
@@ -207,28 +262,49 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					toolFPs = nil
 					break
 				}
-				if tc.Name == "generate_image" || tc.Name == "register_artifact" || isArtifactWriteCall(tc) {
+				toolCall := tc
+				internalResolved := false
+				if tc.Name == "write" && child.derived.Allowed("write") {
+					if _, shadowed := childClientToolByName[tc.Name]; !shadowed {
+						if child.st.req.PrivacyTurn != nil {
+							resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+							if resolveErr != nil {
+								child.st.failPrivacy()
+								return "", PrivacyBoundaryError(resolveErr)
+							}
+							toolCall = resolved
+							internalResolved = true
+						}
+						if isArtifactWriteCall(toolCall) {
+							output, _, err := rt.executeChildArtifactWriteTool(ctx, child, tc, toolCall)
+							if err != nil {
+								return "", err
+							}
+							child.addToolCall()
+							history = append(history, approvedToolResultMessage(originalCall, output))
+							continue
+						}
+					}
+				}
+				if tc.Name == "generate_image" || tc.Name == "register_artifact" {
 					var output string
 					var err error
-					switch tc.Name {
-					case "generate_image":
+					if tc.Name == "generate_image" {
 						output, _, err = rt.executeChildImageTool(ctx, child, tc)
-					case "register_artifact":
+					} else {
 						output, _, err = rt.executeChildRegisterArtifactTool(ctx, child, tc)
-					default:
-						output, _, err = rt.executeChildArtifactWriteTool(ctx, child, tc)
 					}
 					if err != nil {
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
 				if tc.Name == cronToolName {
 					result := rt.executeCronTool(ctx, child.st, child.agent, child.member.Agent, PermissionSet(child.derived), tc)
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: result.content, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(originalCall, result.content))
 					continue
 				}
 				// Client tools are delegated to the per-turn broker (the
@@ -242,16 +318,24 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
-				if tc.Name == deleteArtifactToolName {
-					output, _, err := rt.executeChildDeleteArtifactTool(ctx, child, tc)
+				if child.st.req.PrivacyTurn != nil && !internalResolved {
+					resolved, resolveErr := resolveLocalToolReferences(child.st.req.PrivacyTurn, tc)
+					if resolveErr != nil {
+						child.st.failPrivacy()
+						return "", PrivacyBoundaryError(resolveErr)
+					}
+					toolCall = resolved
+				}
+				if isArtifactDeleteCall(toolCall) {
+					output, _, err := runDeleteArtifactToTarget(ctx, child.st, child.agent, tc, toolCall, deleteArtifactAllowed(child.derived, member.Agent))
 					if err != nil {
 						return "", err
 					}
 					child.addToolCall()
-					history = append(history, Message{Role: "tool", Content: output, ToolCallID: tc.ID})
+					history = append(history, approvedToolResultMessage(originalCall, output))
 					continue
 				}
 				callID := NewCallID()
@@ -270,9 +354,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				var isError bool
 				var usage map[string]any
 				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
-					content, isError = rt.executeWikiTool(toolCtx, child.st, tc)
+					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
-					content, _, isError, usage = rt.executeSubagentTool(ctx, child.st.fs, ce, tc)
+					content, _, isError, usage = rt.executeAgentTool(ctx, child.st.fs, ce, toolCall, member.Agent.CanWriteSkills)
+				}
+				if ctx.Err() != nil {
+					return "", errChildCancelled
 				}
 				cost, unknown, _ := toolCosts.freeze()
 				if usage == nil {
@@ -298,14 +385,22 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					}
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
-				history = append(history, Message{Role: "tool", Content: content, ToolCallID: tc.ID})
+				toolMessage := approvedToolResultMessage(originalCall, content)
+				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name))
+				history = append(history, toolMessage)
 				payload := map[string]any{
 					"call_id":  callID,
 					"result":   content,
 					"is_error": isError,
 					"usage":    toolCompleteUsage(usage, time.Since(toolStarted)),
 				}
-				if err := child.st.emit(EventAgentToolComplete, child.agent, payload); err != nil {
+				event := NewEvent(EventAgentToolComplete, child.agent, payload)
+				event.preparedToolMetadata = toolMessage.PIIPreparedToolResult
+				emit := func(e Event) error { return child.st.sink.Emit(ctx, e) }
+				if child.st.lifecycle != nil {
+					emit = child.st.lifecycle.emitRaw
+				}
+				if err := emit(event); err != nil {
 					return "", err
 				}
 			}
@@ -314,11 +409,11 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 		if content != "" {
 			if streamed == "" {
-				if err := child.st.emit(EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
+				if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
 					return "", err
 				}
 			}
-			if err := child.st.emit(EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
+			if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
 				return "", err
 			}
 			return content, nil

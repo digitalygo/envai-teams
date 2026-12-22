@@ -9,6 +9,7 @@ import (
 	"sort"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -112,6 +113,9 @@ func (c *Classifier) Query(ctx context.Context, actor Actor, catalog Index, cate
 		finishCost(usage.CostObservation{Amount: amount, Currency: "USD", NotInvoked: errors.Is(err, usage.ErrUntracked)})
 		if err == nil {
 			err = response.Validate(request)
+		}
+		if errors.Is(err, pii.ErrPrivacyBoundary) {
+			return result, err
 		}
 		if err != nil {
 			result.IsComplete = false

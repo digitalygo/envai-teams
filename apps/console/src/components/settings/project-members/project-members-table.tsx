@@ -33,16 +33,16 @@ export function ProjectMembersTable({
         >
           <thead className="border-b border-border bg-surface-muted/40 text-xs text-ink-muted">
             <tr>
-              <th scope="col" className="w-[30%] px-4 py-3 font-medium">
+              <th scope="col" className="w-[28%] px-4 py-3 font-medium">
                 {t('columns.name')}
               </th>
-              <th scope="col" className="w-[30%] px-4 py-3 font-medium">
+              <th scope="col" className="w-[28%] px-4 py-3 font-medium">
                 {t('columns.email')}
               </th>
-              <th scope="col" className="w-[25%] px-4 py-3 font-medium">
+              <th scope="col" className="w-[30%] px-4 py-3 font-medium">
                 {t('columns.access')}
               </th>
-              <th scope="col" className="w-[15%] px-4 py-3">
+              <th scope="col" className="w-[14%] px-4 py-3">
                 <span className="sr-only">{t('columns.actions')}</span>
               </th>
             </tr>
@@ -64,8 +64,12 @@ export function ProjectMembersTable({
                     <span className="flex flex-wrap items-center gap-2">
                       {isImplicitAdminRow(row) ? (
                         <>
-                          <Badge variant="accent">{t('badges.admin')}</Badge>
-                          <Badge variant="neutral">{t('badges.companyAccess')}</Badge>
+                          <Badge variant="accent" className="px-2 text-xs">
+                            {t('badges.admin')}
+                          </Badge>
+                          <Badge variant="neutral" className="px-2 text-xs">
+                            {t('badges.companyAccess')}
+                          </Badge>
                         </>
                       ) : (
                         <Badge variant="neutral">{t('badges.assigned')}</Badge>

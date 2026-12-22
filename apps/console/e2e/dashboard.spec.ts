@@ -22,7 +22,10 @@ test.describe('account page', () => {
     await expect(page.getByText(demoUser.email).first()).toBeVisible();
     await expect(page.getByText(demoUser.id)).toBeVisible();
     await expect(page.getByText('Verificata il 4 marzo 2026')).toBeVisible();
-    await expect(page.getByText('Non attiva')).toBeVisible();
+    await expect(page.getByText('Amministrazione globale')).toHaveCount(0);
+    await expect(
+      page.getByText('Profilo autenticato e stato della sessione corrente.'),
+    ).toHaveCount(0);
   });
 
   test('renders unverified accounts with the global flag only', async ({ page }) => {
@@ -33,6 +36,34 @@ test.describe('account page', () => {
     await expect(page.getByText(unverifiedUser.name).first()).toBeVisible();
     await expect(page.getByText('Non verificata')).toBeVisible();
     await expect(page.getByText('Attiva').first()).toBeVisible();
+    await expect(page.getByText('Amministrazione globale', { exact: true })).toBeVisible();
+  });
+
+  test('shows the selected company admin role without claiming global administration', async ({
+    page,
+  }) => {
+    await mockAuthApi(page, {
+      requests: [],
+      user: demoUser,
+      management: { companies: [{ ...demoCompany, role: 'admin' }] },
+    });
+    await page.goto(`/console/account/?company=${demoCompany.id}`);
+    await expect(page.getByText('Amministrazione aziendale', { exact: true })).toBeVisible();
+    await expect(page.getByText(`Sei amministratore di ${demoCompany.name}.`)).toBeVisible();
+    const activeBadges = page.getByText('Attiva', { exact: true });
+    await expect(activeBadges).toHaveCount(2);
+    const verifiedColors = await page.getByText('Verificata', { exact: true }).evaluate((badge) => {
+      const { color, backgroundColor } = getComputedStyle(badge);
+      return [color, backgroundColor];
+    });
+    const activeColors = await activeBadges.evaluateAll((badges) =>
+      badges.map((badge) => {
+        const { color, backgroundColor } = getComputedStyle(badge);
+        return [color, backgroundColor];
+      }),
+    );
+    expect(activeColors).toEqual([verifiedColors, verifiedColors]);
+    await expect(page.getByText('Amministrazione globale')).toHaveCount(0);
   });
 
   test('keeps account data out of the static html shell', async ({ page, request }) => {
@@ -62,14 +93,12 @@ test.describe('management shell', () => {
     await page.goto('/console/dashboard/');
 
     await expect(page.getByRole('heading', { level: 1, name: 'Panoramica' })).toBeVisible();
-    await expect(page.getByText(demoProject.description ?? '')).toBeVisible();
+    await expect(page.getByText(demoProject.description ?? '')).toHaveCount(0);
     await expect(page.getByText('ID progetto')).toHaveCount(0);
     await expect(page.getByText(demoProject.id)).toHaveCount(0);
     await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
     await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
-    const breadcrumb = page.getByRole('navigation', { name: 'Contesto attivo' });
-    await expect(breadcrumb.getByText(demoCompany.name)).toBeVisible();
-    await expect(breadcrumb.getByText(demoProject.name)).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Contesto attivo' })).toHaveCount(0);
     await expect(page.getByText(demoCompany.id)).toHaveCount(0);
     const sidebar = page.getByRole('navigation', { name: 'Sezioni della console' });
     await expect(sidebar.getByRole('link', { name: 'Panoramica' })).toHaveAttribute(
@@ -159,12 +188,11 @@ test.describe('overview desktop layout', () => {
     await page.goto('/console/dashboard/');
 
     for (const label of [
-      'Spesa osservata',
-      'Invocazioni',
+      'Spesa',
+      'Chiamate AI',
       'Turni registrati',
-      'Costi media',
       'Risorse',
-      'Registrazioni recenti',
+      'Chiamate recenti',
     ]) {
       const block = page.getByText(label, { exact: true });
       await expect(block).toBeVisible();
@@ -172,6 +200,25 @@ test.describe('overview desktop layout', () => {
       expect((box?.y ?? Infinity) + (box?.height ?? Infinity)).toBeLessThanOrEqual(1000);
     }
   });
+});
+
+test('shows actual recent-call columns in the responsive overview without exposing events', async ({
+  page,
+}) => {
+  const requests: LoggedRequest[] = [];
+  await mockAuthApi(page, { requests, user: demoUser });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/console/dashboard/');
+  const calls = page.getByRole('region', { name: 'Chiamate recenti' });
+  await expect(calls.getByText('mistralai/mistral-5-flash')).toBeVisible();
+  await expect(calls.getByText('0,0007 €')).toBeVisible();
+  await expect(page.getByText('turn.completed')).toHaveCount(0);
+  expect(requestsTo(requests, '/recent-calls')[0]?.headers['x-envai-project-id']).toBe(
+    demoProject.id,
+  );
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
 });
 
 test('opens a resource from the full card target and retains the project scope', async ({

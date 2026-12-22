@@ -1,13 +1,11 @@
 import { readResource } from '@/lib/api/request';
 import { managementQueryKey, type TenancyScope } from '@/lib/tenancy/query-keys';
 import {
-  projectLogPageSchema,
+  recentCallsSchema,
   usageReportPageSchema,
-  type ProjectLogEntry,
+  type RecentCall,
   type UsageReportDay,
 } from './schemas';
-
-export const overviewLogsWindowDays = 7;
 
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 
@@ -27,10 +25,6 @@ export function overviewUsageQueryKey(scope: TenancyScope, from: string, to: str
   return managementQueryKey(scope, 'overview', 'usage', from, to);
 }
 
-export function overviewLogsQueryKey(scope: TenancyScope, from: string, to: string) {
-  return managementQueryKey(scope, 'overview', 'logs', from, to);
-}
-
 export function getProjectUsage(args: {
   projectId: string;
   from: string;
@@ -48,19 +42,19 @@ export function getProjectUsage(args: {
   }).then((page) => page.data);
 }
 
-export function getProjectLogs(args: {
+export function recentCallsQueryKey(scope: TenancyScope) {
+  return managementQueryKey(scope, 'overview', 'recent-calls');
+}
+
+export function getRecentCalls(args: {
   projectId: string;
-  from: string;
-  to: string;
-  perPage: number;
   signal?: AbortSignal;
-}): Promise<ProjectLogEntry[]> {
+}): Promise<RecentCall[]> {
   return readResource({
-    path: `/projects/${encodeURIComponent(args.projectId)}/logs`,
+    path: `/projects/${encodeURIComponent(args.projectId)}/recent-calls`,
     projectId: args.projectId,
-    params: { from: args.from, to: args.to, per_page: args.perPage },
     signal: args.signal,
-    schema: projectLogPageSchema,
-    envelope: 'raw',
-  }).then((page) => page.data);
+    schema: recentCallsSchema,
+    envelope: 'wrapped',
+  });
 }

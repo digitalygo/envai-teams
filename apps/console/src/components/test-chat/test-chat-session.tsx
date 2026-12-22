@@ -27,6 +27,7 @@ export function TestChatSession({
   const chat = useTestChat({ projectId, teamId, workspaceId, sessionIdentity });
   const closeChat = chat.close;
   const [draft, setDraft] = useState('');
+  const [anonymize, setAnonymize] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   useDraftGuard({
     dirty: chat.hasCredential || draft !== '',
@@ -35,6 +36,7 @@ export function TestChatSession({
   const close = useCallback(() => {
     closeChat();
     setDraft('');
+    setAnonymize(false);
     setConfirmClose(false);
   }, [closeChat]);
   useEffect(() => {
@@ -101,6 +103,13 @@ export function TestChatSession({
             canStop={chat.canStop}
             active={chat.isActive}
             pendingMessage={chat.pendingMessage}
+            pendingProtectedTurn={chat.pendingProtectedTurn}
+            canAnonymize={chat.canAnonymize}
+            anonymize={anonymize}
+            onAnonymizeChange={setAnonymize}
+            canReveal={chat.canReveal}
+            revealEpoch={chat.revealEpoch}
+            onRevealDictionary={chat.fetchTurnDictionary}
           />
         </>
       )}

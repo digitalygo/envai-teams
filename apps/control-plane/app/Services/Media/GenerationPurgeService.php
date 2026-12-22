@@ -7,9 +7,11 @@ namespace App\Services\Media;
 use App\Models\ImageGenerationRequestRecord;
 use App\Models\ImageUploadRecord;
 use App\Models\MediaStorageObject;
+use App\Services\AI\Enums\GenerationStatus;
 use App\Services\Billing\BillingLedger;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 use Throwable;
 
 final class GenerationPurgeService
@@ -21,11 +23,12 @@ final class GenerationPurgeService
         private readonly BillingLedger $billing,
     ) {}
 
-    public function purgeExpiredRequests(?int $limit = null): int
+    public function purgeExpiredRequests(?int $limit = null, ?string $projectId = null): int
     {
         $limit ??= self::DEFAULT_BATCH;
 
         $ids = ImageGenerationRequestRecord::query()
+            ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
             ->whereRaw('expires_at <= clock_timestamp()')
             ->orderBy('expires_at')
             ->limit($limit)
@@ -34,62 +37,72 @@ final class GenerationPurgeService
         $purged = 0;
 
         foreach ($ids as $id) {
-            $requestId = (string) $id;
-
-            $deleted = DB::transaction(function () use ($requestId): bool {
-                $request = ImageGenerationRequestRecord::query()
-                    ->select(['id', 'expires_at'])
-                    ->whereKey($requestId)
-                    ->whereRaw('expires_at <= clock_timestamp()')
-                    ->lockForUpdate()
-                    ->first();
-
-                if ($request === null) {
-                    return false;
-                }
-
-                if (Schema::hasTable('billing_reservations')) {
-                    $this->billing->absorbMediaGeneration((string) $request->getKey());
-                }
-
-                MediaStorageObject::query()
-                    ->where('request_id', (string) $request->getKey())
-                    ->where('delete_state', MediaObjectJournal::STATE_WRITTEN)
-                    ->update([
-                        'delete_state' => MediaObjectJournal::STATE_DELETE_PENDING,
-                        'reclaim_token' => null,
-                        'reclaim_expires_at' => null,
-                        'next_attempt_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-
-                ImageGenerationRequestRecord::query()
-                    ->whereKey($request->getKey())
-                    ->delete();
-
-                return true;
-            });
-
-            if (! $deleted) {
-                continue;
-            }
-
-            $purged++;
-
-            try {
-                $this->stagedUploads->deleteGenerationKey($requestId);
-            } catch (Throwable) {
+            if ($this->purgeExpiredRequest((string) $id, $projectId)) {
+                $purged++;
             }
         }
 
         return $purged;
     }
 
-    public function purgeExpiredUploads(?int $limit = null): int
+    public function purgeExpiredRequest(string $requestId, ?string $projectId = null): bool
+    {
+        return DB::transaction(function () use ($requestId, $projectId): bool {
+            $request = ImageGenerationRequestRecord::query()
+                ->select(['id', 'project_id', 'api_key_id', 'status', 'submitted_at', 'billing_contribution_provenance'])
+                ->whereKey($requestId)
+                ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
+                ->whereRaw('expires_at <= clock_timestamp()')
+                ->lockForUpdate()
+                ->first();
+
+            if ($request === null) {
+                return false;
+            }
+
+            if ($request->billing_contribution_provenance === null && $request->project_id && $request->api_key_id
+                && ($request->status !== GenerationStatus::Accepted || $request->submitted_at !== null)) {
+                app(MediaBillingAggregateService::class)->captureUnknown($request);
+            }
+
+            if (Schema::hasTable('billing_reservations')) {
+                $this->billing->absorbMediaGeneration($requestId);
+            }
+
+            ImageUploadRecord::query()->where('request_id', $requestId)->orderBy('id')->lockForUpdate()->get(['id']);
+
+            MediaStorageObject::query()
+                ->where('request_id', $requestId)
+                ->where('delete_state', MediaObjectJournal::STATE_WRITTEN)
+                ->update([
+                    'delete_state' => MediaObjectJournal::STATE_DELETE_PENDING,
+                    'reclaim_token' => null,
+                    'reclaim_expires_at' => null,
+                    'next_attempt_at' => DB::raw("date_trunc('second', clock_timestamp())"),
+                    'updated_at' => now(),
+                ]);
+
+            if (ImageGenerationRequestRecord::query()->whereKey($requestId)->delete() !== 1) {
+                throw new RuntimeException('media_graph_delete_failed');
+            }
+
+            DB::afterCommit(function () use ($requestId): void {
+                try {
+                    $this->stagedUploads->deleteGenerationKey($requestId);
+                } catch (Throwable) {
+                }
+            });
+
+            return true;
+        });
+    }
+
+    public function purgeExpiredUploads(?int $limit = null, ?string $projectId = null): int
     {
         $limit ??= self::DEFAULT_BATCH;
 
         $ids = ImageUploadRecord::query()
+            ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
             ->whereNull('request_id')
             ->whereRaw('expires_at <= clock_timestamp()')
             ->orderBy('expires_at')
@@ -101,10 +114,11 @@ final class GenerationPurgeService
         foreach ($ids as $id) {
             $uploadId = (string) $id;
 
-            $deleted = DB::transaction(function () use ($uploadId): bool {
+            $deleted = DB::transaction(function () use ($uploadId, $projectId): bool {
                 $upload = ImageUploadRecord::query()
                     ->select(['id', 'expires_at'])
                     ->whereKey($uploadId)
+                    ->when($projectId !== null, fn ($query) => $query->where('project_id', $projectId))
                     ->whereNull('request_id')
                     ->whereRaw('expires_at <= clock_timestamp()')
                     ->lockForUpdate()
@@ -122,7 +136,7 @@ final class GenerationPurgeService
                         'delete_state' => MediaObjectJournal::STATE_DELETE_PENDING,
                         'reclaim_token' => null,
                         'reclaim_expires_at' => null,
-                        'next_attempt_at' => now(),
+                        'next_attempt_at' => DB::raw("date_trunc('second', clock_timestamp())"),
                         'updated_at' => now(),
                     ]);
 
@@ -130,18 +144,18 @@ final class GenerationPurgeService
                     ->whereKey($upload->getKey())
                     ->delete();
 
+                DB::afterCommit(function () use ($uploadId): void {
+                    try {
+                        $this->stagedUploads->deleteStagingKey($uploadId);
+                    } catch (Throwable) {
+                    }
+                });
+
                 return true;
             });
 
-            if (! $deleted) {
-                continue;
-            }
-
-            $purged++;
-
-            try {
-                $this->stagedUploads->deleteStagingKey($uploadId);
-            } catch (Throwable) {
+            if ($deleted) {
+                $purged++;
             }
         }
 

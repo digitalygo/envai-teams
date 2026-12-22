@@ -296,7 +296,7 @@ func TestRunAggregatesToolUsage(t *testing.T) {
 
 	// The completion cost prices the flat per-tool-call charge plus the
 	// Sprite CPU/RAM runtime at the default Fly.io rates.
-	wantCost := 0.001 + float64(cpuMs)*(0.0385/3_600_000) + float64(ramGBMs)*(0.021875/3_600_000)
+	wantCost := float64(cpuMs)*(0.0385/3_600_000) + float64(ramGBMs)*(0.021875/3_600_000)
 	if math.Abs(completion.CostUSD-wantCost) > 1e-9 {
 		t.Errorf("completion.CostUSD = %v, want %v (tool call + sprite)", completion.CostUSD, wantCost)
 	}

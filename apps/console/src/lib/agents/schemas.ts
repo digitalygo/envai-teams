@@ -36,11 +36,81 @@ export const agentSchema = z.object({
 
 export type Agent = z.infer<typeof agentSchema>;
 
+const estimateAmountSchema = z.string().regex(/^[0-9]{1,18}(?:\.[0-9]{1,12})?$/);
+
+const modelCostPercentilesSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('insufficient_data') }),
+  z.object({
+    status: z.literal('available'),
+    p25: estimateAmountSchema,
+    p75: estimateAmountSchema,
+    p95: estimateAmountSchema,
+    band: z.enum(['low', 'medium', 'high', 'very_high']),
+  }),
+]);
+
+export const modelCostEstimateSchema = z.object({
+  currency: z.literal('EUR'),
+  aggregate: modelCostPercentilesSchema,
+  by_reasoning: z.record(z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), modelCostPercentilesSchema),
+});
+
+export type ModelCostEstimate = z.infer<typeof modelCostEstimateSchema>;
+
+const modelCacheReadSchema = z.object({
+  percentage: z.number().min(0).max(100),
+  measured_calls: z.number().int().positive(),
+  window_days: z.number().int().positive(),
+});
+
 export const modelCatalogEntrySchema = z.looseObject({
   id: z.string().min(1),
   type: z.string(),
   display_name: z.string().nullish(),
+  description: z.string().nullish().catch(null),
+  owned_by: z.string().nullish().catch(null),
+  created: z.number().int().nullish().catch(null),
+  selectable: z.boolean().nullish().catch(null),
+  context_length: z.number().int().positive().nullish().catch(null),
+  max_completion_tokens: z.number().int().positive().nullish().catch(null),
+  architecture: z
+    .object({
+      input_modalities: z.array(z.string()).nullish().catch(null),
+      output_modalities: z.array(z.string()).nullish().catch(null),
+    })
+    .nullish()
+    .catch(null),
+  supported_parameters: z.array(z.string()).nullish().catch(null),
+  catalog_pricing: z.record(z.string(), z.number().nonnegative()).nullish().catch(null),
+  routing_only: z.array(z.string()).nullish().catch(null),
+  open_weights: z.boolean().nullish().catch(null),
   deprecated: z.boolean().nullish(),
+  cost_estimate: modelCostEstimateSchema.nullish().catch(null),
+  observed_cache_read: modelCacheReadSchema.nullish().catch(null),
+  observed_providers: z.array(z.string()).nullish().catch(null),
+  observed_team_availability: z
+    .object({
+      percentage: z.number().min(0).max(100),
+      successful_calls: z.number().int().nonnegative(),
+      measured_calls: z.number().int().positive(),
+      window_days: z.number().int().positive(),
+    })
+    .refine(
+      ({ successful_calls, measured_calls, percentage }) =>
+        successful_calls <= measured_calls &&
+        Math.abs((successful_calls / measured_calls) * 100 - percentage) <= 0.010000000001,
+    )
+    .nullish()
+    .catch(null),
+  observed_team_performance: z
+    .object({
+      window_days: z.number().int().positive(),
+      measured_turns: z.number().int().positive(),
+      duration_p50_ms: z.number().positive(),
+      duration_p95_ms: z.number().positive(),
+    })
+    .nullish()
+    .catch(null),
 });
 
 export type ModelCatalogEntry = z.infer<typeof modelCatalogEntrySchema>;

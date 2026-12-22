@@ -122,6 +122,8 @@ test.describe('project overview reports', () => {
       usage?: unknown[];
       logs?: MockLogEntry[];
       logsStatus?: number;
+      recentStatus?: number;
+      noRecent?: boolean;
     },
   ) {
     await page.route(/\/api\/v1\/agents(\?.*)?$/, async (route) => {
@@ -136,6 +138,19 @@ test.describe('project overview reports', () => {
     await page.route(/\/api\/v1\/projects\/[^/]+\/usage(\?.*)?$/, async (route) => {
       await stubJson(route, 200, reportBody(fixtures.usage ?? [demoUsageDay()]));
     });
+    if (fixtures.recentStatus || fixtures.noRecent) {
+      await page.route(/\/api\/v1\/projects\/[^/]+\/recent-calls(\?.*)?$/, async (route) => {
+        await stubJson(
+          route,
+          fixtures.recentStatus ?? 200,
+          fixtures.noRecent
+            ? { data: [] }
+            : {
+                error: { type: 'server_error', message: 'down' },
+              },
+        );
+      });
+    }
     await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {
       const status = fixtures.logsStatus ?? 200;
       await stubJson(
@@ -148,7 +163,7 @@ test.describe('project overview reports', () => {
     });
   }
 
-  test('shows observed spend, invocations, turns, counts and recent logs', async ({ page }) => {
+  test('shows EUR spend, calls, turns, resource counts and recent calls', async ({ page }) => {
     await mockAuthApi(page, { requests: [], user: demoUser });
     await stubOverview(page, {
       agents: [demoAgent, demoAgentSecond, { ...demoAgent, id: 'agt_01j5demoagent00000000000c' }],
@@ -156,6 +171,7 @@ test.describe('project overview reports', () => {
       workspaces: [demoWorkspace],
       usage: [
         demoUsageDay({
+          customer_cost: { currency: 'EUR', amount: '0.11' },
           totals: [
             { currency: 'EUR', amount: '0.100000000000' },
             { currency: 'USD', amount: '1.250000000000' },
@@ -165,6 +181,7 @@ test.describe('project overview reports', () => {
           not_submitted_invocations: 1,
           completion_count: 4,
           media: {
+            customer_cost: { currency: 'EUR', amount: '2.2' },
             totals: [{ currency: 'USD', amount: '2.500000000000' }],
             priced_observations: 2,
             unknown_observations: 1,
@@ -181,14 +198,13 @@ test.describe('project overview reports', () => {
 
     await page.goto('/console/dashboard/');
 
-    await expect(page.getByText('Spesa osservata', { exact: true })).toBeVisible();
+    await expect(page.getByText('Spesa', { exact: true })).toBeVisible();
     await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
     await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
-    await expect(page.getByText('0.100000000000')).toBeVisible();
-    await expect(page.getByText('1.250000000000')).toBeVisible();
-    await expect(page.getByText('2.500000000000')).toBeVisible();
-    await expect(page.getByText('1 invocazione con costo sconosciuto')).toBeVisible();
-    await expect(page.getByText('1 invocazione non inviata al provider')).toBeVisible();
+    await expect(page.getByText('0,11', { exact: true })).toBeVisible();
+    await expect(page.getByText('1.250000000000')).toHaveCount(0);
+    await expect(page.getByText('2,2', { exact: true })).toBeVisible();
+    await expect(page.getByText(/costo sconosciuto/)).toHaveCount(0);
     await expect(page.getByText('1 osservazione media senza costo')).toBeVisible();
     await expect(page.getByText('1 osservazione media con valuta sconosciuta')).toBeVisible();
     await expect(page.getByText('8', { exact: true })).toBeVisible();
@@ -196,8 +212,8 @@ test.describe('project overview reports', () => {
     await expect(page.getByText('3', { exact: true })).toBeVisible();
     await expect(page.getByText('2', { exact: true })).toBeVisible();
     await expect(page.getByText('1', { exact: true })).toBeVisible();
-    await expect(page.getByText('turn.completed')).toBeVisible();
-    await expect(page.getByText('turn.control')).toBeVisible();
+    await expect(page.getByText('mistralai/mistral-5-flash')).toBeVisible();
+    await expect(page.getByText('turn.control')).toHaveCount(0);
   });
 
   test('keeps the resource counts while usage and logs report an empty day', async ({ page }) => {
@@ -206,6 +222,7 @@ test.describe('project overview reports', () => {
       agents: [demoAgent, demoAgentSecond, { ...demoAgent, id: 'agt_01j5demoagent00000000000c' }],
       usage: [demoUsageDay({ date: '2020-01-01', invocation_count: 0, completion_count: 0 })],
       logs: [],
+      noRecent: true,
     });
 
     await page.goto('/console/dashboard/');
@@ -213,17 +230,19 @@ test.describe('project overview reports', () => {
     await expect(
       page.getByText('Nessuna attività registrata oggi.', { exact: true }),
     ).toBeVisible();
-    await expect(page.getByText('Nessuna registrazione negli ultimi 7 giorni UTC.')).toBeVisible();
+    await expect(page.getByText('Nessuna chiamata recente con costo registrato.')).toBeVisible();
     await expect(page.getByText('3', { exact: true })).toBeVisible();
   });
 
-  test('keeps a failing logs read independent from the rest of the overview', async ({ page }) => {
+  test('keeps a failing recent calls read independent from the rest of the overview', async ({
+    page,
+  }) => {
     await mockAuthApi(page, { requests: [], user: demoUser });
-    await stubOverview(page, { logsStatus: 503 });
+    await stubOverview(page, { recentStatus: 503 });
 
     await page.goto('/console/dashboard/');
 
-    await expect(page.getByText('1.250000000000')).toBeVisible();
+    await expect(page.getByText('1,15', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Riprova' })).toBeVisible();
     await expect(page.getByText('turn.completed')).toHaveCount(0);
   });

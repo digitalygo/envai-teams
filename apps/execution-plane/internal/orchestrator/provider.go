@@ -10,17 +10,25 @@ import (
 )
 
 type Message struct {
-	Role       string
-	Content    string
-	Attachment bool
-	Files      []attachments.NativeFile
+	providerReasoning wireReasoningContinuation
+	Role              string
+	Content           string
+	Attachment        bool
+	Files             []attachments.NativeFile
 	// ToolCalls carries the assistant tool calls of this message: the
 	// provider wire format serializes them as tool_calls so a multi-turn
 	// tool loop keeps the provider's call ids stable across requests.
 	ToolCalls []ToolCall
 	// ToolCallID is the provider tool call id a role=tool message answers;
 	// the provider wire format serializes it as tool_call_id.
-	ToolCallID string
+	ToolCallID         string
+	approvedResultMark *approvedToolResultMark
+	wikiCorrelationID  string
+	// PIIPreparedTail is the length of the already-protected attachment frame
+	// appended by the chat runtime. It is never accepted on the client wire.
+	PIIPreparedTail       int  `json:"-"`
+	PIIPreparedToolResult bool `json:"-"` // Runtime-owned native metadata or an already-protected wiki read.
+	piiPrepared           bool
 	// Compact marks a system message that carries a compaction summary: it
 	// is persisted into chat_contexts as {role:"system", compact:true} and
 	// never appears in the provider wire format (openrouter.go serializes
@@ -29,15 +37,33 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID        string
-	Name      string
-	Arguments string
+	ID                string
+	Name              string
+	Arguments         string
+	approvedMark      *approvedToolCallMark
+	wikiCorrelationID string
+}
+
+type approvedToolCallMark struct {
+	projectID       string
+	turnID          string
+	correlationID   string
+	toolName        string
+	argumentsDigest [32]byte
+}
+
+type approvedToolResultMark struct {
+	projectID     string
+	turnID        string
+	correlationID string
+	toolName      string
 }
 
 type AssistantMessage struct {
-	Role      string
-	Content   string
-	ToolCalls []ToolCall
+	providerReasoning wireReasoningContinuation
+	Role              string
+	Content           string
+	ToolCalls         []ToolCall
 }
 
 type Tool struct {
@@ -57,14 +83,17 @@ type ProviderResponse struct {
 	CompletionTokens int
 	Model            string
 
-	CostUSD              float64
-	CostPresent          bool
-	ProviderCost         *string
-	RequestID            string
-	InvocationID         string
-	InputTokensObserved  *int
-	OutputTokensObserved *int
-	SettlementNotices    []billing.Notice
+	CostUSD                   float64
+	CostPresent               bool
+	ProviderCost              *string
+	RequestID                 string
+	servingProvider           string
+	InvocationID              string
+	InputTokensObserved       *int
+	OutputTokensObserved      *int
+	CachedReadTokensObserved  *int
+	CachedWriteTokensObserved *int
+	SettlementNotices         []billing.Notice
 }
 
 // Provider is the LLM contract consumed by the runtime loop.

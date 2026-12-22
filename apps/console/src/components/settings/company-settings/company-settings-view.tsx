@@ -7,7 +7,6 @@ import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { CompanyInvitationCreateAction } from '@/components/settings/company-settings/company-invitation-create-action';
 import { CompanyInvitationsManager } from '@/components/settings/company-settings/company-invitations-manager';
 import { CompanyMembersManager } from '@/components/settings/company-settings/company-members-manager';
-import { SettingsBreadcrumb } from '@/components/settings/settings-breadcrumb';
 import type { ApiError } from '@/lib/api/errors';
 import type { AuthUser } from '@/lib/auth/schemas';
 import { listCompanies } from '@/lib/tenancy/service';
@@ -138,9 +137,11 @@ export function CompanySettingsView({ user }: { user: AuthUser }) {
 
   return (
     <div className="flex flex-col gap-8">
-      <header className="flex flex-col gap-3">
+      <header>
         <div className="flex flex-wrap items-center gap-3">
-          <SettingsBreadcrumb section="company" />
+          <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
+            {t('title')}
+          </h1>
           <div className="ms-auto">
             <CompanyInvitationCreateAction
               key={`invitation-create:${user.id}:${context.companyId}`}
@@ -149,14 +150,6 @@ export function CompanySettingsView({ user }: { user: AuthUser }) {
               onCreated={() => setInvitationsPage(1)}
             />
           </div>
-        </div>
-        <div className="flex flex-col gap-1">
-          <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
-            {t('title')}
-          </h1>
-          <p className="text-base leading-relaxed text-ink-muted">
-            {t('description', { name: company.name })}
-          </p>
         </div>
       </header>
       <CompanyInvitationsManager

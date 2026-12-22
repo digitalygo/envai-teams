@@ -1,7 +1,7 @@
 'use client';
 
 import type { FormEvent } from 'react';
-import type { FileContentError, FilePathError } from '@/lib/filesystem/paths';
+import type { FileContentError, validateWorkspaceCreatePath } from '@/lib/filesystem/paths';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
@@ -15,13 +15,17 @@ export type CreateFileFormProps = {
   path: string;
   content: string;
   skillName: string;
+  skillDescription: string;
+  skillDescriptionError?: string;
+  skillFileHint?: string;
   skillPath: string | null;
-  pathError: FilePathError | null;
+  pathError: ReturnType<typeof validateWorkspaceCreatePath>;
   contentError: FileContentError | null;
   pending: boolean;
   onPathChange: (value: string) => void;
   onContentChange: (value: string) => void;
   onSkillNameChange: (value: string) => void;
+  onSkillDescriptionChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onCancel: () => void;
   labels: {
@@ -29,6 +33,8 @@ export type CreateFileFormProps = {
     description: string;
     path: string;
     skillName: string;
+    skillDescription: string;
+    skillDescriptionHint: string;
     content: string;
     template: string;
     submit: string;
@@ -45,6 +51,9 @@ export function CreateFileForm({
   path,
   content,
   skillName,
+  skillDescription,
+  skillDescriptionError,
+  skillFileHint,
   skillPath,
   pathError,
   contentError,
@@ -52,6 +61,7 @@ export function CreateFileForm({
   onPathChange,
   onContentChange,
   onSkillNameChange,
+  onSkillDescriptionChange,
   onSubmit,
   onCancel,
   labels,
@@ -109,6 +119,22 @@ export function CreateFileForm({
                   />
                 )}
               </Field>
+              <Field
+                id="new-skill-description"
+                label={labels.skillDescription}
+                hint={labels.skillDescriptionHint}
+                error={skillDescriptionError}
+              >
+                {(control) => (
+                  <Textarea
+                    {...control}
+                    value={skillDescription}
+                    onChange={(event) => onSkillDescriptionChange(event.currentTarget.value)}
+                    required
+                    rows={3}
+                  />
+                )}
+              </Field>
               {skillPath !== null && (
                 <p className="break-all text-sm text-ink-muted">{skillPath}</p>
               )}
@@ -124,7 +150,7 @@ export function CreateFileForm({
             </pre>
           )}
           {mode === 'file' && (
-            <Field id="new-file-content" label={labels.content}>
+            <Field id="new-file-content" label={labels.content} hint={skillFileHint}>
               {(control) => (
                 <Textarea
                   {...control}
@@ -143,7 +169,7 @@ export function CreateFileForm({
               {labels.invalidPath}
             </p>
           )}
-          {contentError !== null && (
+          {contentError !== null && skillDescriptionError === undefined && (
             <p role="alert" className="text-sm text-danger">
               {labels.invalidContent}
             </p>

@@ -21,6 +21,8 @@ type ModelSelectProps = {
   searchPlaceholder: string;
   emptyLabel: string;
   onChange: (id: string) => void;
+  allowCustomValue?: boolean;
+  formatCustomLabel?: (query: string) => string;
 };
 
 export function ModelSelect({
@@ -33,6 +35,8 @@ export function ModelSelect({
   searchPlaceholder,
   emptyLabel,
   onChange,
+  allowCustomValue = false,
+  formatCustomLabel,
 }: ModelSelectProps) {
   const listboxId = `${id}-listbox`;
   const rootRef = useRef<HTMLDivElement>(null);
@@ -46,11 +50,29 @@ export function ModelSelect({
   const selectedLabel = selectedOption === undefined ? '' : selectedOption.label;
 
   const visibleOptions = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return normalized === ''
-      ? [...options]
-      : options.filter((option) => option.label.toLowerCase().includes(normalized));
-  }, [options, query]);
+    const trimmed = query.trim();
+    const normalized = trimmed.toLowerCase();
+    const filtered =
+      normalized === ''
+        ? [...options]
+        : options.filter(
+            (option) =>
+              option.label.toLowerCase().includes(normalized) ||
+              option.id.toLowerCase().includes(normalized),
+          );
+    if (
+      allowCustomValue &&
+      trimmed !== '' &&
+      !options.some((option) => option.id.toLowerCase() === normalized)
+    ) {
+      filtered.push({
+        id: trimmed,
+        label: formatCustomLabel === undefined ? trimmed : formatCustomLabel(trimmed),
+        deprecated: false,
+      });
+    }
+    return filtered;
+  }, [allowCustomValue, formatCustomLabel, options, query]);
 
   const activeId =
     activeIndex >= 0 && activeIndex < visibleOptions.length

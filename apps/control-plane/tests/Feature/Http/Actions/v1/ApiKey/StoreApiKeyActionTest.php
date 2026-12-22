@@ -153,18 +153,26 @@ describe('Store ApiKey endpoint', function (): void {
         $payload = decodeJwtPayload($jwt);
         $expected = $before->timestamp + match ($preset) {
             '1h' => 3600,
+            '1d' => 86400,
+            '7d' => 7 * 86400,
             '30d' => 30 * 86400,
             '90d' => 90 * 86400,
+            '180d' => 180 * 86400,
             '1y' => 365 * 86400,
         };
 
         expect($payload['exp'])->toBeGreaterThanOrEqual($expected - 5);
         expect($payload['exp'])->toBeLessThanOrEqual($expected + 5);
-        expect($response->json('data.expires_at'))->not->toBeNull();
+        $stored = ApiKey::query()->where('project_id', $project->getKey())->sole();
+        expect($stored->expires_at?->timestamp)->toBe($payload['exp']);
+        expect(strtotime((string) $response->json('data.expires_at')))->toBe($payload['exp']);
     })->with([
         '1 hour' => ['1h'],
+        '1 day' => ['1d'],
+        '7 days' => ['7d'],
         '30 days' => ['30d'],
         '90 days' => ['90d'],
+        '180 days' => ['180d'],
         '1 year' => ['1y'],
     ]);
 

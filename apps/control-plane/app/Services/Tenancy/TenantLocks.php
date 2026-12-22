@@ -124,6 +124,15 @@ final class TenantLocks
         return $this->lockLiveParent($projectId, null);
     }
 
+    public function lockLiveMediaProject(string $projectId): bool
+    {
+        $companyId = DB::table('projects')->where('id', $projectId)->value('company_id');
+
+        return $companyId !== null
+            && DB::table('companies')->where('id', $companyId)->whereNull('deleted_at')->sharedLock()->first(['id']) !== null
+            && DB::table('projects')->where('id', $projectId)->where('company_id', $companyId)->whereNull('deleted_at')->sharedLock()->first(['id']) !== null;
+    }
+
     public function lockLiveWorkspaceForContent(string $projectId, string $workspaceId, bool $lock = true): bool
     {
         if (! $lock) {
@@ -169,6 +178,11 @@ final class TenantLocks
         }
 
         return DB::select($sql, [$apiKeyId, $projectId]) !== [];
+    }
+
+    public function lockLiveApiKeyExclusiveForContent(string $projectId, string $apiKeyId): bool
+    {
+        return DB::select('SELECT id FROM api_keys WHERE id = ? AND project_id = ? FOR UPDATE', [$apiKeyId, $projectId]) !== [];
     }
 
     private function liveWorkspaceExists(string $projectId, string $workspaceId): bool

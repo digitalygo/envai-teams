@@ -26,7 +26,7 @@ final class ReportWindow
             ]);
         }
 
-        $maximum = max(1, (int) config('envai.reporting.max_days', 90));
+        $maximum = max(1, (int) config('envai.reporting.max_days', 365));
 
         if ($from->diffInDays($to) + 1 > $maximum) {
             throw ValidationException::withMessages([
@@ -44,8 +44,8 @@ final class ReportWindow
 
     public static function perPage(Collection $data, ?int $maximum = null): int
     {
-        $maximum ??= (int) config('envai.reporting.max_per_page', 90);
+        $maximum ??= (int) config('envai.reporting.max_per_page', 200);
 
-        return min($maximum, max(1, (int) ($data->get('per_page') ?? config('envai.reporting.per_page', 31))));
+        return min($maximum, max(1, (int) ($data->get('per_page') ?? config('envai.reporting.per_page', 100))));
     }
 }

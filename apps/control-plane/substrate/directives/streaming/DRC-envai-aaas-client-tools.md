@@ -14,6 +14,8 @@ Ownership authority: [Company and project tenancy directive](../auth/DRC-envai-c
 
 The signature reuses the existing JWKS infrastructure: the execution plane signs every `agent.tool.request` payload with the same Ed25519 key that signs API key JWTs, the client verifies with the public key from `/.well-known/jwks.json`, and `kid` enables key rotation without breaking running clients.
 
+To bind foreground ATP v3 tool requests to a specific chat and turn without breaking existing consumers, new signing-enabled foreground ATP v3 `agent.tool.request` events (including privacy-protected `anonymize: true` turns) preserve the legacy `signature: { alg, kid, sig }` block and add an optional nested `signature.scoped: { version: 1, kid, sig }` block. Other auth and streaming directives remain unchanged except for this additive signature scope, and client expectations for organization access and orchestration are untouched. This directive specifies the design for implementation and makes no claim that scoped verification is deployed, released, or implemented in SDK verifiers across repositories.
+
 ## Actors and roles
 
 - **Execution plane gateway**: signs every `agent.tool.request` before emitting it on the stream. Validates `tool-output` calls for idempotency and timeout.
@@ -25,13 +27,21 @@ The signature reuses the existing JWKS infrastructure: the execution plane signs
 
 ### Signature scheme
 
-The execution plane signs a canonical representation of the tool request:
+The execution plane preserves the legacy signature over a canonical representation of the tool request:
 
 ```text
 canonical = tool_call_id || "\n" || tool_name || "\n" || canonical_json(arguments)
 ```
 
 Where `canonical_json` is the JSON serialization of `arguments` with sorted keys, no whitespace outside strings, and `/` unescaped, matching RFC 8785 (JSON Canonicalization Scheme). The signature covers the Ed25519 signature of `canonical` encoded as unpadded base64url.
+
+For new signing-enabled foreground ATP v3 `agent.tool.request` events (including privacy-protected `anonymize: true` turns), the execution plane also attaches an optional nested `signature.scoped` object using the same Ed25519 key family:
+
+```text
+scoped_canonical = "envai-teams:client-tool:scope:v1\n" || chat_id || "\n" || turn_id || "\n" || call_id || "\n" || tool_name || "\n" || canonical_json(arguments)
+```
+
+Where `chat_id` and `turn_id` are the authoritative ATP v3 envelope `chat_id` and `turn_id` values, `canonical_json(arguments)` is RFC 8785, and there is no trailing newline.
 
 `agent.tool.request` carries the signature inline:
 
@@ -44,7 +54,12 @@ Where `canonical_json` is the JSON serialization of `arguments` with sorted keys
   "signature": {
     "alg": "EdDSA",
     "kid": "sig_01j5...",
-    "sig": "base64url_no_padding..."
+    "sig": "base64url_no_padding...",
+    "scoped": {
+      "version": 1,
+      "kid": "sig_01j5...",
+      "sig": "base64url_no_padding..."
+    }
   }
 }
 ```
@@ -55,11 +70,21 @@ Where `canonical_json` is the JSON serialization of `arguments` with sorted keys
 - `args`: JSON object with the tool arguments.
 - `signature.alg`: always `EdDSA`.
 - `signature.kid`: key id matching a key in `/.well-known/jwks.json`. The client fetches JWKS once and caches it, re-fetching only on an unknown `kid`.
-- `signature.sig`: unpadded base64url Ed25519 signature over the canonical payload.
+- `signature.sig`: unpadded base64url Ed25519 signature over the legacy canonical payload.
+- `signature.scoped` (optional, additive): present on new signing-enabled foreground ATP v3 `agent.tool.request` events (including protected `anonymize: true` turns). Contains `version` (`1`), `kid` (matching `/.well-known/jwks.json`), and `sig` (unpadded base64url Ed25519 signature over `scoped_canonical`).
+
+Capability discovery on `GET /api/v1/atp/v3/capabilities` advertises `client_tool_scope_signature_v1` in `features` when scoped signing is configured. Consumers that support additive fields and do not enforce scoped verification continue to read `signature: { alg, kid, sig }` unchanged.
+
+Scope exclusions:
+
+- **Detached task wrappers (`task.event`)**: detached tasks have no foreground `turn_id` (envelope `turn_id` is `null`), so wrapped `agent.tool.request` events are explicitly outside the scope of `signature.scoped` and retain separate legacy signature behavior (`signature: { alg, kid, sig }` only).
+- **Historical events and frozen ATP v2**: historical events emitted without `signature.scoped` and frozen ATP v2 / existing legacy signatures remain unchanged.
 
 No shared secret exists between server and client: the client needs only the public JWKS endpoint, which is unauthenticated.
 
 ### Verification (client side)
+
+Legacy verification (for non-strict consumers, historical events, or detached task wrappers):
 
 1. Receive `agent.tool.request`.
 2. Fetch `/.well-known/jwks.json` (cached; re-fetch only on cache miss for `kid`).
@@ -68,7 +93,17 @@ No shared secret exists between server and client: the client needs only the pub
 5. Verify `signature.sig` against the canonical payload with the public key.
 6. Reject the request (do not execute) if verification fails.
 
-The SDK performs all six steps transparently and throws a typed `SignatureVerificationError` on failure.
+Strict recipient verification (for foreground ATP v3 recipients requiring scoped proof):
+
+1. Require `signature.scoped` to be present on the `agent.tool.request` event; do not fall back to the legacy `signature` when `signature.scoped` is missing.
+2. Validate `signature.scoped.version === 1`.
+3. Fetch `/.well-known/jwks.json` (cached; re-fetch only on cache miss for `signature.scoped.kid`) and extract the Ed25519 public key for `signature.scoped.kid`.
+4. Build `scoped_canonical` from `"envai-teams:client-tool:scope:v1\n"`, the authoritative envelope `chat_id`, `turn_id`, `call_id`, `tool_name`, and `canonical_json(args)` per RFC 8785.
+5. Verify `signature.scoped.sig` against `scoped_canonical` with the public key.
+6. Match both the authoritative envelope `chat_id` and `turn_id` against the expected local chat and turn context before resolving or executing the tool.
+7. Reject the request immediately (do not execute and do not fall back to the legacy signature) if any check fails. Verification errors and logs must never disclose raw `args` or signing keys.
+
+The SDK contract targets encapsulating these verification steps and throwing a typed `SignatureVerificationError` on failure.
 
 ### Tool timeout
 
@@ -194,7 +229,7 @@ verifyToolRequest(event: AgentToolRequest, jwksUrl: string): VerifiedToolRequest
 resolveToolOutput(chatId: string, callId: string, output: object, isError: boolean): Promise<void>
 ```
 
-`verifyToolRequest` fetches JWKS on first call (cached in memory), verifies the signature, and returns the verified request or throws `SignatureVerificationError`. `resolveToolOutput` POSTs to the gateway and handles 409 idempotency responses transparently.
+`verifyToolRequest` fetches JWKS on first call (cached in memory), verifies the signature (including `signature.scoped` when required by strict verification), and returns the verified request or throws `SignatureVerificationError` without exposing raw `args` or signing keys. `resolveToolOutput` POSTs to the gateway and handles 409 idempotency responses transparently. This contract does not claim that SDK verifiers are already implemented or released across all repositories.
 
 SDKs are published as:
 
@@ -216,7 +251,7 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 | `call_id` on `tool-output` | Yes | Tool call being resolved |
 | `output` on `tool-output` | Yes | Result as JSON string |
 | `is_error` on `tool-output` | No | Whether the client failed to execute, optional (default false) |
-| `signature` on `agent.tool.request` | Yes | EdDSA signature for client verification |
+| `signature` on `agent.tool.request` | Yes | EdDSA signature (`alg`, `kid`, `sig`) for client verification, with optional nested `scoped` (`{ version: 1, kid, sig }`) on new signing-enabled foreground ATP v3 turns |
 
 | Output | Nullable | Description |
 | --- | --- | --- |
@@ -226,7 +261,7 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 
 ## Edge and failure cases
 
-- **Signature mismatch**: the client must reject the request and not execute. No server-side action: the client simply never calls `tool-output`.
+- **Signature mismatch or missing/invalid `signature.scoped`**: the client must reject the request and not execute. Strict recipients must not fall back to the legacy signature when `signature.scoped` is missing, has an unsupported `version`, fails cryptographic verification, or mismatches expected local `chat_id` or `turn_id`. No server-side action: the client simply never calls `tool-output`. Errors and logs must not disclose raw `args` or signing keys.
 - **Unknown `kid`**: the client re-fetches JWKS. If the key is not found, the request is rejected.
 - **Tool timeout**: the gateway emits `agent.tool.result` with `is_error: true` and code `tool_timeout`. The branch resumes with the error.
 - **Duplicate `call_id`**: `409 Conflict` with code `tool_already_resolved` if the tool is still pending, `tool_timed_out` if it already expired.
@@ -238,14 +273,25 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - **Tool registration is project-scoped.** A client tool is registered once per project and matched to agents by name through `agent_definition.external_tools_enabled`. No separate per-agent registration; one registry is shared across all workspaces of the project. User-scoped registries are no longer normative.
 - **Workspace and chat isolation is unaffected.** The project-level tool registry does not change which workspace a chat belongs to or who may access it; it only changes where client tool definitions live and how they are matched.
 - **`agent_definition.external_tools_enabled` is the sole authorization.** If a tool name is in the list, the agent can call it (subject to registration in that same project). No further derived restrictions: client tools are either present or not. Derived permissions restrict only built-in capabilities.
-- The signature covers `call_id`, `tool_name`, and `args` only. The client is identified by the project key JWT on the `tool-output` call, not in the signature. A key of the same project other than the turn key may resolve a tool output, and the action key is recorded separately without rewriting the turn attribution.
+- Legacy `signature` covers `call_id`, `tool_name`, and `args` only. Optional `signature.scoped` additionally binds the authoritative envelope `chat_id` and `turn_id` for new signing-enabled foreground ATP v3 `agent.tool.request` events (including protected `anonymize: true` turns). The client is still identified by the project key JWT on the `tool-output` call, not in the signature. A key of the same project other than the turn key may resolve a tool output, and the action key is recorded separately without rewriting the turn attribution.
+- Detached task wrappers (`task.event` wrapping `agent.tool.request`) have no foreground `turn_id` (`turn_id` is `null`), are explicitly outside the scope of `signature.scoped`, and retain separate legacy signature behavior.
+- Frozen ATP v2 and historical legacy signatures remain unchanged.
+- No additional permissions, no database schema migration, and no separate signing keypair are introduced for scoped tool signatures.
+- Error disclosure: verification failures and diagnostics must not include raw `args` or signing keys.
 - The native `cron` tool is not a client tool: it is never registered through `POST /api/v1/tools`, its name is reserved, and exposure and dispatch are gated by `tools_enabled` plus derived native permissions. It grants no direct SQL access.
 - The execution plane signs with its own Ed25519 key, the same key that signs API key JWTs. No separate signing keypair for tool requests.
 - No shared secret or HMAC: the client verifies with public JWKS only.
+- Existing auth and streaming directives are not overridden except for this additive signature scope, and client expectations for organization access and orchestration remain untouched.
+- This directive defines the design for implementation and does not claim production deployment, release, or cross-repo SDK verifier implementation.
 
 ## Acceptance criteria
 
 - [ ] `agent.tool.request` carries a valid EdDSA `signature` block with `alg`, `kid`, and unpadded base64url `sig`.
+- [ ] New signing-enabled foreground ATP v3 `agent.tool.request` events (including `anonymize: true` turns) preserve legacy `signature` and include `signature.scoped` (`{ version: 1, kid, sig }`) signed over `envai-teams:client-tool:scope:v1\n<chat_id>\n<turn_id>\n<call_id>\n<tool_name>\n<rfc8785_args>`.
+- [ ] `GET /api/v1/atp/v3/capabilities` advertises `client_tool_scope_signature_v1` in `features` when configured.
+- [ ] Strict recipients require `signature.scoped`, validate `version: 1`, verify the Ed25519 signature, and match both envelope `chat_id` and `turn_id` to expected local context before resolving or executing, with no fallback on missing or invalid proof.
+- [ ] Detached task wrappers (`task.event` with `turn_id: null`), historical events, and frozen ATP v2 remain unchanged without `signature.scoped`.
+- [ ] Error handling and diagnostics do not disclose raw `args` or signing keys, and no new permissions, schema migrations, or signing keypairs are added.
 - [ ] The canonical payload is `call_id + "\n" + tool_name + "\n" + canonical_json(args)` with RFC 8785 canonicalization.
 - [ ] A client SDK can verify the signature with the public key from `/.well-known/jwks.json`.
 - [ ] `POST /api/v1/chats/{chat_id}/tool-output` is idempotent by `call_id`: success answers `204`, duplicate calls return `409`.

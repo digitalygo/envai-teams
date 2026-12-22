@@ -226,6 +226,45 @@ func TestPGUsageNoCallCompletionKeepsProofWithoutCostObservation(t *testing.T) {
 	}
 }
 
+func TestPGUsageBillingDenialDoesNotAffectProviderCosts(t *testing.T) {
+	pool, scope := usageDB(t)
+	ctx := WithScope(context.Background(), scope)
+	recorder := &PGRecorder{DB: pool}
+
+	denied, err := Prepare(ctx, recorder, "sprites", "fixture", "sprite_session", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	priced, err := Prepare(ctx, recorder, "openrouter", "fixture", "model", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = recorder.CloseScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	observation := Observation{Status: "failed", ErrorCode: ErrorCodeBillingDenied, BillingDeniedBeforeSubmission: true, FinishedAt: time.Now().UTC()}
+	for range 2 {
+		if err = recorder.Finish(ctx, denied, observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var status, code string
+	var marked bool
+	var count int
+	if err = pool.QueryRow(ctx, `SELECT status,error_code,(metadata->'billing_denied_before_submission')::boolean,(SELECT count(*) FROM usage_cost_observations WHERE invocation_id=$1) FROM ai_invocations WHERE id=$1`, denied.ID).Scan(&status, &code, &marked, &count); err != nil || status != "failed" || code != ErrorCodeBillingDenied || !marked || count != 0 {
+		t.Fatalf("durable failed audit status=%s code=%s marker=%t cost_rows=%d error=%v", status, code, marked, count, err)
+	}
+
+	amount := "0.001230000000"
+	if err = Complete(ctx, recorder, priced, Observation{Status: "completed", RequestID: "req-provider", Cost: &amount, Currency: "USD"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := recorder.Summary(ctx, scope)
+	if err != nil || result.Status != "complete" || result.ScopeStatus != "closed" || result.InvocationCount != 1 || result.PendingInvocationCount != 0 || len(result.Totals) != 1 || result.Totals[0].Amount != amount {
+		t.Fatalf("billing refusal affected provider cost summary: %+v error=%v", result, err)
+	}
+}
+
 func pointerToString(value string) *string {
 	return &value
 }

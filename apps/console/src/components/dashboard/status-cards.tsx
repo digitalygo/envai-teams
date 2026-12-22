@@ -13,7 +13,7 @@ type StatusCardProps = {
   title: string;
   badge: {
     label: string;
-    variant: 'success' | 'neutral' | 'accent';
+    variant: 'success' | 'neutral';
     icon: LucideIcon;
   };
   hint: string;
@@ -44,14 +44,26 @@ function StatusCard({ icon: Icon, title, badge, hint }: StatusCardProps) {
 
 type StatusCardsProps = {
   user: AuthUser;
+  companyAdminName: string | null;
 };
 
-export function StatusCards({ user }: StatusCardsProps) {
+export function StatusCards({ user, companyAdminName }: StatusCardsProps) {
   const t = useTranslations('dashboard');
   const verifiedOn = user.email_verified ? formatDate(user.email_verified_at ?? '') : null;
 
+  const adminKind = user.is_super_admin
+    ? 'globalAdmin'
+    : companyAdminName !== null
+      ? 'companyAdmin'
+      : null;
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div
+      className={
+        adminKind !== null
+          ? 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'
+          : 'grid gap-4 sm:grid-cols-2'
+      }
+    >
       <StatusCard
         icon={Mail}
         title={t('status.emailVerification.title')}
@@ -76,18 +88,18 @@ export function StatusCards({ user }: StatusCardsProps) {
         badge={{ label: t('status.session.active'), variant: 'success', icon: CircleCheck }}
         hint={t('status.session.hint')}
       />
-      <StatusCard
-        icon={KeyRound}
-        title={t('status.globalAdmin.title')}
-        badge={{
-          label: user.is_super_admin
-            ? t('status.globalAdmin.active')
-            : t('status.globalAdmin.inactive'),
-          variant: user.is_super_admin ? 'accent' : 'neutral',
-          icon: user.is_super_admin ? CircleCheck : Circle,
-        }}
-        hint={t('status.globalAdmin.hint')}
-      />
+      {adminKind !== null && (
+        <StatusCard
+          icon={KeyRound}
+          title={t(`status.${adminKind}.title`)}
+          badge={{ label: t(`status.${adminKind}.active`), variant: 'success', icon: CircleCheck }}
+          hint={
+            adminKind === 'globalAdmin'
+              ? t('status.globalAdmin.hint')
+              : t('status.companyAdmin.hint', { company: companyAdminName ?? '' })
+          }
+        />
+      )}
     </div>
   );
 }

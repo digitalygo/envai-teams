@@ -33,8 +33,9 @@ import {
   projectSkillsQueryKey,
   updateProjectSkill,
 } from '@/lib/skills/service';
+import { containsSkillDescriptionText } from '@/lib/skills/description';
 import type { ProjectSkill } from '@/lib/skills/schemas';
-import type { ApiError } from '@/lib/api/errors';
+import { ApiError } from '@/lib/api/errors';
 import type { TenancyScope } from '@/lib/tenancy/query-keys';
 import { useDraftGuard, useProjectContext } from '@/lib/tenancy/project-context';
 import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
@@ -158,6 +159,12 @@ function ProjectSkillEditorForm({
             skillId: variables.skillId,
             body: variables.body,
           });
+      if (
+        variables.body.description !== undefined &&
+        saved.description !== variables.body.description
+      ) {
+        throw new ApiError('server');
+      }
       return { skill: saved, scope: variables.scope, creating: variables.creating };
     },
     onSuccess: ({ skill: saved, scope: scopeSnapshot, creating }) => {
@@ -219,6 +226,10 @@ function ProjectSkillEditorForm({
         return t('editor.errors.nameInvalid');
       case 'nameReserved':
         return t('editor.errors.nameReserved');
+      case 'descriptionRequired':
+        return t('editor.errors.descriptionRequired');
+      case 'descriptionContainsNull':
+        return t('editor.errors.descriptionContainsNull');
       case 'descriptionTooLong':
         return t('editor.errors.descriptionTooLong');
       case 'contentRequired':
@@ -274,7 +285,11 @@ function ProjectSkillEditorForm({
       const firstIssue = currentIssues[0];
       if (firstIssue === 'nameInvalid' || firstIssue === 'nameReserved') {
         nameRef.current?.focus();
-      } else if (firstIssue === 'descriptionTooLong') {
+      } else if (
+        firstIssue === 'descriptionRequired' ||
+        firstIssue === 'descriptionContainsNull' ||
+        firstIssue === 'descriptionTooLong'
+      ) {
         descriptionRef.current?.focus();
       } else {
         contentRef.current?.focus();
@@ -354,9 +369,9 @@ function ProjectSkillEditorForm({
         </p>
       )}
 
-      {noChangesNotice && (
+      {(noChangesNotice || saveMutation.isSuccess) && (
         <p role="status" className="text-sm text-ink-muted">
-          {t('editor.noChanges')}
+          {t(noChangesNotice ? 'editor.noChanges' : 'editor.saved')}
         </p>
       )}
 
@@ -383,12 +398,22 @@ function ProjectSkillEditorForm({
             id="project-skill-description"
             label={t('editor.description')}
             hint={t('editor.descriptionHint')}
-            error={fieldError('description', 'descriptionTooLong')}
+            error={
+              localError('descriptionRequired') ??
+              localError('descriptionContainsNull') ??
+              fieldError('description', 'descriptionTooLong') ??
+              (skill !== undefined &&
+              !containsSkillDescriptionText(skill.description ?? '') &&
+              !containsSkillDescriptionText(state.description)
+                ? t('editor.errors.descriptionRequired')
+                : undefined)
+            }
           >
             {(control) => (
               <Textarea
                 {...control}
                 ref={descriptionRef}
+                aria-required="true"
                 rows={3}
                 value={state.description}
                 onChange={(event) => patch({ description: event.target.value })}

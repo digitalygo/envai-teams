@@ -54,6 +54,50 @@ final class FakeFilesystemClient
         return $this->parseEntries($envelope['response']);
     }
 
+    /**
+     * @return list<string>
+     */
+    public function listWorkspaceRootForCleanup(string $workspaceId): array
+    {
+        $path = $this->mapPath('ls', $workspaceId, '/');
+        $envelope = $this->command('ls', ['path' => $path]);
+        $response = $envelope['response'];
+
+        if ($envelope['truncated']) {
+            $this->fail('ls', FakeFilesystemFailure::Truncated);
+        }
+
+        if ($response === "ls: cannot access '{$path}': No such file or directory") {
+            $this->fail('ls', FakeFilesystemFailure::NotFound);
+        }
+
+        if ($response === '') {
+            return [];
+        }
+
+        $names = explode("\n", $response);
+
+        foreach ($names as $name) {
+            if (
+                $name === ''
+                || trim($name) === ''
+                || $name === '.'
+                || str_contains($name, '..')
+                || str_contains($name, '/')
+                || str_contains($name, '\\')
+                || preg_match('/[\x00-\x1f\x7f]/', $name) === 1
+            ) {
+                $this->fail('ls', FakeFilesystemFailure::MalformedResponse);
+            }
+        }
+
+        if (count($names) !== count(array_unique($names, SORT_STRING))) {
+            $this->fail('ls', FakeFilesystemFailure::MalformedResponse);
+        }
+
+        return $names;
+    }
+
     public function readFile(string $workspaceId, string $path): FakeFilesystemReadResultData
     {
         $envelope = $this->command('read_file', [
@@ -82,6 +126,14 @@ final class FakeFilesystemClient
             'path' => $this->mapPath('rm', $workspaceId, $path),
             'recursive' => $recursive,
         ]);
+
+        if ($envelope['truncated']) {
+            $this->fail('rm', FakeFilesystemFailure::Truncated);
+        }
+
+        if ($path === '/' && $recursive && $envelope['response'] === 'managed namespace access denied') {
+            $this->fail('rm', FakeFilesystemFailure::ManagedNamespace);
+        }
 
         $this->assertMutationResponse('rm', $envelope);
     }

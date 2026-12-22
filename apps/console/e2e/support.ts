@@ -72,6 +72,7 @@ export type MockMoney = { currency: string; amount: string };
 
 export type MockUsageDay = {
   date: string;
+  customer_cost?: MockMoney | null;
   totals: MockMoney[];
   invocation_count: number;
   unknown_invocations: number;
@@ -79,6 +80,7 @@ export type MockUsageDay = {
   completion_count: number;
   by_api_key: unknown[];
   media: {
+    customer_cost?: MockMoney | null;
     totals: MockMoney[];
     priced_observations: number;
     unknown_observations: number;
@@ -287,7 +289,12 @@ export function createdApiKeyPayload(
     created_by_user_id: demoUser.id,
     name: typeof input.name === 'string' ? input.name : '',
     scopes: ['completions:write'],
-    expires_at: input.expires_at === 'never' ? null : '2026-11-22T09:00:00.000000Z',
+    expires_at:
+      input.expires_at === 'never'
+        ? null
+        : input.expires_at === '1h'
+          ? new Date(Date.now() + 3_600_000).toISOString()
+          : '2099-01-01T00:00:00.000000Z',
     revoked_at: null,
     created_at: '2026-10-23T08:00:00.000000Z',
     token: syntheticE2eToken,
@@ -310,6 +317,7 @@ function apiKeyMetadata(created: MockApiKey & { token: string }): MockApiKey {
 export function demoUsageDay(overrides: Partial<MockUsageDay> = {}): MockUsageDay {
   return {
     date: utcToday(),
+    customer_cost: { currency: 'EUR', amount: '1.15' },
     totals: [{ currency: 'USD', amount: '1.250000000000' }],
     invocation_count: 3,
     unknown_invocations: 1,
@@ -536,6 +544,29 @@ export async function mockManagementApi(
       logRequest(route.request(), requests);
     }
     await fulfill(route, { status: 200, body: reportEnvelope([demoUsageDay()]) });
+  });
+
+  await page.route(/\/api\/v1\/projects\/[^/]+\/recent-calls(\?.*)?$/, async (route) => {
+    if (requests !== undefined) {
+      logRequest(route.request(), requests);
+    }
+    await fulfill(route, {
+      status: 200,
+      body: {
+        data: [
+          {
+            id: 'ainv_demo',
+            started_at: '2026-03-08T10:15:00Z',
+            model: 'mistralai/mistral-5-flash',
+            provider: 'openrouter',
+            input_tokens: 1200,
+            output_tokens: 42,
+            cost: { amount: '0.000768150000', currency: 'USD' },
+            customer_cost: { amount: '0.0007', currency: 'EUR' },
+          },
+        ],
+      },
+    });
   });
 
   await page.route(/\/api\/v1\/projects\/[^/]+\/logs(\?.*)?$/, async (route) => {

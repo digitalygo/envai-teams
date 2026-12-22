@@ -1,0 +1,8 @@
+{
+  "chat_id": "cht_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "turn_id": "cmpl_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "dictionary_delta": {
+    "[EMAIL_1]": "alice@example.test"
+  },
+  "dictionary_revision": 2
+}

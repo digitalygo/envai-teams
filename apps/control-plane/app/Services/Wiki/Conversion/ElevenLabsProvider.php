@@ -9,6 +9,10 @@ use Illuminate\Support\Facades\Http;
 
 final class ElevenLabsProvider
 {
+    public const MODEL = 'scribe_v3';
+
+    public const LEGACY_MODEL = 'scribe_v2';
+
     public function assertConfigured(): void
     {
         foreach (['api_key', 'webhook_id', 'webhook_secret', 'account_id'] as $key) {
@@ -20,25 +24,25 @@ final class ElevenLabsProvider
 
     public function assertWithinLimits(ConvertedDocument $audio): void
     {
-        $maximumBytes = (int) config('wiki_conversion.elevenlabs.max_audio_bytes', 1000000000);
+        $maximumBytes = (int) config('wiki_conversion.elevenlabs.max_audio_bytes', SourceUploadLimits::TRANSCRIPTION_BYTES);
         $maximumSeconds = (float) config('wiki_conversion.elevenlabs.max_audio_seconds', 36000);
         if ($maximumBytes <= 0 || $maximumSeconds <= 0 || $audio->bytes() > $maximumBytes || (float) ($audio->metadata['duration_seconds'] ?? INF) > $maximumSeconds) {
             throw new ConversionException('provider_limit_exceeded', true);
         }
     }
 
-    public function submit(ConvertedDocument $audio, array $correlation): array
+    public function submit(ConvertedDocument $audio, array $correlation, string $model = self::MODEL): array
     {
         $this->assertConfigured();
         $this->assertWithinLimits($audio);
         $stream = fopen($audio->path, 'rb');
         try {
             $response = Http::withHeaders(['xi-api-key' => (string) config('wiki_conversion.elevenlabs.api_key')])
-                ->acceptJson()->connectTimeout(15)->timeout(300)
+                ->acceptJson()->connectTimeout(15)->timeout($audio->bytes() > SourceUploadLimits::STANDARD_BYTES ? 540 : 300)
                 ->withOptions(['allow_redirects' => false, 'stream' => true])
                 ->attach('file', $stream, $audio->metadata['media_type'] === 'audio/mpeg' ? 'audio.mp3' : 'audio.flac', ['Content-Type' => $audio->metadata['media_type']])
                 ->post('https://api.elevenlabs.io/v1/speech-to-text?enable_logging='.(config('wiki_conversion.elevenlabs.enable_logging', true) ? 'true' : 'false'), [
-                    'model_id' => 'scribe_v2',
+                    'model_id' => $model,
                     'webhook' => 'true',
                     'webhook_id' => (string) config('wiki_conversion.elevenlabs.webhook_id'),
                     'webhook_metadata' => json_encode($correlation, JSON_THROW_ON_ERROR),

@@ -54,9 +54,13 @@ describe('Delete Project endpoint', function (): void {
         $response->assertOk()
             ->assertJsonPath('data.resource_type', 'project');
 
-        $statuses = collect($response->json('data.cleanup'))->pluck('status')->unique()->all();
+        $intents = collect($response->json('data.cleanup'));
+        $rollup = $intents->where('kind', ContentCleanupIntent::KIND_PROJECT)->sole();
 
-        expect($statuses)->toBe([ContentCleanupIntent::STATUS_COMPLETED])
+        expect($intents->where('kind', ContentCleanupIntent::KIND_WORKSPACE)->sole()['status'])->toBe(ContentCleanupIntent::STATUS_COMPLETED)
+            ->and($rollup['status'])->toBe(ContentCleanupIntent::STATUS_PENDING)
+            ->and($rollup['finished_at'])->toBeNull()
+            ->and($rollup['last_error_code'])->toBe('cleanup_media_unconfirmed')
             ->and(Project::query()->whereKey($project->getKey())->exists())->toBeFalse()
             ->and(Project::withTrashed()->findOrFail($project->getKey())->name)->toStartWith('deleted-')
             ->and(Project::withTrashed()->findOrFail($project->getKey())->description)->toBeNull()

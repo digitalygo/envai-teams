@@ -12,12 +12,19 @@ export type ChatConversationProps = {
   transcript: ChatState | null;
   draft: string;
   onDraftChange: (draft: string) => void;
-  onSend: (draft: string) => Promise<boolean>;
+  onSend: (draft: string, options?: { anonymize?: boolean }) => Promise<boolean>;
   onStop: () => Promise<boolean>;
   canSend: boolean;
   canStop: boolean;
   active: boolean;
   pendingMessage: string | null;
+  pendingProtectedTurn?: boolean;
+  canAnonymize?: boolean;
+  anonymize?: boolean;
+  onAnonymizeChange?: (anonymize: boolean) => void;
+  canReveal?: boolean;
+  revealEpoch?: number;
+  onRevealDictionary?: (turnId: string, signal: AbortSignal) => Promise<Record<string, string>>;
 };
 
 export function ChatConversation({
@@ -31,6 +38,13 @@ export function ChatConversation({
   canStop,
   active,
   pendingMessage,
+  pendingProtectedTurn = false,
+  canAnonymize = false,
+  anonymize = false,
+  onAnonymizeChange,
+  canReveal = false,
+  revealEpoch = 0,
+  onRevealDictionary,
 }: ChatConversationProps) {
   const t = useTranslations('testChat');
   const viewport = useRef<HTMLDivElement>(null);
@@ -64,12 +78,18 @@ export function ChatConversation({
     return () => observer.disconnect();
   }, [transcript, pendingMessage]);
 
+  const anonymizeUnsupported = anonymize && !canAnonymize;
+  const sendAllowed = canSend && !anonymizeUnsupported;
+
   const send = async () => {
-    if (sending.current || !canSend || draft.trim() === '') return;
+    if (sending.current || !sendAllowed || draft.trim() === '') return;
     sending.current = true;
     const submitted = draft;
     try {
-      if (await onSend(submitted)) {
+      const accepted = anonymize
+        ? await onSend(submitted, { anonymize: true })
+        : await onSend(submitted);
+      if (accepted) {
         if (!mounted.current) return;
         if (latestDraft.current === submitted) onDraftChange('');
         following.current = true;
@@ -98,22 +118,39 @@ export function ChatConversation({
         className="h-[min(56vh,42rem)] min-h-72 overflow-y-auto overscroll-contain rounded-t-2xl px-4 py-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent sm:px-8"
       >
         <div ref={content} className="mx-auto flex max-w-3xl flex-col gap-10">
-          {(transcript?.turns.length ?? 0) === 0 && pendingMessage === null && (
-            <div className="flex min-h-52 flex-col items-center justify-center gap-3 text-center">
-              <div className="flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
-                <Bot aria-hidden="true" size={24} />
+          {(transcript?.turns.length ?? 0) === 0 &&
+            pendingMessage === null &&
+            !pendingProtectedTurn && (
+              <div className="flex min-h-52 flex-col items-center justify-center gap-3 text-center">
+                <div className="flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+                  <Bot aria-hidden="true" size={24} />
+                </div>
+                <h2 className="font-semibold">{t('emptyTitle', { name: teamName })}</h2>
+                <p className="max-w-sm text-sm leading-relaxed text-ink-muted">{t('emptyBody')}</p>
               </div>
-              <h2 className="font-semibold">{t('emptyTitle', { name: teamName })}</h2>
-              <p className="max-w-sm text-sm leading-relaxed text-ink-muted">{t('emptyBody')}</p>
-            </div>
-          )}
+            )}
           {transcript?.turns.map((turn) => (
-            <ChatTurn key={turn.id} turn={turn} teamName={teamName} />
+            <ChatTurn
+              key={turn.id}
+              turn={turn}
+              teamName={teamName}
+              canReveal={canReveal}
+              revealEpoch={revealEpoch}
+              onRevealDictionary={onRevealDictionary}
+            />
           ))}
           {pendingMessage !== null && (
             <p className="ml-auto max-w-[88%] rounded-2xl bg-surface-muted px-5 py-3 text-sm whitespace-pre-wrap break-words">
               {pendingMessage}
               <span className="mt-2 block text-xs text-ink-muted">{t('sending')}</span>
+            </p>
+          )}
+          {pendingMessage === null && pendingProtectedTurn && (
+            <p
+              role="status"
+              className="ml-auto max-w-[88%] rounded-2xl bg-surface-muted px-5 py-3 text-sm text-ink-muted"
+            >
+              {t('privacy.sendingProtected')}
             </p>
           )}
         </div>
@@ -187,13 +224,49 @@ export function ChatConversation({
               type="submit"
               aria-label={t('send')}
               title={t('send')}
-              disabled={!canSend || draft.trim() === ''}
+              disabled={!sendAllowed || draft.trim() === ''}
               className="size-11 shrink-0 rounded-xl p-0"
             >
               <ArrowUp size={19} aria-hidden="true" />
             </Button>
           )}
         </form>
+        {(canAnonymize || anonymize) && (
+          <div className="mx-auto mt-2.5 flex max-w-3xl flex-col gap-1">
+            <label
+              htmlFor="test-chat-anonymize"
+              className="inline-flex min-h-6 w-fit cursor-pointer items-center gap-2 text-xs font-medium text-ink select-none"
+            >
+              <input
+                id="test-chat-anonymize"
+                type="checkbox"
+                checked={anonymize}
+                disabled={active || !canSend}
+                aria-describedby={
+                  anonymizeUnsupported
+                    ? 'test-chat-anonymize-unavailable'
+                    : 'test-chat-anonymize-hint'
+                }
+                onChange={(event) => onAnonymizeChange?.(event.target.checked)}
+                className="size-4 rounded border-border accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <span>{t('anonymizeLabel')}</span>
+            </label>
+            {anonymizeUnsupported ? (
+              <p
+                id="test-chat-anonymize-unavailable"
+                role="status"
+                className="text-xs leading-relaxed text-danger"
+              >
+                {t('anonymizeUnavailable')}
+              </p>
+            ) : (
+              <p id="test-chat-anonymize-hint" className="text-xs leading-relaxed text-ink-muted">
+                {t('anonymizeHint')}
+              </p>
+            )}
+          </div>
+        )}
         <p className="mx-auto mt-2 max-w-3xl text-xs leading-relaxed text-ink-muted">
           {t('composerHint')}
         </p>

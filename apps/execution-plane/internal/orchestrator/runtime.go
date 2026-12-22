@@ -15,6 +15,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
@@ -75,6 +76,8 @@ var (
 // the turn; when empty the runtime generates one. Filesystem is the
 // workspace-scoped fake filesystem adapter of the chat; when nil the runtime
 // falls back to the adapter installed with SetFilesystem.
+type TurnAdmissionFunc func(context.Context, CompletionRequest) (*completions.Claim, error)
+
 type CompletionRequest struct {
 	DetachedTasks   *DetachedHooks
 	ProtocolVersion int
@@ -108,15 +111,23 @@ type CompletionRequest struct {
 	// HintHistoryLen is the number of history messages covered by
 	// PromptTokensHint (the history length at the previous terminal): the
 	// estimate counts only the messages appended after them.
-	HintHistoryLen int
+	HintHistoryLen     int
+	Anonymize          bool
+	PrivacyTurn        *pii.Turn
+	PreflightError     error
+	DictionaryRevision int64
+	PrepareTurn        func(context.Context, *CompletionRequest) error
 	// ClientTools is the per-turn broker of pending client tool calls: it is
 	// created by the chat at StartTurn (DRC client tools §timeout and
 	// §idempotency) and handed to the runtime so the parent and every
 	// subagent share one pending map for the turn. Nil disables client tool
 	// execution (the tools are still offered when the registry resolves
 	// them, but the call answers a structured "not configured" error).
-	ClientTools   *clienttools.Broker
-	DeliveryInbox *DeliveryInbox
+	ClientTools     *clienttools.Broker
+	DeliveryInbox   *DeliveryInbox
+	ClientInference *ClientInference
+	LocalOperation  *LocalOperation
+	LocalDelegation *LocalDelegation
 }
 
 // Completion is one execution record: the orchestrator completion with
@@ -139,10 +150,12 @@ type Completion struct {
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
-	SubagentModels []string
-	Status         string
-	FinishReason   string
-	Usage          Usage
+	SubagentModels     []string
+	Status             string
+	FinishReason       string
+	Anonymize          bool
+	DictionaryRevision int64
+	Usage              Usage
 	// CostUSD is the total turn cost in USD, computed in finish() from the
 	// aggregated LLM and Sprite usage.
 	UsageCost   *usage.Summary
@@ -168,11 +181,13 @@ type Runtime struct {
 	images          ImageGenerator
 	journalInterval time.Duration
 	journal         *completions.Journal
+	turnAdmission   TurnAdmissionFunc
 	taskJournal     detachedJournal
 	usageReporter   usage.Reporter
 	wiki            *wiki.Service
 	resolver        TeamResolver
 	provider        Provider
+	piiService      *pii.Service
 	cfg             subagent.Config
 	primaryTools    []string
 	compaction      CompactionConfig
@@ -191,6 +206,8 @@ type Runtime struct {
 
 	chatTitleStore ChatTitleStore
 	titleTimeout   time.Duration
+
+	approvedBudgetMindProjectID string
 
 	finalizationGrace time.Duration
 }
@@ -227,6 +244,12 @@ func NewRuntime(resolver TeamResolver, provider Provider, cfg subagent.Config, p
 		active:       make(map[string]*activeTurn),
 		children:     make(map[string]*childTask),
 	}
+}
+
+func (rt *Runtime) approvedBudgetMindProject() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.approvedBudgetMindProjectID
 }
 
 // SetFilesystem installs the workspace-scoped fake filesystem adapter used by
@@ -317,16 +340,18 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		return Completion{}, err
 	}
 	parent := &Completion{
-		ProtocolVersion: req.ProtocolVersion,
-		ID:              req.CompletionID,
-		InstanceID:      req.InstanceID,
-		ProjectID:       req.ProjectID,
-		APIKeyID:        req.APIKeyID,
-		WorkspaceID:     req.WorkspaceID,
-		ChatID:          req.ChatID,
-		TeamID:          req.TeamID,
-		Status:          StatusRunning,
-		StartedAt:       time.Now().UTC(),
+		ProtocolVersion:    req.ProtocolVersion,
+		ID:                 req.CompletionID,
+		Anonymize:          req.Anonymize,
+		DictionaryRevision: req.DictionaryRevision,
+		InstanceID:         req.InstanceID,
+		ProjectID:          req.ProjectID,
+		APIKeyID:           req.APIKeyID,
+		WorkspaceID:        req.WorkspaceID,
+		ChatID:             req.ChatID,
+		TeamID:             req.TeamID,
+		Status:             StatusRunning,
+		StartedAt:          time.Now().UTC(),
 	}
 	if parent.ID == "" {
 		parent.ID = NewCompletionID()
@@ -342,6 +367,9 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		scope.ClaimToken = req.Claim.Token
 		scope.ClaimFence = req.Claim.Fence
 	}
+	if req.PrivacyTurn != nil {
+		ctx = pii.WithTurn(ctx, req.PrivacyTurn)
+	}
 	ctx = usage.WithScope(ctx, scope)
 	turnCtx, cancel := context.WithCancel(ctx)
 	st := &turnState{
@@ -355,16 +383,20 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
 		clientTools:      req.ClientTools,
 		deliveryInbox:    req.DeliveryInbox,
+		provider:         rt.provider,
+	}
+	if req.PrivacyTurn != nil {
+		st.provider = wrapPrivacyProvider(rt.provider, req.PrivacyTurn)
 	}
 	st.lifecycle = newTurnLifecycle(turnCtx, sink, parent)
+	st.lifecycle.setPrivacyState(req.PrivacyTurn, req.DictionaryRevision)
 	st.lifecycle.deliveryInbox = req.DeliveryInbox
 	st.ctx = usage.WithCostObserver(st.ctx, &st.lifecycle.costs)
 	st.lifecycle.prepareTerminal = req.PrepareTerminal
 	if rt.usageReporter != nil {
 		st.lifecycle.beforeTerminal = func(completion *Completion) {
-			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
+			recordCtx, recordCancel := context.WithTimeout(context.WithoutCancel(turnCtx), 5*time.Second)
 			defer recordCancel()
-			scope, _ := usage.FromContext(st.ctx)
 			_ = rt.usageReporter.CloseScope(recordCtx, scope)
 			summary, err := rt.usageReporter.Summary(recordCtx, scope)
 			if err != nil {
@@ -390,6 +422,13 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 			}
 		}
 	}
+	beforeTerminal := st.lifecycle.beforeTerminal
+	st.lifecycle.beforeTerminal = func(completion *Completion) {
+		if beforeTerminal != nil {
+			beforeTerminal(completion)
+		}
+		completion.Anonymize = req.Anonymize
+	}
 	if rt.finalizationGrace > 0 {
 		st.lifecycle.grace = rt.finalizationGrace
 	}
@@ -402,7 +441,20 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		rt.writeCompletion(st, &frozen)
 	}
 	st.cancel = cancel
+	defer cancel()
 	rt.journalLifecycle(st, req.Claim)
+	if st.req.PrepareTurn != nil {
+		prepare := st.req.PrepareTurn
+		st.req.PrepareTurn = nil
+		if err := prepare(st.ctx, &st.req); err != nil && st.req.PreflightError == nil {
+			st.req.PreflightError = err
+		}
+		st.lifecycle.setPrivacyState(st.req.PrivacyTurn, st.req.DictionaryRevision)
+		if st.req.PrivacyTurn != nil {
+			st.ctx = pii.WithTurn(st.ctx, st.req.PrivacyTurn)
+			st.provider = wrapPrivacyProvider(rt.provider, st.req.PrivacyTurn)
+		}
+	}
 	at := &activeTurn{
 		cancel:    cancel,
 		fg:        make(chan struct{}, maxForegroundConcurrency),
@@ -413,7 +465,6 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	rt.active[req.ChatID] = at
 	rt.mu.Unlock()
 	defer func() {
-		cancel()
 		rt.mu.Lock()
 		if cur, ok := rt.active[req.ChatID]; ok && cur == at {
 			delete(rt.active, req.ChatID)
@@ -486,6 +537,28 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if err := st.emit(EventTurnStarted, nil, payload); err != nil {
 		return rt.finish(st, err)
 	}
+	if st.req.Anonymize {
+		delta := map[string]string{}
+		revision := st.req.DictionaryRevision
+		if st.req.PrivacyTurn != nil {
+			snapshot := st.req.PrivacyTurn.Snapshot()
+			delta = snapshot.Delta
+			revision = snapshot.Revision
+		}
+		if err := st.emit(EventTurnDictionaryDelta, nil, map[string]any{
+			"turn_id":             st.turnID,
+			"dictionary_delta":    delta,
+			"dictionary_revision": revision,
+		}); err != nil {
+			return rt.finish(st, err)
+		}
+	}
+	if st.ctx.Err() != nil {
+		return rt.finish(st, errTurnCancelled)
+	}
+	if st.req.PreflightError != nil {
+		return rt.finish(st, &codedError{code: "pii_preflight_failed", err: errors.New("privacy preflight failed")})
+	}
 
 	team, err := rt.resolver.ResolveTeam(st.ctx, st.req.ProjectID, st.req.WorkspaceID, st.req.ChatID)
 	if err != nil {
@@ -504,14 +577,47 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}) {
 		return rt.finish(st, errTurnCancelled)
 	}
+	if st.req.LocalOperation != nil {
+		return rt.executeLocalOperationTurn(st, team)
+	}
+	if st.req.LocalDelegation != nil {
+		if st.req.ClientInference != nil {
+			return rt.finish(st, &codedError{code: "local_delegation_unavailable", err: fmt.Errorf("%w: local delegation cannot share a turn with client inference", ErrLocalDelegationUnavailable)})
+		}
+		if err := st.req.LocalDelegation.Validate(); err != nil {
+			return rt.finish(st, &codedError{code: "local_delegation_unavailable", err: err})
+		}
+	}
 
+	if err := validateClientInference(st.req.ClientInference); err != nil {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: err})
+	}
+	if st.req.ClientInference == nil {
+		if _, present, _ := planModelSignal(team.Orchestrator); present {
+			superseded := st.req.LocalDelegation != nil && (st.req.ExactModel || st.req.StrictModel)
+			if !superseded {
+				return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: orchestrator requires a live client inference channel", ErrClientInferenceUnavailable)})
+			}
+		}
+	}
+	if st.isPlanTurn() && hasAttachmentContext(st.req.Messages) {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
+	if len(st.req.Attachments) > 0 && st.isPlanTurn() {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
+	if st.hasLiveRelay() && !st.isPlanTurn() && hasPlanDescendant(team) && (hasAttachmentContext(st.req.Messages) || len(st.req.Attachments) > 0) {
+		return rt.finish(st, &codedError{code: "client_inference_unavailable", err: fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)})
+	}
 	model, err := rt.resolveRootModel(st, team.Orchestrator)
 	if err != nil {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
 	st.compaction = rt.compactionConfig()
-	if st.compaction.Enabled() {
+	if st.isPlanTurn() {
+		st.compaction = CompactionConfig{}
+	} else if st.compaction.Enabled() {
 		window, err := rt.attachmentWindow(st.ctx, model)
 		if err != nil {
 			return rt.finish(st, &codedError{code: "model_context_window_unavailable", err: err})
@@ -522,6 +628,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 	st.perms = rootPermissions(team.Orchestrator)
+	st.addWikiLookup()
 	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces
@@ -570,7 +677,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		if st.deliveryInbox != nil {
 			inputs, sealed := st.deliveryInbox.SealIfEmpty()
 			if len(inputs) > 0 {
-				st.appendDeliveryInputs(inputs)
+				if err := st.appendDeliveryInputs(inputs); err != nil {
+					return rt.finish(st, err)
+				}
 				st.finalText = ""
 				continue
 			}
@@ -582,7 +691,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 			return rt.finish(st, errTurnCancelled)
 		}
 		if st.finalText != "" {
-			if err := st.emit(EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
+			if err := st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDone, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"text": st.finalText}); err != nil {
 				return rt.finish(st, err)
 			}
 		}
@@ -597,6 +706,14 @@ func (rt *Runtime) waitForTurnInput(st *turnState) error {
 			return errTurnCancelled
 		case w := <-st.inject:
 			st.bg.consume()
+			if st.req.PrivacyTurn != nil {
+				protected, err := protectText(st.ctx, st.req.PrivacyTurn, w)
+				if err != nil {
+					st.failPrivacy()
+					return PrivacyBoundaryError(err)
+				}
+				w = protected
+			}
 			st.appendHistory(Message{
 				Role:    "user",
 				Content: w + "\n\n" + BackgroundProcessDirective,
@@ -604,7 +721,11 @@ func (rt *Runtime) waitForTurnInput(st *turnState) error {
 			st.syncHistory()
 			return nil
 		case <-st.deliveryInbox.Wake():
-			if st.drainDeliveryInputs() > 0 {
+			n, err := st.drainDeliveryInputs()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
 				return nil
 			}
 		}
@@ -671,6 +792,9 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 		var coded *codedError
 		var attachmentFailure *attachments.Error
 		switch {
+		case errors.Is(turnErr, ErrPrivacyBoundary):
+			out.code = "pii_protection_failed"
+			out.message = "privacy protection failed"
 		case errors.As(turnErr, &coded):
 			out.code = coded.code
 		case errors.As(turnErr, &attachmentFailure):
@@ -713,7 +837,7 @@ func (rt *Runtime) writeCompletion(st *turnState, c *Completion) {
 	if w == nil || rt.journal != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.ctx), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(st.lifecycle.ctx), 5*time.Second)
 	defer cancel()
 	_ = w.Write(ctx, RecordFromCompletion(*c))
 }
@@ -782,6 +906,26 @@ func sanitizeError(err error) string {
 }
 
 func (rt *Runtime) SetUsageReporter(reporter usage.Reporter) { rt.usageReporter = reporter }
+
+func (rt *Runtime) SetTurnAdmission(admission TurnAdmissionFunc) {
+	rt.mu.Lock()
+	rt.turnAdmission = admission
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) SetPIIService(service *pii.Service) {
+	rt.mu.Lock()
+	rt.piiService = service
+	rt.mu.Unlock()
+}
+
+func (rt *Runtime) SetJournalInterval(interval time.Duration) {
+	rt.journalInterval = interval
+}
+
+func (rt *Runtime) SetFinalizationGrace(grace time.Duration) {
+	rt.finalizationGrace = grace
+}
 func legacyCost(completion *Completion) any {
 	if completion.CostUnknown {
 		return nil
@@ -853,8 +997,8 @@ func (rt *Runtime) validateAttachmentContext(ctx context.Context, projectID, wor
 		}
 		window = min(window, childWindow)
 	}
-	size := len(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateBytes(history)
-	if size+16384 > window {
+	size := estimateTextTokens(OrchestratorPrompt(team.Orchestrator, invocableDescriptions(team))) + estimateMessageTokens(history)
+	if size+attachmentAdmissionReserveTokens > window {
 		return errors.New("complete input exceeds conservative context budget")
 	}
 	return nil

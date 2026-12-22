@@ -102,8 +102,8 @@ describe('Company usage endpoint', function (): void {
         $company = $this->createCompany();
         $admin = $this->companyAdmin($company);
 
-        $this->actingAs($admin)
-            ->getJson('/api/v1/companies/'.$company->getKey().'/usage?from=2026-01-01&to=2026-10-01')
-            ->assertStatus(422);
+        $url = '/api/v1/companies/'.$company->getKey().'/usage?from=2025-01-01';
+        $this->actingAs($admin)->getJson($url.'&to=2025-12-31')->assertOk();
+        $this->getJson($url.'&to=2026-01-01')->assertUnprocessable();
     });
 });

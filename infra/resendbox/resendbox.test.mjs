@@ -11,7 +11,7 @@ const repoRoot = path.resolve(sandboxDir, '..', '..');
 const baseFile = 'compose.yaml';
 const overlayFile = 'compose.resendbox.yaml';
 const nodeDigest = 'sha256:1681862882da07ee5476fee047bcf34138833f1df42633bb25bcb0f438d5bf3d';
-const goBuilderImage = 'golang:1.26.10-alpine3.24@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca';
+const goBuilderImage = 'golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef';
 const alpineImage = 'alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b';
 const mailApps = ['control-plane', 'scheduler', 'queue-worker'];
 

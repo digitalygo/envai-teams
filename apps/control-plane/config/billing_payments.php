@@ -2,6 +2,16 @@
 
 declare(strict_types=1);
 
+$appUrl = rtrim((string) env('APP_URL'), '/');
+$parsedUrl = parse_url($appUrl);
+$billingReturnUrl = filter_var($appUrl, FILTER_VALIDATE_URL) !== false
+    && ($parsedUrl['scheme'] ?? null) === 'https'
+    && ! isset($parsedUrl['user'])
+    && ! isset($parsedUrl['query'])
+    && ! isset($parsedUrl['fragment'])
+    ? $appUrl.'/console/settings/company/billing/?company={company}'
+    : null;
+
 return [
     'version' => '2026-10-30.1',
 
@@ -22,13 +32,13 @@ return [
         'billing_address_collection' => 'required',
         'tax_id_collection' => true,
         'automatic_tax' => true,
-        'success_url' => env('BILLING_CHECKOUT_SUCCESS_URL'),
-        'cancel_url' => env('BILLING_CHECKOUT_CANCEL_URL'),
+        'success_url' => env('BILLING_CHECKOUT_SUCCESS_URL') ?: $billingReturnUrl,
+        'cancel_url' => env('BILLING_CHECKOUT_CANCEL_URL') ?: $billingReturnUrl,
     ],
 
     'setup' => [
-        'success_url' => env('BILLING_SETUP_SUCCESS_URL'),
-        'cancel_url' => env('BILLING_SETUP_CANCEL_URL'),
+        'success_url' => env('BILLING_SETUP_SUCCESS_URL') ?: $billingReturnUrl,
+        'cancel_url' => env('BILLING_SETUP_CANCEL_URL') ?: $billingReturnUrl,
     ],
 
     'auto_recharge' => [

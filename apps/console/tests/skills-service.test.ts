@@ -100,14 +100,18 @@ describe('project skill service', () => {
     await expect(
       createProjectSkill({
         projectId,
-        body: { name: 'guide', description: null, content: '# Guide' },
+        body: { name: 'guide', description: 'Quando usare la skill.', content: '# Guide' },
       }),
     ).resolves.toEqual(skill);
     const request = requests[1];
     expect(headerValue(request?.headers ?? {}, 'X-Envai-Project-Id')).toBe(projectId);
     expect(headerValue(request?.headers ?? {}, 'X-CSRF-TOKEN')).toBe('csrf-1');
     expect(headerValue(request?.headers ?? {}, 'authorization')).toBeUndefined();
-    expect(request?.data).toEqual({ name: 'guide', description: null, content: '# Guide' });
+    expect(request?.data).toEqual({
+      name: 'guide',
+      description: 'Quando usare la skill.',
+      content: '# Guide',
+    });
     expect(request?.data).not.toHaveProperty('project_id');
     expect(request?.data).not.toHaveProperty('created_by_user_id');
   });
@@ -181,7 +185,7 @@ describe('project skill service', () => {
     await expect(
       createProjectSkill({
         projectId,
-        body: { name: 'Guide', description: null, content: '# Guide' },
+        body: { name: 'Guide', description: 'Quando usare la skill.', content: '# Guide' },
       }),
     ).rejects.toMatchObject({
       kind: 'validation',

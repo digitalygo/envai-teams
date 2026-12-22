@@ -65,6 +65,8 @@ use App\Actions\v1\Completion\GetCompletionAction;
 use App\Actions\v1\Completion\IndexCompletionAction;
 use App\Actions\v1\Image\Generate as ImageGenerate;
 use App\Actions\v1\Image\Get as ImageGet;
+use App\Actions\v1\Image\GetHistoryImageAction;
+use App\Actions\v1\Image\IndexGenerationsImageAction;
 use App\Actions\v1\Image\Models as ImageModels;
 use App\Actions\v1\Image\Upload as ImageUpload;
 use App\Actions\v1\Invitation\AcceptInvitationAction;
@@ -74,6 +76,8 @@ use App\Actions\v1\Project\DeleteProjectAction;
 use App\Actions\v1\Project\GetProjectAction;
 use App\Actions\v1\Project\IndexProjectAction;
 use App\Actions\v1\Project\LogsProjectAction;
+use App\Actions\v1\Project\ProjectCallsAction;
+use App\Actions\v1\Project\RecentCallsProjectAction;
 use App\Actions\v1\Project\StoreProjectAction;
 use App\Actions\v1\Project\UpdateProjectAction;
 use App\Actions\v1\Project\UsageProjectAction;
@@ -158,8 +162,16 @@ Route::group(['prefix' => 'v1'], function () {
         Route::post('/images/generate', GenerateImageAction::class)->middleware(['throttle:10,1', 'env.local_testing']);
     });
 
-    Route::group(['prefix' => 'images', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'project.live', 'verified.human']], function () {
+    Route::group(['prefix' => 'images', 'middleware' => ['human.session', 'human.bearer', 'auth:web', 'human.session.integrity', 'verified.human', 'human.csrf', 'project.context', 'project.live']], function () {
+        Route::get('/generations', IndexGenerationsImageAction::class);
+        Route::get('/history/{record}', GetHistoryImageAction::class);
+    });
+
+    Route::group(['prefix' => 'images', 'middleware' => ['human.session.bearer_stateless', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'project.live', 'verified.human']], function () {
         Route::post('/generations', ImageGenerate::class)->middleware(['throttle:30,1', 'project.paid']);
+    });
+
+    Route::group(['prefix' => 'images', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context', 'project.live', 'verified.human']], function () {
         Route::get('/generations/{record}', ImageGet::class);
         Route::post('/uploads', ImageUpload::class)->middleware(['throttle:20,1', 'project.paid']);
         Route::get('/models', ImageModels::class);
@@ -323,6 +335,7 @@ Route::group(['prefix' => 'v1'], function () {
 
     Route::group(['prefix' => 'models', 'middleware' => ['human.session', 'auth.principal', 'human.session.integrity', 'human.csrf', 'project.context:optional', 'verified.human']], function () {
         Route::get('/', IndexModelAction::class);
+
     });
 
     Route::group(['prefix' => 'api-keys', 'middleware' => ['human.session', 'human.bearer', 'auth:web', 'human.session.integrity', 'verified.human', 'human.csrf', 'project.context', 'project.live']], function () {
@@ -340,6 +353,8 @@ Route::group(['prefix' => 'v1'], function () {
         Route::group(['prefix' => '{project}'], function () {
             Route::get('/usage', UsageProjectAction::class);
             Route::get('/logs', LogsProjectAction::class);
+            Route::get('/calls', ProjectCallsAction::class)->middleware('human.bearer');
+            Route::get('/recent-calls', RecentCallsProjectAction::class)->middleware('human.bearer');
         });
     });
 

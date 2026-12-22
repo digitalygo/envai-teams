@@ -148,7 +148,11 @@ func TestAttachmentProviderBudgetIncludesToolDefinitions(t *testing.T) {
 	if err := rt.checkAttachmentProviderInput(context.Background(), "parent", messages, nil); err != nil {
 		t.Fatal(err)
 	}
-	tools := []Tool{{Name: "large", Description: strings.Repeat("x", 10000)}}
+	fitting := []Tool{{Name: "small", Description: strings.Repeat("x", 8000)}}
+	if err := rt.checkAttachmentProviderInput(context.Background(), "parent", messages, fitting); err != nil {
+		t.Fatal(err)
+	}
+	tools := []Tool{{Name: "large", Description: strings.Repeat("x", 40000)}}
 	if err := rt.checkAttachmentProviderInput(context.Background(), "parent", messages, tools); err == nil {
 		t.Fatal("tool budget ignored")
 	}

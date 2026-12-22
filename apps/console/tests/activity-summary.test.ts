@@ -24,19 +24,19 @@ function usageKey(overrides: Partial<UsageKeyBreakdown> = {}): UsageKeyBreakdown
 describe('activity calendar windows', () => {
   it.each([
     ['2026-10-23', '2026-10-23'],
-    ['2026-01-01', '2026-03-31'],
+    ['2026-01-01', '2026-12-31'],
     ['2024-01-01', '2024-03-30'],
     ['2024-02-29', '2024-03-01'],
     ['2026-12-31', '2027-01-01'],
     ['2026-03-08', '2026-06-05'],
   ])('accepts inclusive UTC calendar dates %s through %s', (from, to) => {
     expect(validateActivityWindow(from, to)).toBe(true);
-    expect(activityMaxWindowDays).toBe(90);
+    expect(activityMaxWindowDays).toBe(365);
   });
 
   it.each([
-    ['2026-01-01', '2026-04-01'],
-    ['2024-01-01', '2024-03-31'],
+    ['2026-01-01', '2027-01-01'],
+    ['2024-01-01', '2024-12-31'],
     ['2026-10-24', '2026-10-23'],
     ['2026-02-29', '2026-03-01'],
     ['2026-02-28', '2026-02-29'],

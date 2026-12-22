@@ -2,8 +2,12 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +18,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
@@ -58,18 +63,27 @@ type Chat struct {
 
 	mu sync.Mutex
 	// nextSeq starts at 1 and is monotonic per chat across turns.
-	nextSeq               int64
-	events                []orchestrator.Event
-	subscribers           map[chan orchestrator.Event]struct{}
-	history               []orchestrator.Message
-	currentTurnID         string
-	turnStart             time.Time
-	turnCancel            context.CancelFunc
-	turnCtx               context.Context
-	turnDone              chan struct{}
-	deliveryInbox         *orchestrator.DeliveryInbox
-	pendingDeliveryEvents []orchestrator.Event
-	turnInProgress        bool
+	nextSeq                             int64
+	events                              []orchestrator.Event
+	subscribers                         map[chan orchestrator.Event]struct{}
+	history                             []orchestrator.Message
+	currentTurnID                       string
+	turnStart                           time.Time
+	turnCancel                          context.CancelFunc
+	turnCtx                             context.Context
+	turnDone                            chan struct{}
+	deliveryInbox                       *orchestrator.DeliveryInbox
+	pendingDeliveryEvents               []orchestrator.Event
+	turnInProgress                      bool
+	privacyEnabled                      bool
+	privacyTurn                         *pii.Turn
+	privacyDelta                        map[string]string
+	privacyRevision                     int64
+	privacyInitialDeltaEmitted          bool
+	privacyAnonymizationStartedEmitted  bool
+	privacyAnonymizationOutcome         string
+	privacyAnonymizationOutcomeCaptured bool
+	privacyAnonymizationFinishedEmitted bool
 	// terminalDone guards exactly-one-terminal-event per turn: the runtime
 	// emits one terminal event and any duplicate (for example the runtime
 	// turn.cancelled racing a shutdown turn.failed) is dropped.
@@ -94,6 +108,13 @@ type Chat struct {
 	controlActorAPIKeyID        string
 	pendingControlActorAPIKeyID string
 	controlMu                   sync.Mutex
+	turnHasLiveRelay            bool
+	turnClientInferenceTools    bool
+	turnLocalDelegation         bool
+	turnLocalOperation          bool
+	turnProofHash               [sha256.Size]byte
+	turnProofBound              bool
+	turnClientInferenceSource   string
 	billingNotices              map[string]struct{}
 
 	// compactAtSeq is the seq of the last compaction event (0 = none): the
@@ -202,6 +223,80 @@ func (c *Chat) StartPreparedTurn(ctx context.Context, input attachments.Prepared
 	return c.startUserTurn(ctx, input.Input, &input)
 }
 
+func (c *Chat) StartTurnWithClientInference(ctx context.Context, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error) {
+	if strings.TrimSpace(message) == "" {
+		return "", ErrInvalidMessage
+	}
+	var options turnOptions
+	switch rootSource {
+	case orchestrator.ClientInferenceSourcePlan:
+		if strings.TrimSpace(rootModel) == "" {
+			return "", fmt.Errorf("%w: plan root model is required", ErrClientInferenceUnavailable)
+		}
+		if provider == nil || isNilProvider(provider) {
+			return "", fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+		}
+		options.clientInference = &orchestrator.ClientInference{Source: rootSource, Model: rootModel, Provider: provider}
+		options.requestedModel = rootModel
+	case orchestrator.ClientInferenceSourceProject:
+		if rootModel != "" {
+			options.requestedModel = rootModel
+		} else {
+			options.strictModel = true
+		}
+		options.clientInference = &orchestrator.ClientInference{Source: rootSource, Model: rootModel, Provider: provider}
+	default:
+		return "", fmt.Errorf("%w: unsupported root source %q", ErrClientInferenceUnavailable, rootSource)
+	}
+	options.connectionCtx = ctx
+	if err := c.startUserTurnOptions(ctx, message, nil, options); err != nil {
+		return "", err
+	}
+	return c.TurnID(), nil
+}
+
+func isPlanBinding(binding *orchestrator.ClientInference) bool {
+	return binding != nil && binding.Source == orchestrator.ClientInferenceSourcePlan
+}
+
+func hasLiveRelayBinding(binding *orchestrator.ClientInference) bool {
+	return binding != nil && binding.Provider != nil && !isNilProvider(binding.Provider)
+}
+
+func isNilProvider(provider orchestrator.StreamingProvider) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
+func (c *Chat) StartAnonymizedTurn(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared) error {
+	return c.StartAnonymizedTurnWithModelSelection(ctx, message, dictionary, prepared, false, true, "")
+}
+
+func (c *Chat) StartAnonymizedTurnWithModelSelection(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model string) error {
+	if prepared != nil {
+		copyPrepared := clonePrepared(*prepared)
+		prepared = &copyPrepared
+		if !attachments.HasOCRText(copyPrepared.Manifest) && strings.TrimSpace(copyPrepared.Input) != "" {
+			message = copyPrepared.Input
+		}
+	}
+	return c.startUserTurnOptions(ctx, message, prepared, turnOptions{
+		strictModel:      strictModel,
+		legacyBackground: !nativeTasks,
+		requestedModel:   model,
+		anonymize:        true,
+		dictionary:       cloneStringMap(dictionary),
+	})
+}
+
 var ErrAttachmentContext = errors.New("complete attachment context does not fit")
 
 func (c *Chat) startUserTurn(ctx context.Context, message string, prepared *attachments.Prepared) error {
@@ -235,7 +330,30 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
-	if options.prepared != nil && options.prepared.Model != options.requestedModel {
+	if options.anonymize && c.manager.cfg.PIIService == nil {
+		return ErrPrivacyUnavailable
+	}
+	if options.localDelegation != nil && options.clientInference != nil {
+		return fmt.Errorf("%w: local delegation cannot share a turn with client inference", ErrLocalDelegationUnavailable)
+	}
+	if options.clientInference != nil {
+		switch options.clientInference.Source {
+		case orchestrator.ClientInferenceSourcePlan:
+			if strings.TrimSpace(options.clientInference.Model) == "" {
+				return fmt.Errorf("%w: plan root model is required", ErrClientInferenceUnavailable)
+			}
+			if options.clientInference.Provider == nil || isNilProvider(options.clientInference.Provider) {
+				return fmt.Errorf("%w: no live client inference channel", ErrClientInferenceUnavailable)
+			}
+			if options.prepared != nil && len(options.prepared.Manifest) > 0 {
+				return fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
+			}
+		case orchestrator.ClientInferenceSourceProject:
+		default:
+			return fmt.Errorf("%w: unsupported client inference source", ErrClientInferenceUnavailable)
+		}
+	}
+	if options.prepared != nil && options.prepared.Model != options.requestedModel && !isPlanBinding(options.clientInference) {
 		return ErrModelPolicyConflict
 	}
 
@@ -253,6 +371,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	}
 	if c.turnInProgress {
 		if options.prepared != nil && c.currentTurnID == options.prepared.TurnID {
+			if c.privacyEnabled != options.anonymize {
+				c.mu.Unlock()
+				return ErrExecutionPolicyConflict
+			}
 			if c.nativeTurns[c.currentTurnID] == options.legacyBackground {
 				c.mu.Unlock()
 				return ErrExecutionPolicyConflict
@@ -284,6 +406,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	model := c.model
 	exactModel := options.requestedModel != ""
 	switch {
+	case options.localOperation != nil:
+		model = ""
+	case isPlanBinding(options.clientInference):
+		model = options.clientInference.Model
 	case exactModel:
 		model = options.requestedModel
 	case options.strictModel:
@@ -322,9 +448,49 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		role = "user"
 	}
 	history := append(cloneMessages(c.history), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	if options.prepared != nil {
+		if attachments.HasOCRText(options.prepared.Manifest) && !options.anonymize {
+			c.mu.Unlock()
+			return ErrProtectedOCRRequiresAnonymize
+		}
+		if attachments.HasDirectText(options.prepared.Manifest) && !options.anonymize {
+			c.mu.Unlock()
+			return ErrDirectTextRequiresAnonymize
+		}
+		if attachments.HasProtectedText(options.prepared.Manifest) && !options.anonymize {
+			c.mu.Unlock()
+			return ErrProtectedTextRequiresAnonymize
+		}
+		if !attachments.ManifestModesValid(options.prepared.Manifest) {
+			c.mu.Unlock()
+			return ErrProtectedOCRInvalid
+		}
+		if options.anonymize {
+			if err := c.validateProtectedAttachmentModes(options.prepared.Manifest); err != nil {
+				c.mu.Unlock()
+				return err
+			}
+		}
+	}
+	if options.anonymize {
+		if len(files) > 0 {
+			c.mu.Unlock()
+			return ErrPrivacyNativeAttachment
+		}
+		for _, entry := range c.history {
+			if len(entry.Files) > 0 {
+				c.mu.Unlock()
+				return ErrPrivacyNativeAttachment
+			}
+		}
+	}
 	strict := false
 	for _, entry := range history {
 		strict = strict || entry.Attachment || len(entry.Files) > 0
+	}
+	if isPlanBinding(options.clientInference) && strict {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: native file attachments are not supported on the plan route", ErrClientInferenceUnavailable)
 	}
 	identity, ok := auth.IdentityFromContext(ctx)
 	if !ok || identity.ProjectID != c.projectID || identity.KeyID == "" {
@@ -351,7 +517,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		identity.ProjectID = options.prepared.ProjectID
 		identity.KeyID = options.prepared.APIKeyID
 	}
-	if strict && exactModel {
+	if strict && exactModel && !isPlanBinding(options.clientInference) {
 		if err := c.manager.rt.ValidateSelectedModelAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			if errors.Is(err, orchestrator.ErrModelIncompatible) || errors.Is(err, orchestrator.ErrModelCatalogUnavailable) {
@@ -360,7 +526,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
 		}
 	}
-	if c.manager.cfg.Billing != nil {
+	if c.manager.cfg.Billing != nil && !isPlanBinding(options.clientInference) && !options.skipBillingAdmission {
 		if err := c.manager.cfg.Billing.AdmissionCheck(ctx, c.projectID, identity.KeyID, c.workspaceID, c.chatID); err != nil {
 			var denial *billing.DenialError
 			if errors.As(err, &denial) {
@@ -372,7 +538,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: %v", ErrBillingUnavailable, err)
 		}
 	}
-	if strict && !exactModel {
+	if strict && !exactModel && !isPlanBinding(options.clientInference) && options.localOperation == nil {
 		if err := c.manager.rt.ValidateAttachmentContext(ctx, c.projectID, c.workspaceID, c.chatID, model, history); err != nil {
 			c.mu.Unlock()
 			return fmt.Errorf("%w: %v", ErrAttachmentContext, err)
@@ -395,7 +561,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return err
 		}
 	}
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot})
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot, Anonymize: options.anonymize})
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -434,22 +600,48 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		options.job.turnID = turnID
 	}
 
+	displayInput := message
+	if options.prepared != nil && !attachments.HasOCRText(options.prepared.Manifest) && options.prepared.Message != "" {
+		displayInput = options.prepared.Message
+	}
+	var manifest []attachments.Manifest
+	if options.prepared != nil {
+		manifest = cloneManifests(options.prepared.Manifest)
+	}
 	c.currentTurnAPIKeyID = identity.KeyID
+	c.turnHasLiveRelay = hasLiveRelayBinding(options.clientInference)
+	c.turnClientInferenceTools = c.turnHasLiveRelay && options.clientInference.IsProductionRelay()
+	c.turnLocalDelegation = options.localDelegation != nil
+	c.turnLocalOperation = options.localOperation != nil
+	c.turnProofBound = false
+	c.turnProofHash = [sha256.Size]byte{}
+	if options.localDelegation != nil && options.localDelegation.TurnProofBound {
+		c.turnProofHash = options.localDelegation.TurnProofHash
+		c.turnProofBound = true
+	}
+	if (options.localOperation != nil || c.turnClientInferenceTools) && options.turnProofBound {
+		c.turnProofHash = options.turnProofHash
+		c.turnProofBound = true
+	}
+	if options.clientInference != nil {
+		c.turnClientInferenceSource = options.clientInference.Source
+	} else {
+		c.turnClientInferenceSource = ""
+	}
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
-	c.turnInput = message
-	if options.prepared != nil && options.prepared.Message != "" {
-		c.turnInput = options.prepared.Message
-	}
 	c.turnSource = options.source
 	c.turnStart = time.Now()
 	turnInstanceID := orchestrator.NewInstanceID()
-	c.broker = clienttools.NewBroker(c.signer, turnID)
-	c.history = history
+	c.broker = clienttools.NewForegroundBroker(c.signer, c.chatID, turnID)
 	c.lastActivity = time.Now()
 	turnCtx, turnCancel := context.WithCancel(executionCtx)
 	c.turnCtx = turnCtx
 	c.turnCancel = turnCancel
+	var stopConnectionWatch func() bool
+	if options.connectionCtx != nil {
+		stopConnectionWatch = context.AfterFunc(options.connectionCtx, turnCancel)
+	}
 	c.turnDone = make(chan struct{})
 	c.deliveryInbox = orchestrator.NewDeliveryInbox(orchestrator.DefaultDeliveryInboxCapacity)
 	c.turnDeliveryMessages = nil
@@ -457,6 +649,32 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.pendingDeliveryEvents = nil
 	if options.initialEvent != nil && !isReservedDeliveryEvent(options.initialEvent.Type) {
 		c.pendingDeliveryEvents = append(c.pendingDeliveryEvents, normalizeDeliveryEvent(*options.initialEvent, turnID))
+	}
+	var snap contextSnapshot
+	if options.anonymize {
+		c.turnInput = ""
+		c.privacyEnabled = true
+		c.privacyTurn = nil
+		c.privacyDelta = map[string]string{}
+		c.privacyRevision = 0
+		c.privacyInitialDeltaEmitted = false
+		c.privacyAnonymizationStartedEmitted = false
+		c.privacyAnonymizationOutcome = ""
+		c.privacyAnonymizationOutcomeCaptured = false
+		c.privacyAnonymizationFinishedEmitted = false
+	} else {
+		c.turnInput = displayInput
+		c.history = history
+		c.privacyEnabled = false
+		c.privacyTurn = nil
+		c.privacyDelta = nil
+		c.privacyRevision = 0
+		c.privacyInitialDeltaEmitted = false
+		c.privacyAnonymizationStartedEmitted = false
+		c.privacyAnonymizationOutcome = ""
+		c.privacyAnonymizationOutcomeCaptured = false
+		c.privacyAnonymizationFinishedEmitted = false
+		snap = c.snapshotContextLocked()
 	}
 	req := orchestrator.CompletionRequest{
 		ProtocolVersion: 3,
@@ -483,6 +701,10 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		ClientTools:      c.broker,
 		DeliveryInbox:    c.deliveryInbox,
 		InputID:          inputID,
+		ClientInference:  options.clientInference,
+		LocalOperation:   options.localOperation,
+		LocalDelegation:  options.localDelegation,
+		Anonymize:        options.anonymize,
 		ContextChanged: func(messages []orchestrator.Message) {
 			c.syncRuntimeContext(turnID, messages)
 		},
@@ -491,54 +713,78 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		req.DetachedTasks = &orchestrator.DetachedHooks{Start: c.startDetached}
 	}
 	if options.prepared != nil {
-		req.DisplayInput = options.prepared.Message
-		req.Attachments = cloneManifests(options.prepared.Manifest)
+		req.DisplayInput = displayInput
+		req.Attachments = manifest
 	}
-	snap := c.snapshotContextLocked()
+	if options.anonymize {
+		req.Messages = nil
+		req.DisplayInput = ""
+		req.Attachments = nil
+		req.PrepareTurn = func(prepCtx context.Context, prepReq *orchestrator.CompletionRequest) error {
+			if !c.preparePrivacyTurn(prepCtx, prepReq, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model) {
+				return pii.ErrClaim
+			}
+			return nil
+		}
+	}
 	c.mu.Unlock()
-	// The user message grew the history: persist the conversation context
-	// best-effort (never blocking the stream) and reset the idle window.
-	c.persistContext(snap)
+	if !options.anonymize {
+		c.persistContext(snap)
+	}
 
 	go func() {
 		var finalText string
+		var historyFinalText string
 		var terminalType string
 		sink := orchestrator.EventSinkFunc(func(_ context.Context, e orchestrator.Event) error {
+			var appendErr error
 			switch e.Type {
 			case orchestrator.EventTurnCompleted:
 				terminalType = e.Type
-				c.appendTerminalTurn(e, finalText, true, turnID)
+				c.appendTerminalTurn(e, historyFinalText, true, turnID)
 			case orchestrator.EventTurnCancelled, orchestrator.EventTurnFailed:
 				terminalType = e.Type
-				// A cancelled or failed turn never commits text to the
-				// history; only a completed turn does.
 				c.appendTerminalEvent(e, turnID)
 			case orchestrator.EventAgentContextCompacted:
-				// The runtime rewrote its working history to
-				// [system(compact)] + post-compact messages; mirror the rewrite
-				// in the chat history, record the compaction seq and replace
-				// the persisted context.
+				protected, err := c.protectPrivacyEvent(e, turnID)
+				if err != nil {
+					return err
+				}
+				e = protected
 				c.applyCompacted(e, turnID)
 			default:
-				c.appendEventForTurn(e, turnID)
+				protected, err := c.protectPrivacyEvent(e, turnID)
+				if err != nil {
+					return err
+				}
+				e = protected
+				if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
+					if text, _ := e.Payload["text"].(string); text != "" {
+						historyFinalText = text
+					}
+				}
+				appendErr = c.appendEventForTurn(e, turnID)
 			}
 			if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
 				if text, _ := e.Payload["text"].(string); text != "" {
 					finalText = text
 				}
 			}
-			return nil
+			return appendErr
 		})
 		_, _ = c.manager.rt.ExecuteTurn(turnCtx, req, sink)
 
 		if c.manager.rt.HasJournal() {
-			if recovered := c.recoverTerminal(req, finalText); recovered != "" {
+			if recovered := c.recoverTerminal(req, historyFinalText); recovered != "" {
 				terminalType = recovered
 			}
 		} else {
 			c.closeTurnWithoutRuntimeTerminal(turnID, "internal_error", "turn ended without a terminal event")
 		}
 		turnCancel()
+		if stopConnectionWatch != nil {
+			stopConnectionWatch()
+		}
 		if options.finish != nil {
 			options.finish(turnID, finalText, terminalType)
 		}
@@ -560,7 +806,7 @@ func (c *Chat) appendRuntimeHistory(turnID string, messages []orchestrator.Messa
 	c.persistContext(snapshot)
 }
 
-func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, completed bool, turnID string) {
+func (c *Chat) appendTerminalTurn(e orchestrator.Event, historyText string, completed bool, turnID string) {
 	c.mu.Lock()
 	if c.invalidated || !c.terminalForLocked(e, turnID) {
 		c.mu.Unlock()
@@ -568,11 +814,13 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, finalText string, comple
 	}
 	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
-	if completed && finalText != "" {
-		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
+	if completed && historyText != "" {
+		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: historyText})
 	}
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
@@ -601,7 +849,9 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
@@ -610,18 +860,59 @@ func (c *Chat) appendTerminalEvent(e orchestrator.Event, turnID string) {
 }
 
 func (c *Chat) ensureTurnStartedLocked(turnID string) {
-	if c.turnStarted {
+	if !c.turnStarted {
+		payload := map[string]any{
+			"turn_id": turnID,
+			"input":   c.turnInput,
+		}
+		if c.turnSource != "" {
+			payload["source"] = c.turnSource
+		}
+		c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, payload), turnID)
+	}
+	c.appendInitialPrivacyDeltaLocked(turnID)
+	c.appendAnonymizationFinishedLocked(turnID)
+	c.flushPendingDeliveryEventsLocked(turnID)
+}
+
+func (c *Chat) appendAnonymizationFinishedLocked(turnID string) {
+	if !c.privacyEnabled || !c.privacyAnonymizationOutcomeCaptured || c.privacyAnonymizationFinishedEmitted {
 		return
 	}
-	payload := map[string]any{
+	if c.invalidated || c.currentTurnID != turnID || !c.turnInProgress || c.terminalDone {
+		return
+	}
+	if !c.privacyInitialDeltaEmitted {
+		return
+	}
+	status := c.privacyAnonymizationOutcome
+	if status != "succeeded" && status != "failed" && status != "cancelled" {
+		return
+	}
+	c.privacyAnonymizationFinishedEmitted = true
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnAnonymizationFinished, nil, map[string]any{
 		"turn_id": turnID,
-		"input":   c.turnInput,
+		"status":  status,
+	}), turnID)
+}
+
+func (c *Chat) appendInitialPrivacyDeltaLocked(turnID string) {
+	if !c.privacyEnabled || c.privacyInitialDeltaEmitted {
+		return
 	}
-	if c.turnSource != "" {
-		payload["source"] = c.turnSource
+	delta := cloneStringMap(c.privacyDelta)
+	revision := c.privacyRevision
+	if c.privacyTurn != nil {
+		snapshot := c.privacyTurn.Snapshot()
+		delta = snapshot.Delta
+		revision = snapshot.Revision
 	}
-	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnStarted, nil, payload), turnID)
-	c.flushPendingDeliveryEventsLocked(turnID)
+	c.appendEventLocked(orchestrator.NewEvent(orchestrator.EventTurnDictionaryDelta, nil, map[string]any{
+		"turn_id":             turnID,
+		"dictionary_delta":    delta,
+		"dictionary_revision": revision,
+	}), turnID)
+	c.privacyInitialDeltaEmitted = true
 }
 
 func (c *Chat) endTurnLocked() {
@@ -632,12 +923,21 @@ func (c *Chat) endTurnLocked() {
 	c.turnInput = ""
 	c.turnSource = ""
 	c.currentTurnAPIKeyID = ""
+	c.turnHasLiveRelay = false
+	c.turnClientInferenceTools = false
+	c.turnLocalDelegation = false
+	c.turnLocalOperation = false
+	c.clearTaskProofsLocked(c.currentTurnID)
+	c.turnProofHash = [sha256.Size]byte{}
+	c.turnProofBound = false
+	c.turnClientInferenceSource = ""
 	c.controlActorAPIKeyID = ""
 	c.pendingControlActorAPIKeyID = ""
 	c.turnDeliveryMessages = nil
 	c.runtimeContextSynced = false
 	c.deliveryInbox = nil
 	c.pendingDeliveryEvents = nil
+	c.resetPrivacyLocked()
 	if c.turnDone != nil {
 		close(c.turnDone)
 		c.turnDone = nil
@@ -670,6 +970,14 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		c.mu.Unlock()
 		return
 	}
+	if c.privacyEnabled && !c.privacyAnonymizationOutcomeCaptured && !c.privacyAnonymizationFinishedEmitted {
+		outcome := "failed"
+		if c.turnCtx != nil && errors.Is(c.turnCtx.Err(), context.Canceled) {
+			outcome = "cancelled"
+		}
+		c.privacyAnonymizationOutcome = outcome
+		c.privacyAnonymizationOutcomeCaptured = true
+	}
 	c.ensureTurnStartedLocked(turnID)
 	c.terminalDone = true
 	e := orchestrator.NewEvent(orchestrator.EventTurnFailed, nil, map[string]any{
@@ -680,7 +988,9 @@ func (c *Chat) closeTurnWithoutRuntimeTerminal(turnID, code, message string) {
 		"cost":    nil,
 	})
 	c.accumulateLocked(e)
-	c.appendEventLocked(e, turnID)
+	wireEvent := cloneEvent(e)
+	c.addPrivacyTerminalLocked(&wireEvent)
+	c.appendEventLocked(wireEvent, turnID)
 	c.endTurnLocked()
 	broker := c.resetBrokerLocked()
 	c.lastActivity = time.Now()
@@ -818,6 +1128,25 @@ func (c *Chat) CancelTurn(actorAPIKeyID string) error {
 // agent.tool.result event into the chat buffer: holding c.mu across the
 // broker call would deadlock with that emission.
 func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKeyID string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, "")
+}
+
+func (c *Chat) ResolveClientToolWithTurnProof(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof)
+}
+
+func turnProofAuthorized(required, bound bool, storedHash [sha256.Size]byte, candidate string) bool {
+	if !required {
+		return true
+	}
+	if candidate == "" || !bound {
+		return false
+	}
+	candidateHash := sha256.Sum256([]byte(candidate))
+	return subtle.ConstantTimeCompare(candidateHash[:], storedHash[:]) == 1
+}
+
+func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
 	c.controlMu.Lock()
 	defer c.controlMu.Unlock()
 	c.mu.Lock()
@@ -831,13 +1160,49 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 			candidates = append(candidates, candidate{broker: task.broker, task: task})
 		}
 	}
+	relayActive := c.turnHasLiveRelay && !c.turnClientInferenceTools && c.turnInProgress && !c.terminalDone
+	turn := c.privacyTurn
+	turnContext := c.turnCtx
+	privacyEnabled := c.privacyEnabled
 	c.mu.Unlock()
+	if relayActive {
+		return fmt.Errorf("%w: %w: call_id %s", ErrClientInferenceUnavailable, ErrClientToolNotFound, callID)
+	}
+	if privacyEnabled {
+		if turn == nil {
+			return pii.ErrClaim
+		}
+		if turnContext == nil {
+			turnContext = context.Background()
+		}
+		protected, err := protectText(turnContext, turn, output)
+		if err != nil {
+			return err
+		}
+		output = protected
+	}
 	err := error(clienttools.ErrNotFound)
+	proofDenied := false
 	for _, candidate := range candidates {
 		if candidate.broker == nil {
 			continue
 		}
 		c.mu.Lock()
+		if candidate.task == nil && c.turnClientInferenceTools && c.currentTurnAPIKeyID != actorAPIKeyID {
+			proofDenied = true
+			c.mu.Unlock()
+			continue
+		}
+		authorized, ownerGone := c.clientToolCallAuthorizedLocked(candidate.task, candidate.broker, turnProof)
+		if ownerGone {
+			c.mu.Unlock()
+			continue
+		}
+		if !authorized {
+			proofDenied = true
+			c.mu.Unlock()
+			continue
+		}
 		if candidate.task == nil {
 			c.pendingControlActorAPIKeyID = actorAPIKeyID
 		} else {
@@ -856,6 +1221,9 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 			break
 		}
 	}
+	if proofDenied && errors.Is(err, clienttools.ErrNotFound) {
+		return fmt.Errorf("%w: client tool output requires the initiating client's turn proof", ErrLocalDelegationUnavailable)
+	}
 
 	switch {
 	case errors.Is(err, clienttools.ErrNotFound):
@@ -869,14 +1237,26 @@ func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKe
 	}
 }
 
-// resetBrokerLocked detaches the active turn broker so its pending calls can
-// no longer be resolved and returns it; the caller cancels it OUTSIDE the
-// chat lock (cancelBroker takes the broker lock, and the broker emits into
-// the chat buffer under its own lock, so cancelling under c.mu would
-// deadlock with a concurrent Resolve). Callers hold c.mu.
+func (c *Chat) clientToolCallAuthorizedLocked(task *taskRecord, broker *clienttools.Broker, turnProof string) (bool, bool) {
+	if task == nil {
+		if broker != c.broker || !c.turnInProgress || c.terminalDone {
+			return false, true
+		}
+		required := c.turnLocalDelegation || c.turnLocalOperation || c.turnClientInferenceTools
+		return turnProofAuthorized(required, c.turnProofBound, c.turnProofHash, turnProof), false
+	}
+	if task.settled || task.Status != "running" {
+		return false, true
+	}
+	return turnProofAuthorized(task.turnProofRequired, task.turnProofBound, task.turnProofHash, turnProof), false
+}
+
 func (c *Chat) resetBrokerLocked() *clienttools.Broker {
 	b := c.broker
 	c.broker = nil
+	if b != nil {
+		b.CancelTurn()
+	}
 	return b
 }
 
@@ -899,6 +1279,14 @@ func (c *Chat) SteerTurn(text, targetAgentID, actorAPIKeyID string) error {
 	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return ErrNoTurnInProgress
+	}
+	if c.turnHasLiveRelay {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: steering is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)
+	}
+	if c.turnLocalDelegation {
+		c.mu.Unlock()
+		return fmt.Errorf("%w: steering is not allowed on a local delegation turn", ErrLocalDelegationUnavailable)
 	}
 	payload := map[string]any{
 		"turn_id": c.currentTurnID,
@@ -968,16 +1356,22 @@ func (c *Chat) closeSubscribers() {
 	}
 }
 
-func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) {
+func (c *Chat) appendEventForTurn(e orchestrator.Event, turnID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if turnID != c.currentTurnID || !c.turnInProgress || c.terminalDone {
-		return
+		return nil
+	}
+	if (e.Type == orchestrator.EventTurnDictionaryDelta || e.Type == orchestrator.EventTurnAnonymizationFinished || e.Type == orchestrator.EventTurnAnonymizationStarted) && c.privacyEnabled {
+		return nil
 	}
 	c.appendEventLocked(e, turnID)
 	if e.Type == orchestrator.EventTurnStarted {
+		c.appendInitialPrivacyDeltaLocked(turnID)
+		c.appendAnonymizationFinishedLocked(turnID)
 		c.flushPendingDeliveryEventsLocked(turnID)
 	}
+	return nil
 }
 
 func (c *Chat) flushPendingDeliveryEventsLocked(turnID string) {
@@ -1173,6 +1567,8 @@ func cloneValue(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		return clonePayload(t)
+	case map[string]string:
+		return maps.Clone(t)
 	case []any:
 		out := make([]any, len(t))
 		for i, e := range t {

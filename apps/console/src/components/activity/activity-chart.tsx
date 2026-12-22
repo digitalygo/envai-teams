@@ -7,6 +7,8 @@ import {
   type ActivityMetric,
 } from '@/lib/activity/analytics';
 import type { UsageReportDay } from '@/lib/overview/schemas';
+import { activityBuckets, type ActivityGrouping } from '@/lib/activity/buckets';
+import type { ActivityWindow } from '@/lib/activity/service';
 import { cn } from '@/lib/cn';
 
 export function ActivityChart({
@@ -15,15 +17,21 @@ export function ActivityChart({
   currency,
   selectedDay,
   onSelectDay,
+  grouping = 'day',
+  onBucket,
 }: {
   days: readonly UsageReportDay[];
   metric: ActivityMetric;
   currency: string;
   selectedDay: string;
   onSelectDay: (day: string) => void;
+  grouping?: ActivityGrouping;
+  onBucket?: (window: ActivityWindow) => void;
 }) {
   const t = useTranslations('activity');
-  const series = activityChartSeries(days, metric, currency);
+  const series = activityChartSeries(days, metric, currency, grouping);
+  const buckets = activityBuckets(days, grouping);
+  const chartTitle = t(grouping === 'day' ? 'chartTitle' : 'groupedChartTitle');
   const label = `${t(metric)}${metric === 'spend' && currency !== '' ? ` · ${currency}` : ''}`;
   const noValues = series.every((point) => point.value === null);
   return (
@@ -33,9 +41,9 @@ export function ActivityChart({
       <div className="overflow-x-auto pb-1">
         <div
           role="group"
-          aria-label={`${t('chartTitle')} · ${label}`}
+          aria-label={`${chartTitle} · ${label}`}
           className="relative flex h-48 items-stretch gap-1 border-b border-border"
-          style={{ minWidth: `${Math.max(280, days.length * 24)}px` }}
+          style={{ minWidth: `${Math.max(280, series.length * 24)}px` }}
         >
           {series[0]?.signed && (
             <span
@@ -43,7 +51,10 @@ export function ActivityChart({
               className="absolute inset-x-0 top-1/2 border-t border-field-border"
             />
           )}
-          {series.map((point) => {
+          {series.map((point, index) => {
+            const bucket = buckets[index]!;
+            const selected =
+              selectedDay !== '' && selectedDay >= bucket.from && selectedDay <= bucket.to;
             const value =
               point.value === null
                 ? t('noObservation')
@@ -55,18 +66,22 @@ export function ActivityChart({
                 key={point.date}
                 aria-label={description}
                 title={description}
-                aria-pressed={selectedDay === point.date}
-                onClick={() => onSelectDay(selectedDay === point.date ? '' : point.date)}
+                aria-pressed={selected}
+                onClick={() =>
+                  bucket.from === bucket.to
+                    ? onSelectDay(selected ? '' : bucket.from)
+                    : onBucket?.({ from: bucket.from, to: bucket.to })
+                }
                 className={cn(
                   'relative min-w-6 flex-1 rounded-sm transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset',
-                  selectedDay === point.date && 'bg-accent-soft ring-2 ring-accent ring-inset',
+                  selected && 'bg-accent-soft ring-2 ring-accent ring-inset',
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
                     'pointer-events-none absolute inset-x-1 rounded-t-sm bg-accent',
-                    selectedDay !== '' && selectedDay !== point.date && 'opacity-50',
+                    selectedDay !== '' && !selected && 'opacity-50',
                   )}
                   style={{
                     height: `${point.height}%`,

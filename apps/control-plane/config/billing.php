@@ -25,7 +25,7 @@ return [
     'estimation' => [
         'cache_version' => 1,
         'cache_ttl_hours' => 6,
-        'fallback_hold' => '1.000000000000',
+        'fallback_hold' => (string) env('BILLING_LLM_FALLBACK_HOLD_EUR', '1.000000000000'),
         'default_max_completion_tokens' => 4096,
     ],
 

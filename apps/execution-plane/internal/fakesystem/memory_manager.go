@@ -8,7 +8,7 @@ import (
 // MemoryMaxChars is the workspace MEMORY.md cap in runes. Content over the
 // cap must be pruned with priority to recent facts; see
 // MemoryManager.Prune.
-const MemoryMaxChars = 12000
+const MemoryMaxChars = 24000
 
 // MemoryManager prunes MEMORY.md content to the workspace cap. The zero
 // value is usable and applies MemoryMaxChars.

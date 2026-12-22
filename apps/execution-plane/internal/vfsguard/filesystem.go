@@ -17,6 +17,8 @@ var _ fakesystem.Filesystem = (*Filesystem)(nil)
 
 var _ fakesystem.MutationFilesystem = (*Filesystem)(nil)
 
+var _ fakesystem.WorkspaceFileRemover = (*Filesystem)(nil)
+
 func NewFilesystem(fs fakesystem.Filesystem, locker Locker, projectID, workspaceID string) *Filesystem {
 	return &Filesystem{fs: fs, locker: locker, projectID: projectID, workspaceID: workspaceID}
 }
@@ -58,6 +60,12 @@ func (f *Filesystem) DeleteFile(ctx context.Context, path string) (fakesystem.Mu
 		return err
 	})
 	return receipt, err
+}
+
+func (f *Filesystem) RemoveWorkspaceFile(ctx context.Context, path string) error {
+	return f.locked(ctx, func(ctx context.Context) error {
+		return fakesystem.RemoveWorkspaceFile(ctx, f.fs, path)
+	})
 }
 
 func (f *Filesystem) List(ctx context.Context, dir string) ([]fakesystem.Entry, error) {

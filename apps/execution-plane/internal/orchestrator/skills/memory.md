@@ -19,10 +19,10 @@
 - Free-form markdown, compact and scannable. **No imposed section template** — organize it as it reads best.
 - Facts first, not prose. Every line earns its place.
 
-## The 12k cap
+## The 24k cap
 
-- `MEMORY.md` is capped at 12,000 characters. If you exceed it, prune **with priority to recent facts**: drop the obsolete or least-relevant ones.
-- If something is worth keeping but no longer fits, spill it to the wiki via `wiki_write` (if authorized) rather than forcing it into memory.
+- `MEMORY.md` is capped at 24,000 characters. If you exceed it, prune **with priority to recent facts**: drop the obsolete or least-relevant ones.
+- If something is worth keeping but no longer fits, save it as a managed Wiki artifact if authorized rather than forcing it into memory.
 
 ## Keep it current
 

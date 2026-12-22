@@ -27,6 +27,8 @@ final class LogsProjectAction
 {
     use AsAction;
 
+    private const MAX_ANALYTICS_WINDOW_DAYS = 365;
+
     public function __construct(
         private readonly ProjectLogs $logs,
         private readonly ProjectActivityReport $activity,
@@ -80,7 +82,7 @@ final class LogsProjectAction
             $workspaceIds,
             $types,
             ReportWindow::page($data),
-            ReportWindow::perPage($data, (int) config('envai.reporting.max_log_per_page', 100)),
+            ReportWindow::perPage($data, (int) config('envai.reporting.max_log_per_page', 200)),
         );
     }
 
@@ -100,7 +102,7 @@ final class LogsProjectAction
 
     private function assertHardWindow(CarbonImmutable $from, CarbonImmutable $to): void
     {
-        if ($from->diffInDays($to) + 1 > 90) {
+        if ($from->diffInDays($to) + 1 > self::MAX_ANALYTICS_WINDOW_DAYS) {
             throw ValidationException::withMessages(['from' => ['The requested range exceeds the maximum window.']]);
         }
     }

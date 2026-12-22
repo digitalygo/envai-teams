@@ -3,8 +3,10 @@
   "nav": {
     "label": "Sezioni della console",
     "panoramica": "Panoramica",
+    "immagini": "Immagini",
     "team": "Team",
     "agenti": "Agenti",
+    "modelli": "Modelli",
     "skills": "Skill di progetto",
     "workspace": "Workspace",
     "apikeys": "Chiavi API",
@@ -16,6 +18,7 @@
     "companyLabel": "Azienda",
     "accountLabel": "Account",
     "attivita": "Attività",
+    "chiamate": "Chiamate",
     "eventi": "Eventi",
     "fatturazione": "Fatturazione"
   },

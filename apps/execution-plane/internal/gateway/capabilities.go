@@ -2,7 +2,11 @@ package gateway
 
 import "os"
 
-import "github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+import (
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+)
 
 type CapabilitiesResponse struct {
 	ProtocolVersion           int      `json:"protocol_version"`
@@ -49,6 +53,10 @@ func Capabilities() CapabilitiesResponse {
 	}
 }
 
+func wikiOriginalSourcesAdvertised() bool {
+	return fakesystem.ManagedWikiEnabledFromEnv() || os.Getenv("WIKI_ORIGINAL_SOURCES_ENABLED") == "true"
+}
+
 func CapabilitiesFor(version int) CapabilitiesResponse {
 	return CapabilitiesWithExtensions(version, false)
 }
@@ -57,22 +65,23 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 	response := Capabilities()
 	if version == 3 {
 		response.EventTypes = append(response.EventTypes, orchestrator.EventAgentArtifact, orchestrator.EventAgentArtifactMutation)
-		response.Features = append(response.Features, "agent_artifacts")
+		response.Features = append(response.Features, "agent_artifacts", "turn_model_override")
 		if nativeTasks {
 			response.EventTypes = append(response.EventTypes, "task.started", "task.event", "task.completed", "task.failed", "task.cancelled", "chat.delivery.queued", "chat.delivery.delivered")
 			response.Families = append(response.Families, "task")
 			response.Features = append(response.Features, "detached_background", "native_deliveries", "cross_team_delegation", "phase_classification", "finite_choice_classification", "independent_jobs", "originless_deliveries", "delegated_job_lifecycle", "delegation_notify_origin", "strict_model")
 		}
-		if os.Getenv("CHAT_ATTACHMENTS_ENABLED") == "true" {
+		if attachments.Enabled() {
 			response.Features = append(response.Features, "chat_attachments", "chat_attachment_originals")
 		}
-		if os.Getenv("WIKI_ENABLED") == "true" {
+		if wikiOriginalSourcesAdvertised() {
 			response.Features = append(response.Features, "wiki_original_sources")
 		}
 		response.ProtocolVersion = 3
 		response.ContractVersion = 3
 		response.SupportedContractVersions = []int{2, 3}
 		response.LegacyV2Mode = "historical_reads_replay_only"
+		return response
 	}
 	return response
 }

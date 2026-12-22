@@ -1,10 +1,13 @@
 package clienttools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +19,12 @@ import (
 const (
 	EventToolRequest = "agent.tool.request"
 	EventToolResult  = "agent.tool.result"
+)
+
+const (
+	ScopedSignatureVersion          = 1
+	ClientToolScopeSignatureFeature = "client_tool_scope_signature_v1"
+	scopedPreimagePrefix            = "envai-teams:client-tool:scope:v1\n"
 )
 
 // Sentinel errors returned by Broker methods. The chat layer maps them to
@@ -34,6 +43,9 @@ var (
 	// ErrSignerNotConfigured reports a client tool request when no signer
 	// was wired into the broker: client tools fail closed.
 	ErrSignerNotConfigured = errors.New("clienttools: request signer not configured")
+
+	ErrScopedCoordinatesInvalid = errors.New("clienttools: scoped signature coordinates invalid")
+	ErrScopedArgsInvalid        = errors.New("clienttools: scoped arguments invalid")
 )
 
 // EmitFunc emits one client tool event (agent.tool.request or
@@ -76,7 +88,9 @@ type toolResult struct {
 // methods are safe for concurrent use.
 type Broker struct {
 	signer RequestSigner
+	chatID string
 	turnID string
+	scoped bool
 	now    func() time.Time
 
 	mu      sync.Mutex
@@ -107,6 +121,58 @@ func NewBroker(signer RequestSigner, turnID string, opts ...BrokerOption) *Broke
 		opt(b)
 	}
 	return b
+}
+
+func NewForegroundBroker(signer RequestSigner, chatID string, turnID string, opts ...BrokerOption) *Broker {
+	b := NewBroker(signer, turnID, opts...)
+	b.chatID = chatID
+	b.scoped = true
+	return b
+}
+
+func validScopedID(value string, prefix string) bool {
+	if len(value) <= len(prefix) {
+		return false
+	}
+	if !strings.HasPrefix(value, prefix) {
+		return false
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	suffix := value[len(prefix):]
+	if len(suffix) > 64 {
+		return false
+	}
+	for _, r := range suffix {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validScopedToolName(name string) bool {
+	if len(name) == 0 || len(name) > 255 {
+		return false
+	}
+	if strings.ContainsAny(name, "\r\n") {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if r < 'a' || r > 'z' {
+				return false
+			}
+			continue
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Register records one pending client tool call and returns its entry. The
@@ -156,19 +222,51 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 		return "", false, err
 	}
 
+	if b.scoped && (!validScopedID(b.chatID, "cht_") || !validScopedID(b.turnID, "cmpl_") || !validScopedToolName(def.Name)) {
+		return "", false, ErrScopedCoordinatesInvalid
+	}
+	var (
+		argsObj       map[string]any
+		canonicalArgs []byte
+	)
+	if b.scoped {
+		var err error
+		canonicalArgs, argsObj, err = scopedCanonicalArgs(args)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+
 	callID := "tc_" + newULID()
-	argsObj := parsedArgs(args)
-	canonicalArgs, err := CanonicalizeJSON(args)
-	if err != nil || len(canonicalArgs) == 0 {
-		// Malformed or empty arguments: degrade to the canonical empty
-		// object so the signature stays verifiable against the emitted
-		// args {} (provider arguments are expected to be a JSON object).
-		canonicalArgs = []byte(`{}`)
+	if b.scoped && !validScopedID(callID, "tc_") {
+		return "", false, ErrScopedCoordinatesInvalid
+	}
+	if !b.scoped {
+		argsObj = parsedArgs(args)
+		var err error
+		canonicalArgs, err = CanonicalizeJSON(args)
+		if err != nil || len(canonicalArgs) == 0 {
+			// Malformed or empty arguments: degrade to the canonical empty
+			// object so the signature stays verifiable against the emitted
+			// args {} (provider arguments are expected to be a JSON object).
+			canonicalArgs = []byte(`{}`)
+		}
 	}
 	canonical := callID + "\n" + def.Name + "\n" + string(canonicalArgs)
 	sig, kid, err := b.signer.Sign(ctx, []byte(canonical))
 	if err != nil {
 		return "", false, fmt.Errorf("clienttools: sign tool request %s: %w", callID, err)
+	}
+	scopedSig, scopedKid := "", ""
+	if b.scoped {
+		scopedPreimage := scopedPreimagePrefix + b.chatID + "\n" + b.turnID + "\n" + callID + "\n" + def.Name + "\n" + string(canonicalArgs)
+		scopedSig, scopedKid, err = b.signer.Sign(ctx, []byte(scopedPreimage))
+		if err != nil {
+			return "", false, fmt.Errorf("clienttools: sign scoped tool request %s: %w", callID, err)
+		}
 	}
 	// Re-check the window right before the emit: if it expired while
 	// signing, exit with ctx.Err() without emitting and without registering
@@ -180,16 +278,24 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 	e := b.Register(callID, b.turnID, def.Name, deadline)
 	e.emit = emit
 
+	signature := map[string]any{
+		"alg": "EdDSA",
+		"kid": kid,
+		"sig": sig,
+	}
+	if b.scoped {
+		signature["scoped"] = map[string]any{
+			"version": ScopedSignatureVersion,
+			"kid":     scopedKid,
+			"sig":     scopedSig,
+		}
+	}
 	payload := map[string]any{
 		"call_id":   callID,
 		"tool_name": def.Name,
 		"kind":      "client",
 		"args":      argsObj,
-		"signature": map[string]any{
-			"alg": "EdDSA",
-			"kid": kid,
-			"sig": sig,
-		},
+		"signature": signature,
 	}
 	if err := emit(EventToolRequest, payload); err != nil {
 		// The request never went out: forget the entry (no request event,
@@ -324,6 +430,23 @@ func timeoutResult() toolResult {
 		output:  `{"code":"tool_timeout","message":"Client tool output was not received before the deadline"}`,
 		isError: true,
 	}
+}
+
+func scopedCanonicalArgs(raw json.RawMessage) ([]byte, map[string]any, error) {
+	canonical, err := CanonicalizeJSON(raw)
+	if err != nil || len(canonical) == 0 || canonical[0] != '{' {
+		return nil, nil, ErrScopedArgsInvalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, nil, ErrScopedArgsInvalid
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, nil, ErrScopedArgsInvalid
+	}
+	return canonical, obj, nil
 }
 
 // parsedArgs returns the tool arguments as a JSON object for the

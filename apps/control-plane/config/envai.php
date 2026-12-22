@@ -28,10 +28,10 @@ return [
         'api_url' => env('FAKESYSTEM_API_URL'),
         'http_timeout' => (int) env('FAKESYSTEM_HTTP_TIMEOUT', 30),
         'limits' => [
-            'max_content_bytes' => (int) env('FAKESYSTEM_MAX_CONTENT_BYTES', 1048576),
-            'max_lines' => (int) env('FAKESYSTEM_MAX_LINES', 1000),
-            'max_memory_chars' => (int) env('FAKESYSTEM_MAX_MEMORY_CHARS', 12000),
-            'max_entries' => (int) env('FAKESYSTEM_MAX_ENTRIES', 500),
+            'max_content_bytes' => (int) env('FAKESYSTEM_MAX_CONTENT_BYTES', 10485760),
+            'max_lines' => (int) env('FAKESYSTEM_MAX_LINES', 10000),
+            'max_memory_chars' => (int) env('FAKESYSTEM_MAX_MEMORY_CHARS', 24000),
+            'max_entries' => (int) env('FAKESYSTEM_MAX_ENTRIES', 1000),
             'max_binary_bytes' => (int) env('FAKESYSTEM_MAX_BINARY_BYTES', 10485760),
         ],
     ],
@@ -58,11 +58,11 @@ return [
     ],
 
     'reporting' => [
-        'max_days' => (int) env('ENVAI_REPORTING_MAX_DAYS', 90),
+        'max_days' => (int) env('ENVAI_REPORTING_MAX_DAYS', 365),
         'default_days' => (int) env('ENVAI_REPORTING_DEFAULT_DAYS', 30),
-        'per_page' => (int) env('ENVAI_REPORTING_PER_PAGE', 31),
-        'max_per_page' => (int) env('ENVAI_REPORTING_MAX_PER_PAGE', 90),
-        'max_log_per_page' => (int) env('ENVAI_REPORTING_MAX_LOG_PER_PAGE', 100),
+        'per_page' => (int) env('ENVAI_REPORTING_PER_PAGE', 100),
+        'max_per_page' => (int) env('ENVAI_REPORTING_MAX_PER_PAGE', 200),
+        'max_log_per_page' => (int) env('ENVAI_REPORTING_MAX_LOG_PER_PAGE', 200),
     ],
 
     'cleanup' => [
@@ -76,7 +76,7 @@ return [
 
     'crons' => [
         'max_duration_days' => (int) env('CHAT_CRON_MAX_DURATION_DAYS', 30),
-        'gateway_url' => env('CRON_GATEWAY_URL', 'http://gateway:8081'),
+        'gateway_url' => env('CRON_GATEWAY_URL', 'http://execution-plane:8081'),
         'service_secret' => env('ENVAI_CRON_SERVICE_SECRET'),
         'body_limit_bytes' => 131072,
         'signature_skew_seconds' => 60,
@@ -94,14 +94,16 @@ return [
     ],
 
     'model_catalog' => [
-        'connect_timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT', 5),
+        'repository' => env('ENVAI_MODEL_CATALOG_REPOSITORY', 'digitalygo/envai-teams-models'),
+        'ref' => env('ENVAI_MODEL_CATALOG_REF', 'main'),
+        'connect_timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_CONNECT_TIMEOUT', 30),
         'timeout_seconds' => (int) env('ENVAI_MODEL_CATALOG_TIMEOUT', 30),
         'max_attempts' => (int) env('ENVAI_MODEL_CATALOG_MAX_ATTEMPTS', 3),
-        'retry_delay_milliseconds' => (int) env('ENVAI_MODEL_CATALOG_RETRY_DELAY_MS', 250),
+        'retry_delay_milliseconds' => (int) env('ENVAI_MODEL_CATALOG_RETRY_DELAY_MS', 1000),
         'max_retry_after_seconds' => (int) env('ENVAI_MODEL_CATALOG_MAX_RETRY_AFTER', 30),
         'page_size' => (int) env('ENVAI_MODEL_CATALOG_PAGE_SIZE', 500),
-        'max_pages' => (int) env('ENVAI_MODEL_CATALOG_MAX_PAGES', 20),
-        'shrink_threshold_percent' => (int) env('ENVAI_MODEL_CATALOG_SHRINK_PERCENT', 20),
+        'max_pages' => (int) env('ENVAI_MODEL_CATALOG_MAX_PAGES', 50),
+        'shrink_threshold_percent' => (int) env('ENVAI_MODEL_CATALOG_SHRINK_PERCENT', 95),
         'lock_key' => env('ENVAI_MODEL_CATALOG_LOCK_KEY', 'envai:model-catalog:openrouter-sync'),
         'lock_seconds' => (int) env('ENVAI_MODEL_CATALOG_LOCK_SECONDS', 900),
     ],

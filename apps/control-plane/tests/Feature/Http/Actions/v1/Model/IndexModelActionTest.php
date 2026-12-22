@@ -8,9 +8,12 @@ use App\Models\ModelDefault;
 use App\Models\Project;
 use App\Models\Team;
 use App\Models\User;
+use Illuminate\Support\Facades\Cache;
+use Tests\Support\BillingFixtures;
+use Tests\Support\BillingMedianFixtures;
 use Tests\Support\InteractsWithTenancy;
 
-uses(InteractsWithTenancy::class);
+uses(InteractsWithTenancy::class, BillingFixtures::class, BillingMedianFixtures::class);
 
 describe('Index Model endpoint', function (): void {
     beforeEach(function (): void {
@@ -24,11 +27,13 @@ describe('Index Model endpoint', function (): void {
             'id' => 'openai/gpt-5-mini',
             'provider' => 'openai',
             'released_at' => '2025-10-15 00:00:00',
+            'catalog_metadata' => ['routing_only' => [], 'open_weights' => false],
         ]);
         $deprecated = LlmModel::factory()->deprecated()->create([
             'id' => 'anthropic/claude-sonnet-4',
             'provider' => 'anthropic',
             'released_at' => '2025-05-21 00:00:00',
+            'catalog_metadata' => ['routing_only' => ['anthropic']],
         ]);
         LlmModel::factory()->removed()->create([
             'id' => 'openai/gpt-4o',
@@ -43,18 +48,124 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.id', 'anthropic/claude-sonnet-4')
             ->assertJsonPath('data.0.object', 'model')
             ->assertJsonPath('data.0.type', 'llm')
+            ->assertJsonPath('data.0.routing_only', ['anthropic'])
+            ->assertJsonPath('data.0.open_weights', null)
             ->assertJsonPath('data.0.owned_by', 'anthropic')
             ->assertJsonPath('data.0.created', $deprecated->released_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', true)
             ->assertJsonPath('data.0.selectable', false)
             ->assertJsonPath('data.0.sunset_at', $deprecated->sunset_at->toISOString())
             ->assertJsonPath('data.1.id', 'openai/gpt-5-mini')
+            ->assertJsonPath('data.1.routing_only', [])
+            ->assertJsonPath('data.1.open_weights', false)
             ->assertJsonPath('data.1.type', 'llm')
             ->assertJsonPath('data.1.deprecated', false)
             ->assertJsonPath('data.1.selectable', false)
             ->assertJsonPath('data.1.sunset_at', null)
             ->assertJsonPath('data.1.created', $current->released_at->getTimestamp())
             ->assertDontSee('openai/gpt-4o');
+    });
+
+    it('exposes euro model estimates and the selected reasoning partition to a project key', function (): void {
+        config()->set('cache.default', 'array');
+        Cache::flush();
+        $requester = User::factory()->create();
+        $project = $this->projectFor($requester);
+        [, $token] = $this->projectKey($project, $requester);
+        $tenant = $this->billingMedianTenant();
+        $model = LlmModel::factory()->create(['id' => 'vendor/cost-estimate']);
+        $insufficient = LlmModel::factory()->create(['id' => 'vendor/insufficient']);
+
+        foreach (range(1, 10) as $_) {
+            $invocation = $this->billingMedianSample($tenant, $model->getKey(), '0.02', ['currency' => 'EUR']);
+            $invocation->update(['metadata' => ['reasoning_effort' => 'low']]);
+        }
+
+        $response = $this->withToken($token)->getJson('/api/v1/models');
+
+        $response
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonPath('data.0.cost_estimate.currency', 'EUR')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.status', 'available')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p25', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p75', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.aggregate.p95', '0.020000000000')
+            ->assertJsonPath('data.0.cost_estimate.by_reasoning.low.status', 'available')
+            ->assertJsonPath('data.0.cost_estimate.by_reasoning.low.p95', '0.020000000000')
+            ->assertJsonMissingPath('data.0.cost_estimate.by_reasoning.default')
+            ->assertJsonPath('data.1.id', $insufficient->getKey())
+            ->assertJsonPath('data.1.cost_estimate.aggregate.status', 'insufficient_data')
+            ->assertJsonMissingPath('data.1.cost_estimate.aggregate.p25');
+
+        expect(json_decode((string) $response->getContent())->data[1]->cost_estimate->by_reasoning)
+            ->toBeInstanceOf(stdClass::class);
+    });
+
+    it('reports the weighted share of explicit cache reads only for valid measured calls in the project', function (): void {
+        $tenant = $this->billingMedianTenant();
+        $other = $this->billingMedianTenant();
+        [, $token] = $this->projectKey($tenant['project']);
+        $model = LlmModel::factory()->create(['id' => 'vendor/cached']);
+        $missed = LlmModel::factory()->create(['id' => 'vendor/missed']);
+        $unmeasured = LlmModel::factory()->create(['id' => 'vendor/unmeasured']);
+
+        $record = function (array $scope, LlmModel $model, array $usage, array $options = []): void {
+            $this->billingMedianInvocation($scope, $model->getKey(), [
+                'provider' => $options['provider'] ?? 'openrouter',
+                'status' => $options['status'] ?? 'completed',
+                'observations' => [],
+            ])->update([
+                'usage' => $usage,
+                'started_at' => $options['started_at'] ?? now()->subHour(),
+            ]);
+        };
+
+        // Weighted ratio: 80/(100 + 300) = 20%, not the average of request percentages.
+        $record($tenant, $model, ['input_tokens' => 100, 'cached_read_tokens' => 80, 'cached_write_tokens' => 20]);
+        $record($tenant, $model, ['input_tokens' => 300, 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 10_000]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => null]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => -1]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_001]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 1.5]);
+        $record($tenant, $model, ['input_tokens' => '10000', 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 0, 'cached_read_tokens' => 0]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['status' => 'failed']);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['provider' => 'anthropic']);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['started_at' => now()->subDays(31)]);
+        $record($tenant, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000], ['started_at' => now()->addHour()]);
+        $record($other, $model, ['input_tokens' => 10_000, 'cached_read_tokens' => 10_000]);
+        $record($tenant, $missed, ['input_tokens' => 350, 'cached_read_tokens' => 0]);
+        $record($tenant, $unmeasured, ['input_tokens' => 350, 'cached_write_tokens' => 150]);
+
+        $this->withToken($token)->getJson('/api/v1/models')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonPath('data.0.observed_cache_read', [
+                'percentage' => 20,
+                'measured_calls' => 2,
+                'window_days' => 30,
+            ])
+            ->assertJsonPath('data.1.id', $missed->getKey())
+            ->assertJsonPath('data.1.observed_cache_read.percentage', 0)
+            ->assertJsonPath('data.2.id', $unmeasured->getKey())
+            ->assertJsonMissingPath('data.2.observed_cache_read');
+    });
+
+    it('never exposes project cache measurements in the catalog without project context', function (): void {
+        $user = User::factory()->create();
+        $tenant = $this->billingMedianTenant();
+        $model = LlmModel::factory()->create(['id' => 'vendor/cached']);
+        $this->billingMedianInvocation($tenant, $model->getKey(), ['observations' => []])->update([
+            'usage' => ['input_tokens' => 100, 'cached_read_tokens' => 50],
+            'started_at' => now()->subHour(),
+        ]);
+
+        $this->actingAs($user)->getJson('/api/v1/models')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $model->getKey())
+            ->assertJsonMissingPath('data.0.observed_cache_read');
     });
 
     it('lists project teams with their ids among the catalog entries', function (): void {
@@ -79,6 +190,7 @@ describe('Index Model endpoint', function (): void {
             ->assertJsonPath('data.0.type', 'team')
             ->assertJsonPath('data.0.owned_by', 'envai')
             ->assertJsonPath('data.0.team_id', $team->getKey())
+            ->assertJsonMissingPath('data.0.cost_estimate')
             ->assertJsonPath('data.0.created', $team->created_at->getTimestamp())
             ->assertJsonPath('data.0.deprecated', false)
             ->assertJsonPath('data.0.sunset_at', null);

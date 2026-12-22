@@ -21,6 +21,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/vfsguard"
 )
 
@@ -52,11 +53,33 @@ var (
 	ErrClientToolAlreadyResolved = errors.New("chat: client tool call already resolved")
 	// ErrClientToolTimedOut reports a tool-output arriving after the
 	// caller-side deadline: the gateway answers 409 tool_timed_out.
-	ErrClientToolTimedOut    = errors.New("chat: client tool call timed out")
-	ErrDraining              = errors.New("chat: gateway draining")
-	ErrInvalidDeliverySource = errors.New("chat: invalid synthetic delivery source")
-	ErrCronAlreadyAdmitted   = errors.New("chat: cron occurrence already admitted")
+	ErrClientToolTimedOut             = errors.New("chat: client tool call timed out")
+	ErrDraining                       = errors.New("chat: gateway draining")
+	ErrInvalidDeliverySource          = errors.New("chat: invalid synthetic delivery source")
+	ErrProtectedTextUnavailable       = errors.New("chat: protected text attachments unavailable")
+	ErrProtectedTextRequiresAnonymize = errors.New("chat: protected text requires anonymize")
+	ErrProtectedTextInvalid           = errors.New("chat: protected text invalid")
+	ErrProtectedOCRUnavailable        = errors.New("chat: protected OCR attachments unavailable")
+	ErrProtectedOCRRequiresAnonymize  = errors.New("chat: protected OCR requires anonymize")
+	ErrProtectedOCRInvalid            = errors.New("chat: protected OCR invalid")
+	ErrDirectTextUnavailable          = errors.New("chat: direct text attachments unavailable")
+	ErrDirectTextRequiresAnonymize    = errors.New("chat: direct text requires anonymize")
+	ErrDirectTextInvalid              = errors.New("chat: direct text invalid")
+	ErrCronAlreadyAdmitted            = errors.New("chat: cron occurrence already admitted")
+	ErrClientInferenceUnavailable     = orchestrator.ErrClientInferenceUnavailable
 )
+
+type ProtectedTextResolver interface {
+	ProtectedContent(context.Context, attachments.ContentRequest) (attachments.Content, error)
+}
+
+type ProtectedOCRResolver interface {
+	ResolveOCRText(context.Context, attachments.ContentRequest, attachments.OCRPollPolicy) (attachments.OCRText, error)
+}
+
+type DirectTextResolver interface {
+	DirectContent(context.Context, attachments.ContentRequest) (attachments.Content, error)
+}
 
 // Config tunes the chat manager. The zero value is normalized by NewManager
 // to DefaultConfig.
@@ -85,6 +108,10 @@ type Config struct {
 	// it, client tool calls fail closed with a structured error at request
 	// time.
 	RequestSigner       clienttools.RequestSigner
+	PIIService          *pii.Service
+	ProtectedText       ProtectedTextResolver
+	ProtectedOCR        ProtectedOCRResolver
+	DirectText          DirectTextResolver
 	ContentGuard        vfsguard.Locker
 	ParentLiveness      auth.ChatParentChecker
 	LifecycleContext    context.Context
@@ -603,6 +630,35 @@ func (m *Manager) Fork(ctx context.Context, projectID, workspaceID, sourceChatID
 	}
 	if dst.projectID != projectID || dst.workspaceID != workspaceID {
 		return fmt.Errorf("%w: destination chat %s belongs to another project or workspace", ErrWorkspaceMismatch, destinationChatID)
+	}
+	if m.cfg.PIIService != nil {
+		_, forkErr := m.cfg.PIIService.Fork(ctx,
+			pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: sourceChatID},
+			pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: destinationChatID},
+		)
+		if forkErr != nil && !errors.Is(forkErr, pii.ErrNotFound) {
+			if errors.Is(forkErr, pii.ErrForkConflict) || errors.Is(forkErr, pii.ErrCorrupt) || errors.Is(forkErr, pii.ErrExpired) {
+				return fmt.Errorf("%w: privacy dictionary fork failed", ErrInvalidForkDestination)
+			}
+			return fmt.Errorf("chat: privacy dictionary fork failed")
+		}
+		if errors.Is(forkErr, pii.ErrNotFound) {
+			_, destinationErr := m.cfg.PIIService.Recover(ctx, pii.Scope{ProjectID: projectID, WorkspaceID: workspaceID, ChatID: destinationChatID}, "")
+			if destinationErr == nil || !errors.Is(destinationErr, pii.ErrNotFound) {
+				return fmt.Errorf("%w: privacy dictionary destination is not fresh", ErrInvalidForkDestination)
+			}
+			for _, message := range src.history {
+				if err := pii.ValidatePlaceholderReferences(message.Content, nil); err != nil {
+					return fmt.Errorf("%w: privacy dictionary unavailable", ErrInvalidForkDestination)
+				}
+			}
+		}
+	} else {
+		for _, message := range src.history {
+			if err := pii.ValidatePlaceholderReferences(message.Content, nil); err != nil {
+				return fmt.Errorf("%w: privacy dictionary unavailable", ErrInvalidForkDestination)
+			}
+		}
 	}
 
 	dst.history = cloneMessages(src.history)

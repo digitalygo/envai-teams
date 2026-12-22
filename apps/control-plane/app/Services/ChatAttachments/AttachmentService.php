@@ -32,8 +32,15 @@ final class AttachmentService
 {
     private const NATIVE_FORMATS = ['md', 'txt', 'csv', 'pdf', 'mp3', 'mp4'];
 
-    public function accept(Chat $chat, UploadedFile $file, string $key, ProjectContext $context): ChatAttachment
+    public function accept(Chat $chat, UploadedFile $file, string $key, ProjectContext $context, string $mode = 'native'): ChatAttachment
     {
+        if (! in_array($mode, ['native', 'protected_text'], true)) {
+            throw new WikiException('invalid_upload_mode', 422);
+        }
+        $protectedOcr = (bool) config('chat_attachments.protected_ocr_enabled');
+        if ($mode === 'protected_text' && ($protectedOcr || ! config('chat_attachments.protected_text_enabled'))) {
+            throw new WikiException('chat_attachments_unavailable', 426);
+        }
         $origin = WikiOrigin::fromContext($context);
         if ($origin->projectId !== $chat->project_id) {
             throw new WikiException('forbidden_scope', 403);
@@ -52,19 +59,40 @@ final class AttachmentService
         if ($bytes === false || $bytes > $limit) {
             throw new WikiException('upload_too_large', 413);
         }
+        if ($mode === 'protected_text' && $bytes > (int) config('chat_attachments.max_protected_bytes')) {
+            throw new WikiException('upload_too_large', 413);
+        }
         try {
             $format = app(SourceFormatInspector::class)->inspect($path, $file->getClientOriginalName());
         } catch (ConversionException $error) {
             $errorCode = $error->reason === 'unsupported_source_format' ? 'unsupported_native_format' : $error->reason;
             throw new WikiException($errorCode, 422);
         }
-        if (! in_array($format['format'], self::NATIVE_FORMATS, true)) {
+        $protectedOcrUploadAllowed = $protectedOcr && in_array($format['format'], ['docx', 'xlsx'], true);
+        if (! in_array($format['format'], self::NATIVE_FORMATS, true) && ! $protectedOcrUploadAllowed) {
             throw new WikiException('unsupported_native_format', 422);
+        }
+        if ($mode === 'protected_text') {
+            if ($format['format'] !== 'pdf') {
+                throw new WikiException('protected_text_requires_pdf', 422);
+            }
+            app(ProtectedPdfInspector::class)->inspect($path);
+        }
+        if ($mode === 'native' && config('chat_attachments.direct_text_enabled') && isset(DirectTextInspector::DIRECT_FORMATS[$format['format']])) {
+            if ($bytes > DirectTextInspector::MAX_RAW_BYTES) {
+                throw new WikiException('attachment_direct_text_invalid', 422);
+            }
+            $contents = file_get_contents($path);
+            if ($contents === false) {
+                throw new WikiException('invalid_upload', 422);
+            }
+            app(DirectTextInspector::class)->validate($contents);
         }
         $name = basename(str_replace('\\', '/', $file->getClientOriginalName()));
         $sha = hash_file('sha256', $path);
-        $hash = hash('sha256', json_encode([$name, $bytes, $sha, $format['format']], JSON_THROW_ON_ERROR));
-        $source = DB::transaction(function () use ($chat, $origin, $key, $format, $name, $bytes, $sha, $hash): ChatAttachment {
+        $hash = hash('sha256', json_encode([$name, $bytes, $sha, $format['format'], $mode], JSON_THROW_ON_ERROR));
+        $legacyHash = hash('sha256', json_encode([$name, $bytes, $sha, $format['format']], JSON_THROW_ON_ERROR));
+        $source = DB::transaction(function () use ($chat, $origin, $key, $format, $name, $bytes, $sha, $hash, $legacyHash, $mode): ChatAttachment {
             $guard = app(TenantMutationGuard::class);
             $guard->lockProject($origin->projectId);
             app(ProjectAccess::class)->activeKey($origin->projectId, $origin->apiKeyId);
@@ -74,7 +102,11 @@ final class AttachmentService
             $chat->newQuery()->whereKey($chat->id)->where('project_id', $origin->projectId)->lockForUpdate()->firstOrFail();
             $existing = ChatAttachment::query()->where('project_id', $origin->projectId)->where('chat_id', $chat->id)->where('idempotency_key', $key)->first();
             if ($existing !== null) {
-                if (! hash_equals($hash, $existing->payload_hash)) {
+                $legacyReplay = $mode === 'native' && ($existing->mode ?? 'native') === 'native' && ($existing->mode === null || ! hash_equals($hash, $existing->payload_hash)) && hash_equals($legacyHash, $existing->payload_hash);
+                if (! hash_equals($hash, $existing->payload_hash) && ! $legacyReplay) {
+                    throw new WikiException('idempotency_conflict');
+                }
+                if (($existing->mode ?? 'native') !== $mode) {
                     throw new WikiException('idempotency_conflict');
                 }
 
@@ -94,12 +126,13 @@ final class AttachmentService
                 'payload_hash' => $hash,
                 'original_name' => $name,
                 'mime_type' => $format['mime_type'],
+                'mode' => $mode,
                 'byte_size' => $bytes,
                 'original_sha256' => $sha,
                 'storage_disk' => config('chat_attachments.disk'),
                 'storage_key' => 'chat-attachments/'.$origin->projectId.'/'.$chat->workspace_id.'/'.$chat->id.'/'.$id.'/original',
                 'expires_at' => now()->addHours((int) config('chat_attachments.draft_retention_hours')),
-                'conversion_status' => 'not_required',
+                'conversion_status' => $mode === 'protected_text' ? 'completed' : 'not_required',
                 'metadata' => $metadata,
             ]);
         });
@@ -114,7 +147,7 @@ final class AttachmentService
                 return $current;
             }
             $stored = app(RawObjectStore::class)->store($current->storage_disk, $current->storage_key, $path, $sha, $bytes, $current->mime_type);
-            $current->update(['lifecycle' => 'ready', 'conversion_status' => 'not_required', 'storage_version_id' => $stored['version_id']]);
+            $current->update(['lifecycle' => 'ready', 'conversion_status' => ($current->mode ?? null) === 'protected_text' ? 'completed' : 'not_required', 'storage_version_id' => $stored['version_id']]);
 
             return $current;
         });
@@ -122,20 +155,27 @@ final class AttachmentService
 
     public function describe(ChatAttachment $source): array
     {
+        $protected = ($source->mode ?? null) === 'protected_text';
         $job = FileConversionJob::query()->where('chat_attachment_id', $source->id)->first();
-        $retryable = $job !== null && $job->status === 'failed' && $job->next_retry_at === null && $source->withdrawn_at === null && $source->expires_at->isFuture() && ! in_array($job->error_code, ['source_mime_mismatch', 'unsupported_source_format', 'pdf_password_required'], true);
+        $retryable = ! $protected && $job !== null && $job->status === 'failed' && $job->next_retry_at === null && $source->withdrawn_at === null && $source->expires_at->isFuture() && ! in_array($job->error_code, ['source_mime_mismatch', 'unsupported_source_format', 'pdf_password_required'], true);
 
         if ($retryable) {
             $attempt = app(ConversionAttempts::class)->latest($job);
             $retryable = $attempt === null || $attempt->status === 'failed' || $attempt->callback_storage_key !== null && in_array($attempt->status, ['result_received', 'completed'], true);
         }
-        $recoverable = $job !== null && $job->next_retry_at !== null && in_array($job->status, ['running', 'outcome_unknown', 'failed'], true) && ! ($job->metadata['technical_retry_exhausted'] ?? false) && $source->conversion_status !== 'completed' && $source->withdrawn_at === null && ! in_array($source->lifecycle, ['deleting', 'deleted'], true) && $source->expires_at->isFuture();
-        $errorCode = in_array($source->conversion_status, ['completed', 'not_required'], true) ? null : $job?->error_code;
+        $recoverable = ! $protected && $job !== null && $job->next_retry_at !== null && in_array($job->status, ['running', 'outcome_unknown', 'failed'], true) && ! ($job->metadata['technical_retry_exhausted'] ?? false) && $source->conversion_status !== 'completed' && $source->withdrawn_at === null && ! in_array($source->lifecycle, ['deleting', 'deleted'], true) && $source->expires_at->isFuture();
+        $errorCode = $protected ? null : (in_array($source->conversion_status, ['completed', 'not_required'], true) ? null : $job?->error_code);
         if ($errorCode !== null && ! preg_match('/^[a-z][a-z0-9_]{0,119}$/D', $errorCode)) {
             $errorCode = 'conversion_failed';
         }
+        $derived = $protected ? null : (isset($source->metadata['derived']) ? array_intersect_key($source->metadata['derived'], array_flip(['sha256', 'bytes', 'conversion'])) : null);
 
-        return ['attachment_id' => $source->id, 'workspace_id' => $source->workspace_id, 'chat_id' => $source->chat_id, 'original_name' => $source->original_name, 'mime_type' => $source->mime_type, 'byte_size' => $source->byte_size, 'lifecycle' => $source->lifecycle, 'revision' => $source->source_revision, 'conversion' => ['status' => $source->conversion_status, 'error_code' => $errorCode, 'retryable' => $retryable, 'recoverable' => $recoverable, 'next_retry_at' => $recoverable ? $job->next_retry_at->toISOString() : null], 'derived' => isset($source->metadata['derived']) ? array_intersect_key($source->metadata['derived'], array_flip(['sha256', 'bytes', 'conversion'])) : null, 'expires_at' => $source->expires_at->toISOString(), 'attached_at' => $source->attached_at?->toISOString(), 'usage_cost' => app(UsageRecorder::class)->projectUploads($source->metadata['usage_scope_ids'] ?? [$source->id])];
+        $described = ['attachment_id' => $source->id, 'workspace_id' => $source->workspace_id, 'chat_id' => $source->chat_id, 'original_name' => $source->original_name, 'mime_type' => $source->mime_type, 'byte_size' => $source->byte_size, 'lifecycle' => $source->lifecycle, 'revision' => $source->source_revision, 'conversion' => ['status' => $source->conversion_status, 'error_code' => $errorCode, 'retryable' => $retryable, 'recoverable' => $recoverable, 'next_retry_at' => $recoverable ? $job->next_retry_at->toISOString() : null], 'derived' => $derived, 'expires_at' => $source->expires_at->toISOString(), 'attached_at' => $source->attached_at?->toISOString(), 'usage_cost' => app(UsageRecorder::class)->projectUploads($source->metadata['usage_scope_ids'] ?? [$source->id])];
+        if ($protected) {
+            $described['mode'] = 'protected_text';
+        }
+
+        return $described;
     }
 
     public function retry(ChatAttachment $source, string $idempotencyKey, ProjectContext $context): ChatAttachment
@@ -155,6 +195,9 @@ final class AttachmentService
         return DB::transaction(function () use ($source, $idempotencyKey): ChatAttachment {
             ConversionOwner::lock($source);
             $current = ChatAttachment::query()->lockForUpdate()->findOrFail($source->id);
+            if (($current->mode ?? null) === 'protected_text') {
+                throw new WikiException('attachment_retry_not_permitted');
+            }
             if ($current->conversion_status === 'not_required') {
                 throw new WikiException('attachment_retry_not_permitted');
             }
@@ -258,6 +301,9 @@ final class AttachmentService
     {
         if ($source->withdrawn_at !== null || $source->expires_at->isPast() || $source->lifecycle === 'staging') {
             throw new WikiException('attachment_unavailable', 404);
+        }
+        if (($source->mode ?? null) === 'protected_text' && $kind !== 'original') {
+            throw new WikiException('attachment_not_ready');
         }
         $object = $kind === 'original' ? ['key' => $source->storage_key, 'version_id' => $source->storage_version_id, 'sha256' => $source->original_sha256, 'bytes' => $source->byte_size] : ($source->metadata['derived'] ?? null);
         if ($object === null) {

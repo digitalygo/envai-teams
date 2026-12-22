@@ -225,6 +225,15 @@ func TestSSERevocationClosesOnlyRevokedKeySubscriber(t *testing.T) {
 	}
 
 	select {
+	case frame := <-secondResponse.writes:
+		if !strings.Contains(string(frame), `"type":"ping"`) || !strings.Contains(string(frame), `"seq":0`) {
+			t.Fatalf("authorized subscriber readiness frame = %q", frame)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("authorized subscriber did not receive immediate readiness")
+	}
+
+	select {
 	case <-firstDone:
 	case <-time.After(6 * time.Second):
 		t.Fatal("revoked key stream remained open past reauthorization interval")

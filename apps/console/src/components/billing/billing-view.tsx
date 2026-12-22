@@ -1,15 +1,14 @@
 'use client';
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { AutoRechargeSection } from '@/components/billing/auto-recharge-section';
 import { RechargeCard } from '@/components/billing/recharge-card';
 import { TransactionsSection } from '@/components/billing/transactions-section';
 import { WalletSection } from '@/components/billing/wallet-section';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
-import { SettingsBreadcrumb } from '@/components/settings/settings-breadcrumb';
+import { DataRefreshButton } from '@/components/data-refresh-button';
 import { sessionViewFor, useSession } from '@/lib/auth/hooks';
-import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { ApiError } from '@/lib/api/errors';
 import { billingWalletQueryKey, getWallet } from '@/lib/billing/service';
@@ -41,41 +40,41 @@ export function BillingView() {
     enabled: walletEnabled,
   });
 
+  const transactionsQueryPrefix = managementQueryKey(
+    { companyId: companyId ?? '' },
+    'billing',
+    userId,
+    'transactions',
+  );
+  const transactionsFetching = useIsFetching({ queryKey: transactionsQueryPrefix });
+
   if (user === null) {
     return null;
   }
 
   function refresh(): void {
     void walletQuery.refetch();
-    void queryClient.refetchQueries({
-      queryKey: managementQueryKey(
-        { companyId: companyId ?? '' },
-        'billing',
-        userId,
-        'transactions',
-      ),
-    });
+    void queryClient.refetchQueries({ queryKey: transactionsQueryPrefix });
   }
 
   const header = (
     <header className="flex flex-wrap items-start justify-between gap-4">
-      <div className="flex flex-col gap-3">
-        <SettingsBreadcrumb section="billing" />
-        <div className="flex flex-col gap-1">
-          <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
-            {t('title')}
-          </h1>
-          {context.company !== null && (
-            <p className="text-base leading-relaxed text-ink-muted">
-              {t('companyLabel', { name: context.company.name })}
-            </p>
-          )}
-        </div>
+      <div className="flex flex-col gap-1">
+        <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
+          {t('title')}
+        </h1>
+        {context.company !== null && (
+          <p className="text-base leading-relaxed text-ink-muted">
+            {t('companyLabel', { name: context.company.name })}
+          </p>
+        )}
       </div>
       {canManageWallet && companyId !== null && (
-        <Button variant="secondary" size="sm" onClick={refresh}>
-          {t('refresh')}
-        </Button>
+        <DataRefreshButton
+          label={t('refresh')}
+          refreshing={walletQuery.isFetching || transactionsFetching > 0}
+          onRefresh={refresh}
+        />
       )}
     </header>
   );

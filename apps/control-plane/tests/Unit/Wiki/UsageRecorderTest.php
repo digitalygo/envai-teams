@@ -103,6 +103,25 @@ it('settles proven never submitted intents without fabricated zero observations 
     expect($this->usage->project('upload', $this->source->id))->toMatchArray(['status' => 'complete', 'invocation_count' => 1, 'totals' => [['currency' => 'USD', 'amount' => '0.250000000000']]]);
 });
 
+it('does not count a proven billing refusal as pending provider cost', function (): void {
+    $denied = $this->usage->prepare($this->attributes);
+    // Simulate the durable Go recorder's terminal row, without a provider-cost observation.
+    $denied->update(['status' => 'failed', 'error_code' => 'billing_denied', 'metadata' => ['billing_denied_before_submission' => true]]);
+    $unknown = $this->usage->prepare([...$this->attributes, 'attempt_id' => 'attempt-unknown']);
+    $this->usage->mark($unknown->id, 'outcome_unknown', ['error_code' => 'provider_submission_outcome_unknown']);
+    $this->usage->observe($unknown->id, 'actual-unknown', ['provenance' => 'unknown']);
+    $this->usage->closeScope('upload', $this->source->id);
+
+    expect($this->usage->project('upload', $this->source->id))->toMatchArray([
+        'status' => 'pending',
+        'scope_status' => 'closed',
+        'invocation_count' => 1,
+        'pending_invocation_count' => 1,
+        'totals' => null,
+    ])->and($denied->fresh()->status)->toBe('failed')
+        ->and(UsageCostObservation::query()->where('invocation_id', $denied->id)->exists())->toBeFalse();
+});
+
 it('forbids relabeling a possibly submitted provider call as proven never called', function (): void {
     $invocation = $this->usage->prepare($this->attributes);
     $this->usage->mark($invocation->id, 'submitting');

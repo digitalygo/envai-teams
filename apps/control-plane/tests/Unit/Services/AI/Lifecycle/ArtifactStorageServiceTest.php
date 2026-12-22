@@ -210,6 +210,34 @@ it('retains the journal when the compensating delete is uncertain', function ():
     expect($journal->last_error_code)->toBe('artifact_compensation_failed');
 });
 
+it('retains a missing legacy output from the original reservation when discard fails', function (): void {
+    config()->set('filesystems.default', 'public');
+    $attempt = ($this->makeAttempt)();
+    $disk = Mockery::mock(Filesystem::class);
+    $disk->shouldReceive('put')->once()->andReturnTrue();
+    Storage::shouldReceive('disk')->with('public')->andReturn($disk);
+    $storage = app(ArtifactStorageService::class);
+    $files = $storage->persistGeneratedImagesForAttempt(
+        $attempt,
+        ($this->makeResponse)(base64_decode(validPngBase64())),
+        null,
+        $attempt->request->expires_at,
+    );
+    $journal = MediaStorageObject::query()->sole();
+    $journal->delete();
+    $disk->shouldReceive('delete')->once()->with($files[0]->objectKey)->andThrow(new RuntimeException('delete uncertain'));
+    expect(fn () => $storage->deleteStored([clone $files[0]]))->toThrow(RuntimeException::class, 'Media reservation identity unavailable');
+    $storage->deleteStored($files);
+    $retry = MediaStorageObject::query()->sole();
+    expect($retry->getKey())->toBe($journal->getKey())
+        ->and($retry->send_state)->toBeNull()
+        ->and($retry->scope_id)->toBe($attempt->getKey())
+        ->and($retry->request_id)->toBe($attempt->request_id)
+        ->and($retry->object_key)->toBe($files[0]->objectKey)
+        ->and($retry->delete_state)->toBe('delete_pending')
+        ->and($retry->last_error_code)->toBe('artifact_compensation_failed');
+});
+
 it('removes prior and current objects when a later output fails', function (): void {
     config()->set('filesystems.default', 'public');
 
