@@ -45,7 +45,7 @@ A user can belong to multiple companies at the same time and hold a different ro
 
 - **Company `user`**: sees only the projects explicitly assigned to them in that company (`project_memberships`). Within an assigned project, a `user` has full create, read, update, and delete access to all project resources (agents, teams, workspaces, chats, files, and client tools), can create, list, and revoke any API key of that project, and can read that project's usage and logs.
 - **Company `admin`**: sees and manages every project in that company without needing `project_memberships` rows. Manages company details, members, roles, invitations, projects, and project member assignments, and reads aggregated company usage (`GET /api/v1/companies/{company}/usage`).
-- **Global `super admin` (`users.is_super_admin = true`)**: a platform-level flag separate from company roles. Can inspect and manage all companies, projects, and platform user identities (`/api/v1/users*`), update global super-admin flags (`PUT /api/v1/users/{user}/platform-role`), and access the `/admin` panel. Never granted through registration, invitations, profile updates, or company membership endpoints.
+- **Global `super admin` (`users.is_super_admin = true`)**: a platform-level flag separate from company roles. Can inspect and manage all companies, projects, and platform user identities (`/api/v1/users*`)and update global super-admin flags (`PUT /api/v1/users/{user}/platform-role`). Never granted through registration, invitations, profile updates, or company membership endpoints.
 
 ### Permission matrix
 

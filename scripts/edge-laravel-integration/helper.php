@@ -106,12 +106,20 @@ try {
         return [$status, $headers, substr($response, $headerSize)];
     };
 
-    [$status, $headers] = $request('/admin');
+    [$status, $headers] = $request('/');
 
-    if ($status !== 302 || ($headers['location'] ?? '') !== 'https://'.PUBLIC_HOST.'/admin/login') {
-        fail('guest admin redirect is not exact');
+    if ($status !== 302 || ($headers['location'] ?? '') !== '/console/') {
+        fail('root does not redirect to the same-origin console');
     }
-    ok('guest admin redirects exactly to the canonical login url');
+    ok('root redirects to the console');
+
+    foreach (['/admin', '/admin/login'] as $path) {
+        [$status] = $request($path);
+        if ($status !== 404) {
+            fail('legacy admin route still exposed: '.$path);
+        }
+    }
+    ok('legacy admin panel is not exposed');
 
     [$status, , $body] = $request($parts['path'].'?'.$parts['query']);
     $payload = json_decode($body, true);

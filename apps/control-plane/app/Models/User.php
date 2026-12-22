@@ -6,8 +6,6 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPrefixedUlid;
 use Database\Factories\UserFactory;
-use Filament\Models\Contracts\FilamentUser;
-use Filament\Panel;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
@@ -15,7 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
-class User extends Authenticatable implements FilamentUser
+class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
     use HasFactory, HasPrefixedUlid, Notifiable;
@@ -125,10 +123,5 @@ class User extends Authenticatable implements FilamentUser
     public function acceptedCompanyInvitations(): HasMany
     {
         return $this->hasMany(CompanyInvitation::class, 'accepted_user_id');
-    }
-
-    public function canAccessPanel(Panel $panel): bool
-    {
-        return $panel->getId() === 'admin' && $this->getKey() !== null && $this->is_super_admin === true;
     }
 }

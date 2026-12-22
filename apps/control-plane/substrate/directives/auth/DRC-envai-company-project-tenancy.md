@@ -30,7 +30,7 @@ Status: this directive is the normative target. It does not assert that the cont
 
 - **User**: company membership role `user`. Sees only the projects assigned to them in that company. Has full create, read, update, and delete access to the shared resources of an assigned project and may create, list, and revoke that project's API keys.
 - **Admin**: company membership role `admin`. Sees and manages every project of that company without needing per-project assignment rows, manages members, roles, invitations, and project assignments of that company, and creates, updates, and deletes projects.
-- **Super admin**: global platform flag on the user, separate from company roles. Operates on every company and project and is the only role that can set the global flag or use `/admin`. Never granted by registration, invitation, profile update, or membership APIs.
+- **Super admin**: global platform flag on the user, separate from company roles. Operates on every company and project and is the only role that can set the global flag. Never granted by registration, invitation, profile update, or membership APIs.
 - A person may hold a different role in each company at the same time. Roles belong to the membership, not to the person.
 
 ### Credential principals

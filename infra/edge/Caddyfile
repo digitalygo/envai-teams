@@ -31,6 +31,12 @@
 	request_header -Forwarded
 	request_header @untrusted_proxy -X-Forwarded-Port
 
+	@console_entry {
+		method GET HEAD
+		path /
+	}
+	redir @console_entry /console/ 302
+
 	@healthz path /healthz
 	handle @healthz {
 		respond "OK" 200

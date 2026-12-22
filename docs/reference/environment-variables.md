@@ -646,7 +646,7 @@ Gruppo di sviluppo e test, separato dalla produzione. `compose.scenario.yaml` e 
 | `EDGE_URL` | No | `http://localhost:8111` | Origin HTTP(S) dell'edge di test | Edge usato dalla debug UI |
 | `NODE_V8_COVERAGE` | No | nessuno | Percorso di directory scrivibile | Cartella coverage V8 per il report della debug UI |
 
-Il test di integrazione edge (`infra/edge/edge-integration-test.sh`) e il test resendbox usano solo variabili interne di script (sentinelle, immagini, suffissi, `NET`, `TMPDIR`, `CONTAINER_RUNTIME`, `CONSOLE_IMAGE`, `EDGE_SWARM`, `SWARM_PORT` e simili). Sono parametri del test, non configurazione prodotto, e non sono elencate una per una. Anche `PATH` e `LOG` (quest'ultimo solo in un asset JavaScript vendorizzato di Filament) non sono configurazione. I fake key presenti nelle fixture sono chiavi locali di test, mai valori di produzione, e non sono configurazione di prodotto. Le variabili di questa sezione servono solo ai test e non vanno impostate in produzione.
+Il test di integrazione edge (`infra/edge/edge-integration-test.sh`) e il test resendbox usano solo variabili interne di script (sentinelle, immagini, suffissi, `NET`, `TMPDIR`, `CONTAINER_RUNTIME`, `CONSOLE_IMAGE`, `EDGE_SWARM`, `SWARM_PORT` e simili). Sono parametri del test, non configurazione prodotto, e non sono elencate una per una. Anche `PATH` non è una variabile di configurazione del prodotto. I fake key presenti nelle fixture sono chiavi locali di test, mai valori di produzione, e non sono configurazione di prodotto. Le variabili di questa sezione servono solo ai test e non vanno impostate in produzione.
 
 ## Laboratorio subagent (solo sviluppo)
 
