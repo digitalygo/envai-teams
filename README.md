@@ -8,6 +8,7 @@
 [![Control Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml?branch=alpha)
 [![Execution Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml?branch=alpha)
 [![Console CI](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml?branch=alpha)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Envai Teams is an HTTP and Server-Sent Events (SSE) API platform for configuring and running coordinated teams of large language model agents. The monorepo pairs a Laravel 13 control plane (`apps/control-plane/`, PHP 8.5) with a Go 1.26 execution gateway (`apps/execution-plane/`) backed by PostgreSQL and Redis. Configuration and CRUD requests go to the control plane, while Agent Team Protocol v3 (ATP v3) turn execution and event streams are served directly by the Go gateway without passing through PHP.
 
