@@ -87,7 +87,7 @@ All non-secret settings are versioned files, not `.env`.
 - `currency` is `EUR`, `scale` is `12`.
 - `topup.fee_basis_points` is `550`, `topup.fee_policy_version` is `2026-10-30`.
 - `auto_recharge.minimum_amount` is `10` and `minimum_threshold` is `5`.
-- `stripe.api_version` is `2026-09-30.endive`, `stripe.livemode` is `false`.
+- `stripe.api_version` is `2026-09-30.endive`. `stripe.livemode` defaults to `false` and reads `BILLING_STRIPE_LIVEMODE` in the control plane, scheduler, and worker services. Keep the same mode across them. Set it to `true` only with the live Stripe API key and a live webhook signing secret from the same Stripe account. This selects the payment mode; it does not enable billing or configure Stripe Tax. Drain in-flight test payments before switching and do not reuse test Customer or payment-method IDs in live mode.
 - `internal_channel` sets audience, a 60 second timestamp skew, a 120 second nonce TTL, and a 131072 byte body limit.
 - `stripe.secret`, `stripe.webhook_secret`, and `internal_channel.secret` read `STRIPE_SECRET`, `STRIPE_WEBHOOK_SECRET`, and `ENVAI_BILLING_SERVICE_SECRET`.
 

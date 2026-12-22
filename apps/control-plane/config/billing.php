@@ -33,7 +33,7 @@ return [
         'secret' => env('STRIPE_SECRET'),
         'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
         'api_version' => '2026-09-30.endive',
-        'livemode' => false,
+        'livemode' => env('BILLING_STRIPE_LIVEMODE', false) === true,
         'webhook_tolerance_seconds' => 300,
     ],
 
