@@ -8,7 +8,7 @@ Normative repository policies live in [AGENTS.md](../../AGENTS.md) and [.github/
 
 Envai Teams splits API management and real-time agent execution across two planes backed by a single PostgreSQL DBMS:
 
-- `apps/control-plane/`: Laravel 13 on PHP 8.5. Owns all PostgreSQL migrations (`database/migrations/`), the Filament admin panel (`/admin`), model catalog synchronization, media and wiki lifecycle management, and action-first REST endpoints (`routes/api.php` and `app/Actions/v1/`).
+- `apps/control-plane/`: Laravel 13 on PHP 8.5. Owns all PostgreSQL migrations (`database/migrations/`), model catalog synchronization, media and wiki lifecycle management, and action-first REST endpoints (`routes/api.php` and `app/Actions/v1/`).
 - `apps/execution-plane/`: Go 1.26 (`cmd/gateway` and `internal/`). Serves Agent Team Protocol v3 (`/api/v1/atp/v3/*`), orchestrates primary agents and subagent goroutines, manages the Redis execution-usage spool and PostgreSQL turn journal, and runs the managed wiki worker. Also contains the isolated `/lab/v1` spike (`cmd/subagent-lab` and `internal/lab`).
 - `packages/contracts/`: Canonical OpenAPI 3.1 specification (`openapi.yaml`, mirrored at `docs/openapi.yaml`), ATP v3 event JSON Schema (`events.json`), and public wiki metadata/webhook schema (`wiki.json`).
 - `infra/edge/`: Caddy configuration (`Caddyfile`) and integration test script (`edge-integration-test.sh`) that route traffic by path so SSE streams never pass through PHP.

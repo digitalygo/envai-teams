@@ -64,7 +64,7 @@ These variables configure the Laravel control plane (`apps/control-plane/config/
 | `QUEUE_WORKER_TIMEOUT` | No | `180` (`Dockerfile.control-plane`) | Timeout in seconds passed to `php artisan queue:work --timeout=...` |
 | `QUEUE_CONNECTION` | No | `database` (code), `sync` (`phpunit.xml`) | Laravel queue driver; wiki conversion requires one of the allowed asynchronous drivers (`database`, `redis`, `sqs`, or `beanstalkd`). The shared Redis is non-persistent, so using it for the queue does not preserve queued jobs across a restart; use `database` or another persistent backend you already operate if you need that |
 | `CACHE_STORE` | No | `database` (code), `array` (`phpunit.xml`) | Laravel cache store |
-| `SESSION_DRIVER` | No | `database` (code), `array` (`phpunit.xml`) | Laravel web session driver (used by the `/admin` Filament panel) |
+| `SESSION_DRIVER` | No | `database` (code), `array` (`phpunit.xml`) | Laravel web session driver (used by the web console) |
 | `DB_CONNECTION` | No | `pgsql` (code and local Compose) | Primary database connection name |
 | `DB_HOST` | No | `127.0.0.1` in code; `pgsql` in local Compose | PostgreSQL host for direct Laravel connections |
 | `DB_PORT` | No | `5432` | PostgreSQL port |

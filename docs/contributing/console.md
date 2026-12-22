@@ -75,7 +75,7 @@ The onboarding UI was initially verified with the array mailer. The authorized l
 
 The historical tenancy delivery statement of "no new frontend" stays true for that delivery. The [tenancy directive](../../apps/control-plane/substrate/directives/auth/DRC-envai-company-project-tenancy.md) records this extension as the current scope.
 
-`/admin` stays reachable only by super admins through Laravel. The console never replaces it. The full permission matrix and the separation between human sessions and project API keys are unchanged.
+The legacy `/admin` panel is retired. The full permission matrix and the separation between human sessions and project API keys are unchanged.
 
 ## What exists
 
