@@ -6,6 +6,9 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
+import { prioritizeCreated, useResourceFeedback } from '@/components/resource-feedback';
+import { cn } from '@/lib/cn';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/dialog';
@@ -45,6 +48,8 @@ export function TeamsList({ teams, agents }: { teams: readonly Team[]; agents: r
   const router = useRouter();
   const queryClient = useQueryClient();
   const context = useProjectContext();
+  const feedback = useResourceFeedback(context.scope, 'teams');
+  const createdId = feedback?.kind === 'created' ? feedback.id : undefined;
   const [nameFilter, setNameFilter] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Team | null>(null);
 
@@ -174,8 +179,14 @@ export function TeamsList({ teams, agents }: { teams: readonly Team[]; agents: r
               </tr>
             </thead>
             <tbody>
-              {filtered.map((team) => (
-                <tr key={team.id} className="border-b border-border last:border-b-0">
+              {prioritizeCreated(filtered, createdId).map((team) => (
+                <tr
+                  key={team.id}
+                  className={cn(
+                    'border-b border-border last:border-b-0',
+                    team.id === createdId && 'bg-accent-soft',
+                  )}
+                >
                   <td className="px-4 py-3 font-medium">
                     <Link
                       href={context.hrefFor('/team', { team: team.id })}
@@ -183,6 +194,11 @@ export function TeamsList({ teams, agents }: { teams: readonly Team[]; agents: r
                     >
                       {team.name}
                     </Link>
+                    {team.id === createdId && (
+                      <span className="ml-2">
+                        <Badge variant="accent">{t('list.newBadge')}</Badge>
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-mono text-xs text-ink-muted">

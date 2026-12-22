@@ -2,6 +2,7 @@ import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { render, type RenderOptions, type RenderResult } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { apiClient } from '@/lib/api/client';
 import { createQueryClient } from '@/lib/api/query-client';
 import { messages } from '@/i18n/messages';
@@ -89,7 +90,9 @@ export function createProvidersWrapper(queryClient: QueryClient) {
   return function ProvidersWrapper({ children }: { children: ReactNode }) {
     return (
       <NextIntlClientProvider locale="it" messages={messages} timeZone="Europe/Rome">
-        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        <QueryClientProvider client={queryClient}>
+          <SaveOutcomeProvider>{children}</SaveOutcomeProvider>
+        </QueryClientProvider>
       </NextIntlClientProvider>
     );
   };

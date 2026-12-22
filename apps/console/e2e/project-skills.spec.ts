@@ -214,7 +214,10 @@ test.describe('project skill management', () => {
     ).toBe(false);
     await page.getByLabel('Descrizione').fill('Guida condivisa');
     await page.getByRole('button', { name: 'Crea skill', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`skill=skl_01j6demonewguide000000000b`));
+    await expect(page).toHaveURL((url) => !url.searchParams.has('skill'));
+    await expect(page.getByRole('status').filter({ hasText: 'Skill creata' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: 'field-manual' })).toContainText('Novità');
+    await page.getByRole('link', { name: 'field-manual', exact: true }).click();
     await expect(page.getByLabel('Nome', { exact: true })).toHaveValue('field-manual');
 
     await page.getByLabel('Contenuto Markdown').fill('## Aggiornato\n\nNuovo contenuto.\n');
@@ -225,6 +228,7 @@ test.describe('project skill management', () => {
     await page.getByRole('button', { name: 'Elimina', exact: true }).click();
     await page.getByRole('button', { name: 'Elimina skill' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Skill di progetto' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Skill eliminata' })).toBeVisible();
     await expect(page.getByText('field-manual')).toHaveCount(0);
 
     const skillRequests = requests.filter((request) => request.url.includes('/skills'));
@@ -383,3 +387,216 @@ test.describe('project skill management', () => {
     expect(requests.some((request) => request.url.includes('/atp/v3'))).toBe(false);
   });
 });
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 640 },
+  { width: 320, height: 568 },
+]) {
+  test(`shows a separate dismissible banner after saving at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+    await mockProjectSkillApi(page, requests);
+    await page.goto(
+      `/console/skills/?company=${demoCompany.id}&project=${demoProject.id}&skill=${existingSkill.id}`,
+    );
+    const heading = page.getByRole('heading', { name: 'Modifica skill di progetto' });
+    await heading.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    const bar = page.locator('[data-editor-action-bar]');
+    const save = bar.getByRole('button', { name: 'Salva modifiche' });
+    await expect(save).toBeInViewport({ ratio: 1 });
+    const details = page.getByLabel('Descrizione');
+    await details.fill('Test del salvataggio senza scroll');
+    await save.click();
+    const banner = page.locator('[data-save-outcome=success]');
+    await expect(banner.getByRole('status')).toHaveText('Modifiche salvate.');
+    await expect(banner).toBeInViewport({ ratio: 1 });
+    await expect(bar.getByText('Modifiche salvate.')).toHaveCount(0);
+    const top = await banner.boundingBox();
+    const bottom = await bar.boundingBox();
+    expect(top!.y).toBeGreaterThanOrEqual(69);
+    expect(top!.y + top!.height).toBeLessThan(bottom!.y);
+    await banner.getByRole('button', { name: 'Chiudi conferma' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(save).toBeFocused();
+    await details.fill('Una seconda modifica confermata');
+    await save.click();
+    await expect(banner).toBeInViewport({ ratio: 1 });
+    await expect(save).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      viewport.width,
+    );
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const content = await page.getByLabel('Contenuto Markdown').boundingBox();
+    const actions = await bar.boundingBox();
+    expect(content!.y + content!.height).toBeLessThanOrEqual(actions!.y);
+  });
+}
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 320, height: 568 },
+]) {
+  test(`keeps bottom scroll when retrying skill creation after validation at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+    await mockProjectSkillApi(page, requests);
+    const writes = () => requests.filter((request) => request.method !== 'GET');
+    const retry = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/projects/${demoProject.id}/skills`, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      recordRequest(route.request(), requests);
+      if (writes().length === 1) {
+        return route.fulfill({
+          status: 422,
+          json: {
+            error: {
+              type: 'validation',
+              details: { description: ['Rendi la descrizione più precisa.'] },
+            },
+          },
+        });
+      }
+      await retry.promise;
+      return route.fulfill({ status: 503, json: { error: { type: 'unavailable' } } });
+    });
+    const editor = `/console/skills/?company=${demoCompany.id}&project=${demoProject.id}&skill=new`;
+    await page.goto(editor);
+    const name = page.getByLabel('Nome', { exact: true });
+    const details = page.getByLabel('Descrizione');
+    const content = page.getByLabel('Contenuto Markdown');
+    const save = page.getByRole('button', { name: 'Crea skill', exact: true });
+    const notice = page.locator('[data-save-outcome=error]');
+    const draft = {
+      name: 'field-manual',
+      description: 'Guida condivisa',
+      content: '# Manuale\n\nTesto da conservare.',
+    };
+    await name.fill(draft.name);
+    await details.fill(draft.description);
+    await content.fill(draft.content);
+    await content.evaluate((element) => {
+      element.style.height = '1100px';
+    });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(details).not.toBeInViewport();
+    expect(writes()).toHaveLength(0);
+    await save.click();
+    await expect(details).toBeFocused();
+    await expect(details).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByText('Rendi la descrizione più precisa.')).toBeVisible();
+    await expect(page).toHaveURL(editor);
+    draft.description = 'Un testo corretto da conservare';
+    await details.fill(draft.description);
+    await expect(notice).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(save).toBeInViewport({ ratio: 1 });
+    const bottom = await page.evaluate(() => window.scrollY);
+    expect(bottom).toBeGreaterThan(0);
+    expect(writes()).toHaveLength(1);
+    try {
+      await save.click();
+      await expect.poll(() => writes().length).toBe(2);
+      await expect(notice).toHaveCount(0);
+      expect(await page.evaluate(() => window.scrollY)).toBe(bottom);
+    } finally {
+      retry.resolve();
+    }
+    await expect(notice.getByRole('alert')).toContainText(
+      'Il servizio non è temporaneamente disponibile',
+    );
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(bottom);
+    await expect(name).toHaveValue(draft.name);
+    await expect(details).toHaveValue(draft.description);
+    await expect(content).toHaveValue(draft.content);
+    await notice.getByRole('button', { name: 'Chiudi avviso' }).press('Enter');
+    await expect(notice).toHaveCount(0);
+    await expect(save).toBeFocused();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await expect(page).toHaveURL(editor);
+    expect(writes().map((request) => request.method)).toEqual(['POST', 'POST']);
+    expect(writes()[1]?.body).toEqual(draft);
+  });
+
+  test(`focuses a distant invalid field, but keeps scroll on a service error at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+    await mockProjectSkillApi(page, requests);
+    let response: 'validation' | 'unavailable' = 'validation';
+    let updates = 0;
+    await page.route(/\/api\/v1\/projects\/[^/]+\/skills\/[a-zA-Z0-9_]+$/, async (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      updates += 1;
+      if (response === 'validation') {
+        return route.fulfill({
+          status: 422,
+          json: {
+            error: {
+              type: 'validation',
+              details: { description: ['Rendi la descrizione più precisa.'] },
+            },
+          },
+        });
+      }
+      return route.fulfill({ status: 503, json: { error: { type: 'unavailable' } } });
+    });
+    await page.goto(
+      `/console/skills/?company=${demoCompany.id}&project=${demoProject.id}&skill=${existingSkill.id}`,
+    );
+    const name = page.getByLabel('Nome', { exact: true });
+    const details = page.getByLabel('Descrizione');
+    const content = page.getByLabel('Contenuto Markdown');
+    await expect(name).toHaveValue(existingSkill.name);
+    await content.fill(
+      '# Nota da conservare\n\n' + Array.from({ length: 60 }, (_, i) => `Riga ${i + 1}`).join('\n'),
+    );
+    await content.evaluate((element) => {
+      element.style.height = '1100px';
+    });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const footer = page.locator('[data-editor-action-bar]');
+    const save = footer.getByRole('button', { name: 'Salva modifiche' });
+    const notice = page.locator('[data-save-outcome=error]');
+    await expect(details).not.toBeInViewport();
+    await save.click();
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(details).toBeFocused();
+    await expect(details).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByText('Rendi la descrizione più precisa.')).toBeVisible();
+    const [fieldBounds, noticeBounds, footerBounds] = await Promise.all([
+      details.boundingBox(),
+      notice.boundingBox(),
+      footer.boundingBox(),
+    ]);
+    expect(fieldBounds!.y).toBeGreaterThanOrEqual(noticeBounds!.y + noticeBounds!.height);
+    expect(fieldBounds!.y + fieldBounds!.height).toBeLessThanOrEqual(footerBounds!.y);
+    await expect(content).toHaveValue(/Nota da conservare/);
+    response = 'unavailable';
+    await details.fill('Un testo corretto da conservare');
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(save).toBeInViewport({ ratio: 1 });
+    const initialScroll = await page.evaluate(() => window.scrollY);
+    await save.click();
+    await expect(notice).toContainText('Il servizio non è temporaneamente disponibile');
+    await expect(details).toHaveValue('Un testo corretto da conservare');
+    await expect(content).toHaveValue(/Nota da conservare/);
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(initialScroll, 0);
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    await expect(notice.getByRole('alert')).toHaveCount(1);
+    await notice.getByRole('button', { name: 'Chiudi avviso' }).press('Enter');
+    await expect(notice).toHaveCount(0);
+    await expect(save).toBeFocused();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    expect(updates).toBe(2);
+  });
+}

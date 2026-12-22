@@ -162,7 +162,7 @@ describe('TestChatView route and scoped loading', () => {
   it('requires a project scope before querying or rendering', () => {
     context.scope = null;
     const { container } = renderWithProviders(<TestChatView sessionIdentity={testUser.id} />);
-    expect(container).toBeEmptyDOMElement();
+    expect(container.querySelector(':scope > :not([data-save-outcome-region])')).toBeNull();
     expect(getTeam).not.toHaveBeenCalled();
     expect(listWorkspaces).not.toHaveBeenCalled();
     expect(mocks.useChat).not.toHaveBeenCalled();

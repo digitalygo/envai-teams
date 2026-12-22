@@ -4,7 +4,6 @@ import { useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tenancyMessages from '../messages/it/tenancy.json';
-import commonMessages from '../messages/it/common.json';
 import { ProjectCreateView } from '@/components/projects/project-create-view';
 import { apiClient } from '@/lib/api/client';
 import { ApiError } from '@/lib/api/errors';
@@ -232,7 +231,7 @@ describe('ProjectCreateView', () => {
     expect(mockedCreate).toHaveBeenCalledTimes(1);
 
     mockedCreate.mockResolvedValueOnce(createdProject);
-    await user.click(screen.getByRole('button', { name: commonMessages.actions.retry }));
+    await user.click(screen.getByRole('button', { name: tenancyMessages.createProject.submit }));
 
     await waitFor(() =>
       expect(navigation.replace).toHaveBeenCalledWith(

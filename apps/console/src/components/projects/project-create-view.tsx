@@ -5,7 +5,8 @@ import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ResourceErrorState, ResourceState, useApiErrorCopy } from '@/components/resource-state';
+import { ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
@@ -50,22 +51,9 @@ function BackLink({ href, label }: { href: string; label: string }) {
   );
 }
 
-function SubmitErrorBanner({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
-  const t = useTranslations('common');
-  const copy = useApiErrorCopy(error);
-  return (
-    <ResourceState
-      compact
-      variant="error"
-      title={copy.title}
-      description={copy.description}
-      action={{ label: t('actions.retry'), onClick: onRetry }}
-    />
-  );
-}
-
 export function ProjectCreateView() {
   const t = useTranslations('tenancy');
+  const saveNotice = useSaveOutcome();
   const context = useProjectContext();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -93,7 +81,9 @@ export function ProjectCreateView() {
       saved,
     ]);
     void queryClient.invalidateQueries({ queryKey: projectListQueryKey(companyId) });
-    router.replace(context.hrefFor('/dashboard', { project: saved.id }));
+    const href = context.hrefFor('/dashboard', { project: saved.id });
+    saveNotice.success(t('createProject.saved'), href);
+    router.replace(href);
   }
 
   if (sessionView.status !== 'authenticated') {
@@ -170,6 +160,7 @@ type ProjectCreateFormProps = {
 
 function ProjectCreateForm(props: ProjectCreateFormProps) {
   const t = useTranslations('tenancy');
+  const saveNotice = useSaveOutcome();
   const context = useProjectContext();
   const router = useRouter();
   const [state, setState] = useState<ProjectFormState>(emptyProjectFormState);
@@ -184,6 +175,9 @@ function ProjectCreateForm(props: ProjectCreateFormProps) {
       props.onCreated({ saved, companyId: props.companyId, userId: props.userId });
     },
     onError: (error) => {
+      saveNotice.failure(error);
+      if (error.fields.name) focusInvalidSaveField('project-create-name');
+      else if (error.fields.description) focusInvalidSaveField('project-create-description');
       if (permissionLossKinds.has(error.kind)) {
         context.reload();
       }
@@ -212,8 +206,13 @@ function ProjectCreateForm(props: ProjectCreateFormProps) {
     if (busy) {
       return;
     }
+    saveNotice.clear?.();
     setSubmitted(true);
     if (issues.length > 0) {
+      saveNotice.invalid(t('createProject.errors.summary'));
+      focusInvalidSaveField(
+        issues[0] === 'descriptionTooLong' ? 'project-create-description' : 'project-create-name',
+      );
       return;
     }
     createMutation.mutate(state);
@@ -268,21 +267,6 @@ function ProjectCreateForm(props: ProjectCreateFormProps) {
           </p>
         </div>
       </header>
-
-      {createMutation.isError && createMutation.error !== null && (
-        <SubmitErrorBanner
-          error={createMutation.error}
-          onRetry={() => {
-            submit();
-          }}
-        />
-      )}
-
-      {submitted && issues.length > 0 && (
-        <p role="alert" className="text-sm font-medium text-danger">
-          {t('createProject.errors.summary')}
-        </p>
-      )}
 
       <form className="flex flex-col gap-8" onSubmit={handleSubmit}>
         <fieldset disabled={busy} className="contents">

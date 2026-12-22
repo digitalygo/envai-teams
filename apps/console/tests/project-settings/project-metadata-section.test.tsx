@@ -140,7 +140,7 @@ describe('project metadata section', () => {
     await userEvent.click(screen.getByRole('button', { name: metadata.saveAction }));
 
     expect(await screen.findByText(metadata.errors.nameRequired)).toBeInTheDocument();
-    expect(screen.getByText(metadata.errors.summary)).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('alert')).toHaveTextContent(metadata.errors.summary);
     expect(putRequests(mock)).toHaveLength(0);
   });
 

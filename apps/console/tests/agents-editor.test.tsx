@@ -386,7 +386,8 @@ describe('AgentEditorPage edit mode', () => {
     await waitFor(() => {
       expect(screen.getByRole('textbox', { name: 'Nome' })).toHaveValue('ricerca-mercato-2');
     });
-    await user.click(screen.getByRole('button', { name: 'Annulla' }));
+    expect(await screen.findByText('Modifiche salvate.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Torna all’elenco' }));
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(navigation.push).toHaveBeenCalledWith(expect.stringContaining('/agents?'));
   });
@@ -652,7 +653,7 @@ describe('AgentEditorPage create mode', () => {
     });
   }
 
-  it('creates an agent with the full payload and opens the saved detail', async () => {
+  it('creates an agent with the full payload and returns to the list', async () => {
     const user = userEvent.setup();
     const { requests } = createView();
     await screen.findByText('Nuovo agente');
@@ -663,8 +664,8 @@ describe('AgentEditorPage create mode', () => {
     await user.click(screen.getByRole('button', { name: 'Crea agente' }));
 
     await waitFor(() => {
-      expect(navigation.push).toHaveBeenCalledWith(
-        expect.stringContaining(`agent=${testAgentPrimary.id}`),
+      expect(navigation.replace).toHaveBeenCalledWith(
+        expect.stringMatching(/^\/agents\?company=[^&]+&project=[^&]+$/),
       );
     });
     const post = requestsToUrl(requests, '/agents').find((request) => request.method === 'post');
@@ -1118,7 +1119,7 @@ describe('AgentEditorPage leave and pending guards', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Dati non validi');
 
-    await user.click(screen.getByRole('button', { name: 'Chiudi' }));
+    await user.click(screen.getByRole('button', { name: 'Chiudi avviso' }));
     await waitFor(() => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });

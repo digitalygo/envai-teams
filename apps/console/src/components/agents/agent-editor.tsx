@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import {
   agentCreatePayload,
   agentFormIssues,
@@ -52,6 +52,9 @@ import { ModelSelect } from '@/components/agents/model-select';
 import { MarkdownEditor } from '@/components/markdown-editor';
 import { MultiSelect } from '@/components/multi-select';
 import { ResourceErrorState, ResourceState, useApiErrorCopy } from '@/components/resource-state';
+import { publishResourceCreation, useClearResourceFeedback } from '@/components/resource-feedback';
+import { EditorActionBar } from '@/components/editor-action-bar';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
@@ -195,11 +198,21 @@ function AgentEditorForm({
   const queryClient = useQueryClient();
   const context = useProjectContext();
   const scope = context.scope;
+  useClearResourceFeedback(queryClient, scope, 'agents');
+  const saveNotice = useSaveOutcome();
   const [initialState, setInitialState] = useState<AgentFormState>(() =>
     agent === undefined ? emptyAgentFormState() : agentFormStateFromAgent(agent),
   );
   const [state, setState] = useState<AgentFormState>(initialState);
   const [activeTab, setActiveTab] = useState<AgentEditorTab>('general');
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
+  const [promptEditorVersion, setPromptEditorVersion] = useState(0);
+
+  useLayoutEffect(() => {
+    if (focusRequest !== null) {
+      focusInvalidSaveField(focusRequest.id);
+    }
+  }, [focusRequest]);
   const [submitted, setSubmitted] = useState(false);
   const [noChangesNotice, setNoChangesNotice] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -258,9 +271,19 @@ function AgentEditorForm({
       setInitialState(savedState);
       setState(savedState);
       setNoChangesNotice(false);
+      setSubmitted(false);
       if (isCreate) {
-        void queryClient.invalidateQueries({ queryKey: agentsQueryKey(scopeSnapshot) });
-        router.push(context.hrefFor('/agents', { agent: saved.id }));
+        queryClient.setQueryData(agentQueryKey(scopeSnapshot, saved.id), saved);
+        publishResourceCreation(
+          queryClient,
+          scopeSnapshot,
+          'agents',
+          agentsQueryKey(scopeSnapshot),
+          saved,
+        );
+        const href = context.hrefFor('/agents');
+        saveNotice.success(t('list.created'), href);
+        router.replace(href);
         return;
       }
       queryClient.setQueryData(agentQueryKey(scopeSnapshot, saved.id), saved);
@@ -269,6 +292,23 @@ function AgentEditorForm({
           ? current
           : current.map((item) => (item.id === saved.id ? saved : item)),
       );
+      saveNotice.success(t('editor.saved'));
+    },
+    onError: (error) => {
+      saveNotice.failure(error);
+      if (error.kind === 'validation') {
+        if (error.fields.name) {
+          setActiveTab('general');
+          setFocusRequest({ id: 'agent-name' });
+        } else if (error.fields.system_prompt) {
+          setActiveTab('instructions');
+          setPromptEditorVersion((version) => version + 1);
+          setFocusRequest({ id: 'agent-prompt' });
+        } else if (error.fields.permissions) {
+          setActiveTab('permissions');
+          setFocusRequest({ id: 'agent-permissions' });
+        }
+      }
     },
   });
 
@@ -305,13 +345,26 @@ function AgentEditorForm({
     if (busy) {
       return;
     }
+    saveNotice.clear?.();
     setNoChangesNotice(false);
     setSubmitted(true);
     const currentIssues = agentFormIssues(state);
     if (currentIssues.length > 0) {
+      saveNotice.invalid(t('editor.errors.summary'));
       const firstIssue = currentIssues[0];
       if (firstIssue !== undefined) {
         setActiveTab(issueTab(firstIssue));
+        if (firstIssue === 'promptRequired') {
+          setPromptEditorVersion((version) => version + 1);
+        }
+        const target = {
+          nameRequired: 'agent-name',
+          promptRequired: 'agent-prompt',
+          permissionsInvalid: 'agent-permissions',
+          configInvalid: 'agent-validation-summary',
+          configForbiddenKey: 'agent-validation-summary',
+        }[firstIssue];
+        setFocusRequest({ id: target });
       }
       return;
     }
@@ -356,6 +409,7 @@ function AgentEditorForm({
   });
 
   const permissionsInvalid = submitted && !parseJsonContainer(state.permissionsText).ok;
+  const serverFields = saveMutation.error?.kind === 'validation' ? saveMutation.error.fields : {};
   const configIssue = !submitted
     ? undefined
     : issues.includes('configInvalid')
@@ -369,7 +423,10 @@ function AgentEditorForm({
   };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div
+      data-resource-editor=""
+      className="flex flex-col gap-8 [&_input]:scroll-my-44 [&_select]:scroll-my-44 [&_textarea]:scroll-my-44"
+    >
       <header className="flex flex-col gap-2">
         <BackLink />
         <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
@@ -379,37 +436,6 @@ function AgentEditorForm({
           <p className="font-mono text-sm break-all text-ink-muted">{agent.id}</p>
         )}
       </header>
-
-      {saveMutation.isError && saveMutation.error !== null && (
-        <DismissibleError
-          error={saveMutation.error}
-          dismissLabel={t('list.deleteErrorDismiss')}
-          onDismiss={() => saveMutation.reset()}
-        />
-      )}
-
-      {deleteMutation.isError && deleteMutation.error !== null && (
-        <DismissibleError
-          error={deleteMutation.error}
-          dismissLabel={t('list.deleteErrorDismiss')}
-          onDismiss={() => deleteMutation.reset()}
-        />
-      )}
-
-      {submitted && issues.length > 0 && (
-        <div role="alert" className="flex flex-col gap-1">
-          <p className="text-sm font-medium text-danger">{t('editor.errors.summary')}</p>
-          {configIssue !== undefined && (
-            <p className="text-sm font-medium text-danger">{issueMessage(configIssue)}</p>
-          )}
-        </div>
-      )}
-
-      {noChangesNotice && (
-        <p role="status" className="text-sm text-ink-muted">
-          {t('editor.noChanges')}
-        </p>
-      )}
 
       <FeatureTabs
         label={t('editor.tabsLabel')}
@@ -424,7 +450,9 @@ function AgentEditorForm({
                 <Field
                   id="agent-name"
                   label={t('editor.name')}
-                  error={errorMessage('nameRequired')}
+                  error={
+                    serverFields.name ? t('editor.errors.serverName') : errorMessage('nameRequired')
+                  }
                 >
                   {(control) => (
                     <Input
@@ -481,11 +509,16 @@ function AgentEditorForm({
             content: (
               <fieldset disabled={busy} className="contents">
                 <MarkdownEditor
+                  key={promptEditorVersion}
                   id="agent-prompt"
                   label={t('editor.prompt')}
                   value={state.systemPrompt}
                   onChange={(value) => patch({ systemPrompt: value })}
-                  error={errorMessage('promptRequired')}
+                  error={
+                    serverFields.system_prompt
+                      ? t('editor.errors.serverPrompt')
+                      : errorMessage('promptRequired')
+                  }
                 />
               </fieldset>
             ),
@@ -549,7 +582,13 @@ function AgentEditorForm({
                   id="agent-permissions"
                   label={t('editor.permissions')}
                   hint={t('editor.permissionsHint')}
-                  error={permissionsInvalid ? issueMessage('permissionsInvalid') : undefined}
+                  error={
+                    serverFields.permissions
+                      ? t('editor.errors.serverPermissions')
+                      : permissionsInvalid
+                        ? issueMessage('permissionsInvalid')
+                        : undefined
+                  }
                   value={state.permissionsText}
                   onChange={(value) => patch({ permissionsText: value })}
                 />
@@ -559,15 +598,50 @@ function AgentEditorForm({
         ]}
       />
 
-      <div
-        aria-busy={saveMutation.isPending || deleteMutation.isPending}
-        className="flex flex-wrap items-center gap-3 border-t border-border pt-6"
+      <EditorActionBar
+        busy={busy}
+        feedback={
+          (saveMutation.isPending ||
+            deleteMutation.isError ||
+            (submitted && issues.length > 0) ||
+            noChangesNotice) && (
+            <>
+              {deleteMutation.isError && deleteMutation.error !== null && (
+                <DismissibleError
+                  error={deleteMutation.error}
+                  dismissLabel={t('list.deleteErrorDismiss')}
+                  onDismiss={() => deleteMutation.reset()}
+                />
+              )}
+
+              {submitted && issues.length > 0 && (
+                <div id="agent-validation-summary" tabIndex={-1} className="flex flex-col gap-1">
+                  <p className="text-sm font-medium text-danger">{t('editor.errors.summary')}</p>
+                  {configIssue !== undefined && (
+                    <p className="text-sm font-medium text-danger">{issueMessage(configIssue)}</p>
+                  )}
+                </div>
+              )}
+
+              {noChangesNotice && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('editor.noChanges')}
+                </p>
+              )}
+              {saveMutation.isPending && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('editor.saving')}
+                </p>
+              )}
+            </>
+          )
+        }
       >
-        <Button onClick={handleSubmit} disabled={busy}>
+        <Button data-editor-save="" onClick={handleSubmit} disabled={busy}>
           {isCreate ? t('editor.saveCreate') : t('editor.saveEdit')}
         </Button>
         <Button variant="secondary" onClick={leaveEditor} disabled={busy}>
-          {t('cancel')}
+          {t(!isCreate && !dirty ? 'editor.returnToList' : 'cancel')}
         </Button>
         {!isCreate && (
           <Button
@@ -582,7 +656,7 @@ function AgentEditorForm({
             {t('editor.delete')}
           </Button>
         )}
-      </div>
+      </EditorActionBar>
 
       <ConfirmDialog
         open={deleteOpen}

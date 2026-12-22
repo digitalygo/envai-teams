@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SpendLimitErrorState } from '@/components/billing/spend-limit-error-state';
 import { ResourceState } from '@/components/resource-state';
 import { Badge } from '@/components/ui/badge';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
@@ -75,19 +76,21 @@ export function SpendLimitEditor({
   editActionInHeader = false,
 }: SpendLimitEditorProps) {
   const t = useTranslations('billing.limits');
+  const saveNotice = useSaveOutcome();
   const queryClient = useQueryClient();
   const scope = { companyId, userId };
   const [formOverride, setFormOverride] = useState<SpendLimitFormState | null>(null);
   const [editing, setEditing] = useState(false);
   const [issues, setIssues] = useState<SpendLimitFormIssue[]>([]);
   const [failure, setFailure] = useState<ApiError | null>(null);
-  const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState(false);
-  const summaryRef = useRef<HTMLDivElement>(null);
-  const scopeTokenRef = useRef(`${userId}:${companyId}:${scopeId}`);
+  const scopeTokenRef = useRef<symbol | null>(null);
   useEffect(() => {
-    scopeTokenRef.current = `${userId}:${companyId}:${scopeId}`;
-  }, [userId, companyId, scopeId]);
+    scopeTokenRef.current = Symbol();
+    return () => {
+      scopeTokenRef.current = null;
+    };
+  }, [userId, companyId, projectId, scopeId]);
 
   const limitQuery = useQuery<SpendLimit, ApiError>({
     queryKey:
@@ -115,20 +118,30 @@ export function SpendLimitEditor({
   });
 
   async function submitForm(): Promise<void> {
+    saveNotice.clear?.();
     const detected = spendLimitFormIssues(form);
     setIssues(detected);
     if (detected.length > 0) {
-      window.setTimeout(() => summaryRef.current?.focus(), 0);
+      saveNotice.invalid(t('errors.summary'));
+      const target = {
+        limitAmountInvalid: 'amount',
+        limitAmountNegative: 'amount',
+        limitEveryInvalid: 'every',
+        limitAnchorRequired: 'anchor',
+        limitTimezoneInvalid: 'timezone',
+      }[detected[0]!];
+      focusInvalidSaveField(`billing-limit-${target}-${scopeId}`);
       return;
     }
     const body = spendLimitUpdateBody(form);
     if (body === null) {
       setIssues(['limitAmountInvalid']);
+      saveNotice.invalid(t('errors.summary'));
+      focusInvalidSaveField(`billing-limit-amount-${scopeId}`);
       return;
     }
     const update: SpendLimitUpdate = { amount: body.amount, reset: body.reset };
     setFailure(null);
-    setSaved(false);
     const token = scopeTokenRef.current;
     setPending(true);
     try {
@@ -140,7 +153,7 @@ export function SpendLimitEditor({
       }
       setEditing(false);
       setFormOverride(null);
-      setSaved(true);
+      saveNotice.success(t('saved'));
       await queryClient.invalidateQueries({
         queryKey:
           scopeKind === 'project'
@@ -151,7 +164,13 @@ export function SpendLimitEditor({
       if (scopeTokenRef.current !== token) {
         return;
       }
-      setFailure(error instanceof ApiError ? error : new ApiError('server'));
+      const apiError = error instanceof ApiError ? error : new ApiError('server');
+      setFailure(apiError);
+      if (isBillingDisabledError(apiError)) {
+        saveNotice.failure(apiError, t('disabledBody'), t('disabledTitle'));
+      } else {
+        saveNotice.failure(apiError, undefined, t('updateErrorTitle'));
+      }
     } finally {
       if (scopeTokenRef.current === token) {
         setPending(false);
@@ -167,7 +186,6 @@ export function SpendLimitEditor({
       onClick={() => {
         setEditing(true);
         setFormOverride(snapshotForm);
-        setSaved(false);
       }}
     >
       {t('editAction')}
@@ -329,14 +347,6 @@ export function SpendLimitEditor({
                 <p className="text-sm leading-relaxed text-ink-muted">{t('scheduleWarning')}</p>
               </>
             )}
-            <div ref={summaryRef} tabIndex={-1} className="flex flex-col gap-2 outline-none">
-              {issues.length > 0 && (
-                <p role="alert" className="text-sm leading-relaxed text-danger">
-                  {t('errors.summary')}
-                </p>
-              )}
-              {failure !== null && <SpendLimitErrorState error={failure} action="update" compact />}
-            </div>
             <div className="flex flex-wrap gap-3">
               <Button type="submit" disabled={pending || disabledBySave}>
                 {pending ? t('savePending') : t('saveAction')}
@@ -411,12 +421,6 @@ export function SpendLimitEditor({
                 </dl>
               </div>
             )}
-            {saved && (
-              <p role="status" className="text-sm leading-relaxed text-ink">
-                {t('saved')}
-              </p>
-            )}
-            {failure !== null && <SpendLimitErrorState error={failure} action="update" compact />}
             {canManage ? (
               !editActionInHeader && <div>{editAction}</div>
             ) : (

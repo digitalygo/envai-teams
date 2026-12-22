@@ -14,6 +14,7 @@ export type FileViewerProps = {
   dirty: boolean;
   pending: boolean;
   contentError: FileContentError | null;
+  serverContentError?: string;
   onContentChange: (value: string) => void;
   onSave: () => void;
   onDownload: () => void;
@@ -40,6 +41,7 @@ export function FileViewer({
   dirty,
   pending,
   contentError,
+  serverContentError,
   onContentChange,
   onSave,
   onDownload,
@@ -70,7 +72,8 @@ export function FileViewer({
             label={labels.editor}
             hint={labels.editorHint}
             error={
-              contentError === 'skillDescriptionRequired' ? labels.errors[contentError] : undefined
+              serverContentError ??
+              (contentError !== null ? labels.errors[contentError] : undefined)
             }
           >
             {(control) => (

@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { CompanyMembersList } from '@/components/settings/company-settings/company-members-list';
+import { useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { ApiError } from '@/lib/api/errors';
@@ -48,6 +49,7 @@ export function CompanyMembersManager({
   userId,
   onSelfMembershipChange,
 }: CompanyMembersManagerProps) {
+  const saveNotice = useSaveOutcome();
   const t = useTranslations('settings.company.members');
   const queryClient = useQueryClient();
   const scope: CompanyMemberScope = { companyId, userId };
@@ -128,13 +130,19 @@ export function CompanyMembersManager({
         return;
       }
       setRoleTarget(null);
-      setAnnouncement(t('roleUpdated'));
+      saveNotice.success(t('roleUpdated'));
       finishMembershipChange(variables.targetUserId, false);
     },
-    onError: (_error, variables) => {
+    onError: (error, variables) => {
       if (!isLive(variables)) {
         return;
       }
+      saveNotice.failure(
+        error,
+        error.kind === 'conflict' ? t('lastAdminError') : undefined,
+        undefined,
+        ['server', 'network', 'unavailable'].includes(error.kind) ? retryList : undefined,
+      );
       setRoleTarget(null);
     },
     onSettled: () => {
@@ -186,6 +194,7 @@ export function CompanyMembersManager({
     if (roleTarget === null || writePendingRef.current || writesBusy || membersQuery.isError) {
       return;
     }
+    saveNotice.clear?.();
     writePendingRef.current = true;
     setPendingAction({ targetUserId: roleTarget.member.user_id, kind: 'role' });
     roleMutation.reset();
@@ -228,7 +237,7 @@ export function CompanyMembersManager({
     void membersQuery.refetch();
   }
 
-  const mutationError = roleMutation.error ?? removeMutation.error;
+  const mutationError = removeMutation.error;
   const conflictError = mutationError !== null && mutationError.kind === 'conflict';
   const listError = membersQuery.error;
   const listData = membersQuery.data;

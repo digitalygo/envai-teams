@@ -255,7 +255,7 @@ describe('Activity call analytics', () => {
   it('does not request unconfirmed scope, retries initial failures and aborts previous project requests', async () => {
     context.scope = null;
     const { container, rerender } = renderWithProviders(<ActivityView />);
-    expect(container).toBeEmptyDOMElement();
+    expect(container.querySelector(':scope > :not([data-save-outcome-region])')).toBeNull();
     expect(reports).not.toHaveBeenCalled();
     context.scope = { companyId: testCompany.id, projectId: testProject.id };
     reports.mockRejectedValueOnce(new ApiError('network'));

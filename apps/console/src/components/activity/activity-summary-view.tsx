@@ -334,7 +334,7 @@ export function ActivitySummaryView({
           </div>
         </details>
       </section>
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-5 xl:grid-cols-2">
         <section
           className="min-w-0 rounded-xl border border-border bg-surface p-5"
           aria-labelledby="activity-keys-title"
