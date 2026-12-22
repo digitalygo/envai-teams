@@ -343,6 +343,7 @@ Billing e pagamenti Stripe sono spenti di default e hanno interruttori distinti.
 | --- | --- | --- | --- | --- |
 | `BILLING_ENABLED` | No | `false` | `true` o `false` | Abilita il billing (PHP; Go lo abilita solo con `true`, senza distinzione di maiuscole) |
 | `BILLING_PAYMENTS_ENABLED` | No | `false` | `true` o `false` | Abilita i pagamenti Stripe |
+| `BILLING_STRIPE_LIVEMODE` | No | `false` | `true` o `false` | Seleziona la modalità live per Stripe; deve corrispondere alla modalità delle credenziali e del webhook |
 | `BILLING_CONTROL_PLANE_URL` | No | `http://control-plane` | URL HTTP(S) del servizio | Origin interno del control plane per il client billing Go. |
 | `ENVAI_BILLING_SERVICE_SECRET` | Sì | Non impostata | Credenziale nel formato del servizio | Segreto di servizio PHP e Go |
 | `BILLING_LLM_FALLBACK_HOLD_EUR` | No | `1.000000000000` | Importo decimale positivo in EUR (fino a 12 decimali) | Importo cautelativo di riserva per una chiamata AI in assenza di campioni di prezzo sufficienti. Non è una tariffa definitiva. |
