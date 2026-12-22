@@ -13,6 +13,7 @@ function deploymentBillingEnvironmentNames(): array
         'APP_URL',
         'BILLING_ENABLED',
         'BILLING_PAYMENTS_ENABLED',
+        'BILLING_STRIPE_LIVEMODE',
         'BILLING_STRIPE_TAX_CODE',
         'BILLING_CHECKOUT_SUCCESS_URL',
         'BILLING_CHECKOUT_CANCEL_URL',
@@ -247,6 +248,20 @@ it('reads the tax code and return urls only when the deployment opts in', functi
     });
 });
 
+it('requires explicit opt-in to stripe live mode without enabling payments', function (string $value, bool $expected): void {
+    withDeploymentBillingEnvironment([
+        'BILLING_STRIPE_LIVEMODE' => $value,
+    ], function (array $billing) use ($expected): void {
+        expect($billing['stripe']['livemode'])->toBe($expected)
+            ->and(app(BillingConfig::class)->stripeLivemode())->toBe($expected)
+            ->and(app(BillingPaymentsConfig::class)->enabled())->toBeFalse();
+    });
+})->with([
+    'live' => ['true', true],
+    'test' => ['false', false],
+    'invalid' => ['tru', false],
+]);
+
 it('keeps live mode, fees, versions and the billing service secret meaning unchanged', function (): void {
     withDeploymentBillingEnvironment([
         'BILLING_ENABLED' => 'true',
@@ -287,6 +302,7 @@ it('declares the billing hooks for every laravel consumer and reuses the gateway
     $laravelEnvironment = [
         'BILLING_ENABLED' => '${BILLING_ENABLED:-false}',
         'BILLING_PAYMENTS_ENABLED' => '${BILLING_PAYMENTS_ENABLED:-false}',
+        'BILLING_STRIPE_LIVEMODE' => '${BILLING_STRIPE_LIVEMODE:-false}',
         'BILLING_STRIPE_TAX_CODE' => '${BILLING_STRIPE_TAX_CODE:-}',
         'BILLING_CHECKOUT_SUCCESS_URL' => '${BILLING_CHECKOUT_SUCCESS_URL:-}',
         'BILLING_CHECKOUT_CANCEL_URL' => '${BILLING_CHECKOUT_CANCEL_URL:-}',
@@ -296,6 +312,9 @@ it('declares the billing hooks for every laravel consumer and reuses the gateway
         'STRIPE_WEBHOOK_SECRET' => '${STRIPE_WEBHOOK_SECRET:-}',
         'ENVAI_BILLING_SERVICE_SECRET' => '${ENVAI_BILLING_SERVICE_SECRET:-}',
     ];
+
+    expect($services['protected-ocr-worker']['environment']['BILLING_STRIPE_LIVEMODE'] ?? null)
+        ->toBe($laravelEnvironment['BILLING_STRIPE_LIVEMODE']);
 
     foreach (['control-plane', 'scheduler', 'queue-worker'] as $service) {
         foreach ($laravelEnvironment as $name => $expression) {

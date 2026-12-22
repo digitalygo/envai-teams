@@ -142,6 +142,7 @@ services:
             BILLING_SETUP_CANCEL_URL: "${BILLING_SETUP_CANCEL_URL:-}"
             STRIPE_SECRET: "${STRIPE_SECRET:-}"
             STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+            BILLING_STRIPE_LIVEMODE: "${BILLING_STRIPE_LIVEMODE:-false}"
             ENVAI_BILLING_SERVICE_SECRET: "${ENVAI_BILLING_SERVICE_SECRET:-}"
         volumes:
             - ./apps/control-plane:/var/www/html
@@ -223,6 +224,7 @@ services:
             BILLING_SETUP_CANCEL_URL: "${BILLING_SETUP_CANCEL_URL:-}"
             STRIPE_SECRET: "${STRIPE_SECRET:-}"
             STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+            BILLING_STRIPE_LIVEMODE: "${BILLING_STRIPE_LIVEMODE:-false}"
             ENVAI_BILLING_SERVICE_SECRET: "${ENVAI_BILLING_SERVICE_SECRET:-}"
         volumes:
             - ./apps/control-plane:/var/www/html
@@ -297,6 +299,7 @@ services:
             BILLING_SETUP_CANCEL_URL: "${BILLING_SETUP_CANCEL_URL:-}"
             STRIPE_SECRET: "${STRIPE_SECRET:-}"
             STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+            BILLING_STRIPE_LIVEMODE: "${BILLING_STRIPE_LIVEMODE:-false}"
             ENVAI_BILLING_SERVICE_SECRET: "${ENVAI_BILLING_SERVICE_SECRET:-}"
         volumes:
             - ./apps/control-plane:/var/www/html
