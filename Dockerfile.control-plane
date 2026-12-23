@@ -49,7 +49,7 @@ COPY resources ./resources
 
 RUN bun run build
 
-FROM php:8.5.12-apache@sha256:e25ab14ef2cfec3bab9dd66c6cf871691146f428fbd72241b1a2c38fcacf92f5
+FROM php:8.5.12-apache@sha256:08af36df144462d84c7f16190557eec06cb9f656882685610b712a15eec54d46
 
 ARG VERSION=dev
 ARG REVISION=local
