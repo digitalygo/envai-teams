@@ -198,8 +198,8 @@ make COMPOSE="podman compose" go ARGS="test -race -count=1 ./internal/gateway ./
 
 ### Branching and publication
 
-- `main` tracks stable releases, `beta` is used for pre-release testing, and `alpha` is used for active development. Always resolve the repository's configured default branch dynamically rather than hardcoding `alpha` when publishing.
-- Use topic branches (`feature/description`, `fix/description`, `refactor/description`, or `hotfix/description`) and open a pull request instead of committing directly to `main`, `beta`, or `alpha`.
+- `main` tracks stable releases, `beta` is used for pre-release testing, `alpha` is used for active development, and `dev` is the development release channel used to test containers before promotion to `alpha`. Credentialed release workflows require a protected branch ref (`github.ref_protected == "true"`); `.github/workflows/release.yml` refuses to publish from an unprotected ref. The release channels are `main` (stable), `beta` (`vX.Y.Z-beta.N`), `alpha` (`vX.Y.Z-alpha.N`), and `dev` (`vX.Y.Z-dev.N`). Always resolve the repository's configured default branch dynamically rather than hardcoding `alpha` when publishing.
+- Use topic branches (`feature/description`, `fix/description`, `refactor/description`, or `hotfix/description`) and open a pull request instead of committing directly to `main`, `beta`, `alpha`, or `dev`.
 - Perform a clean fast-forward sync before starting work and refetch before publication. Never force-push, never modify repository branch or protection policies, and never skip required gates or checks.
 - Pushing conventional commits directly to the resolved default branch is permitted only when the user explicitly authorizes it and all of the following are verified active: the authenticated publishing account's current membership in the `repo-admin` team (repository permission alone is not sufficient, and membership is never assumed from earlier sessions), the applicable configured bypass, and the explicit user authorization; otherwise, use a topic branch and pull request.
 

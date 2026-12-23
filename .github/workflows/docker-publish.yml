@@ -38,11 +38,12 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
-          if [[ ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)\.([1-9][0-9]*))?$ ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' is not a canonical envai release tag (vX.Y.Z, vX.Y.Z-alpha.N or vX.Y.Z-beta.N)"
+          if [[ ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|dev)\.([1-9][0-9]*))?$ ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' is not a canonical envai release tag (vX.Y.Z, vX.Y.Z-dev.N, vX.Y.Z-alpha.N or vX.Y.Z-beta.N)"
             exit 1
           fi
           case "${BASH_REMATCH[5]}" in
+            dev) channel=dev; branch=dev ;;
             alpha) channel=alpha; branch=alpha ;;
             beta) channel=beta; branch=beta ;;
             "") channel=stable; branch=main ;;
@@ -166,6 +167,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Prepare isolated Trivy scan cache
+        id: trivy_cache
+        run: |
+          set -euo pipefail
+          cache_dir="$(mktemp -d "$RUNNER_TEMP/trivy-scan.XXXXXXXX")"
+          case "$cache_dir" in
+            "$RUNNER_TEMP"/trivy-scan.*) ;;
+            *) echo "::error::Trivy cache directory is not job-scoped under RUNNER_TEMP"; exit 1 ;;
+          esac
+          echo "dir=$cache_dir" >> "$GITHUB_OUTPUT"
+
       - name: Log in to GHCR
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
         with:
@@ -225,6 +237,8 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.75.0
+          cache: 'false'
+          cache-dir: ${{ steps.trivy_cache.outputs.dir }}
           scan-type: image
           image-ref: ${{ steps.digest.outputs.reference }}
           scanners: vuln
@@ -244,6 +258,8 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           version: v0.75.0
+          cache: 'false'
+          cache-dir: ${{ steps.trivy_cache.outputs.dir }}
           scan-type: image
           image-ref: ${{ steps.digest.outputs.reference }}
           scanners: secret
@@ -385,21 +401,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           case "${CHANNEL}" in
+            dev) pattern='^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+$' ;;
             alpha) pattern='^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$' ;;
             beta) pattern='^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' ;;
             stable) pattern='^v[0-9]+\.[0-9]+\.[0-9]+$' ;;
+            *)
+              echo "::error::Unknown release channel '${CHANNEL}'; cannot verify whether ${RELEASE_TAG} is the newest release in its channel. Channel alias will not be moved"
+              exit 1
+              ;;
           esac
-          if ! tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name')"; then
+          if ! tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(.draft == false and .published_at != null) | .tag_name')"; then
             echo "::error::Failed to list GitHub releases; cannot verify whether ${RELEASE_TAG} is the newest release in channel '${CHANNEL}'. Channel alias will not be moved"
             exit 1
           fi
           if [ -z "${tags}" ]; then
-            echo "::error::GitHub releases listing returned no tags; cannot verify whether ${RELEASE_TAG} is the newest release in channel '${CHANNEL}'. Channel alias will not be moved"
+            echo "::error::GitHub releases listing returned no published releases; cannot verify whether ${RELEASE_TAG} is the newest release in channel '${CHANNEL}'. Channel alias will not be moved"
             exit 1
           fi
-          latest="$(printf '%s\n' "${tags}" | grep -E "${pattern}" | sed 's/^v//' | sort -V | tail -n 1)"
+          channel_tags="$(printf '%s\n' "${tags}" | grep -E "${pattern}" || true)"
+          if [ -z "${channel_tags}" ]; then
+            echo "::error::GitHub releases listing contains no published release in channel '${CHANNEL}'; cannot verify whether ${RELEASE_TAG} is the newest release in its channel. Channel alias will not be moved"
+            exit 1
+          fi
+          if ! printf '%s\n' "${channel_tags}" | grep -Fxq "${RELEASE_TAG}"; then
+            echo "::error::Release ${RELEASE_TAG} was not found among published non-draft releases in channel '${CHANNEL}'; cannot verify channel alias eligibility. Channel alias will not be moved"
+            exit 1
+          fi
+          latest="$(printf '%s\n' "${channel_tags}" | sed 's/^v//' | sort -V | tail -n 1)"
           current="${RELEASE_TAG#v}"
-          if [ -z "${latest}" ] || [ "${current}" = "${latest}" ]; then
+          if [ "${current}" = "${latest}" ]; then
             echo "eligible=true" >> "$GITHUB_OUTPUT"
           else
             echo "eligible=false" >> "$GITHUB_OUTPUT"

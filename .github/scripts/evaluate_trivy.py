@@ -7,6 +7,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from trivy_inventory import COMPONENT_SPECS, InventoryError, validate_independent_inventory
+
 
 SEVERITIES = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
 ALERT_SEVERITIES = {"HIGH", "CRITICAL"}
@@ -106,13 +108,47 @@ def observed_versions(value):
     return {entry.strip() for entry in value.split(",") if entry.strip()}
 
 
-def evaluate(report, register, artifact, subject, expected_scan_name, today):
+def evaluate(
+    report,
+    register,
+    artifact,
+    subject,
+    expected_scan_name,
+    today,
+    *,
+    inventory_component=None,
+    inventory_report=None,
+    inventory_digest=None,
+):
     report = object_value(report, "Trivy report")
     if type(report.get("SchemaVersion")) is not int or report["SchemaVersion"] != 2:
         raise InputError("unsupported or missing Trivy report SchemaVersion (expected 2)")
     if report.get("ArtifactName") != expected_scan_name:
         raise InputError("report ArtifactName does not match the scan input")
     string_value(report.get("ArtifactType"), "report ArtifactType")
+    if inventory_component is not None:
+        if inventory_component not in COMPONENT_SPECS:
+            raise InputError("unsupported inventory component")
+        if inventory_report is None or not isinstance(inventory_digest, str):
+            raise InputError("independent inventory report and immutable digest are required")
+        if artifact != f"{inventory_component}/linux-amd64":
+            raise InputError("inventory component does not match artifact")
+        if expected_scan_name != subject:
+            raise InputError("inventory scans require the immutable image subject as scan name")
+        try:
+            validate_independent_inventory(
+                report,
+                inventory_report,
+                component=inventory_component,
+                artifact=artifact,
+                subject=subject,
+                digest=inventory_digest,
+                expected_scan_name=expected_scan_name,
+            )
+        except InventoryError as exc:
+            raise InputError(str(exc)) from None
+    elif inventory_report is not None or inventory_digest is not None:
+        raise InputError("independent inventory options require an inventory component")
     lookup = exception_lookup(register)
     findings = []
     for index, value in enumerate(list_value(report.get("Results", []), "report Results")):
@@ -167,24 +203,52 @@ def main():
     parser.add_argument("--subject", required=True, help="immutable image reference or exact package release/hash")
     parser.add_argument("--scan-name", help="expected Trivy ArtifactName; defaults to subject")
     parser.add_argument("--output", type=Path, required=True, help="write normalized JSON triage results")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="print only controlled counts and error classes, never finding fields")
+    parser.add_argument("--inventory-component", choices=tuple(sorted(COMPONENT_SPECS)),
+                        help="require independent complete production inventory for this component")
+    parser.add_argument("--inventory-report", type=Path,
+                        help="raw Syft JSON inventory for the exact immutable image digest")
+    parser.add_argument("--inventory-digest",
+                        help="immutable sha256 image digest bound to the independent inventory")
     args = parser.parse_args()
     try:
         scan_name = args.subject if args.scan_name is None else args.scan_name
         for field, value in (("artifact", args.artifact), ("subject", args.subject), ("scan-name", scan_name)):
             string_value(value, field)
-        if args.output.resolve() in (args.report.resolve(), args.register.resolve()):
-            raise InputError("output must not overwrite the report or register")
+        if args.inventory_report is not None and args.inventory_component is None:
+            raise InputError("independent inventory options require an inventory component")
+        if args.inventory_component is not None and (
+            args.inventory_report is None or not args.inventory_digest
+        ):
+            raise InputError("independent inventory report and immutable digest are required")
+        protected = {args.report.resolve(), args.register.resolve()}
+        if args.inventory_report is not None:
+            protected.add(args.inventory_report.resolve())
+        if args.output.resolve() in protected:
+            raise InputError("output must not overwrite the report, inventory report, or register")
+        inventory_report = (
+            None if args.inventory_report is None
+            else read_json(args.inventory_report, "Syft inventory report")
+        )
         findings = evaluate(read_json(args.report, "Trivy report"), read_json(args.register, "exception register"),
-                            args.artifact, args.subject, scan_name, datetime.now(timezone.utc).date())
+                            args.artifact, args.subject, scan_name, datetime.now(timezone.utc).date(),
+                            inventory_component=args.inventory_component,
+                            inventory_report=inventory_report,
+                            inventory_digest=args.inventory_digest)
         args.output.write_text(json.dumps(findings, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except (InputError, OSError) as exc:
-        detail = str(exc) if isinstance(exc, InputError) else "cannot read or write policy files"
+        if args.summary_only:
+            detail = "invalid report or policy input" if isinstance(exc, InputError) else "filesystem error"
+        else:
+            detail = str(exc) if isinstance(exc, InputError) else "cannot read or write policy files"
         print(f"Trivy policy operational failure: {detail}", file=sys.stderr)
         return 2
     blocking = [finding for finding in findings if finding["attention"]]
     print(f"Trivy policy: {len(findings)} finding(s), {len(blocking)} actionable HIGH/CRITICAL")
-    for item in blocking:
-        print("Action required: " + json.dumps(item, sort_keys=True))
+    if not args.summary_only:
+        for item in blocking:
+            print("Action required: " + json.dumps(item, sort_keys=True))
     return 1 if blocking else 0
 
 

@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     branches:
+      - dev
       - alpha
       - beta
       - main
@@ -52,6 +53,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require protected release ref
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [ "${REF_PROTECTED:-}" != "true" ]; then
+            echo "::error::Refusing to publish a release from an unprotected repository ref"
+            exit 1
+          fi
+
       - name: Preflight release token
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -72,7 +82,12 @@ jobs:
         id: publish
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REF_PROTECTED: ${{ github.ref_protected }}
         run: |
+          if [ "${REF_PROTECTED:-}" != "true" ]; then
+            echo "::error::Refusing to publish a release from an unprotected repository ref"
+            exit 1
+          fi
           echo "::add-mask::${RELEASE_TOKEN}"
           python3 .github/scripts/publish-release.py publish \
             --repository "${GITHUB_REPOSITORY}" \

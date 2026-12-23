@@ -1187,7 +1187,7 @@ class TestCli(unittest.TestCase):
                     "--evidence", "a.json", "b.json",
                     "--expected-image-base", BASE_IMAGE,
                     "--release-tag", RELEASE,
-                    "--channel", "dev",
+                    "--channel", "gamma",
                     "--sha", SHA,
                     "--short-sha", SHORT_SHA,
                 ]

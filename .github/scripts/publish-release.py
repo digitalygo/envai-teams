@@ -17,7 +17,7 @@ DEFAULT_API_URL = "https://api.github.com"
 REQUEST_TIMEOUT_SECONDS = 30
 MAX_CLAIM_ATTEMPTS = 50
 
-RELEASE_BRANCH_CHANNELS: dict[str, Optional[str]] = {"alpha": "alpha", "beta": "beta", "main": None}
+RELEASE_BRANCH_CHANNELS: dict[str, Optional[str]] = {"dev": "dev", "alpha": "alpha", "beta": "beta", "main": None}
 BUMP_BY_TYPE: dict[str, str] = {
     "feat": "minor",
     "fix": "patch",
@@ -27,10 +27,10 @@ BUMP_BY_TYPE: dict[str, str] = {
 }
 BREAKING_TYPES = frozenset({"feat", "fix"})
 BUMP_RANK = {"patch": 1, "minor": 2, "major": 3}
-CHANNEL_RANK = {"alpha": 0, "beta": 1}
+CHANNEL_RANK = {"dev": 0, "alpha": 1, "beta": 2}
 SKIP_MARKERS = ("[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]")
 
-VERSION_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.([1-9][0-9]*))?\Z")
+VERSION_RE = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|dev)\.([1-9][0-9]*))?\Z")
 COMMIT_RE = re.compile(r"^(?P<type>[a-z][a-z0-9-]*)(?:\((?P<scope>[^()]*)\))?(?P<bang>!)?:\s(?P<desc>\S.*)$")
 BREAKING_FOOTER_RE = re.compile(r"^\s*BREAKING[ -]CHANGE:")
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")

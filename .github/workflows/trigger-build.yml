@@ -18,12 +18,32 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require protected release ref
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [ "${REF_PROTECTED:-}" != "true" ]; then
+            echo "::error::Refusing to push the trigger commit from an unprotected repository ref"
+            exit 1
+          fi
+          case "${GITHUB_REF_NAME:-}" in
+            dev|alpha|beta|main) ;;
+            *)
+              echo "::error::Refusing to push the trigger commit from ref '${GITHUB_REF:-}': branch '${GITHUB_REF_NAME:-}' is not an allowlisted release branch; run this workflow only on dev, alpha, beta or main"
+              exit 1
+              ;;
+          esac
+          if [ "${GITHUB_REF:-}" != "refs/heads/${GITHUB_REF_NAME}" ]; then
+            echo "::error::Refusing to push the trigger commit from an unprotected repository ref '${GITHUB_REF:-}': expected protected refs/heads/${GITHUB_REF_NAME} for an allowlisted release branch"
+            exit 1
+          fi
+
       - name: Validate release branch
         run: |
           case "${GITHUB_REF_NAME}" in
-            alpha|beta|main) ;;
+            dev|alpha|beta|main) ;;
             *)
-              echo "::error::Branch '${GITHUB_REF_NAME}' is not a release branch; run this workflow only on alpha, beta or main"
+              echo "::error::Branch '${GITHUB_REF_NAME}' is not a release branch; run this workflow only on dev, alpha, beta or main"
               exit 1
               ;;
           esac
@@ -41,14 +61,30 @@ jobs:
       - name: Check out release branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.ref_name }}
+          ref: refs/heads/${{ github.ref_name }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Push empty trigger commit
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REF_PROTECTED: ${{ github.ref_protected }}
         run: |
+          if [ "${REF_PROTECTED:-}" != "true" ]; then
+            echo "::error::Refusing to push the trigger commit from an unprotected repository ref"
+            exit 1
+          fi
+          case "${GITHUB_REF_NAME:-}" in
+            dev|alpha|beta|main) ;;
+            *)
+              echo "::error::Refusing to push the trigger commit from ref '${GITHUB_REF:-}': branch '${GITHUB_REF_NAME:-}' is not an allowlisted release branch; run this workflow only on dev, alpha, beta or main"
+              exit 1
+              ;;
+          esac
+          if [ "${GITHUB_REF:-}" != "refs/heads/${GITHUB_REF_NAME}" ]; then
+            echo "::error::Refusing to push the trigger commit from an unprotected repository ref '${GITHUB_REF:-}': expected protected refs/heads/${GITHUB_REF_NAME} for an allowlisted release branch"
+            exit 1
+          fi
           echo "::add-mask::${RELEASE_TOKEN}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -58,14 +94,14 @@ jobs:
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${RELEASE_TOKEN}" | base64 | tr -d '\n')"
           echo "::add-mask::${auth_header}"
           for attempt in 1 2 3; do
-            if git -c "http.extraheader=${auth_header}" push "${remote_url}" "HEAD:refs/heads/${GITHUB_REF_NAME}"; then
+            if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="${auth_header}" git push "${remote_url}" "HEAD:refs/heads/${GITHUB_REF_NAME}"; then
               echo "Trigger commit pushed to ${GITHUB_REF_NAME}"
               exit 0
             fi
             if [ "${attempt}" = "3" ]; then
               break
             fi
-            git -c "http.extraheader=${auth_header}" fetch "${remote_url}" "refs/heads/${GITHUB_REF_NAME}"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="${auth_header}" git fetch "${remote_url}" "refs/heads/${GITHUB_REF_NAME}"
             git rebase "FETCH_HEAD"
           done
           echo "::error::Failed to push the trigger commit to ${GITHUB_REF_NAME} after 3 attempts"

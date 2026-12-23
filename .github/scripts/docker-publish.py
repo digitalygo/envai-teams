@@ -13,13 +13,13 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 IMAGE_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+)?/[a-z0-9]+(?:[._/-][a-z0-9]+)*$")
 PLATFORM = "linux/amd64"
 IMMUTABLE_PIN_RE = re.compile(
-    r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
+    r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|dev)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
 )
 EXPECTED_COMPONENTS = ("control-plane", "execution-plane", "edge", "console")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SHORT_SHA_RE = re.compile(r"^[0-9a-f]{12}\Z")
 RELEASE_TAG_RE = re.compile(
-    r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta)\.([1-9][0-9]*))?\Z"
+    r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|dev)\.([1-9][0-9]*))?\Z"
 )
 REGISTRY_FAILURE_PATTERNS = (
     re.compile(r"\b(?:401|403|429|5\d{2})\b", re.IGNORECASE),
@@ -159,8 +159,8 @@ def validate_coordinates(*, release_tag: str, channel: str, sha: str, short_sha:
         raise DockerPublishError(
             f"short sha {short_sha!r} does not match first twelve characters of sha {sha[:12]!r}"
         )
-    if channel not in ("stable", "alpha", "beta"):
-        raise DockerPublishError(f"channel {channel!r} is not stable, alpha or beta")
+    if channel not in ("stable", "alpha", "beta", "dev"):
+        raise DockerPublishError(f"channel {channel!r} is not stable, alpha, beta or dev")
     match = RELEASE_TAG_RE.match(release_tag or "")
     if match is None:
         raise DockerPublishError(f"release tag {release_tag!r} is not a canonical release tag")
@@ -185,8 +185,8 @@ def promotion_tags(
         raise DockerPublishError(f"image {image!r} is not a registry repository")
     if not SHORT_SHA_RE.match(short_sha or ""):
         raise DockerPublishError("short sha must be twelve lowercase hex characters")
-    if channel not in ("stable", "alpha", "beta"):
-        raise DockerPublishError(f"channel {channel!r} is not stable, alpha or beta")
+    if channel not in ("stable", "alpha", "beta", "dev"):
+        raise DockerPublishError(f"channel {channel!r} is not stable, alpha, beta or dev")
     match = RELEASE_TAG_RE.match(release_tag or "")
     if match is None:
         raise DockerPublishError(f"release tag {release_tag!r} is not a canonical release")
@@ -564,7 +564,7 @@ def build_parser() -> argparse.ArgumentParser:
     promote.add_argument("--evidence", nargs="+", action="append", required=True)
     promote.add_argument("--expected-image-base", required=True)
     promote.add_argument("--release-tag", required=True)
-    promote.add_argument("--channel", required=True, choices=["stable", "alpha", "beta"])
+    promote.add_argument("--channel", required=True, choices=["stable", "alpha", "beta", "dev"])
     promote.add_argument("--short-sha", required=True)
     promote.add_argument("--sha", required=True)
     promote.add_argument("--alias-eligible", action=argparse.BooleanOptionalAction, default=False)
