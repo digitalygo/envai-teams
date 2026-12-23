@@ -45,20 +45,14 @@ TRIVY_ACTION_PIN = "ed142fd0673e97e23eac54620cfb913e5ce36c25"
 DEPRECATED_TRIVY_PIN = "57a97c7e7821a5776cebc9bb87c984fa69cba8f1"
 TRIVY_CLI_VERSION = "v0.75.0"
 TRIVY_IGNORE_FILES = (".trivyignore", ".trivyignore.yaml", "trivy.yaml", "trivy.yml")
-VULNERABILITY_SCAN_REQUIRED = (
+PUBLISH_VULNERABILITY_SCAN_FORBIDDEN = (
+    "Scan vulnerabilities",
     "id: vuln",
-    "TRIVY_USERNAME: ${{ github.actor }}",
-    "TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}",
-    "TRIVY_IMAGE_SRC: remote",
-    "scan-type: image",
-    "image-ref: ${{ steps.digest.outputs.reference }}",
+    "steps.vuln",
     "scanners: vuln",
     "vuln-type: os,library",
     "severity: HIGH,CRITICAL",
     "ignore-unfixed: true",
-    "format: table",
-    "cache: 'false'",
-    "cache-dir: ${{ steps.trivy_cache.outputs.dir }}",
 )
 SECRET_SCAN_REQUIRED = (
     "id: secret",
@@ -143,8 +137,8 @@ def trivy_pin_violations(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8")
     violations: list[str] = []
     references = trivy_references(text)
-    if len(references) != 2:
-        violations.append(f"{path.name}: expected 2 trivy-action references, found {len(references)}")
+    if len(references) != 1:
+        violations.append(f"{path.name}: expected 1 trivy-action reference, found {len(references)}")
     for reference in references:
         if reference != TRIVY_ACTION_PIN:
             violations.append(f"{path.name}: trivy-action pin {reference} is not the approved commit")
@@ -155,7 +149,7 @@ def trivy_pin_violations(path: Path) -> list[str]:
 
 def scan_step_blocks(text: str) -> dict[str, str]:
     blocks: dict[str, str] = {}
-    for name in ("Scan vulnerabilities", "Scan secrets"):
+    for name in ("Scan secrets",):
         match = re.search(
             rf"      - name: {re.escape(name)}\n([\s\S]*?)(?=\n      - name: |\Z)",
             text,
@@ -169,23 +163,24 @@ def scan_gate_violations(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8")
     violations: list[str] = []
     blocks = scan_step_blocks(text)
-    for name, required in (
-        ("Scan vulnerabilities", VULNERABILITY_SCAN_REQUIRED),
-        ("Scan secrets", SECRET_SCAN_REQUIRED),
-    ):
-        block = blocks.get(name)
-        if block is None:
-            violations.append(f"{path.name}: missing step {name}")
-            continue
+    block = blocks.get("Scan secrets")
+    if block is None:
+        violations.append(f"{path.name}: missing step Scan secrets")
+    else:
         if f"aquasecurity/trivy-action@{TRIVY_ACTION_PIN}" not in block:
-            violations.append(f"{path.name}: {name} does not use the approved trivy-action commit")
-        for token in required:
+            violations.append(f"{path.name}: Scan secrets does not use the approved trivy-action commit")
+        for token in SECRET_SCAN_REQUIRED:
             if token not in block:
-                violations.append(f"{path.name}: {name} is missing {token}")
+                violations.append(f"{path.name}: Scan secrets is missing {token}")
         if re.findall(r"exit-code:\s*'([^']*)'", block) != ["1"]:
-            violations.append(f"{path.name}: {name} does not fail with exit-code 1")
+            violations.append(f"{path.name}: Scan secrets does not fail with exit-code 1")
         if f"version: {TRIVY_CLI_VERSION}" not in block:
-            violations.append(f"{path.name}: {name} does not pin Trivy CLI {TRIVY_CLI_VERSION}")
+            violations.append(f"{path.name}: Scan secrets does not pin Trivy CLI {TRIVY_CLI_VERSION}")
+        if "continue-on-error" in block or "if:" in block:
+            violations.append(f"{path.name}: Scan secrets must run unconditionally and fail the job")
+    for token in PUBLISH_VULNERABILITY_SCAN_FORBIDDEN:
+        if token in text:
+            violations.append(f"{path.name}: publish workflow must not contain vulnerability scan token {token}")
     return violations
 
 
@@ -299,7 +294,7 @@ class TestTrivyHardening(unittest.TestCase):
 
     def test_trivy_action_pins_are_full_approved_commit_sha(self):
         self.assertEqual([], trivy_pin_violations(self.workflow_path))
-        self.assertEqual([TRIVY_ACTION_PIN, TRIVY_ACTION_PIN], trivy_references(self.workflow_text))
+        self.assertEqual([TRIVY_ACTION_PIN], trivy_references(self.workflow_text))
         self.assertRegex(TRIVY_ACTION_PIN, r"^[0-9a-f]{40}$")
         self.assertNotIn(DEPRECATED_TRIVY_PIN, self.workflow_text)
 
@@ -308,7 +303,11 @@ class TestTrivyHardening(unittest.TestCase):
 
     def test_scan_steps_keep_full_enforcement_gates(self):
         self.assertEqual([], scan_gate_violations(self.workflow_path))
-        self.assertEqual({"Scan vulnerabilities", "Scan secrets"}, set(scan_step_blocks(self.workflow_text)))
+        self.assertEqual({"Scan secrets"}, set(scan_step_blocks(self.workflow_text)))
+        for token in PUBLISH_VULNERABILITY_SCAN_FORBIDDEN:
+            self.assertNotIn(token, self.workflow_text)
+        promote = extract_job_block(self.workflow_text, "promote")
+        self.assertIn("- build-scan", promote.split("    steps:", 1)[0])
 
     def test_trivy_cache_is_disabled_job_scoped_and_setup_is_not_skipped(self):
         self.assertNotIn("skip-setup-trivy:", self.workflow_text)

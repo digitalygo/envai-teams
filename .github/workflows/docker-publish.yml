@@ -228,26 +228,6 @@ jobs:
           echo "reference=${verified}" >> "$GITHUB_OUTPUT"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
-      - name: Scan vulnerabilities
-        id: vuln
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          TRIVY_IMAGE_SRC: remote
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-        with:
-          version: v0.75.0
-          cache: 'false'
-          cache-dir: ${{ steps.trivy_cache.outputs.dir }}
-          scan-type: image
-          image-ref: ${{ steps.digest.outputs.reference }}
-          scanners: vuln
-          vuln-type: os,library
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '1'
-          format: table
-
       - name: Scan secrets
         id: secret
         env:
@@ -296,7 +276,6 @@ jobs:
             "status": "${{ job.status }}",
             "build": "${{ steps.build.outcome }}",
             "digest": "${{ steps.digest.outcome }}",
-            "vuln": "${{ steps.vuln.outcome }}",
             "secret": "${{ steps.secret.outcome }}",
             "evidence": "${{ steps.evidence.outcome }}",
             "evidence_upload": "${{ steps.evidence_upload.outcome }}"

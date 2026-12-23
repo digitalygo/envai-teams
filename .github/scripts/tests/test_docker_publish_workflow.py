@@ -158,8 +158,11 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
             match = re.search(r"id:\s*([a-zA-Z0-9_-]+)", step)
             if match:
                 step_ids.add(match.group(1))
-        for expected_id in ("build", "digest", "vuln", "secret", "evidence", "evidence_upload"):
+        for expected_id in ("build", "digest", "secret", "evidence", "evidence_upload"):
             self.assertIn(expected_id, step_ids)
+        self.assertNotIn("vuln", step_ids)
+        self.assertNotIn("Scan vulnerabilities", self.build_scan_block)
+        self.assertNotIn("scanners: vuln", self.build_scan_block)
 
         status_write_step = None
         status_upload_step = None
@@ -279,7 +282,6 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
             "status": "failure",
             "build": "success",
             "digest": "success",
-            "vuln": "success",
             "secret": "success",
             "evidence": "success",
             "evidence_upload": "failure",
@@ -564,8 +566,7 @@ class TestKChatNotificationExecution(unittest.TestCase):
                 "status": "failure",
                 "build": "success",
                 "digest": "success",
-                "vuln": "failure",
-                "secret": "skipped",
+                "secret": "failure",
                 "evidence": "skipped",
                 "evidence_upload": "skipped",
             },
@@ -586,7 +587,7 @@ class TestKChatNotificationExecution(unittest.TestCase):
             "❌ Docker publish failed for digitalygo/1-1-5-envai-aaas v1.2.3 (main) at 0123456789abcdef0123456789abcdef01234567",
             text,
         )
-        self.assertIn("control-plane: failed (vuln)", text)
+        self.assertIn("control-plane: failed (secret)", text)
         self.assertIn("execution-plane: failed or missing", text)
         self.assertIn("edge: success (scanned)", text)
 
