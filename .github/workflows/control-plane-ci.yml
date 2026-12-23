@@ -40,7 +40,6 @@ jobs:
           --health-retries 10
     env:
       APP_ENV: testing
-      APP_KEY: "base64:u7tgI3tC3vPM0KpILeqVAG9ArTffeaGQUKJJIo/Z0m8="
       CI_CONTAINER_NAME: envai-ci-phpunit-${{ github.run_id }}-${{ github.run_attempt }}
       DB_CONNECTION: pgsql
       DB_HOST: pgsql
@@ -63,7 +62,11 @@ jobs:
         shell: bash
         env:
           CI_SERVICE_NETWORK: ${{ job.services.pgsql.network }}
-        run: bash ../../.github/ci/control-plane-ci.sh start --require-network
+        run: |
+          APP_KEY="base64:$(openssl rand -base64 32)"
+          echo "::add-mask::$APP_KEY"
+          export APP_KEY
+          bash ../../.github/ci/control-plane-ci.sh start --require-network
 
       - name: Verify PHP runtime
         shell: bash
@@ -101,7 +104,6 @@ jobs:
     permissions:
       contents: read
     env:
-      APP_KEY: "base64:u7tgI3tC3vPM0KpILeqVAG9ArTffeaGQUKJJIo/Z0m8="
       CI_CONTAINER_NAME: envai-ci-pint-${{ github.run_id }}-${{ github.run_attempt }}
     defaults:
       run:
@@ -114,7 +116,11 @@ jobs:
 
       - name: Set up exact PHP runtime
         shell: bash
-        run: bash ../../.github/ci/control-plane-ci.sh start
+        run: |
+          APP_KEY="base64:$(openssl rand -base64 32)"
+          echo "::add-mask::$APP_KEY"
+          export APP_KEY
+          bash ../../.github/ci/control-plane-ci.sh start
 
       - name: Verify PHP runtime
         shell: bash
