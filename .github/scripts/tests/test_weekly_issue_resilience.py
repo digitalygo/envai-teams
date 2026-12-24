@@ -20,6 +20,15 @@ import weekly_vulnerability as vulnerability
 REPO = "digitalygo/envai-teams"
 SERVER_URL = "https://github.com"
 WORKFLOW_SHA = "a" * 40
+IMAGE_SHA = "b" * 40
+DIGEST = "sha256:" + "d" * 64
+VERSIONS = {"latest": "1.2.3", "beta": "1.2.3-beta.1", "alpha": "1.2.3-alpha.1"}
+BRANCHES = {"latest": "main", "beta": "beta", "alpha": "alpha"}
+SCAN_LEGS = [
+    (channel, component)
+    for channel in ("latest", "beta", "alpha")
+    for component in ("control-plane", "execution-plane", "edge", "console")
+]
 BOT_AUTHOR = {"id": 41898282, "login": "github-actions[bot]", "type": "Bot"}
 HUMAN_AUTHOR = {"id": 1001, "login": "public-user", "type": "User"}
 EXPECTED_COMMENT_JQ = (
@@ -450,6 +459,45 @@ fail(1, "unexpected fake gh request: " + method + " " + path)
 '''
 
 
+def resilience_metadata(channel, component, vulnerability=True):
+    version = VERSIONS[channel]
+    release = f"v{version}"
+    image = f"ghcr.io/digitalygo/envai-teams-{component}"
+    reference = f"{image}@{DIGEST}"
+    return {
+        "schema_version": 1,
+        "branch": BRANCHES[channel],
+        "channel": channel,
+        "component": component,
+        "artifact": f"{component}/linux-amd64",
+        "image": image,
+        "version": version,
+        "release": release,
+        "source_sha": IMAGE_SHA,
+        "digest": DIGEST,
+        "reference": reference,
+        "outcome": "vulnerability" if vulnerability else "clean",
+        "classification": "actionable-vulnerability" if vulnerability else "clean",
+        "finding_count": 2 if vulnerability else 0,
+        "actionable_count": 1 if vulnerability else 0,
+    }
+
+
+def write_resilience_outcomes(directory, attempt=1, affected=()):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for path in list(directory.iterdir()):
+        if path.name.startswith("weekly-outcome-"):
+            path.unlink()
+    for channel, component in SCAN_LEGS:
+        value = resilience_metadata(
+            channel, component, vulnerability=(channel, component) in affected
+        )
+        (directory / f"weekly-outcome-{channel}-{component}-attempt-{attempt}.json").write_text(
+            json.dumps(value), encoding="utf-8"
+        )
+
+
 def scan_job(channel, component, job_id, *, run_id=100, attempt=1):
     return {
         "id": job_id,
@@ -560,7 +608,48 @@ class WeeklyIssueResilienceTests(unittest.TestCase):
             "--default-branch", "main",
         ]
 
+    def prepare_scan_outcomes(self, state, args):
+        run_id = int(args[args.index("--run-id") + 1])
+        attempt = int(args[args.index("--run-attempt") + 1])
+        jobs = state.setdefault("jobs", [])
+        affected = set()
+        covered = set()
+        used_ids = set()
+        next_id = 9000
+        for job in jobs:
+            if not isinstance(job, dict):
+                continue
+            if type(job.get("id")) is int:
+                used_ids.add(job["id"])
+            name = job.get("name")
+            match = common.JOB_NAME_RE.fullmatch(name) if isinstance(name, str) else None
+            if match is None:
+                continue
+            key = (match.group(1), match.group(2))
+            covered.add(key)
+            if not job.get("_baseline_clean"):
+                affected.add(key)
+            job["run_id"] = run_id
+            job["run_attempt"] = attempt
+            job["head_sha"] = WORKFLOW_SHA
+            job["status"] = "completed"
+            job["conclusion"] = "success"
+            job["html_url"] = f"https://github.com/{REPO}/actions/runs/{run_id}/job/{job['id']}"
+        next_id = max(used_ids, default=next_id - 1) + 1
+        for channel, component in SCAN_LEGS:
+            if (channel, component) in covered:
+                continue
+            jobs.append(scan_job(
+                channel, component, next_id, run_id=run_id, attempt=attempt
+            ))
+            jobs[-1]["conclusion"] = "success"
+            jobs[-1]["_baseline_clean"] = True
+            next_id += 1
+        write_resilience_outcomes(self.outcomes, attempt=attempt, affected=affected)
+        return state
+
     def run_main(self, state, args):
+        state = self.prepare_scan_outcomes(state, args)
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
         run_number = args[args.index("--run-id") + 1]
         env = {

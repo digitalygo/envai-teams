@@ -41,6 +41,7 @@ from weekly_scan_common import (
     RUN_NUMBER_RE,
     SERVER_URL,
     SHA_RE,
+    STALE_OUTCOME_MARKER,
     STATE_LINE_RE,
     GhClient,
     GhError,
@@ -371,9 +372,9 @@ def failure_block(
     lines = [
         block_start,
         state_line(run_id, run_number, run_attempt),
-        "## Weekly vulnerability monitoring failure",
+        "## Weekly vulnerability monitoring report",
         "",
-        f"Latest failed workflow run: [run {run_number} (id {run_id}), attempt {run_attempt}]({run_url})",
+        f"Latest workflow run: [run {run_number} (id {run_id}), attempt {run_attempt}]({run_url})",
         f"Workflow revision: `{workflow_ref}` at `{workflow_sha}`",
         f"Affected branch: `refs/heads/{branch}`",
         "",
@@ -384,7 +385,7 @@ def failure_block(
         job_link = failure["job_url"] or run_url
         lines.append(
             f"- **{failure['channel']} / {failure['component']}**: "
-            f"[failed scan job]({job_link})"
+            f"[scan job]({job_link})"
         )
         lines.append(
             f"  - Result: `{failure['outcome']}`: {failure['classification_label']} (`{failure['classification']}`)"
@@ -400,8 +401,8 @@ def failure_block(
     lines.extend(
         [
             "",
-            "A completed successful weekly scan leaves this issue unchanged. "
-            "Close it after remediation; the next newer failure opens a new issue.",
+            "A completed clean weekly scan leaves this issue unchanged. "
+            "Close it after remediation; the next newer run with findings or an operational failure opens a new issue.",
             block_end,
             "",
         ]
@@ -470,8 +471,8 @@ def failure_from_metadata(metadata, job):
         "classification_label": CLASSIFICATION_TEXT[classification],
         "finding_count": metadata["finding_count"],
         "actionable_count": metadata["actionable_count"],
-        "job_id": job.job_id,
-        "job_url": job.html_url,
+        "job_id": job.job_id if job is not None else None,
+        "job_url": job.html_url if job is not None else None,
     }
 
 
@@ -494,9 +495,38 @@ def synthetic_failure(channel, component, job, classification):
         "classification_label": CLASSIFICATION_TEXT[classification],
         "finding_count": None,
         "actionable_count": None,
-        "job_id": job.job_id,
-        "job_url": job.html_url,
+        "job_id": job.job_id if job is not None else None,
+        "job_url": job.html_url if job is not None else None,
     }
+
+
+def leg_failures(channel, component, job, entry):
+    failures = []
+    if job is None:
+        return failures, True
+    job_ok = job.conclusion == "success"
+    if entry is None:
+        failures.append(synthetic_failure(channel, component, job, "missing-scan-result"))
+        return failures, True
+    if entry[0] == "stale":
+        return failures, True
+    if entry[0] == "invalid":
+        failures.append(synthetic_failure(channel, component, job, "invalid-scan-result"))
+        return failures, True
+    metadata = entry[1]
+    if metadata["outcome"] == "clean":
+        if job_ok:
+            return [], False
+        failures.append(failure_from_metadata(metadata, job))
+        return failures, True
+    if metadata["outcome"] == "vulnerability":
+        failures.append(failure_from_metadata(metadata, job))
+        if not job_ok:
+            failures.append(synthetic_failure(channel, component, job, "incomplete-scan-job"))
+            return failures, True
+        return failures, False
+    failures.append(failure_from_metadata(metadata, job))
+    return failures, True
 
 
 def load_outcomes(directory, repository, run_attempt):
@@ -509,24 +539,41 @@ def load_outcomes(directory, repository, run_attempt):
     entries = sorted(directory.iterdir(), key=lambda path: path.name)
     if len(entries) > len(CHANNELS) * len(COMPONENTS):
         raise ReportError("outcome directory contains too many files")
-    outcomes = {}
+    current_entries = {}
+    stale_entries = {}
     for entry in entries:
         if entry.is_symlink() or not entry.is_file():
             raise ReportError("outcome directory contains an invalid entry")
         match = METADATA_FILE_RE.fullmatch(entry.name)
         if match is None:
             raise ReportError("outcome directory contains an unexpected file")
-        if int(match.group(3)) != run_attempt:
-            raise ReportError("outcome metadata belongs to a different run attempt")
         key = (match.group(1), match.group(2))
+        if int(match.group(3)) != run_attempt:
+            stale_entries.setdefault(
+                key, ("stale", "stale outcome metadata belongs to a different run attempt")
+            )
+            continue
         try:
-            metadata = validate_metadata(read_bounded_json(entry, "outcome metadata", MAX_METADATA_BYTES))
+            data = read_bounded_json(entry, "outcome metadata", MAX_METADATA_BYTES)
+            if data == STALE_OUTCOME_MARKER:
+                stale_entries[key] = (
+                    "stale",
+                    "stale scan outcome transport does not match this workflow run attempt",
+                )
+                continue
+            metadata = validate_metadata(data)
             if (metadata["channel"], metadata["component"]) != key:
                 raise InputError("outcome metadata does not match its filename")
         except InputError:
-            outcomes[key] = ("invalid", None)
+            current_entries[key] = ("invalid", None)
             continue
-        outcomes[key] = ("valid", metadata)
+        current_entries[key] = ("valid", metadata)
+    outcomes = {}
+    for key in current_entries.keys() | stale_entries.keys():
+        if key in current_entries:
+            outcomes[key] = current_entries[key]
+        else:
+            outcomes[key] = stale_entries[key]
     return outcomes
 
 
@@ -564,7 +611,10 @@ def validate_raw_job(raw, repository, run_id, attempt, workflow_sha):
         raise ReportError("workflow job commit does not match this run")
     if status != "completed":
         raise ReportError("workflow scan job is not completed")
-    if conclusion not in {"success", "failure", "cancelled", "skipped", "timed_out", "neutral", "action_required"}:
+    if (
+        not isinstance(conclusion, str)
+        or conclusion not in {"success", "failure", "cancelled", "skipped", "timed_out", "neutral", "action_required"}
+    ):
         raise ReportError("workflow job conclusion is invalid")
     html_url = parse_job_url(raw.get("html_url"), repository, run_id)
     return {
@@ -628,11 +678,7 @@ def list_scan_jobs(client, repository, run_id, attempt, workflow_sha):
         if key in scan_jobs:
             raise ReportError("duplicate scan job metadata")
         scan_jobs[key] = ScanJob(key[0], key[1], job["id"], job["html_url"], job["conclusion"])
-    failed = {}
-    for key, job in scan_jobs.items():
-        if job.conclusion in {"failure", "timed_out"}:
-            failed[key] = job
-    return failed
+    return scan_jobs
 
 
 def validate_issue(raw, repository):
@@ -665,7 +711,7 @@ def validate_issue(raw, repository):
     title = raw.get("title", "")
     if type(number) is not int or number < 1 or number > 10**19 - 1:
         raise ReportError("issue number is invalid")
-    if state not in {"open", "closed"}:
+    if not isinstance(state, str) or state not in {"open", "closed"}:
         raise ReportError("issue state is invalid")
     if body is None:
         body = ""
@@ -919,7 +965,7 @@ def create_issue(
         server_url,
         failures,
     )
-    title = f"Weekly vulnerability scan failure on {branch}"
+    title = f"Weekly vulnerability scan report on {branch}"
     for _ in range(2):
         acquired, fence = acquire_create_fence(
             client, repository, fence_name, "issue", current
@@ -1319,7 +1365,6 @@ def report_failures(
     workflow_sha,
     workflow_ref,
     default_branch="main",
-    require_failed_jobs=False,
 ):
     run_id_int, run_number_int, attempt_int = validate_report_context(
         repository,
@@ -1332,30 +1377,45 @@ def report_failures(
         default_branch,
     )
     metadata_entries = load_outcomes(outcomes_dir, repository, attempt_int)
-    failed_jobs = list_scan_jobs(client, repository, run_id_int, attempt_int, workflow_sha)
-    if not failed_jobs:
-        if require_failed_jobs:
-            raise ReportError("upstream scan failure has no failed scan jobs in the current attempt")
-        return []
+    scan_jobs = list_scan_jobs(client, repository, run_id_int, attempt_int, workflow_sha)
     failures_by_branch = {}
-    for key, job in sorted(
-        failed_jobs.items(),
-        key=lambda item: (CHANNEL_ORDER.index(item[0][0]), COMPONENTS.index(item[0][1])),
-    ):
-        channel, component = key
-        entry = metadata_entries.get(key)
-        if entry is None:
-            failure = synthetic_failure(channel, component, job, "missing-scan-result")
-        elif entry[0] == "invalid":
-            failure = synthetic_failure(channel, component, job, "invalid-scan-result")
-        else:
-            metadata = entry[1]
-            failure = failure_from_metadata(metadata, job)
-        failures_by_branch.setdefault(failure["branch"], []).append(failure)
+    operational_by_branch = {}
+    incomplete_by_branch = {}
+    for channel in CHANNEL_ORDER:
+        for component in COMPONENTS:
+            key = (channel, component)
+            job = scan_jobs.get(key)
+            entry = metadata_entries.get(key)
+            failures, operational = leg_failures(channel, component, job, entry)
+            branch = CHANNELS[channel]
+            if failures:
+                failures_by_branch.setdefault(branch, []).extend(failures)
+            elif operational:
+                if job is None:
+                    reason = f"{channel}/{component}: missing scan job in current attempt"
+                elif entry is not None and entry[0] == "stale":
+                    detail = entry[1] if isinstance(entry[1], str) else "stale scan result"
+                    reason = f"{channel}/{component}: {detail}"
+                else:
+                    reason = f"{channel}/{component}: incomplete scan result"
+                incomplete_by_branch.setdefault(branch, []).append(reason)
+            if operational:
+                operational_by_branch[branch] = True
     results = []
     for branch in BRANCH_ORDER:
         branch_failures = failures_by_branch.get(branch)
+        branch_incomplete = incomplete_by_branch.get(branch, [])
         if not branch_failures:
+            if branch_incomplete:
+                results.append(
+                    {
+                        "branch": branch,
+                        "action": "incomplete",
+                        "issue": None,
+                        "operational": True,
+                        "reason": "; ".join(branch_incomplete),
+                    }
+                )
             continue
         try:
             action, number = report_branch(
@@ -1376,11 +1436,21 @@ def report_failures(
                     "branch": branch,
                     "action": "error",
                     "issue": None,
+                    "operational": True,
                     "error": controlled_report_error(exc),
                 }
             )
             continue
-        results.append({"branch": branch, "action": action, "issue": number})
+        result = {
+            "branch": branch,
+            "action": action,
+            "issue": number,
+            "operational": bool(operational_by_branch.get(branch)) or bool(branch_incomplete),
+        }
+        if branch_incomplete:
+            result["incomplete"] = True
+            result["reason"] = "; ".join(branch_incomplete)
+        results.append(result)
     return results
 
 
@@ -1398,7 +1468,6 @@ def report_command(args):
         workflow_sha=args.workflow_sha,
         workflow_ref=args.workflow_ref,
         default_branch=args.default_branch,
-        require_failed_jobs=True,
     )
     failed = False
     for result in results:
@@ -1409,7 +1478,21 @@ def report_command(args):
                 file=sys.stderr,
             )
             continue
+        if result["action"] == "incomplete":
+            failed = True
+            print(
+                f"{result['branch']}: incomplete: {result.get('reason', 'missing current scan results')}",
+                file=sys.stderr,
+            )
+            continue
+        if result.get("operational") or result.get("incomplete"):
+            failed = True
         issue = result["issue"]
         issue_text = f" issue #{issue}" if issue is not None else ""
         print(f"{result['branch']}: {result['action']}{issue_text}")
+        if result.get("incomplete"):
+            print(
+                f"{result['branch']}: incomplete: {result.get('reason', 'missing current scan results')}",
+                file=sys.stderr,
+            )
     return 1 if failed else 0
