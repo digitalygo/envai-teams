@@ -325,7 +325,7 @@ Per `PII_PROTECTED_FILE_IP` e i flag di capacità vedi [Allegati chat](#allegati
 | --- | --- | --- | --- | --- |
 | `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED` | No | `true` | `true` o `false` | Abilita endpoint ATP v3 e capability `client_inference_relay`, indipendentemente dal simulatore. Vedi [Client inference relay](../guides/client-inference-relay.md). |
 
-## Simulazione client inference Smidja
+## Simulazione client inference
 
 Disabilitata di default; solo per test locali su TLS o loopback con progetto usa-e-getta e senza token OpenAI reali. `compose.yaml` non dichiara queste variabili su `gateway` o `gateway-dev`, quindi l'`export` sulla shell host non le passa nei container senza dichiarazione o iniezione esplicita.
 

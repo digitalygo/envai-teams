@@ -174,7 +174,7 @@ POST /api/v1/atp/v3/chats/{chat_id}/approval        resolve an approval
 POST /api/v1/atp/v3/chats/{chat_id}/steer           record guidance for the active turn
 POST /api/v1/atp/v3/chats/{chat_id}/fork            branch conversation into a destination chat
 POST /api/v1/atp/v3/chats/{chat_id}/messages-with-model  send a message with required exact model
-GET  /api/v1/atp/v3/chats/{chat_id}/client-inference     bound WebSocket for Smidja simulation (optional)
+GET  /api/v1/atp/v3/chats/{chat_id}/client-inference     bound WebSocket for client inference simulation (optional)
 GET  /api/v1/atp/v3/chats/{chat_id}/client-inference-live  opt-in foreground model relay; Teams owns the tool loop
 POST /api/v1/atp/v3/chats/{chat_id}/local-operations     execute whitelisted local-first server operation or resolve client subagent
 GET  /api/v1/atp/v3/chats/{chat_id}/local-delegations    bound WebSocket for content-free local delegation receipts
@@ -1258,7 +1258,7 @@ repeats provider calls. Task journal snapshots contain metadata only and remain
 separate from chat turn terminal snapshots. Rollback requires all overlapping task
 and turn executions to finish before restoring the original unique index.
 
-### Smidja device-originated client inference simulator
+### Device-originated client inference simulator
 
 When all three simulator environment variables are configured on the Go gateway
 (`SMIDJA_PLAN_SIMULATION_ENABLED=true`, an exact disposable canonical project ID in

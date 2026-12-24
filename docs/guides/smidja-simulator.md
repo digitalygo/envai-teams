@@ -1,6 +1,6 @@
-# Smidja device-originated client inference simulator
+# Device-originated client inference simulator
 
-This guide covers the local-only Smidja device-originated simulator in Envai Teams.
+This guide covers the local-only device-originated client inference simulator in Envai Teams.
 
 > [!warning]
 > This feature is a **local-only simulator** that produces synthetic responses with no real OpenAI or ChatGPT Plan tokens. Microservices, cross-repo integration (pending user review), staging, and production rollout or enabling are not verified, and this guide makes no claim of OpenAI account credentials, real device authentication, or product completion.
