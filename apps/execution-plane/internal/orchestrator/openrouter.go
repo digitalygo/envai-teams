@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
@@ -26,8 +25,6 @@ import (
 )
 
 const defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
-
-const defaultHTTPTimeout = 120 * time.Second
 
 const maxSuccessBodyBytes = 4 << 20
 
@@ -44,6 +41,7 @@ type OpenRouterClient struct {
 	recorder        usage.Recorder
 	providerAccount string
 	httpClient      *http.Client
+	streamTimeouts  openRouterTimeouts
 	apiKey          string
 	baseURL         string
 	files           FileResolver
@@ -59,10 +57,12 @@ func NewOpenRouterClient(apiKey, baseURL string) *OpenRouterClient {
 	if baseURL == "" {
 		baseURL = defaultOpenRouterBaseURL
 	}
+	timeouts := openRouterTimeoutsFromEnv()
 	return &OpenRouterClient{
-		httpClient: &http.Client{Timeout: defaultHTTPTimeout},
-		apiKey:     apiKey,
-		baseURL:    strings.TrimSuffix(baseURL, "/"),
+		httpClient:     &http.Client{Timeout: timeouts.firstEvent},
+		streamTimeouts: timeouts,
+		apiKey:         apiKey,
+		baseURL:        strings.TrimSuffix(baseURL, "/"),
 	}
 }
 
@@ -179,8 +179,15 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 
 	defer c.finishUsage(ctx, intent, reservation, &out, &err)
-	httpResp, err := c.httpClient.Do(httpReq)
+	watchdog := newOpenRouterStreamWatchdog(ctx, c.streamTimeouts)
+	defer watchdog.close()
+	streamClient := *c.httpClient
+	streamClient.Timeout = 0
+	httpResp, err := streamClient.Do(httpReq.WithContext(watchdog.ctx))
 	if err != nil {
+		if timeoutErr := watchdog.timeoutError(); timeoutErr != nil {
+			return out, timeoutErr
+		}
 		if errors.Is(err, context.Canceled) {
 			return out, fmt.Errorf("%w: %v", ErrProviderContextCancelled, err)
 		}
@@ -216,12 +223,18 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		payload := strings.TrimPrefix(line, "data: ")
 		if payload == "[DONE]" {
+			if err := watchdog.event(); err != nil {
+				return out, err
+			}
 			complete = true
 			break
 		}
 		var chunk wireStreamChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return out, fmt.Errorf("provider: parse stream chunk: %w", err)
+		}
+		if err := watchdog.event(); err != nil {
+			return out, err
 		}
 		if nativeFiles && len(chunk.Error) > 0 {
 			return out, midStreamProviderError(chunk.Error, c.apiKey)
@@ -268,6 +281,10 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		if chunk.Usage.PromptTokens != nil || chunk.Usage.CompletionTokens != nil || chunk.Usage.Cost != nil {
 			usage = chunk.Usage
 		}
+	}
+	watchdog.close()
+	if timeoutErr := watchdog.timeoutError(); timeoutErr != nil {
+		return out, timeoutErr
 	}
 	if err := scanner.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {

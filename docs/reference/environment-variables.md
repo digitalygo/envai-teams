@@ -216,6 +216,8 @@ Una generazione immagine richiede credenziali, binding webhook dove previsto e b
 | --- | --- | --- | --- | --- |
 | `OPENROUTER_API_KEY` | Sì | Non impostata | Credenziale nel formato del servizio | Credenziale delle richieste OpenRouter da Laravel e Go (catalogo, inferenza, Decisions), anche per il laboratorio quando eseguito. Non viene inviata al browser. |
 | `OPENROUTER_BASE_URL` | No | `https://openrouter.ai/api/v1` | URL HTTP(S) del servizio | URL base API OpenRouter per chat e letture del catalogo. L'identità `Envai` / `https://envai.it` viene aggiunta dalle integrazioni applicative, non configurata tramite ambiente. |
+| `OPENROUTER_FIRST_EVENT_TIMEOUT_SECONDS` | No | `120` | Intero positivo | Secondi dall'invio della richiesta al primo evento SSE OpenRouter (risposta completa se non streaming); valori non validi ricadono su 120. |
+| `OPENROUTER_EVENT_IDLE_TIMEOUT_SECONDS` | No | `120` | Intero positivo | Secondi massimi tra eventi SSE OpenRouter; commenti e keepalive non rinnovano il limite. Nessun limite complessivo dello stream nel client; annullamento e scadenze del contesto padre rimangono attivi. Valori non validi ricadono su 120. |
 | `REPLICATE_API_TOKEN` | Sì | Non impostata | Credenziale nel formato del servizio | Token Replicate |
 | `REPLICATE_BASE_URL` | No | `https://api.replicate.com/v1` | URL HTTP(S) del servizio | Base URL Replicate |
 | `REPLICATE_WEBHOOK_SECRET` | Sì | Non impostata | Credenziale nel formato del servizio | Segreto webhook Replicate |
