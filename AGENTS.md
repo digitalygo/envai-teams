@@ -26,6 +26,13 @@ When edits touch the codebase, run the tests that cover the changed files before
 
 Outside explicitly designated plans, do not mention behavior or features that are not implemented in the current code, even if labeled as planned or coming soon. This applies to documentation, directives, expectations, examples, and code comments. Document only what the code actually does, including any limits or conditions that apply.
 
+## Environment variables
+
+- Keep `.env.example` minimal: include only supported variables that have no usable default or whose values must be configured for each installation (including deployment-specific settings and required credentials). Never include real secrets.
+- Omit variables with a usable default that do not need per-installation configuration from `.env.example`, even as commented-out examples.
+- Document every supported environment variable in `docs/reference/environment-variables.md`, including those omitted from `.env.example`. Describe its purpose, accepted values, and actual code default (or absence of a default), and whether it is required. Keep other applicable configuration documentation consistent.
+- Whenever an environment variable is added, changed, or removed, update the example and documentation according to these rules in the same change.
+
 ## Repository map and governance authorities
 
 Envai Teams is a two-plane monorepo backed by a single PostgreSQL database. See the [documentation index](docs/index.md) ([hosted quickstart](docs/getting-started/hosted.md), [self-hosted overview](docs/getting-started/self-hosted.md), and [architecture overview](docs/concepts/architecture.md)) for full system context:
