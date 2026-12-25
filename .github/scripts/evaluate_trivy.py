@@ -203,6 +203,8 @@ def main():
     parser.add_argument("--subject", required=True, help="immutable image reference or exact package release/hash")
     parser.add_argument("--scan-name", help="expected Trivy ArtifactName; defaults to subject")
     parser.add_argument("--output", type=Path, required=True, help="write normalized JSON triage results")
+    parser.add_argument("--result-output", type=Path,
+                        help="write completed evaluation result JSON")
     parser.add_argument("--summary-only", action="store_true",
                         help="print only controlled counts and error classes, never finding fields")
     parser.add_argument("--inventory-component", choices=tuple(sorted(COMPONENT_SPECS)),
@@ -227,6 +229,10 @@ def main():
             protected.add(args.inventory_report.resolve())
         if args.output.resolve() in protected:
             raise InputError("output must not overwrite the report, inventory report, or register")
+        if args.result_output is not None and args.result_output.resolve() in (
+            protected | {args.output.resolve()}
+        ):
+            raise InputError("result output must not overwrite report, inventory, triage, or register")
         inventory_report = (
             None if args.inventory_report is None
             else read_json(args.inventory_report, "Syft inventory report")
@@ -237,6 +243,17 @@ def main():
                             inventory_report=inventory_report,
                             inventory_digest=args.inventory_digest)
         args.output.write_text(json.dumps(findings, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if args.result_output is not None:
+            blocking = [finding for finding in findings if finding["attention"]]
+            result = {
+                "schema_version": 1,
+                "result": "actionable" if blocking else "clean",
+                "finding_count": len(findings),
+                "actionable_count": len(blocking),
+            }
+            args.result_output.write_text(
+                json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
     except (InputError, OSError) as exc:
         if args.summary_only:
             detail = "invalid report or policy input" if isinstance(exc, InputError) else "filesystem error"

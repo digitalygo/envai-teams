@@ -15,7 +15,7 @@ func TestDecodeLiveClientInferenceBegin(t *testing.T) {
 		t.Fatalf("unexpected live begin parse: %q %q %t %v", message, model, ok, tools)
 	}
 	for name, payload := range map[string]string{
-		"simulator":         strings.Replace(valid, `"live"`, `"simulation"`, 1),
+		"simulation mode":   strings.Replace(valid, `"live"`, `"simulation"`, 1),
 		"project":           strings.Replace(valid, `"chatgpt_plan"`, `"project"`, 1),
 		"absent-proof":      strings.Replace(valid, `"turn_proof":"`+proof+`",`, "", 1),
 		"missing-model":     strings.Replace(valid, `"root_model":"fixture",`, "", 1),
@@ -29,9 +29,6 @@ func TestDecodeLiveClientInferenceBegin(t *testing.T) {
 				t.Fatal("invalid live begin was accepted")
 			}
 		})
-	}
-	if _, _, _, _, ok := decodeClientInferenceBegin([]byte(valid)); ok {
-		t.Fatal("simulator accepted a live begin")
 	}
 }
 

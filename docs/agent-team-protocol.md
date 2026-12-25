@@ -174,7 +174,6 @@ POST /api/v1/atp/v3/chats/{chat_id}/approval        resolve an approval
 POST /api/v1/atp/v3/chats/{chat_id}/steer           record guidance for the active turn
 POST /api/v1/atp/v3/chats/{chat_id}/fork            branch conversation into a destination chat
 POST /api/v1/atp/v3/chats/{chat_id}/messages-with-model  send a message with required exact model
-GET  /api/v1/atp/v3/chats/{chat_id}/client-inference     bound WebSocket for Smidja simulation (optional)
 GET  /api/v1/atp/v3/chats/{chat_id}/client-inference-live  opt-in foreground model relay; Teams owns the tool loop
 POST /api/v1/atp/v3/chats/{chat_id}/local-operations     execute whitelisted local-first server operation or resolve client subagent
 GET  /api/v1/atp/v3/chats/{chat_id}/local-delegations    bound WebSocket for content-free local delegation receipts
@@ -459,7 +458,7 @@ contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools`, `chat_title`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
-`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features. The disposable simulator project can also advertise `smidja_client_inference_simulation`; `steer` and `approval`
+`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_inference_relay` when enabled); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -889,7 +888,7 @@ types they do not recognize; ATP v2 is unchanged). Native task opt-in adds the
 task and delivery events and
 features listed below. When the corresponding pipelines are enabled it also lists
 `chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and
-`client_tool_scope_signature_v1`; ATP v3 can also advertise `local_first_operations`, `local_first_delegations`, and (only on the configured simulator project) `smidja_client_inference_simulation`; declaration-only types in `events.json` are
+`client_tool_scope_signature_v1`; ATP v3 can also advertise `local_first_operations`, `local_first_delegations`, and (when enabled) `client_inference_relay`; declaration-only types in `events.json` are
 valid but not advertised.
 
 ## 17. Sequence examples
@@ -1258,59 +1257,42 @@ repeats provider calls. Task journal snapshots contain metadata only and remain
 separate from chat turn terminal snapshots. Rollback requires all overlapping task
 and turn executions to finish before restoring the original unique index.
 
-### Smidja device-originated client inference simulator
+### Live client inference relay
 
-When all three simulator environment variables are configured on the Go gateway
-(`SMIDJA_PLAN_SIMULATION_ENABLED=true`, an exact disposable canonical project ID in
-`SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and comma-separated lowercase 64-hex SHA-256
-digests of the ASCII base64url-encoded device secret in
-`SMIDJA_PLAN_SIMULATION_DEVICE_SHA256`), v3 `GET /api/v1/atp/v3/capabilities`
-advertises `smidja_client_inference_simulation` only to the matching
-`SMIDJA_PLAN_SIMULATION_PROJECT_ID` (a project-scoped capability, not real auth)
-and `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` accepts a WebSocket
-upgrade with `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`,
-and a single separate `X-Envai-Simulator-Device` header carrying an unpadded
-base64url-encoded 32-byte random secret (43 ASCII characters). When disabled or
-incompletely configured, the route returns `404 not_found`. Missing, duplicate,
-comma-joined, malformed, or mismatched `X-Envai-Simulator-Device` values return
-`401 unauthenticated`. Any project other than `SMIDJA_PLAN_SIMULATION_PROJECT_ID`
-is rejected with `403 forbidden`. Browser `Origin` headers are rejected with `403`,
-and URL query credentials (`token`, `access_token`, `api_key`, `bearer`) are
-rejected with `401`. Neither a shared nor a personal project key authorizes any
-OpenAI account. Test only over TLS or loopback via a non-browser client; never
-expose the device secret in logs, browsers, or inline command arguments. The
-gateway hashes the header value before comparing it and never logs it, and the
-bundled edge proxy deletes `X-Envai-Simulator-Device` from its access logs
-without stripping it from the proxied request; any externally configured proxy
-in front of the edge MUST redact the same header from its own access logs.
+When `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED` is unset or `true` (default), v3
+`GET /api/v1/atp/v3/capabilities` advertises `client_inference_relay` and
+`GET /api/v1/atp/v3/chats/{chat_id}/client-inference-live` accepts a WebSocket
+upgrade with normal project `Authorization: Bearer envai_sk_...` and
+`X-Envai-Contract-Version: 3`. Set `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED=false`
+to disable the relay (`404 not_found`). Browser `Origin` headers are rejected
+with `403`, and URL query credentials are rejected with `401`. Use HTTPS for
+events and tool outputs and WSS for inference outside local testing.
 
-- **Separate bound socket**: the `client-inference` WebSocket is distinct from
-  `GET /api/v1/atp/v3/chats/{chat_id}/events` SSE streams. Turn lifecycle events
-  still flow to observers over SSE, while inference relay frames flow over the
-  bound WebSocket.
-- **Explicit start and wire frames**: the client starts the turn explicitly by
-  sending a JSON `begin` frame (`type: "begin"`, `mode: "simulation"`,
-  `message`, `root_source: "project" | "chatgpt_plan"`, optional `root_model`).
-  After admission, the gateway replies with `{"type":"accepted","turn_id":"cmpl_..."}`
-  and opens the inference relay (`infer` -> `delta` / `result` / `error`, plus
-  `cancel` on turn cancellation and client `stop`).
-- **Single orchestrator, local-only simulator, and ledger behavior**: there is no
-  second orchestrator. The simulator runs locally with synthetic/no real tokens.
-  Device inference over the bound WebSocket incurs no provider credit holds and is
-  not charged as provider inference in the ledger (`root_source: "chatgpt_plan"`
-  requires `root_model` and skips `Billing.AdmissionCheck` and provider charges).
-  Other normal platform and project costs still apply as usual (`root_source:
-  "project"` uses normal project billing; foreground subagents without
-  `config.smidja_plan_model` use the ordinary server-side provider and project
-  billing; normal tool/sandbox execution such as Sprites remains metered).
-  Foreground subagents with `config.smidja_plan_model` route over the same bound
-  WebSocket with no charged device inference in the ledger.
-- **Exclusions**: external client tools, `steer`, queued or synthetic deliveries,
-  background or detached plan calls, and native file attachments are not
-  included and fail closed with `client_inference_unavailable`. Disconnecting the
-  bound WebSocket cancels the turn. Cross-repo tests (pending user review),
-  microservices, staging, and production rollout or enabling are not verified,
-  and no OpenAI credentials, real device auth, or product completion are claimed.
+- **Separate bound socket**: the `client-inference-live` WebSocket is distinct
+  from `GET /api/v1/atp/v3/chats/{chat_id}/events` SSE streams. Turn lifecycle
+  and output events flow over SSE, while inference requests and responses flow
+  over the bound WebSocket.
+- **Explicit start and wire frames**: the client starts the turn by sending a
+  strict JSON `begin` frame (`type: "begin"`, `mode: "live"`, non-blank
+  `message`, `root_source: "chatgpt_plan"`, exact `root_model`, opaque
+  `turn_proof` of 32 to 128 characters from `[A-Za-z0-9_-]`, and optional
+  `client_tools` allowlist). The gateway checks only length and character set
+  without base64url-decoding `turn_proof`; clients are recommended to generate a
+  fresh unpadded base64url-encoded 32-byte random value. After admission, the
+  gateway replies with `{"type":"accepted","turn_id":"cmpl_..."}` and sends
+  `infer` requests; the client returns `delta` and terminal `result`, or typed
+  `error`.
+- **Orchestration, proof, and credential isolation**: Teams owns the
+  conversation, orchestration, server tool dispatch, and event stream. Allowed
+  device tools in `client_tools` emit signed `agent.tool.request` events over
+  SSE and return results via `POST /api/v1/atp/v3/chats/{chat_id}/tool-output`
+  with the originating API key and matching `X-Envai-Turn-Proof`. Do not log
+  `turn_proof`; the gateway hashes it with SHA-256 and revokes it when the
+  socket closes or the turn ends. Provider credentials and private reasoning
+  events stay on the device, while transcripts and returned tool data cross into
+  Teams. Disconnecting the WebSocket ends the bound turn without falling back to
+  another provider. Native file attachments and detached relay calls are not
+  supported. See [Client inference relay](guides/client-inference-relay.md).
 
 ## Local-first server operations
 
@@ -1373,8 +1355,7 @@ with `client_inference_unavailable`.
 
 Retries are not replay-safe: the endpoint carries no idempotency key, and a
 repeated request starts a new turn, so clients must not retry a billable
-delegation blindly. The older client-inference simulator remains separately
-gated and is unchanged by this surface.
+delegation blindly.
 
 ### Architectural and trust boundaries
 
@@ -1390,11 +1371,6 @@ gated and is unchanged by this surface.
   `subagent.DeriveSubagentPermission`) rather than only the root
   orchestrator's permissions. When `member` is supplied on `delegate_task`, it
   must match `arguments.subagent_type`.
-- **Separation from the disabled simulator**: the original
-  `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` WebSocket simulator
-  remains disabled by default (`404`) and separately gated by
-  `SMIDJA_PLAN_SIMULATION_*`; `local_first_operations` and
-  `local_first_delegations` do not require or enable it.
 - **Data and credential isolation**: the local PC produces its own provider
   requests, not OAuth or subscription tokens; Teams never receives, stores, or
   brokers OpenAI or ChatGPT Plan tokens, and no real OAuth, staging rollout, or
@@ -1412,8 +1388,7 @@ gated and is unchanged by this surface.
 ## Local-first delegations from a project root
 
 Contract 3 with the `native-tasks-v1` extension advertises the separate
-`local_first_delegations` feature (not the `smidja_client_inference_simulation`
-simulator, which stays disabled by default and separately gated). The server
+`local_first_delegations` feature. The server
 never dials out: the local client opens one authenticated inbound WebSocket
 with the existing project bearer token on the exact socket that initiated the
 turn:

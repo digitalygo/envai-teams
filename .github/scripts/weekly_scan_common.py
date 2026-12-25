@@ -36,7 +36,8 @@ ATTEMPT_RE = re.compile(r"^[1-9][0-9]{0,4}\Z")
 REF_RE = re.compile(r"^refs/heads/[A-Za-z0-9._/-]{1,120}\Z")
 BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}\Z")
 JOB_NAME_RE = re.compile(
-    r"^scan \((latest|beta|alpha), (control-plane|execution-plane|edge|console)\)\Z"
+    r"^scan \((latest|beta|alpha), (control-plane|execution-plane|edge|console)\)"
+    r"(?: / scan)?\Z"
 )
 METADATA_FILE_RE = re.compile(
     r"^weekly-outcome-(latest|beta|alpha)-(control-plane|execution-plane|edge|console)"
@@ -44,6 +45,7 @@ METADATA_FILE_RE = re.compile(
 )
 STATE_LINE_RE = re.compile(r"^<!-- weekly-vulnerability-scan-state: (\{[^\n]*\}) -->$", re.MULTILINE)
 MAX_METADATA_BYTES = 16384
+MAX_TRANSPORT_BYTES = 32768
 MAX_IDENTITY_BYTES = 16384
 MAX_ISSUE_BODY = 65000
 MAX_READ_BODY = 100000
@@ -92,9 +94,9 @@ CLASSIFICATION_TEXT = {
     "invalid-report-or-policy-error": "Operational: invalid scan report or policy evaluation failed",
     "invalid-triage-output": "Operational: triage output is invalid",
     "unexpected-workflow-state": "Operational: unexpected workflow state",
-    "missing-scan-result": "Operational: failed scan job has no sanitized outcome metadata",
-    "invalid-scan-result": "Operational: failed scan job outcome metadata is invalid",
-    "incomplete-scan-job": "Operational: scan job failed after reporting a clean scan",
+    "missing-scan-result": "Operational: scan job has no sanitized outcome metadata",
+    "invalid-scan-result": "Operational: scan job outcome metadata is invalid",
+    "incomplete-scan-job": "Operational: scan job did not complete successfully",
 }
 IDENTITY_STATUSES = {
     "verified",
@@ -129,6 +131,14 @@ METADATA_KEYS = {
     "finding_count",
     "actionable_count",
 }
+TRANSPORT_KEYS = {
+    "schema_version",
+    "run_id",
+    "run_number",
+    "run_attempt",
+    "metadata",
+}
+STALE_OUTCOME_MARKER = {"stale": True}
 
 
 class WeeklyError(Exception):
@@ -144,6 +154,10 @@ class ResolutionError(WeeklyError):
 
 
 class ReportError(WeeklyError):
+    pass
+
+
+class TransportMismatchError(InputError):
     pass
 
 
@@ -198,7 +212,7 @@ def parse_json_text(text, name):
 
     try:
         return json.loads(text, object_pairs_hook=unique_keys)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         raise InputError(f"{name} is not valid JSON") from None
 
 
@@ -233,9 +247,21 @@ def write_json(path, value):
 def write_github_output(path, values):
     if not path:
         return
+    validated = []
+    for key, value in values.items():
+        if (
+            not isinstance(key, str)
+            or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) is None
+            or not isinstance(value, str)
+            or "\n" in value
+            or "\r" in value
+            or len(value.encode("utf-8")) > MAX_TRANSPORT_BYTES
+        ):
+            raise InputError("GitHub output value is invalid")
+        validated.append((key, value))
     try:
         with Path(path).open("a", encoding="utf-8") as handle:
-            for key, value in values.items():
+            for key, value in validated:
                 handle.write(f"{key}={value}\n")
     except OSError:
         raise InputError("cannot write GitHub output") from None
@@ -247,8 +273,9 @@ def validate_repository(repository):
 
 
 def validate_channel_branch(channel, branch):
-    expected = CHANNELS.get(channel)
-    if expected is None or branch != expected:
+    if not isinstance(channel, str) or channel not in CHANNELS:
+        raise InputError("unexpected channel and branch attribution")
+    if branch != CHANNELS[channel]:
         raise InputError("unexpected channel and branch attribution")
 
 
@@ -280,7 +307,7 @@ def validate_identity_record(record, channel=None):
     if not isinstance(record, dict) or set(record) != IDENTITY_KEYS:
         raise InputError("identity status has invalid fields")
     status = record["status"]
-    if status not in IDENTITY_STATUSES:
+    if not isinstance(status, str) or status not in IDENTITY_STATUSES:
         raise InputError("identity status is not recognized")
     version = record["version"]
     source_sha = record["source_sha"]
@@ -411,6 +438,25 @@ class GhClient:
 
 
 
+def validate_channel(channel):
+    if not isinstance(channel, str) or channel not in CHANNELS:
+        raise InputError("unexpected channel")
+
+
+def outcome_env_name(channel, component):
+    validate_channel(channel)
+    validate_component(component)
+    return f"WEEKLY_OUTCOME_{channel.upper()}_{component.upper().replace('-', '_')}"
+
+
+def outcome_filename(channel, component, attempt):
+    validate_channel(channel)
+    validate_component(component)
+    if type(attempt) is not int or attempt < 1 or attempt > 99999:
+        raise InputError("run attempt is invalid")
+    return f"weekly-outcome-{channel}-{component}-attempt-{attempt}.json"
+
+
 def outcome_for_classification(classification):
     if classification == CLEAN:
         return "clean"
@@ -466,7 +512,7 @@ def validate_metadata(metadata):
         if version is None or release != f"v{version}" or source_sha is None:
             raise InputError("outcome metadata verified release is incomplete")
     classification = metadata["classification"]
-    if classification not in CLASSIFICATIONS:
+    if not isinstance(classification, str) or classification not in CLASSIFICATIONS:
         raise InputError("outcome metadata classification is invalid")
     if metadata["outcome"] != outcome_for_classification(classification):
         raise InputError("outcome metadata outcome does not match classification")
@@ -494,3 +540,19 @@ def validate_metadata(metadata):
         if finding_count is None or actionable_count < 1:
             raise InputError("vulnerability outcome metadata counts are invalid")
     return metadata
+
+
+def validate_outcome_transport(transport, *, run_id=None, run_number=None, run_attempt=None):
+    if not isinstance(transport, dict) or set(transport) != TRANSPORT_KEYS:
+        raise InputError("outcome transport has missing or unrecognized fields")
+    if type(transport["schema_version"]) is not int or transport["schema_version"] != 1:
+        raise InputError("outcome transport schema version is unsupported")
+    for field, maximum in (("run_id", 10**19 - 1), ("run_number", 10**19 - 1), ("run_attempt", 99999)):
+        value = transport[field]
+        if type(value) is not int or value < 1 or value > maximum:
+            raise InputError("outcome transport run metadata is invalid")
+    expected = {"run_id": run_id, "run_number": run_number, "run_attempt": run_attempt}
+    for field, value in expected.items():
+        if value is not None and transport[field] != value:
+            raise TransportMismatchError("outcome transport does not match this workflow run attempt")
+    return validate_metadata(transport["metadata"])

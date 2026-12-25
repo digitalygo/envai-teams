@@ -323,17 +323,7 @@ Per `PII_PROTECTED_FILE_IP` e i flag di capacità vedi [Allegati chat](#allegati
 
 | Variabile | Segreta | Default | Valori ammessi | Descrizione |
 | --- | --- | --- | --- | --- |
-| `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED` | No | `true` | `true` o `false` | Abilita endpoint ATP v3 e capability `client_inference_relay`, indipendentemente dal simulatore. Vedi [Client inference relay](../guides/client-inference-relay.md). |
-
-## Simulazione client inference Smidja
-
-Disabilitata di default; solo per test locali su TLS o loopback con progetto usa-e-getta e senza token OpenAI reali. `compose.yaml` non dichiara queste variabili su `gateway` o `gateway-dev`, quindi l'`export` sulla shell host non le passa nei container senza dichiarazione o iniezione esplicita.
-
-| Variabile | Segreta | Default | Valori ammessi | Descrizione |
-| --- | --- | --- | --- | --- |
-| `SMIDJA_PLAN_SIMULATION_ENABLED` | No | `false` | `true` o `false` | Abilita `GET /api/v1/atp/v3/chats/{chat_id}/client-inference` e la capability scoped al progetto quando impostata letteralmente a `true` insieme a project ID e digest SHA-256 validi |
-| `SMIDJA_PLAN_SIMULATION_PROJECT_ID` | No | `""` | `prj_` seguito da ULID canonico di 26 caratteri | ID canonico del progetto usa-e-getta (`prj_<26-char ULID>`) autorizzato per `smidja_client_inference_simulation` e `client-inference` |
-| `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` | No (digest) | `""` | Lista di digest SHA-256 lowercase da 64 cifre esadecimali, separati da virgola | Digest SHA-256 esadecimali lowercase a 64 caratteri separati da virgola del segreto ASCII base64url (32 byte non paddati) inviato in `X-Envai-Simulator-Device` |
+| `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED` | No | `true` | `true` o `false` | Abilita endpoint ATP v3 e capability `client_inference_relay`. Vedi [Client inference relay](../guides/client-inference-relay.md). |
 
 ## Billing e crediti
 

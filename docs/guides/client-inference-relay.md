@@ -1,6 +1,6 @@
 # Client inference relay
 
-The relay runs a real foreground Teams turn. It is separate from simulator mode and from the local-first path. In the relay, Teams owns the conversation, orchestration, tool dispatch and normal event stream. The device makes individual model requests and sends visible text, structured tool calls, usage and typed failures to Teams. It does not send provider credentials or private reasoning events.
+The relay runs a real foreground Teams turn. It is separate from the local-first path. In the relay, Teams owns the conversation, orchestration, tool dispatch and normal event stream. The device makes individual model requests and sends visible text, structured tool calls, usage and typed failures to Teams. It does not send provider credentials or private reasoning events.
 
 The relay is enabled by default on the execution gateway. Set `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED=false` to disable it. Use a v3 client that negotiates `client_inference_relay`. Use HTTPS for events and tool outputs and WSS for inference outside local testing. The normal project authorization is required. The device opens `GET /api/v1/atp/v3/chats/{chat_id}/client-inference-live` and sends a `begin` with `mode: "live"`, `message`, `root_source: "chatgpt_plan"`, an exact `root_model`, a fresh unpadded base64url 32-byte `turn_proof`, and optionally its per-turn `client_tools` allowlist. Do not log the turn proof.
 

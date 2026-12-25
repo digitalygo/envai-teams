@@ -147,7 +147,6 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 		piiService:                 piiService,
 		clientToolSignerConfigured: ctw.signer != nil,
 		messageBodyLimit:           cfg.CompletionBodyLimit,
-		startClientInference:       defaultClientInferenceStarter,
 		startLocalDelegation:       defaultLocalDelegationStarter,
 	}
 	if mode == productionRouter {
@@ -215,7 +214,6 @@ func newRouter(ctx context.Context, provider MeteredProvider, mode routerMode) (
 	r.Get("/api/v1/capabilities", authMW.Wrap(http.HandlerFunc(api.capabilities)).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages", authMW.Wrap(withBodyLimit(pii.MaxRequestBytes)(http.HandlerFunc(api.messagesChat))).ServeHTTP)
 	r.Post("/api/v1/atp/v3/chats/{chat_id}/messages-with-model", authMW.Wrap(bodyLimit(http.HandlerFunc(api.messagesWithModelChat))).ServeHTTP)
-	r.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference", authMW.Wrap(http.HandlerFunc(api.clientInferenceChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference-live", authMW.Wrap(http.HandlerFunc(api.clientInferenceLiveChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/events", authMW.Wrap(http.HandlerFunc(api.eventsChat)).ServeHTTP)
 	r.Get("/api/v1/atp/v3/chats/{chat_id}/dictionary", withNoStore(authMW.Wrap(http.HandlerFunc(api.dictionaryChat))).ServeHTTP)

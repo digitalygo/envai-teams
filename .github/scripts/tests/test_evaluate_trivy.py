@@ -1,6 +1,8 @@
 """Defensive policy regressions using synthetic scanner reports; no network."""
 
+import contextlib
 import copy
+import io
 import json
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "evaluate_trivy.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
+import evaluate_trivy
 from evaluate_trivy import InputError, evaluate
 
 
@@ -124,6 +127,70 @@ class PolicyTests(unittest.TestCase):
         clean = report()
         del clean["Results"]
         self.assertEqual(evaluate(clean, registry(), ARTIFACT, SUBJECT, SUBJECT, TODAY), [])
+
+    def test_in_process_cli_result_output_and_protected_paths(self):
+        with tempfile.TemporaryDirectory() as dirname:
+            path = Path(dirname)
+            scan, entries = path / "raw.json", path / "registry.json"
+            output, result_output = path / "result.json", path / "evaluation.json"
+            scan.write_text(json.dumps(report()), encoding="utf-8")
+            entries.write_text(json.dumps(registry()), encoding="utf-8")
+            base = [
+                str(SCRIPT), "--artifact", ARTIFACT, "--subject", SUBJECT,
+                "--report", str(scan), "--register", str(entries),
+                "--output", str(output),
+            ]
+            old_argv = sys.argv
+            try:
+                sys.argv = base + ["--result-output", str(result_output)]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(evaluate_trivy.main(), 1)
+                self.assertEqual(json.loads(result_output.read_text())["result"], "actionable")
+                sys.argv = base + ["--result-output", str(output)]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(evaluate_trivy.main(), 2)
+                self.assertIn("result output", err.getvalue())
+            finally:
+                sys.argv = old_argv
+
+    def test_cli_result_output_marks_completed_evaluations_only(self):
+        program = SCRIPT
+        with tempfile.TemporaryDirectory() as dirname:
+            path = Path(dirname)
+            scan, entries = path / "raw.json", path / "registry.json"
+            output, result_output = path / "result.json", path / "evaluation.json"
+            command = [
+                sys.executable, str(program), "--artifact", ARTIFACT, "--subject", SUBJECT,
+                "--report", str(scan), "--register", str(entries), "--output", str(output),
+                "--result-output", str(result_output),
+            ]
+            entries.write_text(json.dumps(registry()), encoding="utf-8")
+            for blob, code, expected in (
+                (report(), 1, ("actionable", 1, 1)),
+                (report("MEDIUM"), 0, ("clean", 0, 1)),
+                ({}, 2, None),
+            ):
+                with self.subTest(code=code):
+                    output.unlink(missing_ok=True)
+                    result_output.unlink(missing_ok=True)
+                    scan.write_text(json.dumps(blob), encoding="utf-8")
+                    run = subprocess.run(command, capture_output=True, text=True, check=False)
+                    self.assertEqual(run.returncode, code, run.stderr)
+                    if expected is None:
+                        self.assertFalse(result_output.exists())
+                    else:
+                        data = json.loads(result_output.read_text(encoding="utf-8"))
+                        self.assertEqual(data["schema_version"], 1)
+                        self.assertEqual(
+                            (data["result"], data["actionable_count"], data["finding_count"]),
+                            expected,
+                        )
+            scan.write_text(json.dumps(report()), encoding="utf-8")
+            same = subprocess.run(
+                command[:-1] + [str(output)], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(same.returncode, 2)
+            self.assertIn("result output", same.stderr)
 
     def test_cli_exit_codes_and_report_outputs(self):
         program = SCRIPT

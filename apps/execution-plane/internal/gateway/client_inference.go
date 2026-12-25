@@ -4,8 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,13 +20,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/gorilla/websocket"
 	"github.com/santhosh-tekuri/jsonschema/v6"
-)
-
-const (
-	clientInferenceSimulationEnv             = "SMIDJA_PLAN_SIMULATION_ENABLED"
-	clientInferenceSimulationProjectEnv      = "SMIDJA_PLAN_SIMULATION_PROJECT_ID"
-	clientInferenceSimulationDeviceSHA256Env = "SMIDJA_PLAN_SIMULATION_DEVICE_SHA256"
-	clientInferenceSimulatorDeviceHeader     = "X-Envai-Simulator-Device"
 )
 
 const (
@@ -67,110 +58,6 @@ var clientInferenceErrorCodes = map[string]struct{}{
 	"invalid_request":     {},
 }
 
-type clientInferenceStarter func(ctx context.Context, c *chat.Chat, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error)
-
-type clientInferenceTurn interface {
-	StartTurnWithClientInference(ctx context.Context, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error)
-}
-
-var _ clientInferenceTurn = (*chat.Chat)(nil)
-
-func defaultClientInferenceStarter(ctx context.Context, c *chat.Chat, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error) {
-	starter, ok := any(c).(clientInferenceTurn)
-	if !ok {
-		return "", errClientInferenceUnavailable
-	}
-	return starter.StartTurnWithClientInference(ctx, message, rootSource, rootModel, provider)
-}
-
-type clientInferenceSimulatorSettings struct {
-	projectID string
-	digests   [][32]byte
-}
-
-func validClientInferenceProjectID(value string) bool {
-	if !strings.HasPrefix(value, "prj_") {
-		return false
-	}
-	rest := value[len("prj_"):]
-	if len(rest) != auth.TokenULIDLength || rest[0] > '7' {
-		return false
-	}
-	for _, character := range rest {
-		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", character) {
-			return false
-		}
-	}
-	return true
-}
-
-func parseClientInferenceDeviceDigests(raw string) ([][32]byte, bool) {
-	if raw == "" {
-		return nil, false
-	}
-	parts := strings.Split(raw, ",")
-	digests := make([][32]byte, 0, len(parts))
-	for _, part := range parts {
-		if len(part) != 64 {
-			return nil, false
-		}
-		decoded, err := hex.DecodeString(part)
-		if err != nil || len(decoded) != sha256.Size || hex.EncodeToString(decoded) != part {
-			return nil, false
-		}
-		var digest [32]byte
-		copy(digest[:], decoded)
-		digests = append(digests, digest)
-	}
-	if len(digests) == 0 {
-		return nil, false
-	}
-	return digests, true
-}
-
-func clientInferenceSimulatorConfig() (clientInferenceSimulatorSettings, bool) {
-	if os.Getenv(clientInferenceSimulationEnv) != "true" {
-		return clientInferenceSimulatorSettings{}, false
-	}
-	projectID := os.Getenv(clientInferenceSimulationProjectEnv)
-	if !validClientInferenceProjectID(projectID) {
-		return clientInferenceSimulatorSettings{}, false
-	}
-	digests, ok := parseClientInferenceDeviceDigests(os.Getenv(clientInferenceSimulationDeviceSHA256Env))
-	if !ok {
-		return clientInferenceSimulatorSettings{}, false
-	}
-	return clientInferenceSimulatorSettings{projectID: projectID, digests: digests}, true
-}
-
-func clientInferenceEnabled() bool {
-	_, ok := clientInferenceSimulatorConfig()
-	return ok
-}
-
-func simulatorDeviceAuthorized(r *http.Request, digests [][32]byte) bool {
-	values, ok := r.Header[http.CanonicalHeaderKey(clientInferenceSimulatorDeviceHeader)]
-	if !ok || len(values) != 1 {
-		return false
-	}
-	value := values[0]
-	if len(value) != 43 {
-		return false
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(value)
-	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != value {
-		return false
-	}
-	digest := sha256.Sum256([]byte(value))
-	matched := false
-	for _, allowed := range digests {
-		if subtle.ConstantTimeCompare(digest[:], allowed[:]) == 1 {
-			matched = true
-		}
-	}
-	return matched
-}
-
 func mapClientInferenceAuthError(err error) error {
 	switch {
 	case errors.Is(err, auth.ErrDatabase):
@@ -182,43 +69,6 @@ func mapClientInferenceAuthError(err error) error {
 	default:
 		return &clientInferenceAuthError{Code: "auth_unavailable"}
 	}
-}
-
-type clientInferenceBegin struct {
-	Type       string          `json:"type"`
-	Mode       string          `json:"mode"`
-	Message    string          `json:"message"`
-	RootSource string          `json:"root_source"`
-	RootModel  json.RawMessage `json:"root_model"`
-}
-
-func decodeClientInferenceBegin(raw []byte) (message, rootSource, rootModel string, modelSet, ok bool) {
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	var begin clientInferenceBegin
-	if err := decoder.Decode(&begin); err != nil {
-		return "", "", "", false, false
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); err == nil {
-		return "", "", "", false, false
-	}
-	if begin.Type != "begin" || begin.Mode != "simulation" || strings.TrimSpace(begin.Message) == "" {
-		return "", "", "", false, false
-	}
-	if begin.RootSource != "project" && begin.RootSource != "chatgpt_plan" {
-		return "", "", "", false, false
-	}
-	if len(begin.RootModel) > 0 {
-		if string(begin.RootModel) == "null" {
-			return "", "", "", false, false
-		}
-		if err := json.Unmarshal(begin.RootModel, &rootModel); err != nil || rootModel == "" || strings.TrimSpace(rootModel) != rootModel {
-			return "", "", "", false, false
-		}
-		modelSet = true
-	}
-	return begin.Message, begin.RootSource, rootModel, modelSet, true
 }
 
 type clientInferenceClientFrame struct {
@@ -865,16 +715,7 @@ func liveClientInferenceEnabled() bool {
 }
 
 func (a *api) clientInferenceLiveChat(w http.ResponseWriter, r *http.Request) {
-	a.serveClientInference(w, r, true)
-}
-
-func (a *api) clientInferenceChat(w http.ResponseWriter, r *http.Request) {
-	a.serveClientInference(w, r, false)
-}
-
-func (a *api) serveClientInference(w http.ResponseWriter, r *http.Request, live bool) {
-	config, configured := clientInferenceSimulatorConfig()
-	if (live && !liveClientInferenceEnabled()) || (!live && !configured) {
+	if !liveClientInferenceEnabled() {
 		writeError(w, http.StatusNotFound, "not_found", "not found")
 		return
 	}
@@ -889,24 +730,12 @@ func (a *api) serveClientInference(w http.ResponseWriter, r *http.Request, live 
 		writeError(w, http.StatusUnauthorized, "unauthenticated", "missing bearer token")
 		return
 	}
-	if !live && !simulatorDeviceAuthorized(r, config.digests) {
-		writeError(w, http.StatusUnauthorized, "unauthenticated", "simulator device authentication required")
-		return
-	}
 	identity, target, ok := a.authorizedTarget(w, r)
 	if !ok {
 		return
 	}
-	if !live && (identity.ProjectID != config.projectID || target.ProjectID != config.projectID) {
-		writeError(w, http.StatusForbidden, "forbidden", "simulator project mismatch")
-		return
-	}
 	c, ok := a.loadChat(w, r, target, true)
 	if !ok {
-		return
-	}
-	if !live && a.startClientInference == nil {
-		writeError(w, http.StatusServiceUnavailable, "server_error", "client inference unavailable")
 		return
 	}
 	upgrader := websocket.Upgrader{
@@ -930,41 +759,23 @@ func (a *api) serveClientInference(w http.ResponseWriter, r *http.Request, live 
 	if err != nil || messageType != websocket.TextMessage {
 		return
 	}
-	var message, rootSource, rootModel, turnProof string
-	var modelSet, valid bool
-	var toolNames []string
-	if live {
-		rootSource = orchestrator.ClientInferenceSourcePlan
-		message, rootModel, turnProof, toolNames, valid = decodeLiveClientInferenceBegin(raw)
-	} else {
-		message, rootSource, rootModel, modelSet, valid = decodeClientInferenceBegin(raw)
-	}
+	rootSource := orchestrator.ClientInferenceSourcePlan
+	message, rootModel, turnProof, toolNames, valid := decodeLiveClientInferenceBegin(raw)
 	broker := newClientInferenceBrokerWithPingInterval(conn, a.clientInferencePingInterval)
 	defer broker.close()
 	if !valid {
 		broker.writeErrorFrame("", "invalid_request")
 		return
 	}
-	if rootSource == "project" && modelSet {
-		if err := a.validateModelSelection(r.Context(), rootModel); err != nil {
-			broker.writeErrorFrame("", clientInferenceAdmissionCode(err))
-			return
-		}
-	}
 	turnCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	provider := &clientInferenceProvider{broker: broker, reauthorize: a.clientInferenceReauthorize(identity, target)}
-	var turnID string
-	if live {
-		turnID, err = c.StartTurnWithLiveClientInference(turnCtx, message, rootModel, provider, sha256.Sum256([]byte(turnProof)), toolNames)
-	} else {
-		turnID, err = a.startClientInference(turnCtx, c, message, rootSource, rootModel, provider)
-	}
+	turnID, err := c.StartTurnWithLiveClientInference(turnCtx, message, rootModel, provider, sha256.Sum256([]byte(turnProof)), toolNames)
 	if err != nil {
 		broker.writeErrorFrame("", clientInferenceAdmissionCode(err))
 		return
 	}
-	if live && turnID != "" {
+	if turnID != "" {
 		defer c.RevokeLiveClientInferenceTurnProof(turnID)
 	}
 	if turnID == "" {
