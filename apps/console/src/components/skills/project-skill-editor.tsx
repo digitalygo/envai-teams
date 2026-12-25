@@ -4,8 +4,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
+import {
+  publishResourceCreation,
+  useClearResourceFeedback,
+  publishResourceDeletion,
+} from '@/components/resource-feedback';
+import { EditorActionBar } from '@/components/editor-action-bar';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
@@ -131,6 +138,8 @@ function ProjectSkillEditorForm({
   const queryClient = useQueryClient();
   const context = useProjectContext();
   const scope = context.scope;
+  useClearResourceFeedback(queryClient, scope, 'skills');
+  const saveNotice = useSaveOutcome();
   const [initialState, setInitialState] = useState<ProjectSkillFormState>(() =>
     skill === undefined ? emptyProjectSkillFormState() : projectSkillFormStateFromSkill(skill),
   );
@@ -175,8 +184,16 @@ function ProjectSkillEditorForm({
       setNoChangesNotice(false);
       queryClient.setQueryData(projectSkillQueryKey(scopeSnapshot, saved.id), saved);
       if (creating) {
-        void queryClient.invalidateQueries({ queryKey: projectSkillsQueryKey(scopeSnapshot) });
-        router.push(context.hrefFor('/skills', { skill: saved.id }));
+        publishResourceCreation(
+          queryClient,
+          scopeSnapshot,
+          'skills',
+          projectSkillsQueryKey(scopeSnapshot),
+          saved,
+        );
+        const href = context.hrefFor('/skills');
+        saveNotice.success(t('list.created'), href);
+        router.replace(href);
         return;
       }
       queryClient.setQueryData<ProjectSkill[]>(projectSkillsQueryKey(scopeSnapshot), (current) =>
@@ -184,11 +201,24 @@ function ProjectSkillEditorForm({
           ? current
           : current.map((item) => (item.id === saved.id ? saved : item)),
       );
+      saveNotice.success(t('editor.saved'));
+    },
+    onError: (error) => {
+      saveNotice.failure(error);
     },
     onSettled: () => {
       saveRequestedRef.current = false;
     },
   });
+
+  useEffect(() => {
+    const error = saveMutation.error;
+    if (error?.kind !== 'validation') return;
+    const field = ['name', 'description', 'content'].find((key) => error.fields[key]);
+    if (!field) return;
+    const frame = requestAnimationFrame(() => focusInvalidSaveField(`project-skill-${field}`));
+    return () => cancelAnimationFrame(frame);
+  }, [saveMutation.error]);
 
   const deleteMutation = useMutation<
     { scope: TenancyScope; skillId: string },
@@ -206,7 +236,8 @@ function ProjectSkillEditorForm({
       );
       setDeleteOpen(false);
       deleteRequestedRef.current = false;
-      router.push(context.hrefFor('/skills'));
+      publishResourceDeletion(queryClient, scopeSnapshot, 'skills');
+      router.replace(context.hrefFor('/skills'));
     },
     onSettled: () => {
       deleteRequestedRef.current = false;
@@ -278,21 +309,23 @@ function ProjectSkillEditorForm({
     if (busy || saveRequestedRef.current) {
       return;
     }
+    const [firstIssue] = issues;
+    const body = isCreate || firstIssue ? null : projectSkillUpdatePayload(skill, state);
+    saveNotice.clear?.({
+      reserveSpace: scope !== null && !firstIssue && (isCreate || body !== null),
+    });
     setNoChangesNotice(false);
     setSubmitted(true);
-    const currentIssues = projectSkillFormIssues(state);
-    if (currentIssues.length > 0) {
-      const firstIssue = currentIssues[0];
-      if (firstIssue === 'nameInvalid' || firstIssue === 'nameReserved') {
-        nameRef.current?.focus();
-      } else if (
-        firstIssue === 'descriptionRequired' ||
-        firstIssue === 'descriptionContainsNull' ||
-        firstIssue === 'descriptionTooLong'
-      ) {
-        descriptionRef.current?.focus();
-      } else {
-        contentRef.current?.focus();
+    if (firstIssue) {
+      saveNotice.invalid(t('editor.errors.summary'));
+      const field = firstIssue.startsWith('name')
+        ? nameRef.current
+        : firstIssue.startsWith('description')
+          ? descriptionRef.current
+          : contentRef.current;
+      if (field) {
+        field.focus({ preventScroll: true });
+        focusInvalidSaveField(field.id);
       }
       return;
     }
@@ -309,7 +342,6 @@ function ProjectSkillEditorForm({
       });
       return;
     }
-    const body = projectSkillUpdatePayload(skill, state);
     if (body === null) {
       setNoChangesNotice(true);
       return;
@@ -334,7 +366,10 @@ function ProjectSkillEditorForm({
   };
 
   return (
-    <div className="flex flex-col gap-8">
+    <div
+      data-resource-editor=""
+      className="flex flex-col gap-8 [&_input]:scroll-my-44 [&_select]:scroll-my-44 [&_textarea]:scroll-my-44"
+    >
       <header className="flex flex-col gap-2">
         <SkillBackLink />
         <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
@@ -347,35 +382,7 @@ function ProjectSkillEditorForm({
 
       <ProjectSkillNotice editor />
 
-      {saveMutation.isError && saveMutation.error !== null && (
-        <DismissibleSkillError
-          error={saveMutation.error}
-          dismissLabel={t('actions.dismiss')}
-          onDismiss={() => saveMutation.reset()}
-        />
-      )}
-
-      {deleteMutation.isError && deleteMutation.error !== null && (
-        <DismissibleSkillError
-          error={deleteMutation.error}
-          dismissLabel={t('actions.dismiss')}
-          onDismiss={() => deleteMutation.reset()}
-        />
-      )}
-
-      {submitted && issues.length > 0 && (
-        <p role="alert" className="text-sm font-medium text-danger">
-          {t('editor.errors.summary')}
-        </p>
-      )}
-
-      {(noChangesNotice || saveMutation.isSuccess) && (
-        <p role="status" className="text-sm text-ink-muted">
-          {t(noChangesNotice ? 'editor.noChanges' : 'editor.saved')}
-        </p>
-      )}
-
-      <form onSubmit={handleSubmit}>
+      <form id="project-skill-form" onSubmit={handleSubmit}>
         <fieldset disabled={busy} className="flex flex-col gap-6">
           <Field
             id="project-skill-name"
@@ -443,30 +450,60 @@ function ProjectSkillEditorForm({
             )}
           </Field>
         </fieldset>
-
-        <div
-          aria-busy={busy}
-          className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-6"
-        >
-          <Button type="submit" disabled={busy}>
-            {busy
-              ? isCreate
-                ? t('actions.creating')
-                : t('actions.saving')
-              : isCreate
-                ? t('actions.saveCreate')
-                : t('actions.saveEdit')}
-          </Button>
-          <Button variant="secondary" onClick={leaveEditor} disabled={busy}>
-            {t('actions.cancel')}
-          </Button>
-          {!isCreate && (
-            <Button variant="ghost" className="text-danger" onClick={deleteSkill} disabled={busy}>
-              {t('actions.delete')}
-            </Button>
-          )}
-        </div>
       </form>
+
+      <EditorActionBar
+        busy={busy}
+        feedback={
+          (saveMutation.isPending ||
+            deleteMutation.isError ||
+            (submitted && issues.length > 0) ||
+            noChangesNotice) && (
+            <>
+              {deleteMutation.isError && deleteMutation.error !== null && (
+                <DismissibleSkillError
+                  error={deleteMutation.error}
+                  dismissLabel={t('actions.dismiss')}
+                  onDismiss={() => deleteMutation.reset()}
+                />
+              )}
+
+              {submitted && issues.length > 0 && (
+                <p className="text-sm font-medium text-danger">{t('editor.errors.summary')}</p>
+              )}
+
+              {noChangesNotice && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('editor.noChanges')}
+                </p>
+              )}
+              {saveMutation.isPending && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('actions.saving')}
+                </p>
+              )}
+            </>
+          )
+        }
+      >
+        <Button data-editor-save="" type="submit" form="project-skill-form" disabled={busy}>
+          {busy
+            ? isCreate
+              ? t('actions.creating')
+              : t('actions.saving')
+            : isCreate
+              ? t('actions.saveCreate')
+              : t('actions.saveEdit')}
+        </Button>
+        <Button variant="secondary" onClick={leaveEditor} disabled={busy}>
+          {t(!isCreate && !dirty ? 'actions.backToList' : 'actions.cancel')}
+        </Button>
+        {!isCreate && (
+          <Button variant="ghost" className="text-danger" onClick={deleteSkill} disabled={busy}>
+            {t('actions.delete')}
+          </Button>
+        )}
+      </EditorActionBar>
 
       <ConfirmDialog
         open={deleteOpen}

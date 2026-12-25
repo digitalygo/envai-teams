@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { observationReport } from '../tests/observability-fixtures';
 import { demoLogEntry, demoProject, demoUser, mockAuthApi } from './support';
 
-for (const width of [320, 1440]) {
+for (const width of [320, 390, 1440]) {
   test(`activity drilldown, refresh and theme at ${width}px`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width, height: 900 });
@@ -145,6 +145,9 @@ for (const width of [320, 1440]) {
       expect(geometry.allBucketsFit).toBe(true);
       previousChartBottom = geometry.bottom;
     }
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+      .toBeLessThanOrEqual(width);
     await page.getByRole('button', { name: /^Periodo:/ }).click();
     await page.getByRole('button', { name: 'Ultimi 7 giorni' }).click();
     await expect(page).toHaveURL((url) => {

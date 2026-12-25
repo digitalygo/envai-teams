@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useEffect, useRef, useState } from 'react';
 import { AutoRechargeDialog } from '@/components/billing/auto-recharge-dialog';
-import { useApiErrorCopy } from '@/components/resource-state';
+import { useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ApiError } from '@/lib/api/errors';
@@ -18,30 +18,24 @@ export type AutoRechargeSectionProps = {
   wallet: Wallet;
 };
 
-const fallbackError = new ApiError('server');
-
 export function AutoRechargeSection({ companyId, userId, wallet }: AutoRechargeSectionProps) {
   const t = useTranslations('billing');
+  const saveNotice = useSaveOutcome();
   const queryClient = useQueryClient();
   const [configureOpen, setConfigureOpen] = useState(false);
   const [disabling, setDisabling] = useState(false);
-  const [disableSaved, setDisableSaved] = useState(false);
-  const [disableFailure, setDisableFailure] = useState<ApiError | null>(null);
   const disableInFlightRef = useRef(false);
   const scopeTokenRef = useRef(`${userId}:${companyId}`);
   useEffect(() => {
     scopeTokenRef.current = `${userId}:${companyId}`;
   }, [userId, companyId]);
 
-  const disableFailureCopy = useApiErrorCopy(disableFailure ?? fallbackError);
-
   async function submitDisable(): Promise<void> {
     if (disableInFlightRef.current) {
       return;
     }
     disableInFlightRef.current = true;
-    setDisableFailure(null);
-    setDisableSaved(false);
+    saveNotice.clear?.();
     const token = scopeTokenRef.current;
     setDisabling(true);
     try {
@@ -52,7 +46,7 @@ export function AutoRechargeSection({ companyId, userId, wallet }: AutoRechargeS
       if (scopeTokenRef.current !== token) {
         return;
       }
-      setDisableSaved(true);
+      saveNotice.success(t('autoRecharge.disabled'));
       await queryClient.invalidateQueries({
         queryKey: billingWalletQueryKey({ companyId, userId }),
       });
@@ -60,7 +54,7 @@ export function AutoRechargeSection({ companyId, userId, wallet }: AutoRechargeS
       if (scopeTokenRef.current !== token) {
         return;
       }
-      setDisableFailure(error instanceof ApiError ? error : new ApiError('server'));
+      saveNotice.failure(error instanceof ApiError ? error : new ApiError('server'));
     } finally {
       disableInFlightRef.current = false;
       if (scopeTokenRef.current === token) {
@@ -97,16 +91,6 @@ export function AutoRechargeSection({ companyId, userId, wallet }: AutoRechargeS
               {t('autoRecharge.disableActionNote')}
             </p>
           </div>
-        )}
-        {disableSaved && (
-          <p role="status" className="text-sm leading-relaxed text-ink">
-            {t('autoRecharge.disabled')}
-          </p>
-        )}
-        {disableFailure !== null && (
-          <p role="alert" className="text-sm leading-relaxed text-danger">
-            {disableFailureCopy.description}
-          </p>
         )}
       </CardContent>
       <AutoRechargeDialog

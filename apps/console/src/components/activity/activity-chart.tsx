@@ -35,10 +35,10 @@ export function ActivityChart({
   const label = `${t(metric)}${metric === 'spend' && currency !== '' ? ` · ${currency}` : ''}`;
   const noValues = series.every((point) => point.value === null);
   return (
-    <div className="mt-5">
+    <div className="mt-5 min-w-0 max-w-full">
       <p className="mb-2 text-xs font-medium text-ink-muted">{label}</p>
       {noValues && <p className="mb-3 text-sm text-ink-muted">{t('noCurrency')}</p>}
-      <div className="overflow-x-auto pb-1">
+      <div className="min-w-0 max-w-full overflow-x-auto pb-1">
         <div
           role="group"
           aria-label={`${chartTitle} · ${label}`}

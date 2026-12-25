@@ -167,7 +167,7 @@ test.describe('agents management', () => {
     expect(put?.headers['x-envai-project-id']).toBe(demoProject.id);
   });
 
-  test('creates an agent and lands on the saved detail', async ({ page }) => {
+  test('creates an agent and highlights it in the list', async ({ page }) => {
     const requests: LoggedRequest[] = [];
     await mockAuthApi(page, { requests, user: demoUser });
     await mockAgentApi(page, requests);
@@ -176,12 +176,24 @@ test.describe('agents management', () => {
     await page.getByRole('button', { name: 'Crea agente' }).first().click();
     await expect(page).toHaveURL(/agent=new/);
 
+    const create = page.getByRole('button', { name: 'Crea agente' }).last();
+    await create.click();
+    await expect(page.getByLabel('Nome', { exact: true })).toBeFocused();
     await page.getByLabel('Nome', { exact: true }).fill('nuovo-agente');
-    await page.getByRole('tab', { name: 'Istruzioni' }).click();
+    await create.click();
+    await expect(page.getByRole('tab', { name: 'Istruzioni' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(page.getByLabel('Prompt di sistema')).toBeFocused();
     await page.getByLabel('Prompt di sistema').fill('Prompt del nuovo agente.');
     await page.getByRole('button', { name: 'Crea agente' }).last().click();
 
-    await expect(page).toHaveURL(/agent=agt_01j5e2eprimary00000000000a/);
+    await expect(page).toHaveURL((url) => !url.searchParams.has('agent'));
+    await expect(page.getByRole('status').filter({ hasText: 'Agente creato' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: orchestratorAgent.name })).toContainText(
+      'Novità',
+    );
     await expect
       .poll(
         () =>
@@ -219,3 +231,43 @@ test.describe('agents management', () => {
     await expect(page.getByText('ricerca-mercato')).toBeVisible();
   });
 });
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 320, height: 568 },
+]) {
+  test(`opens the correct agent tab and clears the fixed bars for invalid input at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests, user: demoUser });
+    await mockAgentApi(page, requests);
+    await page.goto('/console/agents/');
+    await page.getByRole('button', { name: 'Crea agente' }).first().click();
+    await page.getByLabel('Nome', { exact: true }).fill('agente-di-test');
+    await page.getByRole('tab', { name: 'Permessi' }).click();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const footer = page.locator('[data-editor-action-bar]');
+    await footer.getByRole('button', { name: 'Crea agente' }).click();
+    const banner = page.locator('[data-save-outcome=error]');
+    const prompt = page.getByLabel('Prompt di sistema');
+    await expect(banner).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('tab', { name: 'Istruzioni' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await expect(prompt).toBeFocused();
+    await expect(prompt).toHaveAttribute('aria-invalid', 'true');
+    const [field, top, bottom] = await Promise.all([
+      prompt.boundingBox(),
+      banner.boundingBox(),
+      footer.boundingBox(),
+    ]);
+    expect(field!.y).toBeGreaterThanOrEqual(top!.y + top!.height);
+    expect(field!.y + Math.min(field!.height, 44)).toBeLessThanOrEqual(bottom!.y);
+    expect(
+      requests.some((request) => request.method === 'POST' && request.url.endsWith('/agents')),
+    ).toBe(false);
+  });
+}

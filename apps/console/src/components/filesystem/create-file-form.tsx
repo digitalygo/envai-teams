@@ -21,6 +21,8 @@ export type CreateFileFormProps = {
   skillPath: string | null;
   pathError: ReturnType<typeof validateWorkspaceCreatePath>;
   contentError: FileContentError | null;
+  serverPathError?: string;
+  serverContentError?: string;
   pending: boolean;
   onPathChange: (value: string) => void;
   onContentChange: (value: string) => void;
@@ -57,6 +59,8 @@ export function CreateFileForm({
   skillPath,
   pathError,
   contentError,
+  serverPathError,
+  serverContentError,
   pending,
   onPathChange,
   onContentChange,
@@ -84,7 +88,10 @@ export function CreateFileForm({
             <Field
               id="new-file-path"
               label={labels.path}
-              error={path !== '' && pathError !== null ? labels.invalidPath : undefined}
+              error={
+                serverPathError ??
+                (path !== '' && pathError !== null ? labels.invalidPath : undefined)
+              }
             >
               {(control) => (
                 <Input
@@ -104,9 +111,10 @@ export function CreateFileForm({
                 id="new-skill-name"
                 label={labels.skillName}
                 error={
-                  skillName.trim() !== '' && skillPath === null
+                  serverPathError ??
+                  (skillName.trim() !== '' && skillPath === null
                     ? labels.invalidSkillName
-                    : undefined
+                    : undefined)
                 }
               >
                 {(control) => (
@@ -150,7 +158,12 @@ export function CreateFileForm({
             </pre>
           )}
           {mode === 'file' && (
-            <Field id="new-file-content" label={labels.content} hint={skillFileHint}>
+            <Field
+              id="new-file-content"
+              label={labels.content}
+              hint={skillFileHint}
+              error={serverContentError}
+            >
               {(control) => (
                 <Textarea
                   {...control}

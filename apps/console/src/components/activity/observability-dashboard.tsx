@@ -247,7 +247,7 @@ export function ObservabilityDashboard({
     values: { count: bucket.count },
   }));
   return (
-    <div className="grid min-w-0 gap-5 xl:grid-cols-2">
+    <div className="grid min-w-0 grid-cols-1 gap-5 xl:grid-cols-2">
       <ObservationCard title={t('eventTypes')} hint={t('eventTypesHint')}>
         <ObservationBars
           title={t('eventTypes')}

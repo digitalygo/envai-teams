@@ -167,7 +167,7 @@ describe('project member assignment actions', () => {
     expect(puts(mock)).toHaveLength(1);
     expect(puts(mock)[0]?.url).toBe(`/projects/${testProject.id}/members/${homonymTwo.user_id}`);
   });
-  it('shows the assignment error and revalidates after a failed assign', async () => {
+  it('shows only the shared error banner and keeps the selection for retry after revalidation', async () => {
     const mock = setProjectMembersMock({
       assign: {
         status: 403,
@@ -183,11 +183,16 @@ describe('project member assignment actions', () => {
     await user.keyboard('{ArrowDown}{Enter}');
     await user.click(screen.getByRole('button', { name: copy.assign.submit }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.forbidden);
-    expect(screen.queryByText(copy.assign.assigned)).toBeNull();
-    expect(screen.getByRole('combobox', { name: copy.assign.fieldLabel })).toHaveValue('');
-    expect(projectContextState.reload).toHaveBeenCalled();
     await waitFor(() => expect(gets(mock).length).toBeGreaterThan(2));
+    expect(projectContextState.reload).toHaveBeenCalled();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(commonMessages.errors.forbidden);
+    expect(alert.closest('[data-save-outcome="error"]')).toBeInTheDocument();
+    expect(screen.queryByText(copy.assign.assigned)).toBeNull();
+    expect(screen.getByRole('combobox', { name: copy.assign.fieldLabel })).toHaveValue(
+      'José Álvarez',
+    );
+    expect(screen.getByRole('button', { name: copy.assign.submit })).toBeEnabled();
   });
 
   it('never assigns a candidate that a refreshed snapshot promotes out of the list', async () => {

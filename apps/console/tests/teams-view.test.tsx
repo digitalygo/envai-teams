@@ -441,7 +441,9 @@ describe('TeamEditorPage create mode', () => {
     await user.click(screen.getByRole('button', { name: 'Crea team' }));
 
     await waitFor(() => {
-      expect(navigation.push).toHaveBeenCalledWith(expect.stringContaining(`team=${testTeam.id}`));
+      expect(navigation.replace).toHaveBeenCalledWith(
+        expect.stringMatching(/^\/team\?company=[^&]+&project=[^&]+$/),
+      );
     });
     const post = requestsToUrl(requests, '/teams').find((request) => request.method === 'post');
     expect(post?.data).toEqual({
@@ -771,7 +773,7 @@ describe('TeamEditorPage leave and pending guards', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Dati non validi');
 
-    await user.click(screen.getByRole('button', { name: 'Chiudi' }));
+    await user.click(screen.getByRole('button', { name: 'Chiudi avviso' }));
     await waitFor(() => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });

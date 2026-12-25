@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import billingMessages from '../messages/it/billing.json';
+import commonMessages from '../messages/it/common.json';
 import projectMembersMessages from '../messages/it/project-members.json';
 import settingsMessages from '../messages/it/settings.json';
 import tenancyMessages from '../messages/it/tenancy.json';
@@ -145,6 +146,57 @@ test.describe('project settings', () => {
     expect(assigns).toHaveLength(1);
     expect(assigns[0]?.headers['x-csrf-token']).toBeTruthy();
   });
+
+  for (const width of [1280, 390]) {
+    test(`keeps a failed assignment ready to retry with one top banner at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 720 });
+      const fixture = await openProjectSettings(page, {
+        assignMember: {
+          status: 403,
+          body: { error: { type: 'forbidden', message: 'Forbidden.' } },
+        },
+      });
+      const input = page.getByRole('combobox', { name: projectMembersMessages.assign.fieldLabel });
+      const submit = page.getByRole('button', { name: projectMembersMessages.assign.submit });
+      await expect(input).toBeEnabled();
+      for (let i = 0; i < 40 && !(await input.evaluate((el) => el.matches(':focus'))); i++) {
+        await page.keyboard.press('Tab');
+      }
+      await expect(input).toBeFocused();
+      await page.keyboard.type('paolo');
+      await expect(page.getByRole('option', { name: /Paolo/ })).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Tab');
+      await expect(submit).toBeFocused();
+      await page.keyboard.press('Enter');
+
+      const banner = page.locator('[data-save-outcome=error]');
+      await expect(banner.getByRole('alert')).toHaveText(commonMessages.errors.forbidden);
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ })).toHaveCount(1);
+      await expect(banner).toHaveClass(/text-danger/);
+      await expect(banner).toBeInViewport({ ratio: 1 });
+      expect((await banner.boundingBox())!.y).toBeLessThan(144);
+      await expect(input).toHaveValue(paoloMember.name ?? '');
+      await expect(submit).toBeEnabled();
+      const writes = fixture.requests.filter((request) => request.method !== 'GET');
+      expect(writes).toEqual([
+        expect.objectContaining({
+          method: 'PUT',
+          url: new URL(
+            `/api/v1/projects/${demoProject.id}/members/${paoloMember.user_id}`,
+            page.url(),
+          ).href,
+        }),
+      ]);
+      await testInfo.attach('assignment-error', {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      });
+    });
+  }
 
   test('states disabled billing without inventing limits or wallet reads', async ({ page }) => {
     const fixture = await openProjectSettings(page, { spendLimit: disabledBillingStub() });

@@ -3,7 +3,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ResourceErrorState, ResourceState, useApiErrorCopy } from '@/components/resource-state';
+import { ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
@@ -33,8 +34,6 @@ export type ProjectMetadataSectionProps = {
   userId: string;
   canManage: boolean;
 };
-
-const fallbackError = new ApiError('server');
 
 function formFromSnapshot(project: ProjectResource): ProjectFormState {
   return { name: project.name, description: project.description ?? '' };
@@ -69,6 +68,7 @@ export function ProjectMetadataSection({
   canManage,
 }: ProjectMetadataSectionProps) {
   const t = useTranslations('settings.project.metadata');
+  const saveNotice = useSaveOutcome();
   const queryClient = useQueryClient();
   const scope = { companyId, projectId };
   const metadataQuery = useQuery<ProjectResource, ApiError>({
@@ -79,9 +79,7 @@ export function ProjectMetadataSection({
   const [formOverride, setFormOverride] = useState<ProjectFormState | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [pending, setPending] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [failure, setFailure] = useState<ApiError | null>(null);
-  const summaryRef = useRef<HTMLDivElement>(null);
   const liveIdentity = useRef<LiveIdentity>({ userId, companyId, projectId, mounted: true });
   const inFlightRef = useRef(false);
   useLayoutEffect(() => {
@@ -96,7 +94,6 @@ export function ProjectMetadataSection({
   const dirty =
     formOverride !== null && snapshotForm !== null && isMetadataFormDirty(form, snapshotForm);
   const issues = projectFormIssues(form);
-  const failureCopy = useApiErrorCopy(failure ?? fallbackError);
 
   useDraftGuard({
     dirty,
@@ -138,7 +135,12 @@ export function ProjectMetadataSection({
     setSubmitted(true);
     const detected = projectFormIssues(form);
     if (detected.length > 0) {
-      window.setTimeout(() => summaryRef.current?.focus(), 0);
+      saveNotice.invalid(t('errors.summary'));
+      focusInvalidSaveField(
+        detected[0] === 'descriptionTooLong'
+          ? `project-metadata-description-${projectId}`
+          : `project-metadata-name-${projectId}`,
+      );
       return;
     }
     if (!isMetadataFormDirty(form, snapshotForm)) {
@@ -146,7 +148,7 @@ export function ProjectMetadataSection({
     }
     inFlightRef.current = true;
     setFailure(null);
-    setSaved(false);
+    saveNotice.clear?.();
     setPending(true);
     const captured: MetadataIdentity = { userId, companyId, projectId };
     try {
@@ -159,7 +161,7 @@ export function ProjectMetadataSection({
       }
       setFormOverride(null);
       setSubmitted(false);
-      setSaved(true);
+      saveNotice.success(t('saved'));
       patchProjectMetadataCache(queryClient, scope, savedProject);
     } catch (error) {
       if (!isLive(captured)) {
@@ -167,6 +169,15 @@ export function ProjectMetadataSection({
       }
       const apiError = error instanceof ApiError ? error : new ApiError('server');
       setFailure(apiError);
+      saveNotice.failure(
+        apiError,
+        apiError.kind === 'forbidden' ? t('errors.forbidden') : undefined,
+      );
+      if (apiError.kind === 'validation') {
+        if (apiError.fields.name) focusInvalidSaveField(`project-metadata-name-${projectId}`);
+        else if (apiError.fields.description)
+          focusInvalidSaveField(`project-metadata-description-${projectId}`);
+      }
       if (isAccessError(apiError)) {
         revalidateAccess();
       }
@@ -176,16 +187,6 @@ export function ProjectMetadataSection({
         setPending(false);
       }
     }
-  }
-
-  function failureMessage(): string {
-    if (failure === null) {
-      return '';
-    }
-    if (failure.kind === 'forbidden') {
-      return t('errors.forbidden');
-    }
-    return failureCopy.description;
   }
 
   const serverNameError = failure?.kind === 'validation' ? failure.fields.name?.[0] : undefined;
@@ -202,11 +203,6 @@ export function ProjectMetadataSection({
   const descriptionError =
     serverDescriptionError ??
     (clientDescriptionIssue !== undefined ? issueMessage(clientDescriptionIssue) : undefined);
-  const validationWithoutFields =
-    failure?.kind === 'validation' &&
-    serverNameError === undefined &&
-    serverDescriptionError === undefined;
-
   return (
     <Card>
       <CardHeader>
@@ -242,7 +238,6 @@ export function ProjectMetadataSection({
                   value={form.name}
                   onChange={(event) => {
                     setFormOverride({ ...form, name: event.target.value });
-                    setSaved(false);
                   }}
                 />
               )}
@@ -261,23 +256,10 @@ export function ProjectMetadataSection({
                   value={form.description}
                   onChange={(event) => {
                     setFormOverride({ ...form, description: event.target.value });
-                    setSaved(false);
                   }}
                 />
               )}
             </Field>
-            <div ref={summaryRef} tabIndex={-1} className="flex flex-col gap-2 outline-none">
-              {submitted && issues.length > 0 && (
-                <p role="alert" className="text-sm leading-relaxed text-danger">
-                  {t('errors.summary')}
-                </p>
-              )}
-              {failure !== null && (
-                <p role="alert" className="text-sm leading-relaxed text-danger">
-                  {validationWithoutFields ? t('errors.serverValidation') : failureMessage()}
-                </p>
-              )}
-            </div>
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={pending || !dirty}>
                 {pending ? t('savePending') : t('saveAction')}
@@ -294,11 +276,6 @@ export function ProjectMetadataSection({
               >
                 {t('cancelAction')}
               </Button>
-              {saved && (
-                <p role="status" className="text-sm leading-relaxed text-ink-muted">
-                  {t('saved')}
-                </p>
-              )}
             </div>
           </form>
         ) : (

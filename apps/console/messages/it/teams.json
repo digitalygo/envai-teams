@@ -8,6 +8,8 @@
     "subagent": "Subagente"
   },
   "list": {
+    "created": "Team creato.",
+    "newBadge": "Novità",
     "tableLabel": "Team del progetto",
     "filterLabel": "Filtra per nome",
     "filterPlaceholder": "Cerca un team…",
@@ -46,6 +48,8 @@
     "saveEdit": "Salva modifiche",
     "saving": "Salvataggio in corso",
     "noChanges": "Nessuna modifica da salvare.",
+    "saved": "Modifiche salvate.",
+    "returnToList": "Torna all’elenco",
     "delete": "Elimina",
     "name": "Nome",
     "nameHint": "Obbligatorio. Nome univoco nel progetto, fino a 255 caratteri.",
@@ -74,6 +78,9 @@
     "deleteBody": "Il team \"{name}\" verrà rimosso dal progetto. L'eliminazione non è possibile finché il team ha chat assegnate.",
     "deleteConfirm": "Elimina team",
     "errors": {
+      "serverName": "Controlla che il nome del team sia valido e unico nel progetto.",
+      "serverOrchestrator": "Scegli un agente principale da usare come orchestratore.",
+      "serverMembers": "Ricontrolla i membri del team e i loro ruoli.",
       "nameRequired": "Inserisci un nome per il team.",
       "orchestratorRequired": "Seleziona l'agente orchestratore.",
       "orchestratorMemberConflict": "L'orchestratore non può essere anche un membro del team. Rimuovilo dai membri o scegli un altro orchestratore.",

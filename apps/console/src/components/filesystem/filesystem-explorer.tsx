@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { focusInvalidSaveField, saveOutcomeHref, useSaveOutcome } from '@/components/save-outcome';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -141,6 +142,7 @@ export function FilesystemExplorer({
   onGuardChange,
 }: FilesystemExplorerProps) {
   const t = useTranslations('filesystem');
+  const saveNotice = useSaveOutcome();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useState<CachedDocument | null>(null);
@@ -205,6 +207,13 @@ export function FilesystemExplorer({
       });
       if (activeRef.current && path === variables.returnPath) {
         setEditor(null);
+        const message =
+          variables.path === '/MEMORY.md'
+            ? t('feedback.memoryCreated')
+            : isWorkspaceSkillDefinition(variables.path)
+              ? t('feedback.skillCreated')
+              : t('feedback.fileCreated');
+        saveNotice.success(message, saveOutcomeHref({ path: variables.path }));
         onNavigatePath(variables.path);
       }
       setCreateMode(null);
@@ -213,6 +222,16 @@ export function FilesystemExplorer({
       setSkillName('');
       setSkillDescription('');
       setActionError(null);
+    },
+    onError: (error) => {
+      if (!activeRef.current) return;
+      saveNotice.failure(error, apiErrorDescription(error, t));
+      if (error.fields.path && createMode === 'file') focusInvalidSaveField('new-file-path');
+      else if (error.fields.path && createMode === 'skill') focusInvalidSaveField('new-skill-name');
+      else if (error.fields.content && createMode === 'file')
+        focusInvalidSaveField('new-file-content');
+      else if (error.fields.content && createMode === 'skill')
+        focusInvalidSaveField('new-skill-description');
     },
   });
   const saveMutation = useMutation<WorkspaceFile, ApiError, FileMutationVariables>({
@@ -234,6 +253,12 @@ export function FilesystemExplorer({
       const savedKey = documentKey(variables.scope, variables.workspaceId, variables.path);
       setEditor({ key: savedKey, saved: variables.content, draft: variables.content });
       setActionError(null);
+      saveNotice.success(t('feedback.fileSaved'));
+    },
+    onError: (error) => {
+      if (!activeRef.current) return;
+      saveNotice.failure(error, apiErrorDescription(error, t));
+      if (error.fields.content) focusInvalidSaveField('filesystem-editor');
     },
   });
   const deleteMutation = useMutation<void, ApiError, DeleteFileVariables>({
@@ -384,6 +409,7 @@ export function FilesystemExplorer({
     if (pending || !draftGuard.confirmLeave()) {
       return;
     }
+    saveNotice.clear?.();
     setCreateMode(null);
     setCreatePath('');
     setCreateContentDraft('');
@@ -403,6 +429,7 @@ export function FilesystemExplorer({
     ) {
       return;
     }
+    saveNotice.clear?.();
     createMutation.mutate({
       scope,
       projectId: scope.projectId,
@@ -417,6 +444,7 @@ export function FilesystemExplorer({
     if (scope === null || currentEditor === null || contentError !== null || pending) {
       return;
     }
+    saveNotice.clear?.();
     saveMutation.reset();
     saveMutation.mutate({
       scope,
@@ -467,7 +495,7 @@ export function FilesystemExplorer({
   }
 
   const actionErrorMessage = actionError === null ? null : apiErrorDescription(actionError, t);
-  const mutationError = createMutation.error ?? saveMutation.error ?? deleteMutation.error;
+  const mutationError = deleteMutation.error;
   const mutationErrorMessage =
     mutationError === null ? null : apiErrorDescription(mutationError, t);
 
@@ -555,6 +583,13 @@ export function FilesystemExplorer({
           />
         ) : fileQuery.isPending ? (
           <ResourceState variant="loading" title={t('states.loading')} />
+        ) : fileQuery.error?.kind === 'unavailable' ? (
+          <ResourceState
+            variant="error"
+            title={t('errors.serviceUnavailableTitle')}
+            description={t('errors.serviceUnavailableBody')}
+            action={{ label: t('actions.retryFiles'), onClick: retryFile }}
+          />
         ) : fileQuery.error !== null &&
           !(path === '/MEMORY.md' && fileQuery.error.kind === 'notFound') ? (
           <ResourceErrorState error={fileQuery.error} onRetry={retryFile} />
@@ -590,6 +625,9 @@ export function FilesystemExplorer({
             dirty={editorDirty}
             pending={pending}
             contentError={contentError}
+            serverContentError={
+              saveMutation.error?.fields.content ? t('errors.api.validation') : undefined
+            }
             onContentChange={(draft) => {
               if (currentEditor !== null) {
                 setEditor({ ...currentEditor, draft });
@@ -623,12 +661,20 @@ export function FilesystemExplorer({
         {createMode !== null && (
           <CreateFileForm
             mode={createMode}
+            serverPathError={
+              createMutation.error?.fields.path ? t('errors.invalidCreatePath') : undefined
+            }
+            serverContentError={
+              createMutation.error?.fields.content ? t('errors.api.validation') : undefined
+            }
             path={createPath}
             content={createTemplate}
             skillName={skillName}
             skillDescription={skillDescription}
             skillDescriptionError={
-              createMode === 'skill' && createContentError === 'skillDescriptionRequired'
+              createMode === 'skill' &&
+              (createContentError === 'skillDescriptionRequired' ||
+                createMutation.error?.fields.content)
                 ? t('errors.invalidSkillDescription')
                 : undefined
             }

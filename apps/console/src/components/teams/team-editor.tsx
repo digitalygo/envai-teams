@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'next-intl';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ResourceErrorState, ResourceState, useApiErrorCopy } from '@/components/resource-state';
 import { TeamDiagram } from '@/components/teams/team-diagram';
 import {
@@ -12,6 +12,9 @@ import {
   type TeamMemberOption,
   type TeamMemberRow,
 } from '@/components/teams/team-members-editor';
+import { publishResourceCreation, useClearResourceFeedback } from '@/components/resource-feedback';
+import { EditorActionBar } from '@/components/editor-action-bar';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
@@ -142,12 +145,21 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
   const queryClient = useQueryClient();
   const context = useProjectContext();
   const scope = context.scope;
+  useClearResourceFeedback(queryClient, scope, 'teams');
+  const saveNotice = useSaveOutcome();
   const [initialState, setInitialState] = useState<TeamFormState>(() =>
     team === undefined ? emptyTeamFormState() : teamFormStateFromTeam(team),
   );
   const [state, setState] = useState<TeamFormState>(initialState);
   const [submitted, setSubmitted] = useState(false);
   const [noChangesNotice, setNoChangesNotice] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
+
+  useLayoutEffect(() => {
+    if (focusRequest !== null) {
+      focusInvalidSaveField(focusRequest.id);
+    }
+  }, [focusRequest]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const deleteRequestedRef = useRef(false);
   const dirty = isTeamFormDirty(state, initialState);
@@ -213,9 +225,19 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
       setInitialState(savedState);
       setState(savedState);
       setNoChangesNotice(false);
+      setSubmitted(false);
       if (isCreate) {
-        void queryClient.invalidateQueries({ queryKey: teamsQueryKey(scopeSnapshot) });
-        router.push(context.hrefFor('/team', { team: saved.id }));
+        queryClient.setQueryData(teamQueryKey(scopeSnapshot, saved.id), saved);
+        publishResourceCreation(
+          queryClient,
+          scopeSnapshot,
+          'teams',
+          teamsQueryKey(scopeSnapshot),
+          saved,
+        );
+        const href = context.hrefFor('/team');
+        saveNotice.success(t('list.created'), href);
+        router.replace(href);
         return;
       }
       queryClient.setQueryData(teamQueryKey(scopeSnapshot, saved.id), saved);
@@ -224,6 +246,17 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
           ? current
           : current.map((item) => (item.id === saved.id ? saved : item)),
       );
+      saveNotice.success(t('editor.saved'));
+    },
+    onError: (error) => {
+      saveNotice.failure(error);
+      if (error.kind === 'validation') {
+        if (error.fields.name) setFocusRequest({ id: 'team-name' });
+        else if (error.fields.orchestrator_id) setFocusRequest({ id: 'team-orchestrator' });
+        else if (Object.keys(error.fields).some((name) => name.startsWith('members'))) {
+          setFocusRequest({ id: 'team-members-fields' });
+        }
+      }
     },
   });
 
@@ -260,9 +293,19 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
     if (busy) {
       return;
     }
+    saveNotice.clear?.();
     setNoChangesNotice(false);
     setSubmitted(true);
-    if (teamFormIssues(state).length > 0) {
+    const [firstIssue] = teamFormIssues(state);
+    if (firstIssue !== undefined) {
+      saveNotice.invalid(t('editor.errors.summary'));
+      const target = {
+        nameRequired: 'team-name',
+        orchestratorRequired: 'team-orchestrator',
+        orchestratorMemberConflict: 'team-orchestrator',
+        duplicateMembers: 'team-members-fields',
+      }[firstIssue];
+      setFocusRequest({ id: target });
       return;
     }
     const body = isCreate ? teamCreatePayload(state) : teamUpdatePayload(team as Team, state);
@@ -291,6 +334,8 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
     state.orchestratorId === team.orchestrator_id &&
     !orchestratorOptions.some((option) => option.id === state.orchestratorId);
 
+  const serverFields = saveMutation.error?.kind === 'validation' ? saveMutation.error.fields : {};
+  const membersError = Object.keys(serverFields).some((key) => key.startsWith('members'));
   const memberRows: TeamMemberRow[] = state.members.map((draft) => {
     const agent = agents.find((candidate) => candidate.id === draft.agentDefinitionId);
     return {
@@ -320,7 +365,10 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
     (state.orchestratorId === '' ? null : state.orchestratorId);
 
   return (
-    <div className="flex flex-col gap-8">
+    <div
+      data-resource-editor=""
+      className="flex flex-col gap-8 [&_input]:scroll-my-44 [&_select]:scroll-my-44 [&_textarea]:scroll-my-44"
+    >
       <header className="flex flex-col gap-2">
         <BackLink />
         <h1 className="text-[1.75rem] leading-tight font-semibold tracking-tight text-balance">
@@ -340,41 +388,13 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
         )}
       </header>
 
-      {saveMutation.isError && saveMutation.error !== null && (
-        <DismissibleError
-          error={saveMutation.error}
-          dismissLabel={t('list.deleteErrorDismiss')}
-          onDismiss={() => saveMutation.reset()}
-        />
-      )}
-
-      {deleteMutation.isError && deleteMutation.error !== null && (
-        <DismissibleError
-          error={deleteMutation.error}
-          dismissLabel={t('list.deleteErrorDismiss')}
-          onDismiss={() => deleteMutation.reset()}
-        />
-      )}
-
-      {submitted && issues.length > 0 && (
-        <p role="alert" className="text-sm font-medium text-danger">
-          {t('editor.errors.summary')}
-        </p>
-      )}
-
-      {noChangesNotice && (
-        <p role="status" className="text-sm text-ink-muted">
-          {t('editor.noChanges')}
-        </p>
-      )}
-
       <fieldset disabled={busy} className="contents">
         <div className="flex flex-col gap-6">
           <Field
             id="team-name"
             label={t('editor.name')}
             hint={t('editor.nameHint')}
-            error={errorMessage('nameRequired')}
+            error={serverFields.name ? t('editor.errors.serverName') : errorMessage('nameRequired')}
           >
             {(control) => (
               <Input
@@ -408,7 +428,10 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
                 : t('editor.orchestratorHint')
             }
             error={
-              errorMessage('orchestratorRequired') ?? liveErrorMessage('orchestratorMemberConflict')
+              serverFields.orchestrator_id
+                ? t('editor.errors.serverOrchestrator')
+                : (errorMessage('orchestratorRequired') ??
+                  liveErrorMessage('orchestratorMemberConflict'))
             }
           >
             {(control) => (
@@ -435,13 +458,20 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
           {diagramOrchestrator !== null && (
             <TeamDiagram orchestratorName={diagramOrchestrator} members={diagramMembers} />
           )}
-          <section aria-label={t('editor.membersTitle')} className="flex flex-col gap-4">
+          <section
+            id="team-members-fields"
+            tabIndex={-1}
+            aria-label={t('editor.membersTitle')}
+            className="flex flex-col gap-4"
+          >
             <div className="flex flex-col gap-1">
               <h2 className="text-base font-semibold">{t('editor.membersTitle')}</h2>
               <p className="text-sm leading-relaxed text-ink-muted">{t('editor.membersHint')}</p>
-              {liveErrorMessage('duplicateMembers') !== undefined && (
+              {(membersError || liveErrorMessage('duplicateMembers') !== undefined) && (
                 <p role="alert" className="text-sm font-medium text-danger">
-                  {issueMessage('duplicateMembers')}
+                  {membersError
+                    ? t('editor.errors.serverMembers')
+                    : issueMessage('duplicateMembers')}
                 </p>
               )}
             </div>
@@ -471,15 +501,45 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
         </div>
       </fieldset>
 
-      <div
-        aria-busy={saveMutation.isPending || deleteMutation.isPending}
-        className="flex flex-wrap items-center gap-3 border-t border-border pt-6"
+      <EditorActionBar
+        busy={busy}
+        feedback={
+          (saveMutation.isPending ||
+            deleteMutation.isError ||
+            (submitted && issues.length > 0) ||
+            noChangesNotice) && (
+            <>
+              {deleteMutation.isError && deleteMutation.error !== null && (
+                <DismissibleError
+                  error={deleteMutation.error}
+                  dismissLabel={t('list.deleteErrorDismiss')}
+                  onDismiss={() => deleteMutation.reset()}
+                />
+              )}
+
+              {submitted && issues.length > 0 && (
+                <p className="text-sm font-medium text-danger">{t('editor.errors.summary')}</p>
+              )}
+
+              {noChangesNotice && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('editor.noChanges')}
+                </p>
+              )}
+              {saveMutation.isPending && (
+                <p role="status" className="text-sm text-ink-muted">
+                  {t('editor.saving')}
+                </p>
+              )}
+            </>
+          )
+        }
       >
-        <Button onClick={handleSubmit} disabled={busy}>
+        <Button data-editor-save="" onClick={handleSubmit} disabled={busy}>
           {isCreate ? t('editor.saveCreate') : t('editor.saveEdit')}
         </Button>
         <Button variant="secondary" onClick={leaveEditor} disabled={busy}>
-          {t('cancel')}
+          {t(!isCreate && !dirty ? 'editor.returnToList' : 'cancel')}
         </Button>
         {!isCreate && (
           <Button
@@ -494,7 +554,7 @@ function TeamEditorForm({ mode, team, agents }: TeamEditorFormProps) {
             {t('editor.delete')}
           </Button>
         )}
-      </div>
+      </EditorActionBar>
 
       <ConfirmDialog
         open={deleteOpen}

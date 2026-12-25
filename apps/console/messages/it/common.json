@@ -13,7 +13,9 @@
     "redirecting": "Reindirizzamento in corso…"
   },
   "actions": {
-    "retry": "Riprova"
+    "retry": "Riprova",
+    "dismissSaveConfirmation": "Chiudi conferma",
+    "dismissSaveError": "Chiudi avviso"
   },
   "email": {
     "invitedHint": "È l'indirizzo email dell'invito e non può essere modificato."
@@ -28,6 +30,7 @@
     "conflict": "L'operazione entra in conflitto con lo stato attuale della risorsa. Ricarica e riprova.",
     "csrf": "Errore di sicurezza temporaneo. Riprova.",
     "validation": "I dati inseriti non sono validi.",
+    "saveValidation": "Non è stato possibile salvare. Controlla i campi evidenziati e riprova.",
     "rateLimit": "Troppe richieste. Attendi qualche minuto e riprova.",
     "unavailable": "Il servizio non è temporaneamente disponibile. Riprova tra qualche istante.",
     "titles": {

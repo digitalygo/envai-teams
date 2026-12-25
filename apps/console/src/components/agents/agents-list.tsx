@@ -7,6 +7,8 @@ import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { ResourceState, useApiErrorCopy } from '@/components/resource-state';
 import { Badge } from '@/components/ui/badge';
+import { prioritizeCreated, useResourceFeedback } from '@/components/resource-feedback';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/dialog';
@@ -57,6 +59,8 @@ export function AgentsList({ agents }: { agents: readonly Agent[] }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const context = useProjectContext();
+  const feedback = useResourceFeedback(context.scope, 'agents');
+  const createdId = feedback?.kind === 'created' ? feedback.id : undefined;
   const [nameFilter, setNameFilter] = useState('');
   const [modeFilter, setModeFilter] = useState<ModeFilter>('all');
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
@@ -203,8 +207,14 @@ export function AgentsList({ agents }: { agents: readonly Agent[] }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((agent) => (
-                <tr key={agent.id} className="border-b border-border last:border-b-0">
+              {prioritizeCreated(filtered, createdId).map((agent) => (
+                <tr
+                  key={agent.id}
+                  className={cn(
+                    'border-b border-border last:border-b-0',
+                    agent.id === createdId && 'bg-accent-soft',
+                  )}
+                >
                   <td className="px-4 py-3 font-medium">
                     <Link
                       href={context.hrefFor('/agents', { agent: agent.id })}
@@ -212,6 +222,11 @@ export function AgentsList({ agents }: { agents: readonly Agent[] }) {
                     >
                       {agent.name}
                     </Link>
+                    {agent.id === createdId && (
+                      <span className="ml-2">
+                        <Badge variant="accent">{t('list.newBadge')}</Badge>
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <ModeBadge mode={agent.mode} />

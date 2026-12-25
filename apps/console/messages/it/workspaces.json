@@ -44,6 +44,8 @@
     "saved": "Modifiche salvate."
   },
   "errors": {
+    "invalidName": "Controlla il nome del workspace.",
+    "invalidDescription": "Controlla la descrizione del workspace.",
     "pending": "Attendi la fine del salvataggio prima di cambiare workspace.",
     "saveTitle": "Impossibile salvare il workspace",
     "api": {

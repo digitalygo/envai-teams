@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useEffect, useRef, useState } from 'react';
 import { CheckoutLink } from '@/components/billing/checkout-link';
 import { useApiErrorCopy } from '@/components/resource-state';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field } from '@/components/ui/field';
@@ -68,15 +69,14 @@ export function AutoRechargeDialog({
   onClose,
 }: AutoRechargeDialogProps) {
   const t = useTranslations('billing');
+  const saveNotice = useSaveOutcome();
   const queryClient = useQueryClient();
   const initialForm = autoRechargeFormStateFromSettings(wallet.auto_recharge);
   const [form, setForm] = useState<AutoRechargeFormState>(initialForm);
   const [issues, setIssues] = useState<AutoRechargeFormIssue[]>([]);
   const [failure, setFailure] = useState<ApiError | null>(null);
-  const [saved, setSaved] = useState(false);
   const [pending, setPending] = useState<'setup' | 'save' | null>(null);
   const [setupUrl, setSetupUrl] = useState<string | null | undefined>(undefined);
-  const summaryRef = useRef<HTMLDivElement>(null);
   const scopeTokenRef = useRef(`${userId}:${companyId}`);
   useEffect(() => {
     scopeTokenRef.current = `${userId}:${companyId}`;
@@ -97,7 +97,6 @@ export function AutoRechargeDialog({
 
   async function submitSetup(): Promise<void> {
     setFailure(null);
-    setSaved(false);
     const token = scopeTokenRef.current;
     setPending('setup');
     try {
@@ -122,10 +121,18 @@ export function AutoRechargeDialog({
   }
 
   async function submitForm(): Promise<void> {
+    saveNotice.clear?.();
     const detected = autoRechargeFormIssues(form);
     setIssues(detected);
     if (detected.length > 0) {
-      window.setTimeout(() => summaryRef.current?.focus(), 0);
+      saveNotice.invalid(t('autoRecharge.errors.summary'));
+      const id =
+        detected[0] === 'consentRequired'
+          ? 'billing-auto-consent'
+          : detected[0]?.toLowerCase().includes('threshold')
+            ? 'billing-auto-threshold'
+            : 'billing-auto-amount';
+      focusInvalidSaveField(id);
       return;
     }
     const body = autoRechargeUpdateBody(form, wallet.auto_recharge.consent_version);
@@ -134,7 +141,6 @@ export function AutoRechargeDialog({
       return;
     }
     setFailure(null);
-    setSaved(false);
     const token = scopeTokenRef.current;
     setPending('save');
     try {
@@ -150,7 +156,7 @@ export function AutoRechargeDialog({
       if (scopeTokenRef.current !== token) {
         return;
       }
-      setSaved(true);
+      saveNotice.success(t('autoRecharge.saved'));
       await queryClient.invalidateQueries({
         queryKey: billingWalletQueryKey({ companyId, userId }),
       });
@@ -158,7 +164,7 @@ export function AutoRechargeDialog({
       if (scopeTokenRef.current !== token) {
         return;
       }
-      setFailure(error instanceof ApiError ? error : new ApiError('server'));
+      saveNotice.failure(error instanceof ApiError ? error : new ApiError('server'));
     } finally {
       if (scopeTokenRef.current === token) {
         setPending(null);
@@ -168,6 +174,7 @@ export function AutoRechargeDialog({
 
   function closeWithGuard(): void {
     if (draftGuard.confirmLeave()) {
+      saveNotice.clear?.();
       onClose();
     }
   }
@@ -179,6 +186,7 @@ export function AutoRechargeDialog({
       onClose={closeWithGuard}
       dismissible={pending === null}
     >
+      <div data-save-outcome-dialog="" />
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <p className="text-base font-medium text-ink">{t('paymentMethod.title')}</p>
@@ -287,6 +295,8 @@ export function AutoRechargeDialog({
             <input
               type="checkbox"
               className="mt-0.5 size-5"
+              id="billing-auto-consent"
+              aria-invalid={issues.includes('consentRequired') || undefined}
               checked={form.consent}
               disabled={readOnly || !fundingAvailable || !form.enabled}
               onChange={(event) => {
@@ -309,12 +319,7 @@ export function AutoRechargeDialog({
               {t('autoRecharge.disableNote')}
             </p>
           )}
-          <div ref={summaryRef} tabIndex={-1} className="flex flex-col gap-2 outline-none">
-            {issues.length > 0 && (
-              <p role="alert" className="text-sm leading-relaxed text-danger">
-                {t('autoRecharge.errors.summary')}
-              </p>
-            )}
+          <div className="flex flex-col gap-2">
             {issues.includes('consentRequired') && (
               <p role="alert" className="text-sm leading-relaxed text-danger">
                 {t('autoRecharge.errors.consentRequired')}
@@ -323,11 +328,6 @@ export function AutoRechargeDialog({
             {failure !== null && (
               <p role="alert" className="text-sm leading-relaxed text-danger">
                 {failureCopy.description}
-              </p>
-            )}
-            {saved && (
-              <p role="status" className="text-sm leading-relaxed text-ink">
-                {t('autoRecharge.saved')}
               </p>
             )}
           </div>

@@ -164,6 +164,12 @@ For HTTP status codes and error payload shapes returned to API clients, see [Err
 - **Cause**: `FAKESYSTEM_API_URL` is empty, so the gateway is using its per-chat in-memory filesystem fallback.
 - **Fix**: Deploy and configure the remote `fake-filesystem-for-agents` HTTP service (`FAKESYSTEM_API_URL`) if you need durable, workspace-shared files.
 
+### Workspace → File returns 503
+
+- The console reads and writes workspace files through Laravel. The gateway's in-memory fallback does not serve the console. If Laravel has no reachable companion filesystem, listing and editing return `503 file_service_unavailable`, even if the workspace itself exists.
+- For a local file-editor test, start a separate compatible `digitalygo/fake-filesystem-for-agents` instance with its own disposable storage, check its `/readyz` endpoint, and set `FAKESYSTEM_API_URL` where Laravel and the gateway can reach it. Apply the URL to the local processes or containers and retry Workspace → File. Do not expose the companion's raw HTTP service to the browser or the public network.
+- The managed Wiki additionally needs `WIKI_ENABLED=true`, configured private storage and scoped service credentials. Verify the setup using a new local workspace and non-customer content; use the [Wiki integration harness](../contributing/testing.md#live-fake-filesystem-and-flyio-sprites-tests) for the full indexing lifecycle.
+
 ### Generated images or media become unreadable before two hours
 
 - **Symptom**: Media download endpoints fail closed before the 2-hour retention window expires.

@@ -334,7 +334,7 @@ describe('project skill editor', () => {
     await screen.findByRole('heading', { level: 1, name: skillsMessages.editor.createTitle });
     await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveCreate }));
     expect(screen.getByRole('alert')).toHaveTextContent(skillsMessages.editor.errors.summary);
-    expect(screen.getByLabelText(skillsMessages.editor.name)).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText(skillsMessages.editor.name)).toHaveFocus());
     expect(screen.getByText(skillsMessages.editor.errors.nameInvalid)).toBeInTheDocument();
     expect(screen.getByText(skillsMessages.editor.errors.descriptionRequired)).toBeInTheDocument();
     expect(screen.getByText(skillsMessages.editor.errors.contentRequired)).toBeInTheDocument();
@@ -402,8 +402,8 @@ describe('project skill editor', () => {
         body: { name: 'new-guide', description: '  Descrizione  ', content: '\n# Nuova guida\n  ' },
       }),
     );
-    expect(navigation.push).toHaveBeenCalledWith(
-      `/skills?company=cmp-a&project=prj-a&skill=${createdSkill.id}`,
+    await waitFor(() =>
+      expect(navigation.replace).toHaveBeenCalledWith('/skills?company=cmp-a&project=prj-a'),
     );
     expect(rendered.queryClient.getQueryData(projectSkillQueryKey(scope, createdSkill.id))).toEqual(
       createdSkill,
@@ -455,7 +455,10 @@ describe('project skill editor', () => {
 
     await screen.findByRole('heading', { level: 1, name: skillsMessages.editor.editTitle });
     await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveEdit }));
-    expect(await screen.findByRole('status')).toHaveTextContent(skillsMessages.editor.noChanges);
+    expect(await screen.findByText(skillsMessages.editor.noChanges)).toHaveAttribute(
+      'role',
+      'status',
+    );
     expect(mockedUpdate).not.toHaveBeenCalled();
 
     const content = screen.getByLabelText(skillsMessages.editor.content);
@@ -490,11 +493,51 @@ describe('project skill editor', () => {
     const name = screen.getByLabelText(skillsMessages.editor.name);
     await user.clear(name);
     await user.type(name, 'other-guide');
+    const focusOrder: string[] = [];
+    const observer = new MutationObserver(() => {
+      requestAnimationFrame(() => focusOrder.push('description rendered'));
+    });
+    observer.observe(name, { attributeFilter: ['aria-describedby'] });
+    name.addEventListener('focus', () => focusOrder.push('focus'), { once: true });
     await user.click(screen.getByRole('button', { name: skillsMessages.actions.saveEdit }));
+    await waitFor(() => expect(name).toHaveFocus());
+    observer.disconnect();
+    expect(focusOrder).toEqual(['description rendered', 'focus']);
+    expect(name).toHaveAttribute('aria-invalid', 'true');
+    expect(name).toHaveAccessibleDescription(
+      `${skillsMessages.editor.nameHint} Il nome è già usato.`,
+    );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.validation);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      commonMessages.errors.saveValidation,
+    );
     expect(screen.getByText('Il nome è già usato.')).toBeInTheDocument();
     expect(name).toHaveValue('other-guide');
+  });
+
+  it('clears the previous error while a keyboard retry is pending', async () => {
+    const pending = deferred<ProjectSkill>();
+    mockedUpdate
+      .mockRejectedValueOnce(new ApiError('unavailable', 503))
+      .mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    renderSkills(`company=cmp-a&project=prj-a&skill=${skill.id}`);
+    const content = await screen.findByLabelText(skillsMessages.editor.content);
+    const save = screen.getByRole('button', { name: skillsMessages.actions.saveEdit });
+    await user.type(content, 'Bozza');
+    await user.tab();
+    expect(save).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent(commonMessages.errors.unavailable);
+    await user.type(content, ' corretta');
+    await user.tab();
+    expect(save).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(save).toBeDisabled();
+    await act(async () => pending.resolve({ ...skill, content: `${skill.content}Bozza corretta` }));
+    expect(await screen.findByText(skillsMessages.editor.saved)).toBeVisible();
+    expect(mockedUpdate).toHaveBeenCalledTimes(2);
   });
 
   it('guards dirty navigation and blocks leaving during a pending save', async () => {
@@ -557,7 +600,7 @@ describe('project skill editor', () => {
     await user.click(screen.getByRole('button', { name: skillsMessages.actions.deleteConfirm }));
 
     await waitFor(() =>
-      expect(navigation.push).toHaveBeenCalledWith('/skills?company=cmp-a&project=prj-a'),
+      expect(navigation.replace).toHaveBeenCalledWith('/skills?company=cmp-a&project=prj-a'),
     );
     expect(mockedDelete).toHaveBeenCalledTimes(2);
   });
@@ -592,7 +635,7 @@ describe('project skill editor', () => {
 
     await act(async () => pending.resolve());
     await waitFor(() =>
-      expect(navigation.push).toHaveBeenCalledWith('/skills?company=cmp-a&project=prj-a'),
+      expect(navigation.replace).toHaveBeenCalledWith('/skills?company=cmp-a&project=prj-a'),
     );
     navigation.search = 'company=cmp-a&project=prj-a';
     rendered.rerender(<ProjectSkillsView />);
