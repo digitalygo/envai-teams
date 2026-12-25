@@ -31,6 +31,7 @@ Start at the [documentation index](docs/index.md) or jump directly to a topic:
 - Integration guides: [Client tools](docs/guides/client-tools.md), [Workspace knowledge](docs/guides/workspace-knowledge.md), and [Image generation](docs/guides/image-generation.md)
 - Reference: [HTTP API reference](docs/reference/api.md), [Authentication](docs/reference/authentication.md), [Models](docs/reference/models.md), [Configuration](docs/reference/configuration.md), [Environment variables](docs/reference/environment-variables.md), and [Errors](docs/reference/errors.md)
 - Canonical specifications and schemas: [Agent Team Protocol specification](docs/agent-team-protocol.md), [contracts package overview](packages/contracts/README.md), [combined OpenAPI 3.1 contract](packages/contracts/openapi.yaml), and [ATP v3 event JSON Schema](packages/contracts/events.json)
+- [Related repositories](docs/index.md#related-repositories): SDKs, companion services, and integrations
 - Self-hosting operations: [Deployment](docs/self-hosting/deployment.md), [Upgrades](docs/self-hosting/upgrades.md), and [Troubleshooting](docs/self-hosting/troubleshooting.md)
 - Contributing: [Development workflow](docs/contributing/development.md), [Testing](docs/contributing/testing.md), [contributing guidelines](.github/CONTRIBUTING.md), and [agent instructions](AGENTS.md)
 

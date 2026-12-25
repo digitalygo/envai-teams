@@ -28,7 +28,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 ## Integration guides
 
-- [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients and explains how to choose a compatible release.
+- [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients, notes the separate Rust source preview, and explains how to choose a compatible release.
 - [Chat attachments](guides/chat-attachments.md) covers private original uploads, model input capabilities, authorization, and retention.
 
 - [Opt-in PII anonymization](guides/pii-anonymization.md) covers the strict `anonymize` flag, `[LABEL_N]` placeholders, `turn.dictionary.delta` events, dictionary recovery, encryption keys, grants, and the activation order.
@@ -57,6 +57,14 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [Shared contracts overview](../packages/contracts/README.md) explains `X-Envai-Contract-Version: 3` negotiation, client tool signing, wiki schemas, and completion terminal snapshots.
 - [Combined OpenAPI 3.1 specification](../packages/contracts/openapi.yaml) defines request and response schemas for both planes.
 - [ATP v3 event JSON Schema](../packages/contracts/events.json) defines the machine-readable schema for all ATP v3 event families.
+
+## Related repositories
+
+Client SDK repositories are listed in [SDK integration](guides/sdk-integration.md). The repositories below provide data sources, companion services, and separate integrations:
+
+- [envai-teams-models](https://github.com/digitalygo/envai-teams-models): public model catalog used by Envai Teams as its default catalog source; see [Models](reference/models.md).
+- [fake-filesystem-for-agents](https://github.com/digitalygo/fake-filesystem-for-agents): HTTP virtual filesystem used for durable workspace knowledge and configured managed Wiki; see [Workspace knowledge](guides/workspace-knowledge.md).
+- [envai-pii](https://github.com/digitalygo/envai-pii): experimental companion configured by local Compose. Its public default README still describes upstream Rizzo PII. Use it only for tests with synthetic data; see [Opt-in PII anonymization](guides/pii-anonymization.md).
 
 ## Self-hosting and contributing
 
