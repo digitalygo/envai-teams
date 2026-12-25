@@ -24,7 +24,6 @@ import (
 
 func TestLiveClientInferenceThroughStandardToolOutput(t *testing.T) {
 	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "true")
-	t.Setenv(clientInferenceSimulationEnv, "")
 	const readTool = "workspace_read"
 	const hiddenTool = "workspace_other"
 	team := gwTeam()

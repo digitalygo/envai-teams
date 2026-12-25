@@ -803,67 +803,6 @@ paths:
                 $ref: '#/components/schemas/Error'
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
-  /atp/v3/chats/{chat_id}/client-inference:
-    get:
-      operationId: connectClientInferenceSimulator
-      summary: Bound WebSocket for Smidja local-only client inference simulation
-      description: 'Optional WebSocket upgrade endpoint gated by the full simulator fence
-        (`SMIDJA_PLAN_SIMULATION_ENABLED=true`, exact disposable canonical `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and
-        comma-separated lowercase 64-hex `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` digests of the ASCII base64url-encoded
-        device secret; returns `404` when disabled or incomplete). When configured, v3 capabilities advertise
-        `smidja_client_inference_simulation` only to the matching `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped
-        capability, not real auth). Requires `Authorization: Bearer envai_sk_...`, `X-Envai-Contract-Version: 3`, and
-        a single separate `X-Envai-Simulator-Device` header carrying an unpadded base64url-encoded 32-byte random secret
-        (43 ASCII characters). Rejects missing, duplicate, comma-joined, malformed, or mismatched
-        `X-Envai-Simulator-Device` (`401`), URL query credentials (`401`), project mismatch against
-        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (`403`), and browser `Origin` headers (`403`). Intended only for TLS or
-        loopback non-browser client testing; never log, expose to browsers, or pass the secret in inline command
-        arguments. Neither a shared nor a personal project key authorizes any OpenAI account. Distinct from
-        `GET /atp/v3/chats/{chat_id}/events` SSE streams.
-
-        The client starts a turn explicitly by sending a `begin` JSON frame (`mode: "simulation"`, `message`,
-        `root_source: "project" | "chatgpt_plan"`, optional `root_model`). Device inference over the bound socket
-        incurs no provider credit holds and is not charged as provider inference in the ledger (`root_source:
-        "chatgpt_plan"` skips `Billing.AdmissionCheck` and provider charges). Other normal platform and project costs
-        still apply as usual (`root_source: "project"` uses normal project billing, and non-plan server-side subagents
-        or normal tool/sandbox execution remain metered). External client tools, `steer`, queued/synthetic deliveries,
-        background/detached plan calls, and native file attachments are not supported on a bound turn.
-
-        '
-      tags:
-      - Chat execution
-      parameters:
-      - $ref: '#/components/parameters/ChatId'
-      - $ref: '#/components/parameters/ContractVersion'
-      - name: X-Envai-Simulator-Device
-        in: header
-        required: true
-        schema:
-          type: string
-          minLength: 43
-          maxLength: 43
-          pattern: ^[A-Za-z0-9_-]{43}$
-        description: Single separate header carrying an unpadded base64url-encoded 32-byte random device secret for
-          local TLS or loopback simulation testing (project-scoped fence, not real auth).
-      responses:
-        '101':
-          description: Switching Protocols to the bound client-inference WebSocket
-        '401':
-          $ref: '#/components/responses/UnauthenticatedError'
-        '403':
-          description: Browser Origin header not allowed or simulator project mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Chat not found or simulation feature disabled/incompletely configured (`SMIDJA_PLAN_SIMULATION_*`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '426':
-          $ref: '#/components/responses/ContractUpgradeRequired'
   /atp/v3/chats/{chat_id}/client-inference-live:
     get:
       operationId: connectClientInferenceRelay
@@ -872,7 +811,7 @@ paths:
         Optional WebSocket upgrade advertised by the ATP v3 client_inference_relay capability.
         The client supplies one model response per inference request and Teams owns the turn,
         including server tools and allowed client tools. For the frame protocol and data boundary,
-        see the client inference relay guide. This endpoint does not enable the simulator.
+        see the client inference relay guide.
       tags:
       - Chat execution
       parameters:
@@ -924,8 +863,7 @@ paths:
         ATP v3 events on the SSE stream. Delegating to a client subagent configured with `config.smidja_plan_model`
         returns `200 OK` with a content-free `client_assignment` descriptor (`status`, `agent`, `model`) and creates no
         turn or transcript; the local PC produces its own provider requests and never sends OAuth tokens or
-        subscription credentials to Teams. Separate from and does not enable the disabled-by-default
-        `client-inference` WebSocket simulator.
+        subscription credentials to Teams.
 
         '
       tags:
@@ -1285,12 +1223,13 @@ paths:
         because duplicates do not return the original success response. A duplicate while the turn is active answers
         409 `tool_already_resolved`, a late output after the timeout answers 409 `tool_timed_out`; after the terminal
         event the same `call_id` answers 404, as does an unknown `call_id` or one belonging to a different chat,
-        without leaking existence. On a bound `local-delegations` or `local-operations` turn, the request must carry a
-        single `X-Envai-Turn-Proof` header matching the `turn_proof` secret from `begin` or the initial
-        `POST /local-operations` header (verified against its server-side SHA-256 digest without logging); missing,
-        mismatched, oversized, or revoked proofs fail closed with 409 `local_delegation_unavailable`. Ordinary turns do
-        not require `X-Envai-Turn-Proof`. On a bound `client-inference` simulator turn, `tool-output` is rejected with
-        409 `client_inference_unavailable`. Success answers 204 No Content and echoes `agent.tool.result` on the stream.
+        without leaking existence. On an active `client-inference-live`, `local-delegations`, or `local-operations`
+        turn, the request must carry a single `X-Envai-Turn-Proof` header matching the `turn_proof` secret from the
+        WebSocket `begin` frame or the initial `POST /local-operations` header (verified against its server-side
+        SHA-256 digest without logging), and on an active `client-inference-live` turn it must also come from the
+        originating API key; missing, mismatched, oversized, or revoked proofs (or a different API key on live) fail
+        closed with 409 `local_delegation_unavailable`. Ordinary turns do not require `X-Envai-Turn-Proof`. Success
+        answers 204 No Content and echoes `agent.tool.result` on the stream.
 
         '
       tags:
@@ -1306,7 +1245,7 @@ paths:
           minLength: 32
           maxLength: 128
           pattern: ^[A-Za-z0-9_-]+$
-        description: Optional per-turn proof secret matching the `turn_proof` value sent on the initiating `local-delegations` WebSocket `begin` frame or the `X-Envai-Turn-Proof` header sent on the initial `POST /local-operations` request. Required for `tool-output` during an active `local-delegations` or `local-operations` turn; hashed server-side and never logged.
+        description: Optional per-turn proof secret matching the `turn_proof` value sent on the initiating `client-inference-live` or `local-delegations` WebSocket `begin` frame or the `X-Envai-Turn-Proof` header sent on the initial `POST /local-operations` request. Required for `tool-output` during an active `client-inference-live` (from the originating API key), `local-delegations`, or `local-operations` turn; hashed server-side and never logged.
       requestBody:
         required: true
         content:
@@ -1332,7 +1271,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: The tool call is already resolved (`tool_already_resolved`), timed out (`tool_timed_out`), missing/mismatched/revoked `X-Envai-Turn-Proof` on a bound turn (`local_delegation_unavailable`), or called on a bound `client-inference` simulator turn (`client_inference_unavailable`)
+          description: The tool call is already resolved (`tool_already_resolved`), timed out (`tool_timed_out`), or missing/mismatched/revoked `X-Envai-Turn-Proof` on a bound turn (`local_delegation_unavailable`)
           content:
             application/json:
               schema:
@@ -1546,13 +1485,7 @@ paths:
         receiving POST can disagree, deploy homogeneous gateway fleets before new clients rely on GET capabilities.
         When `X-Envai-Contract-Version: 3` and `X-Envai-Extensions: native-tasks-v1` are present, v3 capabilities
         also advertise both `local_first_operations` (for `POST /atp/v3/chats/{chat_id}/local-operations`) and
-        `local_first_delegations` (for `GET /atp/v3/chats/{chat_id}/local-delegations`). Both capabilities are
-        separate from and do not enable the disabled-by-default `smidja_client_inference_simulation` WebSocket
-        simulator.
-        When `SMIDJA_PLAN_SIMULATION_ENABLED=true`, valid `SMIDJA_PLAN_SIMULATION_PROJECT_ID`, and valid
-        `SMIDJA_PLAN_SIMULATION_DEVICE_SHA256` are configured, v3 capabilities also advertise
-        `smidja_client_inference_simulation` only when the authenticated project matches
-        `SMIDJA_PLAN_SIMULATION_PROJECT_ID` (project-scoped capability, not real auth).
+        `local_first_delegations` (for `GET /atp/v3/chats/{chat_id}/local-delegations`).
 
         '
       tags:
@@ -12658,7 +12591,7 @@ components:
             `chat_attachment_direct_text_pii` advertises protected direct text for canonical TXT and Markdown attachments on `anonymize: true` turns.
             It requires chat attachments and the direct-text flag to be enabled on both planes, with a direct-text resolver and PII service configured, and is off by default.
             It is independent of OCR, creates no OCR attempt or charge for TXT or Markdown, and does not add a public upload mode.
-            ATP v3 with native tasks may advertise local-first operations and delegations; simulator availability is project-scoped. The client_inference_relay feature is advertised when the foreground relay is enabled.
+            ATP v3 with native tasks may advertise local-first operations and delegations. The client_inference_relay feature is advertised when the foreground relay is enabled.
           items:
             type: string
             examples: [chat_attachment_ocr_pii]

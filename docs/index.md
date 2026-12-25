@@ -28,7 +28,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 
 ## Integration guides
 
-- [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients and explains how to choose a compatible release.
+- [SDK integration](guides/sdk-integration.md) links the TypeScript, Python, Go, and PHP clients, notes the separate Rust source preview, and explains how to choose a compatible release.
 - [Chat attachments](guides/chat-attachments.md) covers private original uploads, model input capabilities, authorization, and retention.
 
 - [Opt-in PII anonymization](guides/pii-anonymization.md) covers the strict `anonymize` flag, `[LABEL_N]` placeholders, `turn.dictionary.delta` events, dictionary recovery, encryption keys, grants, and the activation order.
@@ -37,7 +37,7 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [Shared project skills](guides/project-skills.md) covers managing project-scoped Markdown skills (`/api/v1/projects/{project_id}/skills*` and `/console/skills/`) that are mounted read-only for agents at `/skills/<name>` across all workspaces and teams in the project.
 - [Scenario testing](guides/scenario-testing.md) runs your external application against a local scripted provider with real ATP v3 streaming, signed client tools, child agents and replay checks, without live model keys.
 - [Local-first server operations](guides/local-first-operations.md) covers `POST .../local-operations`, `GET .../local-delegations` WebSocket content-free receipts, `turn_proof` / `X-Envai-Turn-Proof` binding, per-agent catalog routing, and trust boundaries under `native-tasks-v1`.
-- [Smidja client inference simulator](guides/smidja-simulator.md) explains the local-only `client-inference` WebSocket simulator, `messages-with-model`, `SMIDJA_PLAN_SIMULATION_ENABLED`, billing isolation, and bound-turn exclusions.
+- [Client inference relay](guides/client-inference-relay.md) explains the live `client-inference-live` WebSocket relay, `turn_proof` binding, and `ENVAI_CLIENT_INFERENCE_RELAY_ENABLED`.
 - [Workspace knowledge](guides/workspace-knowledge.md) covers managing `/wiki`, `/skills`, and `/MEMORY.md` through the workspace files API and wiki ingestion endpoints.
 - [Image generation](guides/image-generation.md) covers asynchronous image generation and editing: the API returns an accepted job that you poll or receive through a webhook.
 - [Company credit and spend limits](guides/billing.md) is an operator handoff for the credit wallet, Stripe top-ups, spend caps, and the off-by-default activation checklist.
@@ -57,6 +57,14 @@ Pick the path that matches your role. Both entry guides prepare `BASE_URL` and `
 - [Shared contracts overview](../packages/contracts/README.md) explains `X-Envai-Contract-Version: 3` negotiation, client tool signing, wiki schemas, and completion terminal snapshots.
 - [Combined OpenAPI 3.1 specification](../packages/contracts/openapi.yaml) defines request and response schemas for both planes.
 - [ATP v3 event JSON Schema](../packages/contracts/events.json) defines the machine-readable schema for all ATP v3 event families.
+
+## Related repositories
+
+Client SDK repositories are listed in [SDK integration](guides/sdk-integration.md). The repositories below provide data sources, companion services, and separate integrations:
+
+- [envai-teams-models](https://github.com/digitalygo/envai-teams-models): public model catalog used by Envai Teams as its default catalog source; see [Models](reference/models.md).
+- [fake-filesystem-for-agents](https://github.com/digitalygo/fake-filesystem-for-agents): HTTP virtual filesystem used for durable workspace knowledge and configured managed Wiki; see [Workspace knowledge](guides/workspace-knowledge.md).
+- [envai-pii](https://github.com/digitalygo/envai-pii): experimental companion configured by local Compose. Its public default README still describes upstream Rizzo PII. Use it only for tests with synthetic data; see [Opt-in PII anonymization](guides/pii-anonymization.md).
 
 ## Self-hosting and contributing
 

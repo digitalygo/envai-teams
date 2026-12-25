@@ -19,7 +19,10 @@ WORKFLOW_FILES = (
     "release.yml",
     "trigger-build.yml",
 )
-PROTECTED_SECURITY_WORKFLOW_FILES = ("weekly-vulnerability-monitoring.yml",)
+PROTECTED_SECURITY_WORKFLOW_FILES = (
+    "weekly-vulnerability-monitoring.yml",
+    "weekly-vulnerability-scan-leg.yml",
+)
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
     "console-ci.yml": 1,
@@ -236,7 +239,7 @@ class TestRunnerLabels(unittest.TestCase):
         self.assertEqual(17, total)
 
     def test_no_workflow_uses_ubuntu_latest(self):
-        for name in WORKFLOW_FILES:
+        for name in WORKFLOW_FILES + PROTECTED_SECURITY_WORKFLOW_FILES:
             self.assertNotIn("ubuntu-latest", read_workflow(name), name)
 
     def test_workflow_directory_contains_only_the_owned_files(self):
@@ -327,7 +330,7 @@ class TestTrivyHardening(unittest.TestCase):
         )
 
     def test_weekly_trivy_scans_use_job_scoped_cache_without_scanner_cache_artifacts(self):
-        name = "weekly-vulnerability-monitoring.yml"
+        name = "weekly-vulnerability-scan-leg.yml"
         text = read_workflow(name)
         self.assertNotIn("actions/cache", text, name)
         self.assertIn('scratch="$(mktemp -d "$RUNNER_TEMP/teams-ci.XXXXXXXX")"', text, name)
@@ -336,6 +339,11 @@ class TestTrivyHardening(unittest.TestCase):
         self.assertIn("cache: 'false'", text, name)
         self.assertNotIn("Remove job-owned scratch", text, name)
         self.assertNotIn('rm -rf -- "$TEAMS_SCRATCH"', text, name)
+        for weekly_name in ("weekly-vulnerability-monitoring.yml", name):
+            weekly_text = read_workflow(weekly_name)
+            self.assertNotIn("actions/upload-artifact", weekly_text, weekly_name)
+            self.assertNotIn("actions/download-artifact", weekly_text, weekly_name)
+            self.assertNotIn("retention-days", weekly_text, weekly_name)
         for line in text.splitlines():
             if "path:" in line and ("TRIVY_CACHE_DIR" in line or "/trivy" in line):
                 self.fail(f"{name} uploads scanner cache path: {line}")
@@ -403,78 +411,94 @@ class TestWeeklyReporterWorkflow(unittest.TestCase):
     def setUpClass(cls):
         cls.text = read_workflow("weekly-vulnerability-monitoring.yml")
         cls.workflow = yaml.safe_load(cls.text)
-        cls.scan = cls.workflow["jobs"]["scan"]
+        cls.leg_text = read_workflow("weekly-vulnerability-scan-leg.yml")
+        cls.leg_workflow = yaml.safe_load(cls.leg_text)
+        cls.scan = cls.leg_workflow["jobs"]["scan"]
         cls.report = cls.workflow["jobs"]["report"]
 
-    def test_matrix_has_twelve_reviewed_channel_branch_legs(self):
-        matrix = self.scan["strategy"]["matrix"]
-        self.assertEqual(matrix["channel"], ["latest", "beta", "alpha"])
-        self.assertEqual(matrix["component"], ["control-plane", "execution-plane", "edge", "console"])
-        self.assertEqual(len(matrix["channel"]) * len(matrix["component"]), 12)
-        env = self.scan["env"]
-        self.assertEqual(env["CHANNEL"], "${{ matrix.channel }}")
+    def test_twelve_explicit_reviewed_channel_branch_legs(self):
+        expected = {
+            f"scan_{channel}_{component.replace('-', '_')}": (channel, branch, component)
+            for channel, branch in (("latest", "main"), ("beta", "beta"), ("alpha", "alpha"))
+            for component in ("control-plane", "execution-plane", "edge", "console")
+        }
+        callers = {
+            name: job for name, job in self.workflow["jobs"].items() if name != "report"
+        }
+        self.assertEqual(set(callers), set(expected))
+        self.assertEqual(len(callers), 12)
+        self.assertNotIn("matrix", self.text)
+        for job_id, (channel, branch, component) in expected.items():
+            job = callers[job_id]
+            self.assertEqual(job["uses"], "./.github/workflows/weekly-vulnerability-scan-leg.yml")
+            self.assertEqual(
+                job["with"],
+                {"channel": channel, "branch": branch, "component": component},
+            )
+            self.assertEqual(job["permissions"], {"contents": "read", "packages": "read"})
+            self.assertEqual(job["name"], f"scan ({channel}, {component})")
+            self.assertIn("github.ref_protected", job["if"])
         self.assertEqual(
-            env["BRANCH"],
-            "${{ matrix.channel == 'latest' && 'main' || matrix.channel }}",
+            set(self.leg_workflow[True]["workflow_call"]["inputs"]),
+            {"channel", "branch", "component"},
         )
-        self.assertIn("name: scan (${{ matrix.channel }}, ${{ matrix.component }})", self.text)
+        self.assertEqual(
+            self.leg_workflow[True]["workflow_call"]["outputs"]["outcome"]["value"],
+            "${{ jobs.scan.outputs.outcome }}",
+        )
+        self.assertEqual(
+            self.scan["outputs"]["outcome"], "${{ steps.outcome.outputs.outcome }}"
+        )
 
     def test_scan_remains_read_only_and_remote_digest_only(self):
         self.assertEqual(self.scan["permissions"], {"contents": "read", "packages": "read"})
-        self.assertIn("--ignore-unfixed=false", self.text)
-        self.assertIn("--ignorefile /dev/null", self.text)
-        self.assertIn("--image-src remote", self.text)
-        self.assertIn("--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL", self.text)
-        self.assertIn("--exit-code 0", self.text)
-        self.assertIn('crane digest --platform linux/amd64 "$IMAGE:$CHANNEL"', self.text)
-        self.assertIn('test "$(crane digest "$reference")" = "$digest"', self.text)
-        self.assertIn('--subject "$REFERENCE"', self.text)
+        text = self.leg_text
+        self.assertIn("--ignore-unfixed=false", text)
+        self.assertIn("--ignorefile /dev/null", text)
+        self.assertIn("--image-src remote", text)
+        self.assertIn("--severity UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL", text)
+        self.assertIn("--exit-code 0", text)
+        self.assertIn('crane digest --platform linux/amd64 "$IMAGE:$CHANNEL"', text)
+        self.assertIn('test "$(crane digest "$reference")" = "$digest"', text)
+        self.assertIn('--subject "$REFERENCE"', text)
         self.assertNotIn("github.sha", self.scan["env"].get("REFERENCE", ""))
-        self.assertIn("weekly_vulnerability.py verify-identity", self.text)
-        self.assertIn("GH_TOKEN: ${{ github.token }}", self.text)
-        self.assertIn("DIGEST: ${{ steps.resolve.outputs.digest }}", self.text)
-        self.assertIn("REFERENCE: ${{ steps.resolve.outputs.reference }}", self.text)
-        self.assertIn("id: identity", self.text)
+        self.assertIn("weekly_vulnerability.py verify-identity", text)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", text)
+        self.assertIn("DIGEST: ${{ steps.resolve.outputs.digest }}", text)
+        self.assertIn("REFERENCE: ${{ steps.resolve.outputs.reference }}", text)
+        self.assertIn("id: identity", text)
 
-    def test_private_raw_artifacts_are_fourteen_days_and_public_is_sanitized(self):
-        upload_steps = []
-        for step in self.scan["steps"]:
-            if "actions/upload-artifact@" in step.get("uses", ""):
-                upload_steps.append(step)
-        self.assertEqual(len(upload_steps), 2)
-        raw = next(step for step in upload_steps if step["with"]["name"].startswith("vulnerabilities-"))
-        outcome = next(step for step in upload_steps if step["with"]["name"].startswith("weekly-outcome-"))
-        attempt_suffix = "-attempt-${{ github.run_attempt }}"
-        self.assertEqual(
-            raw["with"]["name"],
-            "vulnerabilities-${{ matrix.channel }}-${{ matrix.component }}" + attempt_suffix,
-        )
-        self.assertEqual(
-            outcome["with"]["name"],
-            "weekly-outcome-${{ matrix.channel }}-${{ matrix.component }}" + attempt_suffix,
-        )
-        self.assertEqual(
-            raw["if"],
-            "always() && github.event.repository.private && steps.scan.outcome == 'success'",
-        )
-        self.assertEqual(outcome["if"], "always() && steps.outcome.outputs.publish == 'true'")
-        self.assertEqual(raw["with"]["retention-days"], 14)
-        self.assertEqual(outcome["with"]["retention-days"], 14)
-        self.assertEqual(raw["with"]["if-no-files-found"], "error")
-        self.assertEqual(outcome["with"]["if-no-files-found"], "error")
-        self.assertEqual(raw["with"]["path"], "${{ env.TEAMS_SCRATCH }}/reports")
-        self.assertEqual(
-            outcome["with"]["path"],
-            "${{ env.TEAMS_SCRATCH }}/outcome/weekly-outcome-${{ matrix.channel }}-${{ matrix.component }}"
-            "-attempt-${{ github.run_attempt }}.json",
-        )
-        self.assertNotIn("reports", outcome["with"]["path"])
+    def test_no_artifact_upload_download_or_retention(self):
+        combined = self.text + self.leg_text
+        for forbidden in (
+            "actions/upload-artifact",
+            "actions/download-artifact",
+            "retention-days",
+            "vulnerabilities-${{",
+            "Archive sanitized scan outcome",
+            "Archive private scan evidence",
+        ):
+            self.assertNotIn(forbidden, combined)
+        for workflow in (self.workflow, self.leg_workflow):
+            for job in workflow["jobs"].values():
+                for step in job.get("steps", []):
+                    self.assertNotIn("upload-artifact", step.get("uses", ""))
+                    self.assertNotIn("download-artifact", step.get("uses", ""))
+        self.assertIn("materialize-outcomes", self.text)
+        self.assertNotIn("continue-on-error", self.text)
 
-    def test_separate_trusted_reporter_runs_only_on_actual_scan_failure(self):
-        self.assertEqual(self.report["needs"], "scan")
+    def test_separate_trusted_reporter_always_validates_current_attempt_outputs(self):
+        expected_needs = {
+            f"scan_{channel}_{component.replace('-', '_')}"
+            for channel in ("latest", "beta", "alpha")
+            for component in ("control-plane", "execution-plane", "edge", "console")
+        }
+        self.assertEqual(set(self.report["needs"]), expected_needs)
+        self.assertEqual(len(self.report["needs"]), 12)
         condition = self.report["if"]
         self.assertIn("always()", condition)
-        self.assertIn("needs.scan.result == 'failure'", condition)
+        self.assertIn("!cancelled()", condition)
+        self.assertNotIn("needs.scan.result", condition)
         self.assertIn("github.repository == 'digitalygo/envai-teams'", condition)
         self.assertIn("github.ref_protected", condition)
         self.assertIn("github.event.repository.default_branch", condition)
@@ -494,45 +518,61 @@ class TestWeeklyReporterWorkflow(unittest.TestCase):
         checkout = next(step for step in report_steps if "actions/checkout@" in step.get("uses", ""))
         self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
         self.assertIs(checkout["with"]["persist-credentials"], False)
-        download = next(
-            step for step in report_steps if "actions/download-artifact@" in step.get("uses", "")
+        materialize = next(
+            step for step in report_steps if step.get("name") == "Materialize sanitized scan outcomes"
         )
-        self.assertEqual(
-            download["with"]["pattern"],
-            "weekly-outcome-*-attempt-${{ github.run_attempt }}",
-        )
-        self.assertEqual(download["with"]["path"], "weekly-outcomes")
-        self.assertIs(download["with"]["merge-multiple"], True)
-        self.assertNotIn("continue-on-error", download)
-        self.assertNotIn("vulnerabilities-", download["with"]["pattern"])
-        script = next(step for step in report_steps if "Report failed weekly scans" in step.get("name", ""))
+        expected_env = {
+            f"WEEKLY_OUTCOME_{channel.upper()}_{component.upper().replace('-', '_')}": (
+                f"${{{{ needs.scan_{channel}_{component.replace('-', '_')}.outputs.outcome }}}}"
+            )
+            for channel in ("latest", "beta", "alpha")
+            for component in ("control-plane", "execution-plane", "edge", "console")
+        }
+        for key, value in expected_env.items():
+            self.assertEqual(materialize["env"][key], value)
+        self.assertEqual(materialize["env"]["RUN_ID"], "${{ github.run_id }}")
+        self.assertEqual(materialize["env"]["RUN_NUMBER"], "${{ github.run_number }}")
+        self.assertEqual(materialize["env"]["RUN_ATTEMPT"], "${{ github.run_attempt }}")
+        self.assertNotIn("${{", materialize["run"])
+        self.assertNotIn("continue-on-error", materialize)
+        script = next(step for step in report_steps if "Report weekly vulnerability issues" in step.get("name", ""))
         self.assertIn("weekly_vulnerability.py report", script["run"])
+        self.assertIn("--outcomes \"$RUNNER_TEMP/weekly-outcomes\"", script["run"])
         self.assertIn("--repository \"$GITHUB_REPOSITORY\"", script["run"])
         self.assertIn("--run-id \"$GITHUB_RUN_ID\"", script["run"])
         self.assertIn("--run-attempt \"$GITHUB_RUN_ATTEMPT\"", script["run"])
         self.assertIn("--workflow-sha \"$GITHUB_SHA\"", script["run"])
+        self.assertNotIn("${{", script["run"])
+        self.assertNotIn("needs.", script["run"])
+        self.assertNotIn("continue-on-error", script)
+        self.assertIn("GITHUB_RUN_NUMBER: ${{ github.run_number }}", self.text)
 
     def test_weekly_trigger_scope_ref_protection_and_operational_evidence_contract(self):
         self.assertEqual(set(self.workflow[True]), {"schedule", "workflow_dispatch"})
-        self.assertEqual(
-            set(self.scan["strategy"]["matrix"]["component"]),
-            {"control-plane", "execution-plane", "edge", "console"},
-        )
+        self.assertEqual(set(self.leg_workflow[True]), {"workflow_call"})
         for name, job in self.workflow["jobs"].items():
             self.assertIn("github.ref_protected", job["if"], name)
-            self.assertEqual(job["runs-on"], "ubuntu-24.04", name)
+            self.assertIn("github.repository == 'digitalygo/envai-teams'", job["if"], name)
+            if name == "report":
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(self.scan["runs-on"], "ubuntu-24.04")
+        self.assertIn("github.ref_protected", self.scan["if"])
+        self.assertIn("github.repository == 'digitalygo/envai-teams'", self.scan["if"])
         self.assertEqual(self.scan["permissions"]["packages"], "read")
-        self.assertIn("--ignore-unfixed=false", self.text)
-        self.assertIn("--ignorefile /dev/null", self.text)
-        self.assertIn("operational-error", self.text)
-        self.assertIn("github.event.repository.private && steps.scan.outcome", self.text)
+        combined = self.text + self.leg_text
+        self.assertIn("--ignore-unfixed=false", combined)
+        self.assertIn("--ignorefile /dev/null", combined)
+        self.assertIn("operational-error", combined)
+        self.assertIn('--result-output "$TEAMS_SCRATCH/reports/evaluation.json"', combined)
+        self.assertIn("result=operational-error", self.leg_text)
 
     def test_no_workflow_job_gains_unneeded_write_permissions(self):
-        for name, job in self.workflow["jobs"].items():
-            permissions = job.get("permissions", {})
-            for scope, access in permissions.items():
-                if access == "write":
-                    self.assertEqual((name, scope), ("report", "issues"))
+        for workflow in (self.workflow, self.leg_workflow):
+            for name, job in workflow["jobs"].items():
+                permissions = job.get("permissions", {})
+                for scope, access in permissions.items():
+                    if access == "write":
+                        self.assertEqual((name, scope), ("report", "issues"))
 
     def test_evaluate_output_is_summary_only_on_public_and_fails_closed_on_unknown_visibility(self):
         step = next(step for step in self.scan["steps"] if step.get("id") == "evaluate")
@@ -598,7 +638,7 @@ class TestWeeklyReporterWorkflow(unittest.TestCase):
                     output = github_output.read_text(encoding="utf-8")
                     if expected_flag is None:
                         self.assertFalse(args_log.exists())
-                        self.assertIn("outcome=operational-error", output)
+                        self.assertIn("result=operational-error", output)
                         self.assertIn("status=2", output)
                     else:
                         args = args_log.read_text(encoding="utf-8").splitlines()
@@ -609,10 +649,10 @@ class TestWeeklyReporterWorkflow(unittest.TestCase):
                             str(scratch / "reports" / "syft.json"),
                         )
                         self.assertEqual(args[args.index("--inventory-digest") + 1], digest)
-                        self.assertIn("outcome=clean", output)
+                        self.assertIn("--result-output", args)
+                        self.assertIn("result=clean", output)
                         self.assertIn("status=0", output)
         self.assertNotIn("REPOSITORY_PRIVATE", str(step.get("with", {})))
-
 
 if __name__ == "__main__":
     unittest.main()

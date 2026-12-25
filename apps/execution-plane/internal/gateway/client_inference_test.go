@@ -2,11 +2,9 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,63 +20,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type clientInferenceStarterCall struct {
-	message    string
-	rootSource string
-	rootModel  string
-	ctx        context.Context
-}
-
-type clientInferenceFakeStarter struct {
-	mu     sync.Mutex
-	calls  []clientInferenceStarterCall
-	turnID string
-	err    error
-	run    func(ctx context.Context, provider orchestrator.StreamingProvider)
-}
-
-func (f *clientInferenceFakeStarter) start(ctx context.Context, _ *chat.Chat, message, rootSource, rootModel string, provider orchestrator.StreamingProvider) (string, error) {
-	f.mu.Lock()
-	f.calls = append(f.calls, clientInferenceStarterCall{message: message, rootSource: rootSource, rootModel: rootModel, ctx: ctx})
-	err := f.err
-	turnID := f.turnID
-	run := f.run
-	f.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
-	if turnID == "" {
-		turnID = "cmpl_sim_test"
-	}
-	if run != nil {
-		go run(ctx, provider)
-	}
-	return turnID, nil
-}
-
-func (f *clientInferenceFakeStarter) recorded() []clientInferenceStarterCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]clientInferenceStarterCall(nil), f.calls...)
-}
-
 const (
 	testSimulatorProjectID = "prj_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 	testSimulatorKeyID     = "key_01ARZ3NDEKTSV4RRFFQ69G5FAV"
 )
-
-var testSimulatorDevice = base64.RawURLEncoding.EncodeToString([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31})
-
-func testSimulatorDeviceDigest() string {
-	digest := sha256.Sum256([]byte(testSimulatorDevice))
-	return hex.EncodeToString(digest[:])
-}
-
-func setClientInferenceSimulatorEnv(t *testing.T) {
-	t.Helper()
-	t.Setenv(clientInferenceSimulationProjectEnv, testSimulatorProjectID)
-	t.Setenv(clientInferenceSimulationDeviceSHA256Env, testSimulatorDeviceDigest())
-}
 
 type simulatorTargetResolver struct{}
 
@@ -114,13 +59,11 @@ func (c *simulatorReauthControl) callCount() int {
 	return c.calls
 }
 
-func newClientInferenceTestAPI(t *testing.T, catalog *stubModelCatalog, starter *clientInferenceFakeStarter) *api {
+func newLiveClientInferenceTestAPI(t *testing.T) (*api, *chat.Manager, *selectionProvider) {
 	t.Helper()
-	setClientInferenceSimulatorEnv(t)
-	a, _, _, _ := newSelectionAPI(t, &selectionResolver{available: true}, catalog)
-	a.startClientInference = starter.start
+	a, manager, provider, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
 	a.authDB = simulatorTargetResolver{}
-	return a
+	return a, manager, provider
 }
 
 func serveClientInference(t *testing.T, a *api) *httptest.Server {
@@ -131,17 +74,16 @@ func serveClientInference(t *testing.T, a *api) *httptest.Server {
 
 func serveClientInferenceWithControl(t *testing.T, a *api) (*httptest.Server, *simulatorReauthControl) {
 	t.Helper()
-	setClientInferenceSimulatorEnv(t)
-	a.authDB = simulatorTargetResolver{}
+	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "true")
 	control := &simulatorReauthControl{}
 	router := chi.NewRouter()
-	router.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference", func(w http.ResponseWriter, r *http.Request) {
+	router.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference-live", func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := auth.WithInternalIdentity(r.Context(), auth.Identity{ProjectID: testSimulatorProjectID, KeyID: testSimulatorKeyID}, control.reauthorize)
 		if err != nil {
 			t.Errorf("WithInternalIdentity: %v", err)
 			return
 		}
-		a.clientInferenceChat(w, r.WithContext(ctx))
+		a.clientInferenceLiveChat(w, r.WithContext(ctx))
 	})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -150,12 +92,6 @@ func serveClientInferenceWithControl(t *testing.T, a *api) (*httptest.Server, *s
 
 func dialClientInference(t *testing.T, server *httptest.Server, path string, headers http.Header) (*websocket.Conn, *http.Response, error) {
 	t.Helper()
-	if headers == nil {
-		headers = http.Header{}
-	}
-	if len(headers[http.CanonicalHeaderKey(clientInferenceSimulatorDeviceHeader)]) == 0 {
-		headers.Set(clientInferenceSimulatorDeviceHeader, testSimulatorDevice)
-	}
 	return dialClientInferenceRaw(t, server, path, headers)
 }
 
@@ -208,9 +144,60 @@ func expectClientInferenceClosed(t *testing.T, conn *websocket.Conn) {
 		t.Fatal(err)
 	}
 	var frame map[string]any
-	if err := conn.ReadJSON(&frame); err == nil {
+	err := conn.ReadJSON(&frame)
+	if err == nil {
 		t.Fatalf("expected closed connection, got frame %v", frame)
 	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatal("timed out waiting for connection close")
+	}
+}
+
+func newWireClientInferenceBroker(t *testing.T) (*clientInferenceBroker, *websocket.Conn) {
+	t.Helper()
+	broker, client := newClientInferenceBrokerPair(t)
+	parent, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		broker.serve(parent, nil, "", false)
+		_ = broker.conn.Close()
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-served:
+		case <-time.After(10 * time.Second):
+			t.Error("client inference broker did not stop")
+		}
+	})
+	broker.openGate()
+	return broker, client
+}
+
+func clientInferenceTerminalEvent(c *chat.Chat, turnID string) (orchestrator.Event, bool) {
+	for _, event := range c.Replay(0) {
+		if isClientInferenceTerminal(event, turnID) {
+			return event, true
+		}
+	}
+	return orchestrator.Event{}, false
+}
+
+func liveClientInferenceBeginFrame(message, model string, tools ...string) map[string]any {
+	frame := map[string]any{
+		"type":        "begin",
+		"mode":        "live",
+		"message":     message,
+		"root_source": "chatgpt_plan",
+		"root_model":  model,
+		"turn_proof":  strings.Repeat("X", 43),
+	}
+	if len(tools) > 0 {
+		frame["client_tools"] = tools
+	}
+	return frame
 }
 
 func clientInferenceCapabilities(t *testing.T, a *api, target, projectID string) CapabilitiesResponse {
@@ -238,23 +225,39 @@ func hasSimulationFeature(response CapabilitiesResponse) bool {
 	return false
 }
 
-func TestClientInferenceDisabledReturns404AndNoCapability(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "")
-	starter := &clientInferenceFakeStarter{}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-	server := serveClientInference(t, a)
-	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference", nil)
-	if err == nil {
-		t.Fatal("disabled client inference accepted websocket upgrade")
+func TestRemovedClientInferenceSimulatorRouteAndCapabilityAbsentWithLegacyConfig(t *testing.T) {
+	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "true")
+	t.Setenv("SMIDJA_PLAN_SIMULATION_ENABLED", "true")
+	t.Setenv("SMIDJA_PLAN_SIMULATION_PROJECT_ID", testSimulatorProjectID)
+	t.Setenv("SMIDJA_PLAN_SIMULATION_DEVICE_SHA256", strings.Repeat("0", 64))
+	handler, _, err := NewRouter(context.Background())
+	if err != nil {
+		t.Fatalf("NewRouter() error = %v", err)
 	}
-	if resp == nil || resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("disabled status = %v, want 404", resp.StatusCode)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/atp/v3/chats/cht_1/client-inference", nil)
+	request.Header.Set(protocol.Header, "3")
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("removed client-inference route status = %d, want 404", recorder.Code)
 	}
-	if len(starter.recorded()) != 0 {
-		t.Fatal("disabled client inference started a turn")
+	a, _, _ := newLiveClientInferenceTestAPI(t)
+	v3 := clientInferenceCapabilities(t, a, "/api/v1/atp/v3/capabilities", testSimulatorProjectID)
+	if hasSimulationFeature(v3) {
+		t.Fatal("legacy simulator configuration advertised smidja_client_inference_simulation")
 	}
-	if hasSimulationFeature(clientInferenceCapabilities(t, a, "/api/v1/atp/v3/capabilities", testSimulatorProjectID)) {
-		t.Fatal("disabled client inference advertised smidja_client_inference_simulation")
+	relay := false
+	for _, feature := range v3.Features {
+		if feature == "client_inference_relay" {
+			relay = true
+		}
+	}
+	if !relay {
+		t.Fatal("v3 capabilities omit client_inference_relay")
+	}
+	legacy := clientInferenceCapabilities(t, a, "/api/v1/capabilities", testSimulatorProjectID)
+	if hasSimulationFeature(legacy) {
+		t.Fatal("legacy capabilities advertised smidja_client_inference_simulation")
 	}
 	for _, capabilities := range []CapabilitiesResponse{CapabilitiesFor(3), CapabilitiesFor(2), Capabilities()} {
 		if hasSimulationFeature(capabilities) {
@@ -263,33 +266,12 @@ func TestClientInferenceDisabledReturns404AndNoCapability(t *testing.T) {
 	}
 }
 
-func TestClientInferenceCapabilityOnlyWhenEnabled(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	setClientInferenceSimulatorEnv(t)
-	a, _, _, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
-	if !hasSimulationFeature(clientInferenceCapabilities(t, a, "/api/v1/atp/v3/capabilities", testSimulatorProjectID)) {
-		t.Fatal("configured v3 capabilities omit smidja_client_inference_simulation for simulator project")
-	}
-	if hasSimulationFeature(clientInferenceCapabilities(t, a, "/api/v1/atp/v3/capabilities", "prj_test")) {
-		t.Fatal("v3 capabilities advertise simulation to non-simulator project")
-	}
-	if hasSimulationFeature(clientInferenceCapabilities(t, a, "/api/v1/capabilities", testSimulatorProjectID)) {
-		t.Fatal("legacy capabilities advertise smidja_client_inference_simulation")
-	}
-	for _, capabilities := range []CapabilitiesResponse{CapabilitiesFor(2), Capabilities()} {
-		if hasSimulationFeature(capabilities) {
-			t.Fatal("legacy capabilities advertise smidja_client_inference_simulation")
-		}
-	}
-}
-
 func TestClientInferenceRejectsBrowserOrigin(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, &clientInferenceFakeStarter{})
+	a, _, _ := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
 	headers := http.Header{}
 	headers.Set("Origin", "https://browser.example")
-	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference", headers)
+	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live", headers)
 	if err == nil {
 		t.Fatal("browser origin accepted websocket upgrade")
 	}
@@ -299,10 +281,9 @@ func TestClientInferenceRejectsBrowserOrigin(t *testing.T) {
 }
 
 func TestClientInferenceRejectsURLBearer(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, &clientInferenceFakeStarter{})
+	a, _, _ := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference?access_token=envai_sk_x", nil)
+	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live?access_token=envai_sk_x", nil)
 	if err == nil {
 		t.Fatal("url bearer accepted websocket upgrade")
 	}
@@ -312,132 +293,116 @@ func TestClientInferenceRejectsURLBearer(t *testing.T) {
 }
 
 func TestClientInferenceForeignChatNotFoundBeforeUpgrade(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+	a, manager, _ := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_2/client-inference", nil)
+	_, resp, err := dialClientInference(t, server, "/api/v1/atp/v3/chats/cht_2/client-inference-live", nil)
 	if err == nil {
 		t.Fatal("foreign chat accepted websocket upgrade")
 	}
 	if resp == nil || resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("foreign chat status = %v, want 404", resp.StatusCode)
 	}
-	if len(starter.recorded()) != 0 {
-		t.Fatal("foreign chat started a turn")
+	if _, ok := manager.Get("cht_2"); ok {
+		t.Fatal("foreign chat loaded a chat")
 	}
 }
 
 func TestClientInferenceBeginValidation(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
 	for _, tc := range []struct {
 		name  string
 		frame any
 	}{
 		{name: "not begin", frame: map[string]any{"type": "message", "message": "hi"}},
-		{name: "wrong mode", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "project"}},
-		{name: "empty message", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "  ", "root_source": "project"}},
-		{name: "bad root source", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "device"}},
-		{name: "unknown field", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "extra": true}},
-		{name: "padded model", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "root_model": " vendor/exact "}},
-		{name: "null model", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "root_model": nil}},
+		{name: "wrong mode", frame: map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "chatgpt_plan", "root_model": "vendor/exact", "turn_proof": strings.Repeat("X", 43)}},
+		{name: "empty message", frame: map[string]any{"type": "begin", "mode": "live", "message": "  ", "root_source": "chatgpt_plan", "root_model": "vendor/exact", "turn_proof": strings.Repeat("X", 43)}},
+		{name: "bad root source", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "project", "root_model": "vendor/exact", "turn_proof": strings.Repeat("X", 43)}},
+		{name: "unknown field", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "root_model": "vendor/exact", "turn_proof": strings.Repeat("X", 43), "extra": true}},
+		{name: "padded model", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "root_model": " vendor/exact ", "turn_proof": strings.Repeat("X", 43)}},
+		{name: "missing model", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "turn_proof": strings.Repeat("X", 43)}},
+		{name: "missing proof", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "root_model": "vendor/exact"}},
+		{name: "short proof", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "root_model": "vendor/exact", "turn_proof": "short"}},
+		{name: "duplicate tool", frame: map[string]any{"type": "begin", "mode": "live", "message": "hi", "root_source": "chatgpt_plan", "root_model": "vendor/exact", "turn_proof": strings.Repeat("X", 43), "client_tools": []string{"workspace_read", "workspace_read"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			starter := &clientInferenceFakeStarter{}
-			a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+			a, manager, background := newLiveClientInferenceTestAPI(t)
 			server := serveClientInference(t, a)
-			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
+			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
 			writeClientInferenceFrame(t, conn, tc.frame)
 			frame := readClientInferenceFrame(t, conn)
 			if frame["type"] != "error" || frame["code"] != "invalid_request" {
 				t.Fatalf("frame = %v, want invalid_request error", frame)
 			}
 			expectClientInferenceClosed(t, conn)
-			if len(starter.recorded()) != 0 {
+			if c, ok := manager.Get("cht_1"); ok && (c.TurnInProgress() || c.TurnID() != "") {
 				t.Fatal("invalid begin started a turn")
+			}
+			if len(background.models()) != 0 {
+				t.Fatalf("background provider models = %v, want none", background.models())
 			}
 		})
 	}
 }
 
-func TestClientInferenceModelValidationForProject(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	catalog := &stubModelCatalog{results: map[string]error{"vendor/exact": orchestrator.ErrUnknownModel}}
-	starter := &clientInferenceFakeStarter{}
-	a := newClientInferenceTestAPI(t, catalog, starter)
-	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "root_model": "vendor/exact"})
-	frame := readClientInferenceFrame(t, conn)
-	if frame["type"] != "error" || frame["code"] != "model_unavailable" {
-		t.Fatalf("frame = %v, want model_unavailable error", frame)
-	}
-	expectClientInferenceClosed(t, conn)
-	if len(starter.recorded()) != 0 {
-		t.Fatal("invalid project model started a turn")
-	}
-}
-
-func TestClientInferenceChatGPTPlanModelNotCatalogValidated(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
+func TestLiveClientInferenceModelNotCatalogValidated(t *testing.T) {
+	resolver := &selectionResolver{available: true}
 	catalog := &stubModelCatalog{err: orchestrator.ErrModelCatalogUnavailable}
-	starter := &clientInferenceFakeStarter{}
-	a := newClientInferenceTestAPI(t, catalog, starter)
+	a, manager, background, _ := newSelectionAPI(t, resolver, catalog)
+	a.authDB = simulatorTargetResolver{}
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "chatgpt_plan", "root_model": "device/model"})
-	frame := readClientInferenceFrame(t, conn)
-	if frame["type"] != "accepted" || frame["turn_id"] != "cmpl_sim_test" {
-		t.Fatalf("frame = %v, want accepted", frame)
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hi", "device/model"))
+	accepted := readClientInferenceFrame(t, conn)
+	if accepted["type"] != "accepted" || accepted["turn_id"] == "" {
+		t.Fatalf("frame = %v, want accepted", accepted)
+	}
+	turnID, _ := accepted["turn_id"].(string)
+	infer := readClientInferenceFrame(t, conn)
+	if infer["type"] != "infer" || infer["model"] != "device/model" {
+		t.Fatalf("infer = %v, want device/model", infer)
 	}
 	if catalog.callCount() != 0 {
-		t.Fatal("chatgpt_plan model was catalog validated")
-	}
-	calls := starter.recorded()
-	if len(calls) != 1 || calls[0].rootSource != "chatgpt_plan" || calls[0].rootModel != "device/model" || calls[0].message != "hi" {
-		t.Fatalf("starter calls = %+v", calls)
+		t.Fatal("live plan model was catalog validated")
 	}
 	writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
 	expectClientInferenceClosed(t, conn)
+	if c, ok := manager.Get("cht_1"); ok {
+		waitRelayTurnIdle(t, c, turnID)
+	}
+	if len(background.models()) != 0 {
+		t.Fatalf("background provider models = %v, want none", background.models())
+	}
 }
 
-func TestClientInferenceRoundTrip(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
+func TestClientInferenceProviderRoundTrip(t *testing.T) {
+	broker, client := newWireClientInferenceBroker(t)
+	provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
 	type streamResult struct {
 		response orchestrator.ProviderResponse
 		err      error
 		deltas   []string
 	}
 	resultCh := make(chan streamResult, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
+	tools := []orchestrator.Tool{{
+		Name:        "lookup",
+		Description: "Look up",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}, "required": []string{"q"}},
+	}}
+	go func() {
 		var deltas []string
-		response, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{
+		response, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{
 			{Role: "system", Content: "be brief"},
 			{Role: "user", Content: "hi"},
 			{Role: "assistant", ToolCalls: []orchestrator.ToolCall{{ID: "call_0", Name: "lookup", Arguments: `{"q":"a"}`}}},
 			{Role: "tool", Content: "prior result", ToolCallID: "call_0"},
-		}, []orchestrator.Tool{{
-			Name:        "lookup",
-			Description: "Look up",
-			Parameters:  map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}, "required": []string{"q"}},
-		}}, func(delta string) error {
+		}, tools, func(delta string) error {
 			deltas = append(deltas, delta)
 			return nil
 		})
 		resultCh <- streamResult{response: response, err: err, deltas: deltas}
-	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hello device", "root_source": "project", "root_model": "vendor/exact"})
-	accepted := readClientInferenceFrame(t, conn)
-	if accepted["type"] != "accepted" || accepted["turn_id"] != "cmpl_sim_test" {
-		t.Fatalf("first frame = %v, want accepted before infer", accepted)
-	}
-	infer := readClientInferenceFrame(t, conn)
+	}()
+	infer := readClientInferenceFrame(t, client)
 	if infer["type"] != "infer" {
-		t.Fatalf("second frame = %v, want infer", infer)
+		t.Fatalf("infer frame = %v, want infer", infer)
 	}
 	id, _ := infer["id"].(string)
 	if id == "" {
@@ -463,13 +428,17 @@ func TestClientInferenceRoundTrip(t *testing.T) {
 	if toolMessage["tool_call_id"] != "call_0" {
 		t.Fatalf("infer tool message = %v", toolMessage)
 	}
-	tools, _ := infer["tools"].([]any)
-	if len(tools) != 1 {
+	inferTools, _ := infer["tools"].([]any)
+	if len(inferTools) != 1 {
 		t.Fatalf("infer tools = %v", infer["tools"])
 	}
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "Hello "})
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "world"})
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "result", "id": id, "text": "Hello world", "tool_calls": []map[string]any{{"id": "call_1", "name": "lookup", "arguments": `{"q":"x"}`}}, "input_tokens": 10, "output_tokens": 5})
+	writeClientInferenceFrame(t, client, map[string]any{"type": "delta", "id": id, "delta": "Hello "})
+	writeClientInferenceFrame(t, client, map[string]any{"type": "delta", "id": id, "delta": "world"})
+	writeClientInferenceFrame(t, client, map[string]any{
+		"type": "result", "id": id, "text": "Hello world",
+		"tool_calls":   []map[string]any{{"id": "call_1", "name": "lookup", "arguments": `{"q":"x"}`}},
+		"input_tokens": 10, "output_tokens": 5,
+	})
 	var outcome streamResult
 	select {
 	case outcome = <-resultCh:
@@ -494,19 +463,11 @@ func TestClientInferenceRoundTrip(t *testing.T) {
 	if len(outcome.deltas) != 2 || outcome.deltas[0] != "Hello " || outcome.deltas[1] != "world" {
 		t.Fatalf("deltas = %v", outcome.deltas)
 	}
-	calls := starter.recorded()
-	if len(calls) != 1 || calls[0].message != "hello device" || calls[0].rootSource != "project" || calls[0].rootModel != "vendor/exact" {
-		t.Fatalf("starter calls = %+v", calls)
-	}
-	if identity, ok := auth.IdentityFromContext(calls[0].ctx); !ok || identity.ProjectID != testSimulatorProjectID {
-		t.Fatal("starter context missing initiating identity")
-	}
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-	expectClientInferenceClosed(t, conn)
+	writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+	expectClientInferenceClosed(t, client)
 }
 
 func TestClientInferenceClientErrorCodes(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
 	for _, tc := range []struct {
 		name     string
 		client   string
@@ -516,22 +477,16 @@ func TestClientInferenceClientErrorCodes(t *testing.T) {
 		{name: "unknown code rejected", client: "weird", wantCode: "invalid_request"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			starter := &clientInferenceFakeStarter{}
+			broker, client := newWireClientInferenceBroker(t)
+			provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
 			errCh := make(chan error, 1)
-			starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-				_, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
+			go func() {
+				_, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
 				errCh <- err
-			}
-			a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-			server := serveClientInference(t, a)
-			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-			if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-				t.Fatalf("frame = %v, want accepted", frame)
-			}
-			infer := readClientInferenceFrame(t, conn)
+			}()
+			infer := readClientInferenceFrame(t, client)
 			id, _ := infer["id"].(string)
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "error", "id": id, "code": tc.client})
+			writeClientInferenceFrame(t, client, map[string]any{"type": "error", "id": id, "code": tc.client})
 			var streamErr error
 			select {
 			case streamErr = <-errCh:
@@ -542,48 +497,43 @@ func TestClientInferenceClientErrorCodes(t *testing.T) {
 			if !errors.As(streamErr, &providerErr) || providerErr.Code != tc.wantCode {
 				t.Fatalf("stream error = %v, want code %s", streamErr, tc.wantCode)
 			}
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-			expectClientInferenceClosed(t, conn)
+			writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+			expectClientInferenceClosed(t, client)
 		})
 	}
 }
 
 func TestClientInferenceDuplicateTerminalDropped(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	errCh := make(chan error, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-		response, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
-		_ = response
-		errCh <- err
+	broker, client := newWireClientInferenceBroker(t)
+	provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
+	type outcome struct {
+		response orchestrator.ProviderResponse
+		err      error
 	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-		t.Fatalf("frame = %v, want accepted", frame)
-	}
-	infer := readClientInferenceFrame(t, conn)
+	resultCh := make(chan outcome, 1)
+	go func() {
+		response, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
+		resultCh <- outcome{response: response, err: err}
+	}()
+	infer := readClientInferenceFrame(t, client)
 	id, _ := infer["id"].(string)
 	result := map[string]any{"type": "result", "id": id, "text": "done", "tool_calls": []map[string]any{}, "input_tokens": 1, "output_tokens": 1}
-	writeClientInferenceFrame(t, conn, result)
-	writeClientInferenceFrame(t, conn, result)
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "late"})
+	writeClientInferenceFrame(t, client, result)
+	writeClientInferenceFrame(t, client, result)
+	writeClientInferenceFrame(t, client, map[string]any{"type": "delta", "id": id, "delta": "late"})
 	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("stream error: %v", err)
+	case got := <-resultCh:
+		if got.err != nil || got.response.Message.Content != "done" {
+			t.Fatalf("stream outcome = %+v, %v", got.response, got.err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("provider stream did not return")
 	}
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-	expectClientInferenceClosed(t, conn)
+	writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+	expectClientInferenceClosed(t, client)
 }
 
 func TestClientInferenceToolCallValidation(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
 	tools := []orchestrator.Tool{{
 		Name:        "lookup",
 		Description: "Look up",
@@ -591,29 +541,27 @@ func TestClientInferenceToolCallValidation(t *testing.T) {
 	}}
 	for _, tc := range []struct {
 		name string
-		call map[string]any
+		call clientInferenceToolCall
 	}{
-		{name: "unknown tool", call: map[string]any{"id": "call_1", "name": "other", "arguments": `{"q":"x"}`}},
-		{name: "schema violation", call: map[string]any{"id": "call_1", "name": "lookup", "arguments": `{}`}},
-		{name: "arguments not json", call: map[string]any{"id": "call_1", "name": "lookup", "arguments": "x"}},
+		{name: "unknown tool", call: clientInferenceToolCall{ID: "call_1", Name: "other", Arguments: `{"q":"x"}`}},
+		{name: "schema violation", call: clientInferenceToolCall{ID: "call_1", Name: "lookup", Arguments: `{}`}},
+		{name: "arguments not json", call: clientInferenceToolCall{ID: "call_1", Name: "lookup", Arguments: "x"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			starter := &clientInferenceFakeStarter{}
+			broker, client := newWireClientInferenceBroker(t)
+			provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
 			errCh := make(chan error, 1)
-			starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-				_, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, tools, nil)
+			go func() {
+				_, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, tools, nil)
 				errCh <- err
-			}
-			a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-			server := serveClientInference(t, a)
-			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-			if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-				t.Fatalf("frame = %v, want accepted", frame)
-			}
-			infer := readClientInferenceFrame(t, conn)
+			}()
+			infer := readClientInferenceFrame(t, client)
 			id, _ := infer["id"].(string)
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "result", "id": id, "text": "", "tool_calls": []map[string]any{tc.call}, "input_tokens": 1, "output_tokens": 1})
+			writeClientInferenceFrame(t, client, map[string]any{
+				"type": "result", "id": id, "text": "",
+				"tool_calls":   []map[string]any{{"id": tc.call.ID, "name": tc.call.Name, "arguments": tc.call.Arguments}},
+				"input_tokens": 1, "output_tokens": 1,
+			})
 			var streamErr error
 			select {
 			case streamErr = <-errCh:
@@ -624,30 +572,26 @@ func TestClientInferenceToolCallValidation(t *testing.T) {
 			if !errors.As(streamErr, &providerErr) || providerErr.Code != "malformed_response" {
 				t.Fatalf("stream error = %v, want malformed_response", streamErr)
 			}
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-			expectClientInferenceClosed(t, conn)
+			writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+			expectClientInferenceClosed(t, client)
 		})
 	}
 }
 
 func TestClientInferenceIncompleteResult(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
+	broker, client := newWireClientInferenceBroker(t)
+	provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
 	errCh := make(chan error, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-		_, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
+	go func() {
+		_, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
 		errCh <- err
-	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-		t.Fatalf("frame = %v, want accepted", frame)
-	}
-	infer := readClientInferenceFrame(t, conn)
+	}()
+	infer := readClientInferenceFrame(t, client)
 	id, _ := infer["id"].(string)
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "result", "id": id, "text": "", "tool_calls": []map[string]any{}, "input_tokens": 1, "output_tokens": 1})
+	writeClientInferenceFrame(t, client, map[string]any{
+		"type": "result", "id": id, "text": "", "tool_calls": []map[string]any{},
+		"input_tokens": 1, "output_tokens": 1,
+	})
 	var streamErr error
 	select {
 	case streamErr = <-errCh:
@@ -658,33 +602,25 @@ func TestClientInferenceIncompleteResult(t *testing.T) {
 	if !errors.As(streamErr, &providerErr) || providerErr.Code != "incomplete_response" {
 		t.Fatalf("stream error = %v, want incomplete_response", streamErr)
 	}
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-	expectClientInferenceClosed(t, conn)
+	writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+	expectClientInferenceClosed(t, client)
 }
 
 func TestClientInferenceCancelFrameOnContextCancel(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	cancelCh := make(chan context.CancelFunc, 1)
+	broker, client := newClientInferenceBrokerPair(t)
+	broker.openGate()
+	provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
+	callCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	errCh := make(chan error, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-		callCtx, cancel := context.WithCancel(ctx)
-		cancelCh <- cancel
+	go func() {
 		_, err := provider.ChatStream(callCtx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
 		errCh <- err
-	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-		t.Fatalf("frame = %v, want accepted", frame)
-	}
-	infer := readClientInferenceFrame(t, conn)
+	}()
+	infer := readClientInferenceFrame(t, client)
 	id, _ := infer["id"].(string)
-	cancel := <-cancelCh
 	cancel()
-	cancelFrame := readClientInferenceFrame(t, conn)
+	cancelFrame := readClientInferenceFrame(t, client)
 	if cancelFrame["type"] != "cancel" || cancelFrame["id"] != id {
 		t.Fatalf("frame = %v, want cancel for %s", cancelFrame, id)
 	}
@@ -696,62 +632,50 @@ func TestClientInferenceCancelFrameOnContextCancel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("provider stream did not return after cancel")
 	}
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "stop"})
-	expectClientInferenceClosed(t, conn)
 }
 
 func TestClientInferenceDisconnectCancelsTurnContext(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	errCh := make(chan error, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-		_, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
-		errCh <- err
-	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+	a, manager, background := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
-	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
-		t.Fatalf("frame = %v, want accepted", frame)
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hi", "vendor/exact"))
+	accepted := readClientInferenceFrame(t, conn)
+	turnID, _ := accepted["turn_id"].(string)
+	if accepted["type"] != "accepted" || turnID == "" {
+		t.Fatalf("frame = %v, want accepted", accepted)
 	}
 	if frame := readClientInferenceFrame(t, conn); frame["type"] != "infer" {
 		t.Fatalf("frame = %v, want infer", frame)
 	}
 	_ = conn.UnderlyingConn().Close()
-	select {
-	case err := <-errCh:
-		if !errors.Is(err, context.Canceled) {
-			var providerErr *clientInferenceProviderError
-			if !errors.As(err, &providerErr) || providerErr.Code != "client_unavailable" {
-				t.Fatalf("stream error = %v, want context.Canceled or client_unavailable", err)
-			}
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("provider stream did not return after disconnect")
+	c, ok := manager.Get("cht_1")
+	if !ok {
+		t.Fatal("chat not found")
 	}
-	calls := starter.recorded()
-	if len(calls) != 1 {
-		t.Fatalf("starter calls = %+v", calls)
+	waitRelayTurnIdle(t, c, turnID)
+	if len(background.models()) != 0 {
+		t.Fatalf("background provider models = %v, want none", background.models())
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for calls[0].ctx.Err() == nil && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+	terminal, ok := clientInferenceTerminalEvent(c, turnID)
+	if !ok {
+		t.Fatal("no terminal event after disconnect")
 	}
-	if calls[0].ctx.Err() == nil {
-		t.Fatal("turn context was not cancelled on disconnect")
+	if terminal.Type != orchestrator.EventTurnCancelled && terminal.Type != orchestrator.EventTurnFailed {
+		t.Fatalf("terminal event = %q, want cancelled or failed for accepted turn %s", terminal.Type, turnID)
 	}
 }
 
 func TestClientInferenceSecondBeginRejected(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, &clientInferenceFakeStarter{})
+	a, _, _ := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	begin := map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"}
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	begin := liveClientInferenceBeginFrame("hi", "vendor/exact")
 	writeClientInferenceFrame(t, conn, begin)
 	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
 		t.Fatalf("frame = %v, want accepted", frame)
+	}
+	if frame := readClientInferenceFrame(t, conn); frame["type"] != "infer" {
+		t.Fatalf("frame = %v, want infer", frame)
 	}
 	writeClientInferenceFrame(t, conn, begin)
 	frame := readClientInferenceFrame(t, conn)
@@ -762,19 +686,21 @@ func TestClientInferenceSecondBeginRejected(t *testing.T) {
 }
 
 func TestClientInferencePingKeepalive(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, &clientInferenceFakeStarter{})
+	a, _, _ := newLiveClientInferenceTestAPI(t)
 	a.clientInferencePingInterval = 20 * time.Millisecond
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
 	pings := make(chan struct{}, 4)
 	conn.SetPingHandler(func(message string) error {
 		pings <- struct{}{}
 		return conn.WriteControl(websocket.PongMessage, []byte(message), time.Now().Add(10*time.Second))
 	})
-	writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project"})
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hi", "vendor/exact"))
 	if frame := readClientInferenceFrame(t, conn); frame["type"] != "accepted" {
 		t.Fatalf("frame = %v, want accepted", frame)
+	}
+	if frame := readClientInferenceFrame(t, conn); frame["type"] != "infer" {
+		t.Fatalf("frame = %v, want infer", frame)
 	}
 	closed := make(chan struct{})
 	go func() {
@@ -796,26 +722,6 @@ func TestClientInferencePingKeepalive(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no ping received from server")
-	}
-}
-
-func TestDefaultClientInferenceStarterStartsTurnThroughRealChat(t *testing.T) {
-	_, manager, provider, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
-	c, err := manager.GetOrCreate(context.Background(), "prj_test", "wsp_1", "cht_1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"})
-	turnID, err := defaultClientInferenceStarter(ctx, c, "hi", "project", "vendor/exact", &clientInferenceProvider{broker: newClientInferenceBroker(nil), reauthorize: func(context.Context) error { return nil }})
-	if err != nil {
-		t.Fatalf("default starter error: %v", err)
-	}
-	if turnID == "" || turnID != c.TurnID() {
-		t.Fatalf("turn id = %q, chat turn id = %q", turnID, c.TurnID())
-	}
-	waitForTerminalCount(t, manager, 1)
-	if models := provider.models(); len(models) != 1 || models[0] != "vendor/exact" {
-		t.Fatalf("provider models = %v", models)
 	}
 }
 
@@ -890,36 +796,33 @@ func TestClientInferenceReservesTerminalFrame(t *testing.T) {
 			name = "too_many_deltas"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Setenv(clientInferenceSimulationEnv, "true")
+			broker, client := newWireClientInferenceBroker(t)
+			provider := &clientInferenceProvider{broker: broker, reauthorize: func(context.Context) error { return nil }}
 			type outcome struct {
 				text string
 				err  error
 			}
 			results := make(chan outcome, 1)
-			starter := &clientInferenceFakeStarter{run: func(ctx context.Context, provider orchestrator.StreamingProvider) {
-				response, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
+			go func() {
+				response, err := provider.ChatStream(context.Background(), "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
 				results <- outcome{text: response.Message.Content, err: err}
-			}}
-			a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
-			server := serveClientInference(t, a)
-			conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-			writeClientInferenceFrame(t, conn, map[string]any{"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project", "root_model": "vendor/exact"})
-			if accepted := readClientInferenceFrame(t, conn); accepted["type"] != "accepted" {
-				t.Fatalf("expected accepted, got %v", accepted)
-			}
-			infer := readClientInferenceFrame(t, conn)
+			}()
+			infer := readClientInferenceFrame(t, client)
 			id, ok := infer["id"].(string)
 			if infer["type"] != "infer" || !ok || id == "" {
 				t.Fatalf("expected infer frame, got %v", infer)
 			}
 			for i := 0; i < clientInferenceMaxFrames-1; i++ {
-				writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "x"})
+				writeClientInferenceFrame(t, client, map[string]any{"type": "delta", "id": id, "delta": "x"})
 			}
 			answer := strings.Repeat("x", clientInferenceMaxFrames-1)
 			if overflow {
-				writeClientInferenceFrame(t, conn, map[string]any{"type": "delta", "id": id, "delta": "x"})
+				writeClientInferenceFrame(t, client, map[string]any{"type": "delta", "id": id, "delta": "x"})
 			} else {
-				writeClientInferenceFrame(t, conn, map[string]any{"type": "result", "id": id, "text": answer, "input_tokens": 1, "output_tokens": 1})
+				writeClientInferenceFrame(t, client, map[string]any{
+					"type": "result", "id": id, "text": answer, "tool_calls": []map[string]any{},
+					"input_tokens": 1, "output_tokens": 1,
+				})
 			}
 			select {
 			case result := <-results:
@@ -933,6 +836,8 @@ func TestClientInferenceReservesTerminalFrame(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("provider stream did not complete")
 			}
+			writeClientInferenceFrame(t, client, map[string]any{"type": "stop"})
+			expectClientInferenceClosed(t, client)
 		})
 	}
 }

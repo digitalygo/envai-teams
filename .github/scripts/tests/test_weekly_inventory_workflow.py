@@ -9,7 +9,7 @@ import yaml
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "weekly-vulnerability-monitoring.yml"
+WORKFLOW_PATH = REPOSITORY_ROOT / ".github" / "workflows" / "weekly-vulnerability-scan-leg.yml"
 SCRIPTS_DIR = REPOSITORY_ROOT / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -139,7 +139,7 @@ class InventoryScanWiringTests(unittest.TestCase):
         script = inventory["run"]
         self.assertEqual(inventory["env"]["REFERENCE"], "${{ steps.resolve.outputs.reference }}")
         self.assertEqual(inventory["env"]["DIGEST"], "${{ steps.resolve.outputs.digest }}")
-        self.assertEqual(inventory["env"]["COMPONENT"], "${{ matrix.component }}")
+        self.assertEqual(inventory["env"]["COMPONENT"], "${{ inputs.component }}")
         self.assertIn("--platform linux/amd64", script)
         self.assertIn('"registry:$REFERENCE"', script)
         self.assertIn('--output "syft-json=$TEAMS_SCRATCH/reports/syft.json"', script)
@@ -280,27 +280,21 @@ class InventoryScanWiringTests(unittest.TestCase):
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertFalse(args_log.exists())
 
-    def test_inventory_report_stays_private_and_evaluator_binds_it(self):
+    def test_inventory_report_stays_job_local_and_evaluator_binds_it(self):
         text = workflow_text()
         workflow = yaml.safe_load(text)
         scan = workflow["jobs"]["scan"]
-        uploads = [
-            step for step in scan["steps"]
-            if "actions/upload-artifact@" in step.get("uses", "")
-        ]
-        self.assertEqual(len(uploads), 2)
-        for step in uploads:
-            self.assertNotIn("syft", step["with"]["path"])
-            self.assertNotIn("syft-cache", step["with"]["path"])
-        raw = next(step for step in uploads if step["with"]["name"].startswith("vulnerabilities-"))
-        self.assertEqual(
-            raw["if"],
-            "always() && github.event.repository.private && steps.scan.outcome == 'success'",
-        )
+        self.assertNotIn("actions/upload-artifact", text)
+        self.assertNotIn("actions/download-artifact", text)
+        self.assertNotIn("retention-days", text)
+        for step in scan["steps"]:
+            self.assertNotIn("upload-artifact", step.get("uses", ""))
+            self.assertNotIn("download-artifact", step.get("uses", ""))
         evaluate = next(step for step in scan["steps"] if step.get("id") == "evaluate")
         self.assertEqual(evaluate["env"]["DIGEST"], "${{ steps.resolve.outputs.digest }}")
         self.assertIn('--inventory-report "$TEAMS_SCRATCH/reports/syft.json"', evaluate["run"])
         self.assertIn('--inventory-digest "$DIGEST"', evaluate["run"])
+        self.assertIn('--result-output "$TEAMS_SCRATCH/reports/evaluation.json"', evaluate["run"])
         self.assertNotIn("continue-on-error", evaluate)
 
 
