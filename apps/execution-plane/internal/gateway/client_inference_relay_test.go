@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,9 +156,7 @@ func assertRelayRefusal(t *testing.T, name string, rec *httptest.ResponseRecorde
 }
 
 func TestRelayForbiddenIngressReturnsTypedConflict(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
 	a, mgr, bg, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
-	a.startClientInference = defaultClientInferenceStarter
 	release := make(chan struct{})
 	c, turnID, relay := startBlockingRelayTurn(t, mgr, release)
 	t.Cleanup(func() {
@@ -215,32 +215,30 @@ func TestWriteCronRemoteErrorMapsClientInferenceUnavailable(t *testing.T) {
 	}
 }
 
-func TestClientInferenceMismatchedTurnIDRejectedBeforeFrames(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a, mgr, _, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
+func TestLiveClientInferenceRejectsActiveTurnBeforeFrames(t *testing.T) {
+	a, mgr, bg, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
+	a.authDB = simulatorTargetResolver{}
 	release := make(chan struct{})
-	c, _, relay := startBlockingRelayTurnForProject(t, mgr, release, testSimulatorProjectID, testSimulatorKeyID)
+	c, turnID, relay := startBlockingRelayTurnForProject(t, mgr, release, testSimulatorProjectID, testSimulatorKeyID)
 	t.Cleanup(func() {
 		relay.releaseOnce()
-		if !c.TurnInProgress() {
-			return
+		if c.TurnInProgress() {
+			waitRelayTurnIdle(t, c, c.TurnID())
 		}
-		waitRelayTurnIdle(t, c, c.TurnID())
 	})
-	starter := &clientInferenceFakeStarter{turnID: "cmpl_wrong_turn"}
-	a.startClientInference = starter.start
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{
-		"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project",
-	})
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hi", "vendor/exact"))
 	frame := readClientInferenceFrame(t, conn)
 	if frame["type"] != "error" || frame["code"] != "session_unavailable" {
 		t.Fatalf("frame = %v, want session_unavailable before accepted/infer", frame)
 	}
 	expectClientInferenceClosed(t, conn)
-	if len(starter.recorded()) != 1 {
-		t.Fatalf("starter calls = %d, want 1", len(starter.recorded()))
+	if !c.TurnInProgress() || c.TurnID() != turnID {
+		t.Fatalf("active turn = %q active=%v, want unchanged %q active", c.TurnID(), c.TurnInProgress(), turnID)
+	}
+	if len(bg.models()) != 0 {
+		t.Fatalf("background provider models = %v, want none", bg.models())
 	}
 }
 
@@ -252,6 +250,10 @@ func expectClientInferenceClosedAllowCancel(t *testing.T, conn *websocket.Conn, 
 	for {
 		var frame map[string]any
 		if err := conn.ReadJSON(&frame); err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				t.Fatal("timed out waiting for connection close after cancel")
+			}
 			return
 		}
 		if frame["type"] == "cancel" && frame["id"] == id {
@@ -262,22 +264,15 @@ func expectClientInferenceClosedAllowCancel(t *testing.T, conn *websocket.Conn, 
 }
 
 func TestClientInferenceParentContextCloseDetaches(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	errCh := make(chan error, 1)
-	starter.run = func(ctx context.Context, provider orchestrator.StreamingProvider) {
-		_, err := provider.ChatStream(ctx, "vendor/exact", []orchestrator.Message{{Role: "user", Content: "hi"}}, nil, nil)
-		errCh <- err
-	}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+	t.Setenv("ENVAI_CLIENT_INFERENCE_RELAY_ENABLED", "true")
+	a, mgr, bg := newLiveClientInferenceTestAPI(t)
+	control := &simulatorReauthControl{}
 	var cancelMu sync.Mutex
 	var cancelParent context.CancelFunc
 	router := chi.NewRouter()
-	setClientInferenceSimulatorEnv(t)
-	a.authDB = simulatorTargetResolver{}
-	control := &simulatorReauthControl{}
-	router.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference", func(w http.ResponseWriter, r *http.Request) {
+	router.Get("/api/v1/atp/v3/chats/{chat_id}/client-inference-live", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
 		cancelMu.Lock()
 		cancelParent = cancel
 		cancelMu.Unlock()
@@ -286,21 +281,24 @@ func TestClientInferenceParentContextCloseDetaches(t *testing.T) {
 			t.Errorf("WithInternalIdentity: %v", err)
 			return
 		}
-		a.clientInferenceChat(w, r.WithContext(ctx))
+		a.clientInferenceLiveChat(w, r.WithContext(ctx))
 	})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{
-		"type": "begin", "mode": "simulation", "message": "hi", "root_source": "project",
-	})
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hi", "vendor/exact"))
 	accepted := readClientInferenceFrame(t, conn)
-	if accepted["type"] != "accepted" || accepted["turn_id"] != "cmpl_sim_test" {
-		t.Fatalf("accepted = %v, want exact turn receipt before infer", accepted)
+	turnID, _ := accepted["turn_id"].(string)
+	if accepted["type"] != "accepted" || turnID == "" {
+		t.Fatalf("accepted = %v, want accepted turn", accepted)
+	}
+	c, ok := mgr.Get("cht_1")
+	if !ok || c.TurnID() != turnID {
+		t.Fatalf("chat = %v, want turn %q", ok, turnID)
 	}
 	inferFrame := readClientInferenceFrame(t, conn)
 	if inferFrame["type"] != "infer" {
-		t.Fatalf("frame = %v, want infer after exact receipt", inferFrame)
+		t.Fatalf("frame = %v, want infer after accepted", inferFrame)
 	}
 	inferID, _ := inferFrame["id"].(string)
 	cancelMu.Lock()
@@ -310,37 +308,25 @@ func TestClientInferenceParentContextCloseDetaches(t *testing.T) {
 	}
 	cancelParent()
 	cancelMu.Unlock()
-	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("stream returned nil error after parent cancel")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("stream did not return after parent cancel")
-	}
 	expectClientInferenceClosedAllowCancel(t, conn, inferID)
-	calls := starter.recorded()
-	if len(calls) != 1 {
-		t.Fatalf("starter calls = %d, want 1", len(calls))
+	waitRelayTurnIdle(t, c, turnID)
+	terminal, ok := clientInferenceTerminalEvent(c, turnID)
+	if !ok {
+		t.Fatal("no terminal event after parent cancel")
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for calls[0].ctx.Err() == nil && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Millisecond)
+	if terminal.Type != orchestrator.EventTurnCancelled && terminal.Type != orchestrator.EventTurnFailed {
+		t.Fatalf("terminal event = %q, want cancelled or failed for accepted turn %s", terminal.Type, turnID)
 	}
-	if calls[0].ctx.Err() == nil {
-		t.Fatal("turn context was not cancelled on parent close")
+	if len(bg.models()) != 0 {
+		t.Fatalf("background provider models = %v, want none", bg.models())
 	}
 }
 
 func TestClientInferenceOrdinaryTerminalDetachesWithoutStop(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a, mgr, bg, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
-	a.startClientInference = defaultClientInferenceStarter
+	a, mgr, bg := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{
-		"type": "begin", "mode": "simulation", "message": "hello", "root_source": "chatgpt_plan", "root_model": "device/root-plan",
-	})
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hello", "device/root-plan"))
 	accepted := readClientInferenceFrame(t, conn)
 	if accepted["type"] != "accepted" {
 		t.Fatalf("accepted = %v, want accepted", accepted)
@@ -381,14 +367,10 @@ func TestClientInferenceOrdinaryTerminalDetachesWithoutStop(t *testing.T) {
 }
 
 func TestClientInferenceCancelDetachesAfterCancelledTerminal(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	a, mgr, bg, _ := newSelectionAPI(t, &selectionResolver{available: true}, &stubModelCatalog{})
-	a.startClientInference = defaultClientInferenceStarter
+	a, mgr, bg := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
-	writeClientInferenceFrame(t, conn, map[string]any{
-		"type": "begin", "mode": "simulation", "message": "hello", "root_source": "chatgpt_plan", "root_model": "device/root-plan",
-	})
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
+	writeClientInferenceFrame(t, conn, liveClientInferenceBeginFrame("hello", "device/root-plan"))
 	accepted := readClientInferenceFrame(t, conn)
 	if accepted["type"] != "accepted" {
 		t.Fatalf("accepted = %v, want accepted", accepted)
@@ -427,24 +409,23 @@ func TestClientInferenceCancelDetachesAfterCancelledTerminal(t *testing.T) {
 }
 
 func TestClientInferenceOversizedBeginFrameClosesWithoutTurn(t *testing.T) {
-	t.Setenv(clientInferenceSimulationEnv, "true")
-	starter := &clientInferenceFakeStarter{}
-	a := newClientInferenceTestAPI(t, &stubModelCatalog{}, starter)
+	a, mgr, bg := newLiveClientInferenceTestAPI(t)
 	server := serveClientInference(t, a)
-	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference")
+	conn := mustDialClientInference(t, server, "/api/v1/atp/v3/chats/cht_1/client-inference-live")
 	huge := strings.Repeat("x", clientInferenceMaxFrameBytes+256)
 	if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.WriteJSON(map[string]any{
-		"type": "begin", "mode": "simulation", "message": huge, "root_source": "project",
-	}); err != nil {
+	if err := conn.WriteJSON(liveClientInferenceBeginFrame(huge, "vendor/exact")); err != nil {
 		_ = conn.Close()
 	} else {
 		expectClientInferenceClosed(t, conn)
 	}
-	if len(starter.recorded()) != 0 {
+	if c, ok := mgr.Get("cht_1"); ok && (c.TurnInProgress() || c.TurnID() != "") {
 		t.Fatal("oversized begin started a turn")
+	}
+	if len(bg.models()) != 0 {
+		t.Fatalf("background provider models = %v, want none", bg.models())
 	}
 }
 

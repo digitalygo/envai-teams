@@ -34,7 +34,6 @@ type api struct {
 	piiService                  *pii.Service
 	clientToolSignerConfigured  bool
 	messageBodyLimit            int64
-	startClientInference        clientInferenceStarter
 	startLocalDelegation        localDelegationStarter
 	clientInferencePingInterval time.Duration
 }
@@ -863,13 +862,8 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 		capabilities.Features = append(capabilities.Features, "local_first_delegations")
 	}
 	if version == 3 {
-		if identity, ok := auth.IdentityFromContext(r.Context()); ok {
-			if liveClientInferenceEnabled() {
-				capabilities.Features = append(capabilities.Features, "client_inference_relay")
-			}
-			if config, configured := clientInferenceSimulatorConfig(); configured && identity.ProjectID == config.projectID {
-				capabilities.Features = append(capabilities.Features, "smidja_client_inference_simulation")
-			}
+		if _, ok := auth.IdentityFromContext(r.Context()); ok && liveClientInferenceEnabled() {
+			capabilities.Features = append(capabilities.Features, "client_inference_relay")
 		}
 	}
 	_ = json.NewEncoder(w).Encode(capabilities)
