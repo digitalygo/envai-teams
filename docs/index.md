@@ -65,7 +65,6 @@ Client SDK repositories are listed in [SDK integration](guides/sdk-integration.m
 - [envai-teams-models](https://github.com/digitalygo/envai-teams-models): public model catalog used by Envai Teams as its default catalog source; see [Models](reference/models.md).
 - [fake-filesystem-for-agents](https://github.com/digitalygo/fake-filesystem-for-agents): HTTP virtual filesystem used for durable workspace knowledge and configured managed Wiki; see [Workspace knowledge](guides/workspace-knowledge.md).
 - [envai-pii](https://github.com/digitalygo/envai-pii): experimental companion configured by local Compose. Its public default README still describes upstream Rizzo PII. Use it only for tests with synthetic data; see [Opt-in PII anonymization](guides/pii-anonymization.md).
-- [smidja](https://github.com/digitalygo/smidja): separate coding harness, not an Envai Teams dependency. Its source includes an Envai Teams adapter and an ATP v3 client inference relay, with no release or live deployment promise.
 
 ## Self-hosting and contributing
 
