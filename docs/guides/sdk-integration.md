@@ -13,6 +13,10 @@ Envai Teams has client SDKs for TypeScript, Python, Go, and PHP. You can also ca
 
 Check the selected SDK's README before installing. A published package or release archive can target an older contract than the current `alpha` branch. Pin a reviewed version or commit and follow that version's installation instructions; package availability and base URL configuration differ between SDKs.
 
+## Rust source preview
+
+[envai-teams-sdk-rust](https://github.com/digitalygo/envai-teams-sdk-rust) is a pre-release source preview and is not published on crates.io. Check the repository notes before evaluating it; it carries no claim of stable compatibility or feature parity with the four SDKs above.
+
 ## Prepare your integration
 
 1. Obtain your service origin and API key through [Hosted quickstart](../getting-started/hosted.md), or operate a deployment using [Self-hosted overview](../getting-started/self-hosted.md).
