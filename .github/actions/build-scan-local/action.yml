@@ -1,0 +1,166 @@
+name: Build and scan a local OCI image
+description: Export a single component to job-local OCI storage and scan its exact digest without registry writes
+inputs:
+  component:
+    required: true
+    description: Canonical release component
+  context:
+    required: true
+    description: Release source path
+  file:
+    required: true
+    description: Production Dockerfile path
+  target:
+    required: false
+    description: Optional Dockerfile target
+    default: ''
+  root:
+    required: true
+    description: Job-local OCI and evidence directory
+  builder:
+    required: true
+    description: Job-owned Docker Buildx builder
+  image-base:
+    required: true
+    description: Canonical GHCR final image base
+  version:
+    required: true
+    description: Normalized release version
+  release:
+    required: true
+    description: Published release tag
+  sha:
+    required: true
+    description: Exact release commit
+outputs:
+  digest:
+    description: Exact clean local image digest
+    value: ${{ steps.verified.outputs.digest }}
+  status:
+    description: Bounded component outcome
+    value: ${{ steps.status.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - name: Require local disk capacity and prepare isolated component paths
+      id: paths
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        case "$COMPONENT" in control-plane|execution-plane|edge|console) ;; *) exit 1 ;; esac
+        case "$ROOT" in "$RUNNER_TEMP"/envai-oci.*) ;; *) exit 1 ;; esac
+        test -d "$ROOT" && test ! -L "$ROOT"
+        docker_root="$(docker info --format '{{.DockerRootDir}}')"
+        df -h "$ROOT" "$docker_root"
+        for path in "$ROOT" "$docker_root"; do
+          available="$(df -Pk "$path" | awk 'END {print $4}')"
+          if ! [[ "$available" =~ ^[0-9]+$ ]] || [ "$available" -lt 6291456 ]; then
+            echo "::error::At least 6 GiB free disk is required before building $COMPONENT"
+            exit 1
+          fi
+        done
+        mkdir "$ROOT/$COMPONENT" "$ROOT/cache-$COMPONENT"
+        echo "layout=$ROOT/$COMPONENT" >> "$GITHUB_OUTPUT"
+        echo "cache=$ROOT/cache-$COMPONENT" >> "$GITHUB_OUTPUT"
+
+    - name: Build isolated OCI image
+      id: build
+      uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+      env:
+        DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        DOCKER_BUILD_SUMMARY: 'false'
+      with:
+        builder: ${{ inputs.builder }}
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        platforms: linux/amd64
+        provenance: false
+        sbom: false
+        build-args: |
+          VERSION=${{ inputs.version }}
+          REVISION=${{ inputs.sha }}
+          DIGITALYGO_CONTAINER_VERSION=${{ inputs.version }}
+        outputs: type=oci,dest=${{ steps.paths.outputs.layout }},tar=false,oci-mediatypes=true
+
+    - name: Verify local OCI digest
+      id: verified
+      shell: bash
+      env:
+        DIGEST: ${{ steps.build.outputs.digest }}
+        OCI_LAYOUT: ${{ steps.paths.outputs.layout }}
+      run: |
+        verified="$(python3 "$GITHUB_ACTION_PATH/../../scripts/docker-publish.py" verify-oci --layout "$OCI_LAYOUT" --digest "$DIGEST")"
+        echo "digest=$verified" >> "$GITHUB_OUTPUT"
+
+    - name: Scan secrets
+      id: secret
+      env:
+        TRIVY_IMAGE_CONFIG_SCANNERS: secret
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+      with:
+        version: v0.75.0
+        cache: 'false'
+        cache-dir: ${{ steps.paths.outputs.cache }}
+        scan-type: image
+        input: ${{ steps.paths.outputs.layout }}
+        scanners: secret
+        severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+        exit-code: '1'
+        format: table
+
+    - name: Write local-only clean evidence
+      id: evidence
+      shell: bash
+      env:
+        COMPONENT: ${{ inputs.component }}
+        ROOT: ${{ inputs.root }}
+        IMAGE_BASE: ${{ inputs.image-base }}
+        DIGEST: ${{ steps.verified.outputs.digest }}
+        RELEASE_TAG: ${{ inputs.release }}
+        COMMIT_SHA: ${{ inputs.sha }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../../scripts/docker-publish.py" write-evidence \
+          --component "$COMPONENT" --image "$IMAGE_BASE-$COMPONENT" --digest "$DIGEST" \
+          --release "$RELEASE_TAG" --sha "$COMMIT_SHA" --output "$ROOT/evidence-$COMPONENT.json"
+
+    - name: Prune only this job's Buildx intermediate cache
+      id: prune
+      if: always()
+      shell: bash
+      env:
+        BUILDER: ${{ inputs.builder }}
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        test -n "$BUILDER"
+        docker buildx prune --builder "$BUILDER" --all --force
+        df -h "$ROOT"
+
+
+    - name: Record bounded component status
+      id: status
+      if: always()
+      shell: bash
+      env:
+        PATHS_OUTCOME: ${{ steps.paths.outcome }}
+        BUILD_OUTCOME: ${{ steps.build.outcome }}
+        DIGEST_OUTCOME: ${{ steps.verified.outcome }}
+        SECRET_OUTCOME: ${{ steps.secret.outcome }}
+        EVIDENCE_OUTCOME: ${{ steps.evidence.outcome }}
+        PRUNE_OUTCOME: ${{ steps.prune.outcome }}
+      run: |
+        result=success
+        for stage in PATHS BUILD DIGEST SECRET EVIDENCE PRUNE; do
+          key="${stage}_OUTCOME"
+          case "${!key}" in
+            success) ;;
+            failure) result="failure:${stage,,}"; break ;;
+            cancelled) result=cancelled; break ;;
+            *) result=skipped; break ;;
+          esac
+        done
+        echo "result=$result" >> "$GITHUB_OUTPUT"

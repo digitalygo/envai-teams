@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS_DIR = REPOSITORY_ROOT / ".github" / "workflows"
+LOCAL_BUILD_ACTION = REPOSITORY_ROOT / ".github/actions/build-scan-local/action.yml"
 WORKFLOW_FILES = (
     "control-plane-ci.yml",
     "console-ci.yml",
@@ -26,7 +27,7 @@ PROTECTED_SECURITY_WORKFLOW_FILES = (
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
     "console-ci.yml": 1,
-    "docker-publish.yml": 5,
+    "docker-publish.yml": 4,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 2,
     "release.yml": 1,
@@ -35,7 +36,7 @@ RUNNER_LABEL_COUNTS = {
 SETUP_GO_BLOCK_COUNTS = {
     "control-plane-ci.yml": 0,
     "console-ci.yml": 0,
-    "docker-publish.yml": 2,
+    "docker-publish.yml": 1,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 0,
     "release.yml": 0,
@@ -59,17 +60,14 @@ PUBLISH_VULNERABILITY_SCAN_FORBIDDEN = (
 )
 SECRET_SCAN_REQUIRED = (
     "id: secret",
-    "TRIVY_USERNAME: ${{ github.actor }}",
-    "TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}",
-    "TRIVY_IMAGE_SRC: remote",
     "TRIVY_IMAGE_CONFIG_SCANNERS: secret",
     "scan-type: image",
-    "image-ref: ${{ steps.digest.outputs.reference }}",
+    "input: ${{ steps.paths.outputs.layout }}",
     "scanners: secret",
     "severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
     "format: table",
     "cache: 'false'",
-    "cache-dir: ${{ steps.trivy_cache.outputs.dir }}",
+    "cache-dir: ${{ steps.paths.outputs.cache }}",
 )
 
 
@@ -154,7 +152,7 @@ def scan_step_blocks(text: str) -> dict[str, str]:
     blocks: dict[str, str] = {}
     for name in ("Scan secrets",):
         match = re.search(
-            rf"      - name: {re.escape(name)}\n([\s\S]*?)(?=\n      - name: |\Z)",
+            rf"(?m)^ +(?:- name: {re.escape(name)})\n([\s\S]*?)(?=\n +- name: |\Z)",
             text,
         )
         if match is not None:
@@ -236,7 +234,7 @@ class TestRunnerLabels(unittest.TestCase):
             self.assertEqual([], runner_violations(path), name)
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"self-hosted|ci-contabo")
             total += len(runner_labels(read_workflow(name)))
-        self.assertEqual(17, total)
+        self.assertEqual(16, total)
 
     def test_no_workflow_uses_ubuntu_latest(self):
         for name in WORKFLOW_FILES + PROTECTED_SECURITY_WORKFLOW_FILES:
@@ -251,7 +249,7 @@ class TestSetupGoCache(unittest.TestCase):
     def test_setup_go_steps_are_confined_to_go_and_docker_jobs(self):
         counts = {name: len(setup_go_blocks(read_workflow(name))) for name in WORKFLOW_FILES}
         self.assertEqual(SETUP_GO_BLOCK_COUNTS, counts)
-        self.assertEqual(5, sum(counts.values()))
+        self.assertEqual(4, sum(counts.values()))
 
     def test_every_setup_go_step_declares_canonical_monorepo_cache(self):
         for name in WORKFLOW_FILES:
@@ -262,7 +260,7 @@ class TestSetupGoCache(unittest.TestCase):
 
     def test_docker_publish_crane_jobs_declare_canonical_cache(self):
         text = read_workflow("docker-publish.yml")
-        for job in ("build-scan", "promote"):
+        for job in ("promote",):
             blocks = setup_go_blocks(extract_job_block(text, job))
             self.assertEqual(1, len(blocks), job)
             self.assertIn(f"go-version-file: {GO_VERSION_FILE}", blocks[0], job)
@@ -292,7 +290,7 @@ class TestDebugUIContractGate(unittest.TestCase):
 class TestTrivyHardening(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflow_path = WORKFLOWS_DIR / "docker-publish.yml"
+        cls.workflow_path = LOCAL_BUILD_ACTION
         cls.workflow_text = cls.workflow_path.read_text(encoding="utf-8")
 
     def test_trivy_action_pins_are_full_approved_commit_sha(self):
@@ -309,25 +307,22 @@ class TestTrivyHardening(unittest.TestCase):
         self.assertEqual({"Scan secrets"}, set(scan_step_blocks(self.workflow_text)))
         for token in PUBLISH_VULNERABILITY_SCAN_FORBIDDEN:
             self.assertNotIn(token, self.workflow_text)
-        promote = extract_job_block(self.workflow_text, "promote")
-        self.assertIn("- build-scan", promote.split("    steps:", 1)[0])
+        promote = extract_job_block(read_workflow("docker-publish.yml"), "promote")
+        self.assertEqual(promote.count("uses: ./.publisher/.github/actions/build-scan-local"), 4)
+        self.assertIn("verify-local-set", promote)
 
     def test_trivy_cache_is_disabled_job_scoped_and_setup_is_not_skipped(self):
         self.assertNotIn("skip-setup-trivy:", self.workflow_text)
-        build_scan = extract_job_block(self.workflow_text, "build-scan")
-        self.assertIn("id: trivy_cache", build_scan)
-        self.assertIn('cache_dir="$(mktemp -d "$RUNNER_TEMP/trivy-scan.XXXXXXXX")"', build_scan)
-        self.assertIn('"$RUNNER_TEMP"/trivy-scan.*', build_scan)
+        self.assertIn('"$RUNNER_TEMP"/envai-oci.*', self.workflow_text)
+        self.assertIn('mkdir "$ROOT/$COMPONENT" "$ROOT/cache-$COMPONENT"', self.workflow_text)
         self.assertNotIn(".cache/trivy", self.workflow_text)
         self.assertNotIn("actions/cache", self.workflow_text)
         for name, block in scan_step_blocks(self.workflow_text).items():
             self.assertIn("cache: 'false'", block, name)
-            self.assertIn("cache-dir: ${{ steps.trivy_cache.outputs.dir }}", block, name)
-        self.assertIn("cache-from: type=gha,scope=docker-publish-${{ matrix.component }}", build_scan)
-        self.assertIn(
-            "cache-to: type=gha,scope=docker-publish-${{ matrix.component }},mode=max,ignore-error=true",
-            build_scan,
-        )
+            self.assertIn("cache-dir: ${{ steps.paths.outputs.cache }}", block, name)
+        self.assertNotIn("cache-from:", self.workflow_text)
+        self.assertNotIn("cache-to:", self.workflow_text)
+        self.assertIn("DOCKER_BUILD_RECORD_UPLOAD: 'false'", self.workflow_text)
 
     def test_weekly_trivy_scans_use_job_scoped_cache_without_scanner_cache_artifacts(self):
         name = "weekly-vulnerability-scan-leg.yml"
@@ -358,7 +353,7 @@ class TestDetectorRegressionProbes(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         target = Path(directory.name) / name
-        target.write_text(mutate(read_workflow(name)), encoding="utf-8")
+        target.write_text(mutate(LOCAL_BUILD_ACTION.read_text() if name == "local-build-action.yml" else read_workflow(name)), encoding="utf-8")
         self.assertNotIn(REPOSITORY_ROOT, target.resolve().parents)
         return target
 
@@ -381,10 +376,10 @@ class TestDetectorRegressionProbes(unittest.TestCase):
         self.assertTrue(any(GO_SUM_FILE in violation for violation in violations))
 
     def test_deprecated_pin_mutation_is_rejected(self):
-        baseline = WORKFLOWS_DIR / "docker-publish.yml"
+        baseline = LOCAL_BUILD_ACTION
         self.assertEqual([], trivy_pin_violations(baseline))
         target = self.make_temp_workflow(
-            "docker-publish.yml",
+            "local-build-action.yml",
             lambda text: text.replace(TRIVY_ACTION_PIN, DEPRECATED_TRIVY_PIN),
         )
         violations = trivy_pin_violations(target)
@@ -392,7 +387,7 @@ class TestDetectorRegressionProbes(unittest.TestCase):
 
     def test_exit_code_downgrade_mutation_is_rejected(self):
         target = self.make_temp_workflow(
-            "docker-publish.yml",
+            "local-build-action.yml",
             lambda text: text.replace("exit-code: '1'", "exit-code: '0'"),
         )
         violations = scan_gate_violations(target)
@@ -400,7 +395,7 @@ class TestDetectorRegressionProbes(unittest.TestCase):
 
     def test_cache_enable_mutation_is_rejected(self):
         target = self.make_temp_workflow(
-            "docker-publish.yml",
+            "local-build-action.yml",
             lambda text: text.replace("cache: 'false'", "cache: 'true'"),
         )
         violations = scan_gate_violations(target)
