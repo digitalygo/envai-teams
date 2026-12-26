@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
+import yaml
 from pathlib import Path
 
 WORKFLOW_PATH = Path(__file__).resolve().parent.parent.parent / "workflows" / "docker-publish.yml"
@@ -93,46 +94,34 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow_text = load_workflow_text()
-        cls.build_scan_block = extract_job_block(cls.workflow_text, "build-scan")
+        cls.local_action = yaml.safe_load((WORKFLOW_PATH.parent.parent / "actions/build-scan-local/action.yml").read_text())
+        cls.local_steps = cls.local_action["runs"]["steps"]
+        cls.local_text = (WORKFLOW_PATH.parent.parent / "actions/build-scan-local/action.yml").read_text()
         cls.promote_block = extract_job_block(cls.workflow_text, "promote")
         cls.dispatch_block = extract_job_block(cls.workflow_text, "dispatch")
         cls.notify_block = extract_job_block(cls.workflow_text, "notify")
 
-    def test_promote_checkout_precedes_evidence_download(self):
+    def test_promote_checkout_precedes_all_component_builds(self):
         steps = extract_steps(self.promote_block)
-        checkout_idx = None
-        first_download_idx = None
-        for idx, step in enumerate(steps):
-            if "actions/checkout@" in step and checkout_idx is None:
-                checkout_idx = idx
-            if "actions/download-artifact@" in step and first_download_idx is None:
-                first_download_idx = idx
-        self.assertIsNotNone(checkout_idx)
-        self.assertIsNotNone(first_download_idx)
-        self.assertLess(checkout_idx, first_download_idx)
+        checkouts = [i for i, step in enumerate(steps) if "actions/checkout@" in step]
+        builds = [i for i, step in enumerate(steps) if "uses: ./.publisher/.github/actions/build-scan-local" in step]
+        self.assertEqual(len(checkouts), 2)
+        self.assertEqual(len(builds), 4)
+        self.assertLess(checkouts[-1], builds[0])
 
-    def test_exact_named_evidence_downloads(self):
-        steps = extract_steps(self.promote_block)
-        downloaded_names: list[str] = []
-        for step in steps:
-            if "actions/download-artifact@" in step:
-                match = re.search(r"with:[\s\S]*?\bname:\s*([^\s\n]+)", step)
-                if match:
-                    downloaded_names.append(match.group(1))
-        self.assertEqual(
-            downloaded_names,
-            ["evidence-control-plane", "evidence-execution-plane", "evidence-edge", "evidence-console"],
-        )
+    def test_no_artifact_transport(self):
+        for text in (self.workflow_text, self.local_text):
+            self.assertNotIn("actions/download-artifact@", text)
+            self.assertNotIn("actions/upload-artifact@", text)
+        self.assertIn("write-evidence", self.local_text)
+        self.assertIn('$ROOT/evidence-$COMPONENT.json', self.local_text)
 
-    def test_promote_needs_full_build_scan(self):
-        needs_match = re.search(r"needs:\s*\n((?:\s+-\s+[^\n]+\n)+)", self.promote_block)
-        self.assertIsNotNone(needs_match)
-        needs_lines = needs_match.group(1)
-        self.assertIn("- build-scan", needs_lines)
-        self.assertIn("- validate", needs_lines)
-        fail_fast_match = re.search(r"fail-fast:\s*(false|true)", self.build_scan_block)
-        self.assertIsNotNone(fail_fast_match)
-        self.assertEqual(fail_fast_match.group(1), "false")
+    def test_promote_needs_full_local_build_scan(self):
+        self.assertIn("needs: validate", self.promote_block)
+        self.assertIn("group: docker-publish-promote-", self.promote_block)
+        self.assertIn("cancel-in-progress: false", self.promote_block)
+        self.assertIn("verify-local-set", self.promote_block)
+        self.assertIn("steps.scans_complete.outcome", self.promote_block)
 
     def test_no_promote_if_always(self):
         job_header = self.promote_block.split("    steps:")[0]
@@ -140,58 +129,63 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertNotIn("always()", job_header)
 
     def test_exporter_outputs_and_no_build_tags(self):
-        steps = extract_steps(self.build_scan_block)
-        build_step = None
-        for step in steps:
-            if "docker/build-push-action@" in step:
-                build_step = step
-                break
-        self.assertIsNotNone(build_step)
-        self.assertNotIn("tags:", build_step)
-        self.assertIn("push-by-digest=true", build_step)
-        self.assertIn("type=image", build_step)
+        build = next(step for step in self.local_steps if step.get("id") == "build")
+        self.assertNotIn("tags", build["with"])
+        self.assertIn("type=oci,dest=${{ steps.paths.outputs.layout }},tar=false", build["with"]["outputs"])
+        self.assertNotIn("push=true", build["with"]["outputs"])
+        self.assertNotIn("cache-to", build["with"])
+        self.assertNotIn("cache-from", build["with"])
+        self.assertEqual(build["env"]["DOCKER_BUILD_RECORD_UPLOAD"], "false")
+        self.assertEqual(build["env"]["DOCKER_BUILD_SUMMARY"], "false")
 
-    def test_status_capture_and_upload_always(self):
-        steps = extract_steps(self.build_scan_block)
-        step_ids: set[str] = set()
-        for step in steps:
-            match = re.search(r"id:\s*([a-zA-Z0-9_-]+)", step)
-            if match:
-                step_ids.add(match.group(1))
-        for expected_id in ("build", "digest", "secret", "evidence", "evidence_upload"):
-            self.assertIn(expected_id, step_ids)
-        self.assertNotIn("vuln", step_ids)
-        self.assertNotIn("Scan vulnerabilities", self.build_scan_block)
-        self.assertNotIn("scanners: vuln", self.build_scan_block)
+    def test_scans_local_digest_before_any_registry_upload(self):
+        names = [step["name"] for step in self.local_steps]
+        ordered = ["Require local disk capacity and prepare isolated component paths", "Build isolated OCI image",
+                   "Verify local OCI digest", "Scan secrets", "Write local-only clean evidence"]
+        self.assertEqual([names.index(name) for name in ordered], sorted(names.index(name) for name in ordered))
+        for step in self.local_steps[:5]:
+            self.assertNotIn("if", step)
+            self.assertNotIn("continue-on-error", step)
+        self.assertIn("input: ${{ steps.paths.outputs.layout }}", self.local_text)
+        self.assertNotIn("image-ref:", self.local_text)
+        self.assertNotIn("docker/login-action", self.local_text)
+        self.assertNotIn("crane push", self.local_text)
+        steps = extract_steps(self.promote_block)
+        positions = [next(i for i, v in enumerate(steps) if name in v) for name in
+                     ("Build and scan control-plane", "Build and scan execution-plane", "Build and scan edge", "Build and scan console",
+                      "Require all four clean local OCI layouts", "Log in to GHCR", "Promote scanned images")]
+        self.assertEqual(positions, sorted(positions))
+        for index in positions:
+            self.assertNotIn("if:", steps[index])
+            self.assertNotIn("continue-on-error", steps[index])
 
-        status_write_step = None
-        status_upload_step = None
-        for step in steps:
-            if "Write status artifact" in step:
-                status_write_step = step
-            if "Upload status artifact" in step:
-                status_upload_step = step
+    def test_helpers_are_from_trusted_workflow_revision(self):
+        self.assertIn("ref: ${{ github.workflow_sha }}", self.promote_block)
+        self.assertIn("path: .publisher", self.promote_block)
+        self.assertNotIn("python3 .github/scripts/docker-publish.py", self.promote_block)
+        self.assertIn(".publisher/.github/scripts/docker-publish.py promote", self.promote_block)
+        self.assertIn('$GITHUB_ACTION_PATH/../../scripts/docker-publish.py', self.local_text)
 
-        self.assertIsNotNone(status_write_step)
-        self.assertIsNotNone(status_upload_step)
-        self.assertIn("if: always()", status_write_step)
-        self.assertIn("if: always()", status_upload_step)
-        self.assertIn('"evidence_upload": "${{ steps.evidence_upload.outcome }}"', status_write_step)
-        self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", status_upload_step)
+    def test_bounded_status_and_job_owned_cache_only(self):
+        self.assertIn("id: status", self.local_text)
+        self.assertIn("if: always()", self.local_text)
+        self.assertIn("docker buildx prune --builder", self.local_text)
+        self.assertNotIn("docker system prune", self.local_text)
+        self.assertIn("6291456", self.local_text)
+        self.assertIn("steps.status.outputs.result", self.local_text)
+        self.assertNotIn("scanners: vuln", self.local_text)
+        for component in ("cp", "ep", "edge", "console"):
+            self.assertIn(f"steps.{component}.outputs.status", self.promote_block)
 
-    def test_build_scan_matrix_covers_exact_components(self):
-        matrix_match = re.search(r"matrix:\s*\n\s+include:\s*\n([\s\S]*?)\n    env:", self.build_scan_block)
-        self.assertIsNotNone(matrix_match)
-        matrix_text = matrix_match.group(1)
-        components = re.findall(r"- component:\s*([a-z0-9-]+)", matrix_text)
-        self.assertEqual(components, ["control-plane", "execution-plane", "edge", "console"])
-        self.assertIn("context: ./infra/edge", matrix_text)
-        self.assertIn("file: ./Dockerfile.edge", matrix_text)
-        self.assertIn("file: ./Dockerfile.control-plane", matrix_text)
-        self.assertIn("file: ./Dockerfile.execution-plane", matrix_text)
-        self.assertIn("context: ./apps/console", matrix_text)
-        self.assertIn("file: ./Dockerfile.console", matrix_text)
-        self.assertIn("target: console-runtime", matrix_text)
+    def test_sequential_build_covers_exact_components(self):
+        workflow = yaml.safe_load(self.workflow_text)
+        steps = workflow["jobs"]["promote"]["steps"]
+        components = [step["with"] for step in steps if step.get("uses") == "./.publisher/.github/actions/build-scan-local"]
+        self.assertEqual([c["component"] for c in components], ["control-plane", "execution-plane", "edge", "console"])
+        self.assertEqual([c["file"] for c in components], ["./Dockerfile.control-plane", "./Dockerfile.execution-plane", "./Dockerfile.edge", "./Dockerfile.console"])
+        self.assertEqual([c["context"] for c in components], ["./apps/control-plane", "./apps/execution-plane", "./infra/edge", "./apps/console"])
+        self.assertEqual(components[-1]["target"], "console-runtime")
+        self.assertTrue(all(c["root"] == "${{ steps.local.outputs.root }}" for c in components))
 
     def test_validate_requires_all_four_dockerfiles(self):
         validate_block = extract_job_block(self.workflow_text, "validate")
@@ -212,11 +206,10 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertIn("control_plane_reference:", outputs_part)
         self.assertIn("execution_plane_reference:", outputs_part)
 
-    def test_promote_passes_four_evidence_files(self):
-        self.assertIn(
-            "--evidence evidence/evidence-control-plane.json evidence/evidence-execution-plane.json evidence/evidence-edge.json evidence/evidence-console.json",
-            self.promote_block,
-        )
+    def test_promote_passes_four_local_evidence_files(self):
+        for component in ("control-plane", "execution-plane", "edge", "console"):
+            self.assertEqual(self.promote_block.count(f'"$OCI_ROOT/evidence-{component}.json"'), 2)
+        self.assertIn('--layout-root "$OCI_ROOT"', self.promote_block)
 
     def test_dispatch_needs_promote_and_post_failure_exits_nonzero(self):
         self.assertIn("needs: promote", self.dispatch_block)
@@ -251,50 +244,19 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
     def test_notify_always_and_includes_all_component_statuses(self):
         job_header = self.notify_block.split("    steps:")[0]
         self.assertIn("if: always()", job_header)
-        steps = extract_steps(self.notify_block)
-        downloaded_names: list[str] = []
-        for step in steps:
-            if "actions/download-artifact@" in step:
-                self.assertIn("continue-on-error: true", step)
-                self.assertIn("3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", step)
-                match = re.search(r"with:[\s\S]*?\bname:\s*([^\s\n]+)", step)
-                if match:
-                    downloaded_names.append(match.group(1))
-        self.assertEqual(
-            downloaded_names,
-            ["status-control-plane", "status-execution-plane", "status-edge", "status-console"],
-        )
-        notification_step = steps[-1]
+        self.assertNotIn("actions/download-artifact@", self.notify_block)
+        notification_step = extract_steps(self.notify_block)[-1]
         self.assertIn("for component in control-plane execution-plane edge console", notification_step)
-        self.assertIn('control-plane) component_ref="${CONTROL_PLANE_REF}"', notification_step)
-        self.assertIn('execution-plane) component_ref="${EXECUTION_PLANE_REF}"', notification_step)
-        self.assertIn('edge) component_ref="${EDGE_REF}"', notification_step)
-        self.assertIn('console) component_ref="${CONSOLE_REF}"', notification_step)
+        for name in ("CONTROL_PLANE", "EXECUTION_PLANE", "EDGE", "CONSOLE"):
+            self.assertIn(f'${{{name}_REF}}', notification_step)
+            self.assertIn(f'${{{name}_STATUS}}', notification_step)
         self.assertIn('${component}: ${component_status}', notification_step)
 
-    def test_notification_details_names_evidence_upload_failure(self):
-        steps = extract_steps(self.notify_block)
-        notification_step = steps[-1]
-        self.assertIn("failed_step=", notification_step)
-        import subprocess, json
-        sample_status = {
-            "component": "control-plane",
-            "status": "failure",
-            "build": "success",
-            "digest": "success",
-            "secret": "success",
-            "evidence": "success",
-            "evidence_upload": "failure",
-        }
-        proc = subprocess.run(
-            ["jq", "-r", 'to_entries[] | select(.key != "component" and .key != "status" and .value == "failure") | .key'],
-            input=json.dumps(sample_status),
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        failed_step = proc.stdout.strip()
-        self.assertEqual(failed_step, "evidence_upload")
+    def test_notification_details_names_local_evidence_failure(self):
+        notification_step = extract_steps(self.notify_block)[-1]
+        self.assertIn("failure:evidence", notification_step)
+        self.assertIn("failure:secret", notification_step)
+        self.assertIn('${component_outcome#failure:}', notification_step)
 
     def test_dispatch_source_values_come_only_from_promote_outputs_without_fallbacks(self):
         env_match = re.search(r"env:\s*\n((?:\s+[A-Z0-9_]+:\s*[^\n]+\n)+)", self.dispatch_block)
@@ -315,12 +277,10 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertIn('if [ -z "${RELEASE_TAG}" ] || [ -z "${COMMIT_SHA}" ]', steps[0])
         self.assertNotIn("CONSOLE_REF", steps[0])
 
-    def test_canonical_artifact_pins_and_timeout(self):
-        self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", self.workflow_text)
-        self.assertIn("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", self.workflow_text)
-        self.assertNotIn("actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1", self.workflow_text)
-        self.assertNotIn("actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16", self.workflow_text)
-        self.assertIn("timeout-minutes: 45", self.build_scan_block)
+    def test_no_artifacts_and_sequential_timeout(self):
+        self.assertNotIn("actions/upload-artifact@", self.workflow_text)
+        self.assertNotIn("actions/download-artifact@", self.workflow_text)
+        self.assertIn("timeout-minutes: 90", self.promote_block)
 
     def test_validate_checks_out_release_sha_or_manually_selected_tag(self):
         validate_block = extract_job_block(self.workflow_text, "validate")
@@ -358,12 +318,11 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertNotIn('echo "image=${image_base}"', resolve_step)
 
     def test_build_scan_wires_target_and_container_version_from_validated_version(self):
-        steps = extract_steps(self.build_scan_block)
-        build_step = next(step for step in steps if "docker/build-push-action@" in step)
-        self.assertIn("target: ${{ matrix.target }}", build_step)
-        self.assertIn("VERSION=${{ env.VERSION }}", build_step)
-        self.assertIn("REVISION=${{ env.COMMIT_SHA }}", build_step)
-        self.assertIn("DIGITALYGO_CONTAINER_VERSION=${{ env.VERSION }}", build_step)
+        build_step = next(step for step in self.local_steps if step.get("id") == "build")
+        self.assertEqual(build_step["with"]["target"], "${{ inputs.target }}")
+        self.assertIn("VERSION=${{ inputs.version }}", build_step["with"]["build-args"])
+        self.assertIn("REVISION=${{ inputs.sha }}", build_step["with"]["build-args"])
+        self.assertIn("DIGITALYGO_CONTAINER_VERSION=${{ inputs.version }}", build_step["with"]["build-args"])
 
     def test_all_shipped_dockerfiles_retain_container_version_and_labels(self):
         repo_root = WORKFLOW_PATH.parent.parent.parent
@@ -448,7 +407,7 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         for expected in (
             "digitalygo/envai-teams",
             ".github/workflows/docker-publish.yml",
-            "validate, build-scan, promote, dispatch, notify",
+            "validate, promote, dispatch, notify",
             "ubuntu-24.04",
             "2026-11-28",
             "console-runtime",
@@ -467,8 +426,7 @@ class TestKChatNotificationExecution(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.work_dir = Path(self.temp_dir.name)
-        self.status_dir = self.work_dir / "status"
-        self.status_dir.mkdir()
+
         self.requests: list[dict] = []
         self.response_status = 200
         test_case = self
@@ -501,11 +459,6 @@ class TestKChatNotificationExecution(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def write_status(self, component: str, payload: dict) -> None:
-        (self.status_dir / f"status-{component}.json").write_text(
-            json.dumps(payload), encoding="utf-8"
-        )
-
     def run_notify(self, overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = {
             "PATH": os.environ["PATH"],
@@ -522,6 +475,10 @@ class TestKChatNotificationExecution(unittest.TestCase):
             "EXECUTION_PLANE_REF": "",
             "EDGE_REF": "",
             "CONSOLE_REF": "",
+            "CONTROL_PLANE_STATUS": "success",
+            "EXECUTION_PLANE_STATUS": "success",
+            "EDGE_STATUS": "success",
+            "CONSOLE_STATUS": "success",
         }
         if overrides:
             env.update(overrides)
@@ -536,8 +493,6 @@ class TestKChatNotificationExecution(unittest.TestCase):
         )
 
     def test_success_chain_sends_literal_green_check_prefix_and_component_details(self):
-        for component in ("control-plane", "execution-plane", "edge", "console"):
-            self.write_status(component, {"component": component, "status": "success"})
         result = self.run_notify(
             {
                 "CONTROL_PLANE_REF": "ghcr.io/digitalygo/1-1-5-envai-aaas-control-plane@sha256:" + "a" * 64,
@@ -559,24 +514,15 @@ class TestKChatNotificationExecution(unittest.TestCase):
         self.assertIn("console: success (ghcr.io/digitalygo/1-1-5-envai-aaas-console@sha256:", text)
 
     def test_failed_chain_sends_literal_red_cross_prefix_and_failed_step_detail(self):
-        self.write_status(
-            "control-plane",
-            {
-                "component": "control-plane",
-                "status": "failure",
-                "build": "success",
-                "digest": "success",
-                "secret": "failure",
-                "evidence": "skipped",
-                "evidence_upload": "skipped",
-            },
-        )
-        self.write_status("edge", {"component": "edge", "status": "success"})
         result = self.run_notify(
             {
                 "BUILD_SCAN_RESULT": "failure",
-                "PROMOTE_RESULT": "skipped",
+                "PROMOTE_RESULT": "failure",
                 "DISPATCH_RESULT": "skipped",
+                "CONTROL_PLANE_STATUS": "failure:secret",
+                "EXECUTION_PLANE_STATUS": "skipped",
+                "EDGE_STATUS": "success",
+                "CONSOLE_STATUS": "skipped",
             }
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -588,7 +534,7 @@ class TestKChatNotificationExecution(unittest.TestCase):
             text,
         )
         self.assertIn("control-plane: failed (secret)", text)
-        self.assertIn("execution-plane: failed or missing", text)
+        self.assertIn("execution-plane: not run", text)
         self.assertIn("edge: success (scanned)", text)
 
     def test_missing_webhook_url_skips_without_failing(self):

@@ -640,7 +640,7 @@ class TestDevDockerPublishHelper(unittest.TestCase):
             output_path = root / "github-output.txt"
             stdout = io.StringIO()
             pushed = [f"{IMAGES[component]}:3.1.1-dev.4" for component in helper.EXPECTED_COMPONENTS]
-            with mock.patch.object(helper, "promote_images", return_value=pushed) as promote:
+            with mock.patch.object(helper, "prepare_local_promotion") as prepare, mock.patch.object(helper, "promote_images", return_value=pushed) as promote:
                 with contextlib.redirect_stdout(stdout):
                     status = helper.main(
                         [
@@ -649,6 +649,8 @@ class TestDevDockerPublishHelper(unittest.TestCase):
                             *evidence_paths,
                             "--expected-image-base",
                             BASE_IMAGE,
+                            "--layout-root",
+                            str(root),
                             "--release-tag",
                             RELEASE,
                             "--channel",
@@ -663,6 +665,8 @@ class TestDevDockerPublishHelper(unittest.TestCase):
                         ]
                     )
             self.assertEqual(status, 0)
+            self.assertEqual(prepare.call_args.kwargs["channel"], "dev")
+            self.assertEqual(prepare.call_args.kwargs["image_base"], BASE_IMAGE)
             kwargs = promote.call_args.kwargs
             self.assertEqual(kwargs["channel"], "dev")
             self.assertEqual(kwargs["release_tag"], RELEASE)
@@ -960,23 +964,19 @@ class TestDevDockerPublishWorkflow(unittest.TestCase):
 
     def test_stage_gates_and_same_four_ghcr_repositories_are_preserved(self):
         jobs = self.workflow["jobs"]
-        self.assertEqual(jobs["build-scan"]["needs"], "validate")
-        self.assertEqual(jobs["promote"]["needs"], ["validate", "build-scan"])
+        self.assertEqual(jobs["promote"]["needs"], "validate")
         self.assertEqual(jobs["dispatch"]["needs"], "promote")
-        self.assertEqual(jobs["notify"]["needs"], ["validate", "build-scan", "promote", "dispatch"])
+        self.assertEqual(jobs["notify"]["needs"], ["validate", "promote", "dispatch"])
         self.assertIn("always()", jobs["notify"]["if"])
-        components = [
-            entry["component"] for entry in jobs["build-scan"]["strategy"]["matrix"]["include"]
-        ]
+        components = [step["with"]["component"] for step in jobs["promote"]["steps"]
+                      if step.get("uses") == "./.publisher/.github/actions/build-scan-local"]
         self.assertEqual(components, list(helper.EXPECTED_COMPONENTS))
-        self.assertEqual(
-            jobs["build-scan"]["env"]["IMAGE"],
-            "${{ needs.validate.outputs.image_base }}-${{ matrix.component }}",
-        )
+        self.assertEqual(jobs["promote"]["env"]["IMAGE_BASE"], "${{ needs.validate.outputs.image_base }}")
         self.assertIn("image_base=\"ghcr.io/", self.resolve_script)
         self.assertNotIn("envai-teams-dev", self.workflow_text)
         self.assertIn("dev) pattern='^v[0-9]+\\.[0-9]+\\.[0-9]+-dev\\.[0-9]+$'", self.workflow_text)
-        build_steps = jobs["build-scan"]["steps"]
+        local_action = yaml.safe_load((Path(__file__).resolve().parents[2] / "actions/build-scan-local/action.yml").read_text())
+        build_steps = local_action["runs"]["steps"]
         self.assertNotIn("vuln", {step.get("id") for step in build_steps})
         self.assertFalse(any(step.get("name") == "Scan vulnerabilities" for step in build_steps))
         self.assertFalse(any(step.get("with", {}).get("scanners") == "vuln" for step in build_steps))
