@@ -1,0 +1,169 @@
+name: One-time private staging bootstrap
+
+on:
+  push:
+    branches:
+      - ci/private-staging-bootstrap
+
+permissions:
+  contents: read
+
+concurrency:
+  group: envai-teams-private-staging-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  bootstrap:
+    if: github.repository == 'digitalygo/envai-teams' && github.ref == 'refs/heads/ci/private-staging-bootstrap' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_BASE: ghcr.io/digitalygo/envai-teams
+      STAGING_IMAGE: ghcr.io/digitalygo/envai-teams-staging
+    steps:
+      - name: Check out approved bootstrap branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare harmless bootstrap input
+        id: fixture
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "$RUNNER_TEMP/staging-bootstrap.XXXXXXXX")"
+          mkdir "$fixture/context" "$fixture/layout" "$fixture/trivy"
+          printf '%s\n' 'Harmless Envai Teams private staging bootstrap; no application code.' > "$fixture/context/bootstrap.txt"
+          cat >"$fixture/context/Dockerfile" <<'DOCKERFILE'
+          FROM scratch
+          LABEL org.opencontainers.image.source="https://github.com/digitalygo/envai-teams"
+          COPY bootstrap.txt /bootstrap.txt
+          DOCKERFILE
+          echo "context=$fixture/context" >> "$GITHUB_OUTPUT"
+          echo "layout=$fixture/layout" >> "$GITHUB_OUTPUT"
+          echo "cache=$fixture/trivy" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e
+
+      - name: Build harmless local OCI fixture
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: ${{ steps.fixture.outputs.context }}
+          file: ${{ steps.fixture.outputs.context }}/Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=${{ steps.fixture.outputs.layout }},tar=false,oci-mediatypes=true
+
+      - name: Verify Buildx exact local manifest and every blob
+        id: digest
+        env:
+          OCI_LAYOUT: ${{ steps.fixture.outputs.layout }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          verified="$(python3 .github/scripts/docker-publish.py verify-oci --layout "$OCI_LAYOUT" --digest "$BUILT_DIGEST")"
+          echo "digest=$verified" >> "$GITHUB_OUTPUT"
+
+      - name: Scan harmless local image
+        env:
+          TRIVY_IMAGE_CONFIG_SCANNERS: secret
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          version: v0.75.0
+          cache: 'false'
+          cache-dir: ${{ steps.fixture.outputs.cache }}
+          scan-type: image
+          input: ${{ steps.fixture.outputs.layout }}
+          scanners: secret
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: '1'
+          format: table
+
+      - name: Install Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: apps/execution-plane/go.mod
+          cache-dependency-path: apps/execution-plane/go.sum
+
+      - name: Install exact pinned crane
+        run: |
+          go install github.com/google/go-containerregistry/cmd/crane@8a72a424fdecb4caa14f2d525e5d2503331442b5
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run local-only digest and secret-failure registry fixture
+        run: |
+          python3 .github/scripts/tests/private_staging_registry_fixture.py \
+            --crane "$(command -v crane)" --trivy "$(command -v trivy)"
+
+      - name: Require absent package or verify already-private package
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          response="$(mktemp "$RUNNER_TEMP/staging-metadata.XXXXXXXX")"
+          if gh api orgs/digitalygo/packages/container/envai-teams-staging >"$response"; then
+            python3 .github/scripts/docker-publish.py verify-private-staging --expected-image-base "$IMAGE_BASE"
+            echo "create=false" >> "$GITHUB_OUTPUT"
+          elif jq -e '(.status | tostring) == "404"' "$response" >/dev/null; then
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Existing staging package visibility could not be verified and absence was not established"
+            exit 1
+          fi
+
+      - name: Log in to GHCR for harmless bootstrap only
+        if: steps.package.outputs.create == 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create staging package using only the verified scanned harmless artifact
+        if: steps.package.outputs.create == 'true'
+        id: bootstrap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCI_LAYOUT: ${{ steps.fixture.outputs.layout }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/docker-publish.py verify-oci --layout "$OCI_LAYOUT" --digest "$DIGEST"
+          tag="bootstrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          pushed="$(crane push "$OCI_LAYOUT" "$STAGING_IMAGE:$tag")"
+          test "$pushed" = "$STAGING_IMAGE@$DIGEST"
+          test "$(crane digest "$STAGING_IMAGE:$tag")" = "$DIGEST"
+          python3 .github/scripts/docker-publish.py verify-digest --image "$STAGING_IMAGE" --digest "$DIGEST"
+          python3 .github/scripts/docker-publish.py verify-private-staging --expected-image-base "$IMAGE_BASE"
+
+      - name: Require anonymous pull denial for the exact bootstrap digest
+        if: steps.package.outputs.create == 'true'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          anonymous="$(mktemp -d "$RUNNER_TEMP/anonymous-registry.XXXXXXXX")"
+          if env -u GH_TOKEN -u GITHUB_TOKEN HOME="$anonymous" DOCKER_CONFIG="$anonymous" REGISTRY_AUTH_FILE="$anonymous/auth.json" \
+            crane manifest "$STAGING_IMAGE@$DIGEST" >/dev/null 2>"$anonymous/error"; then
+            echo "::error::Private staging digest was anonymously readable"
+            exit 1
+          fi
+          if ! grep -Eiq 'unauthorized|authentication required|denied|forbidden|401|403|404|manifest unknown' "$anonymous/error"; then
+            echo "::error::Anonymous pull did not produce an authorization/absence response"
+            exit 1
+          fi
+
+      - name: Verify staging remains linked and private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/docker-publish.py verify-private-staging --expected-image-base "$IMAGE_BASE"
