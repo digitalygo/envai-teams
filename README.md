@@ -4,7 +4,7 @@
 
 # Envai Teams
 
-[![Build & Publish](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish.yml)
+[![Build & Publish](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish-staged.yml/badge.svg)](https://github.com/digitalygo/envai-teams/actions/workflows/docker-publish-staged.yml)
 [![Control Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/control-plane-ci.yml?branch=alpha)
 [![Execution Plane CI](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/execution-plane-ci.yml?branch=alpha)
 [![Console CI](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml/badge.svg?branch=alpha)](https://github.com/digitalygo/envai-teams/actions/workflows/console-ci.yml?branch=alpha)
