@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 IMAGE_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]+)?/[a-z0-9]+(?:[._/-][a-z0-9]+)*$")
 PLATFORM = "linux/amd64"
+GHCR_BASE_RE = re.compile(r"^ghcr\.io/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9._-]*)\Z")
+IMAGE_MANIFEST_TYPES = (
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.oci.image.manifest.v1+json",
+)
 IMMUTABLE_PIN_RE = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|dev)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
 )
@@ -70,7 +77,7 @@ class BuildEvidence:
 
 
 def normalize_digest(value: str) -> str:
-    text = (value or "").strip()
+    text = value.strip() if isinstance(value, str) else ""
     match = DIGEST_RE.match(text)
     if match is None:
         raise DockerPublishError(f"digest {value!r} is not canonical sha256")
@@ -104,10 +111,7 @@ def verify_digest(check: DigestCheck, runner=None) -> DigestCheck:
         raise DockerPublishError("registry manifest is not valid json") from exc
     if not isinstance(parsed, dict):
         raise DockerPublishError("registry manifest is not a single image manifest")
-    if parsed.get("mediaType") not in (
-        "application/vnd.docker.distribution.manifest.v2+json",
-        "application/vnd.oci.image.manifest.v1+json",
-    ):
+    if parsed.get("mediaType") not in IMAGE_MANIFEST_TYPES:
         raise DockerPublishError("registry manifest is not a single-platform image")
     config = parsed.get("config")
     if not isinstance(config, dict) or not config.get("digest"):
@@ -119,6 +123,146 @@ def verify_digest(check: DigestCheck, runner=None) -> DigestCheck:
     if normalize_digest(remote) != check.digest:
         raise DockerPublishError("registry digest does not match build digest")
     return check
+
+
+def staging_coordinates(image_base: str) -> tuple[str, str, str]:
+    match = GHCR_BASE_RE.fullmatch(image_base or "")
+    if match is None:
+        raise DockerPublishError("expected image base must be an exact GHCR owner/repository")
+    owner, repository = match.groups()
+    return owner, repository, f"{image_base}-staging"
+
+
+def verify_private_staging(image_base: str, runner=None) -> str:
+    owner, repository, staged = staging_coordinates(image_base)
+    package = f"{repository}-staging"
+    cmd = runner or subprocess.run
+    try:
+        result = cmd(
+            ["gh", "api", f"orgs/{owner}/packages/container/{package}"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        raise DockerPublishError("cannot query staging package visibility") from exc
+    if result.returncode != 0:
+        raise DockerPublishError(f"staging package {staged} must already exist and be readable; visibility could not be verified")
+    try:
+        metadata = json.loads(result.stdout)
+        identity = metadata["owner"]["login"], metadata["name"], metadata["package_type"]
+        linked_repository = metadata["repository"]["full_name"]
+        visibility = metadata["visibility"]
+        package_id = metadata["id"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise DockerPublishError("staging package metadata is incomplete or invalid") from exc
+    if (
+        identity != (owner, package, "container") or linked_repository != f"{owner}/{repository}"
+        or visibility != "private" or type(package_id) is not int or package_id <= 0
+    ):
+        raise DockerPublishError(f"staging package {staged} is not the expected private repository-linked container package")
+    return staged
+
+
+def _read_json_object(path: Path) -> dict:
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise DockerPublishError(f"missing or non-regular OCI metadata: {path.name}")
+        raw = json.loads(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise DockerPublishError(f"cannot read OCI metadata: {path.name}") from exc
+    if not isinstance(raw, dict):
+        raise DockerPublishError(f"invalid OCI object: {path.name}")
+    return raw
+
+
+def _verify_blob(layout: Path, descriptor: dict) -> Path:
+    if not isinstance(descriptor, dict):
+        raise DockerPublishError("invalid OCI blob descriptor")
+    digest = normalize_digest(descriptor.get("digest"))
+    size = descriptor.get("size")
+    path = layout / "blobs" / "sha256" / digest.split(":")[1]
+    if type(size) is not int or size <= 0 or path.is_symlink() or not path.is_file():
+        raise DockerPublishError("invalid or missing OCI blob")
+    try:
+        if path.stat().st_size != size:
+            raise DockerPublishError("OCI blob size differs from the descriptor")
+        with path.open("rb") as handle:
+            actual = hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError as exc:
+        raise DockerPublishError("cannot read OCI blob") from exc
+    if f"sha256:{actual}" != digest:
+        raise DockerPublishError("OCI blob content differs from the descriptor")
+    return path
+
+
+def verify_oci_layout(layout_path: str, digest: str) -> str:
+    expected = normalize_digest(digest)
+    layout = Path(layout_path)
+    if layout.is_symlink() or not layout.is_dir() or any(
+        item.is_symlink() for item in (layout / "blobs", layout / "blobs" / "sha256")
+    ):
+        raise DockerPublishError("OCI layout is not a regular local directory")
+    if _read_json_object(layout / "oci-layout").get("imageLayoutVersion") != "1.0.0":
+        raise DockerPublishError("unsupported OCI layout version")
+    index = _read_json_object(layout / "index.json")
+    manifests = index.get("manifests")
+    if index.get("schemaVersion") != 2 or not isinstance(manifests, list) or len(manifests) != 1:
+        raise DockerPublishError("OCI layout must contain exactly one image manifest")
+    descriptor = manifests[0]
+    if not isinstance(descriptor, dict) or descriptor.get("mediaType") not in IMAGE_MANIFEST_TYPES:
+        raise DockerPublishError("OCI layout does not contain a single image manifest")
+    if normalize_digest(descriptor.get("digest")) != expected:
+        raise DockerPublishError("OCI manifest digest does not match the build digest")
+    manifest = _read_json_object(_verify_blob(layout, descriptor))
+    if manifest.get("schemaVersion") != 2 or manifest.get("mediaType") != descriptor["mediaType"]:
+        raise DockerPublishError("invalid OCI image manifest")
+    config = _read_json_object(_verify_blob(layout, manifest.get("config")))
+    if config.get("os") != "linux" or config.get("architecture") != "amd64":
+        raise DockerPublishError("OCI image does not target linux/amd64")
+    layers = manifest.get("layers")
+    if not isinstance(layers, list) or not layers:
+        raise DockerPublishError("OCI manifest has no layers")
+    for layer in layers:
+        _verify_blob(layout, layer)
+    return expected
+
+
+def stage_scanned_layout(*, image_base: str, layout: str, digest: str, runner=None) -> DigestCheck:
+    verified = verify_oci_layout(layout, digest)
+    staged = verify_private_staging(image_base, runner)
+    check = DigestCheck(staged, verified)
+    pushed = _run_crane(["push", layout, check.reference], runner)
+    if pushed != check.reference:
+        raise DockerPublishError("staging push did not return the exact scanned reference")
+    verify_digest(check, runner)
+    verify_private_staging(image_base, runner)
+    return check
+
+
+def prepare_staged_promotion(
+    by_component: dict[str, BuildEvidence],
+    *, image_base: str, release_tag: str, channel: str, short_sha: str,
+    sha: str, alias_eligible: bool, runner=None,
+) -> None:
+    validate_coordinates(release_tag=release_tag, channel=channel, sha=sha, short_sha=short_sha)
+    validated = validate_evidence_set(
+        list(by_component.values()), expected_image_base=image_base,
+        expected_release=release_tag, expected_sha=sha,
+    )
+    staged = verify_private_staging(image_base, runner)
+    destinations = [DigestCheck(validated[component].image, validated[component].digest) for component in EXPECTED_COMPONENTS]
+    sources = [DigestCheck(staged, destination.digest) for destination in destinations]
+    for source in sources:
+        verify_digest(source, runner)
+    plan = plan_promotion(
+        validated, release_tag=release_tag, channel=channel, short_sha=short_sha,
+        alias_eligible=alias_eligible,
+    )
+    preflight_immutable_pins([(check, target) for check, target in plan if _is_immutable_pin(target.tag)], runner=runner)
+    verify_private_staging(image_base, runner)
+    for source, destination in zip(sources, destinations):
+        _run_crane(["copy", source.reference, destination.reference], runner)
+    for destination in destinations:
+        verify_digest(destination, runner)
 
 
 def _is_immutable_pin(tag: str) -> bool:
@@ -495,6 +639,22 @@ def promote_images(
     return pushed
 
 
+def _private_staging_command(args: argparse.Namespace) -> int:
+    print(verify_private_staging(args.expected_image_base))
+    return 0
+
+
+def _oci_command(args: argparse.Namespace) -> int:
+    print(verify_oci_layout(args.layout, args.digest))
+    return 0
+
+
+def _stage_command(args: argparse.Namespace) -> int:
+    check = stage_scanned_layout(image_base=args.expected_image_base, layout=args.layout, digest=args.digest)
+    print(check.reference)
+    return 0
+
+
 def _digest_command(args: argparse.Namespace) -> int:
     check = parse_digest(args.digest, args.image)
     verify_digest(check)
@@ -528,6 +688,11 @@ def _promote_command(args: argparse.Namespace) -> int:
         expected_release=args.release_tag,
         expected_sha=args.sha,
     )
+    prepare_staged_promotion(
+        by_component, image_base=args.expected_image_base, release_tag=args.release_tag,
+        channel=args.channel, short_sha=args.short_sha, sha=args.sha,
+        alias_eligible=args.alias_eligible,
+    )
     pushed = promote_images(
         by_component,
         release_tag=args.release_tag,
@@ -545,6 +710,21 @@ def _promote_command(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="docker-publish.py", description="Docker publish scan gate helper")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    private = subparsers.add_parser("verify-private-staging", help="Require existing private GHCR staging")
+    private.add_argument("--expected-image-base", required=True)
+    private.set_defaults(handler=_private_staging_command)
+
+    oci = subparsers.add_parser("verify-oci", help="Verify exact local single-platform OCI layout")
+    oci.add_argument("--layout", required=True)
+    oci.add_argument("--digest", required=True)
+    oci.set_defaults(handler=_oci_command)
+
+    stage = subparsers.add_parser("stage-scanned-layout", help="Push a previously scanned local OCI digest to private staging")
+    stage.add_argument("--expected-image-base", required=True)
+    stage.add_argument("--layout", required=True)
+    stage.add_argument("--digest", required=True)
+    stage.set_defaults(handler=_stage_command)
 
     digest = subparsers.add_parser("verify-digest", help="Validate and verify a pushed by digest build")
     digest.add_argument("--image", required=True)

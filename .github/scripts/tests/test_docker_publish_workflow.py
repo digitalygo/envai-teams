@@ -148,8 +148,42 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
                 break
         self.assertIsNotNone(build_step)
         self.assertNotIn("tags:", build_step)
-        self.assertIn("push-by-digest=true", build_step)
-        self.assertIn("type=image", build_step)
+        self.assertIn("type=oci,dest=${{ steps.oci.outputs.dir }},tar=false", build_step)
+        self.assertNotIn("push=true", build_step)
+        self.assertNotIn("cache-to:", build_step)
+        self.assertIn("DOCKER_BUILD_RECORD_UPLOAD: 'false'", build_step)
+        self.assertIn("DOCKER_BUILD_SUMMARY: 'false'", build_step)
+
+    def test_scans_local_digest_before_any_registry_upload(self):
+        steps = extract_steps(self.build_scan_block)
+        by_name = {step.splitlines()[0].strip(): (i, step) for i, step in enumerate(steps)}
+        names = [
+            "Require existing private staging package", "Build isolated OCI image",
+            "Verify local OCI digest", "Scan secrets", "Log in to GHCR",
+            "Stage scanned digest in private GHCR package", "Write evidence artifact",
+            "Upload evidence artifact",
+        ]
+        positions = [by_name[f"- name: {name}"][0] for name in names]
+        self.assertEqual(positions, sorted(positions))
+        for name in names:
+            step = by_name[f"- name: {name}"][1]
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotIn("if:", step)
+        self.assertIn("input: ${{ steps.oci.outputs.dir }}", self.build_scan_block)
+        self.assertIn("DIGEST: ${{ steps.digest.outputs.digest }}", self.build_scan_block)
+        self.assertNotIn("image-ref:", self.build_scan_block)
+        self.assertNotIn("cache-to:", self.build_scan_block)
+        for step in steps:
+            if "actions/upload-artifact@" in step:
+                self.assertRegex(step, r"path: (?:evidence|status)-\$\{\{ matrix\.component \}\}\.json")
+
+    def test_helpers_are_from_trusted_workflow_revision(self):
+        for job in (self.build_scan_block, self.promote_block):
+            self.assertIn("ref: ${{ github.workflow_sha }}", job)
+            self.assertIn("path: .publisher", job)
+            self.assertNotIn("python3 .github/scripts/docker-publish.py", job)
+        self.assertIn(".publisher/.github/scripts/docker-publish.py promote", self.promote_block)
+
 
     def test_status_capture_and_upload_always(self):
         steps = extract_steps(self.build_scan_block)

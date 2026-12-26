@@ -640,7 +640,7 @@ class TestDevDockerPublishHelper(unittest.TestCase):
             output_path = root / "github-output.txt"
             stdout = io.StringIO()
             pushed = [f"{IMAGES[component]}:3.1.1-dev.4" for component in helper.EXPECTED_COMPONENTS]
-            with mock.patch.object(helper, "promote_images", return_value=pushed) as promote:
+            with mock.patch.object(helper, "prepare_staged_promotion") as prepare, mock.patch.object(helper, "promote_images", return_value=pushed) as promote:
                 with contextlib.redirect_stdout(stdout):
                     status = helper.main(
                         [
@@ -663,6 +663,8 @@ class TestDevDockerPublishHelper(unittest.TestCase):
                         ]
                     )
             self.assertEqual(status, 0)
+            self.assertEqual(prepare.call_args.kwargs["channel"], "dev")
+            self.assertEqual(prepare.call_args.kwargs["image_base"], BASE_IMAGE)
             kwargs = promote.call_args.kwargs
             self.assertEqual(kwargs["channel"], "dev")
             self.assertEqual(kwargs["release_tag"], RELEASE)

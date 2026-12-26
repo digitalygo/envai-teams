@@ -59,12 +59,9 @@ PUBLISH_VULNERABILITY_SCAN_FORBIDDEN = (
 )
 SECRET_SCAN_REQUIRED = (
     "id: secret",
-    "TRIVY_USERNAME: ${{ github.actor }}",
-    "TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}",
-    "TRIVY_IMAGE_SRC: remote",
     "TRIVY_IMAGE_CONFIG_SCANNERS: secret",
     "scan-type: image",
-    "image-ref: ${{ steps.digest.outputs.reference }}",
+    "input: ${{ steps.oci.outputs.dir }}",
     "scanners: secret",
     "severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
     "format: table",
@@ -324,10 +321,8 @@ class TestTrivyHardening(unittest.TestCase):
             self.assertIn("cache: 'false'", block, name)
             self.assertIn("cache-dir: ${{ steps.trivy_cache.outputs.dir }}", block, name)
         self.assertIn("cache-from: type=gha,scope=docker-publish-${{ matrix.component }}", build_scan)
-        self.assertIn(
-            "cache-to: type=gha,scope=docker-publish-${{ matrix.component }},mode=max,ignore-error=true",
-            build_scan,
-        )
+        self.assertNotIn("cache-to:", build_scan)
+        self.assertIn("DOCKER_BUILD_RECORD_UPLOAD: 'false'", build_scan)
 
     def test_weekly_trivy_scans_use_job_scoped_cache_without_scanner_cache_artifacts(self):
         name = "weekly-vulnerability-scan-leg.yml"

@@ -1123,7 +1123,7 @@ class TestCli(unittest.TestCase):
             )
 
             out = io.StringIO()
-            with mock.patch.object(
+            with mock.patch.object(helper, "prepare_staged_promotion") as prepare, mock.patch.object(
                 helper,
                 "promote_images",
                 return_value=[f"{CP_IMAGE}:1.2.3", f"{EP_IMAGE}:1.2.3", f"{EDGE_IMAGE}:1.2.3", f"{CONSOLE_IMAGE}:1.2.3"],
@@ -1143,6 +1143,7 @@ class TestCli(unittest.TestCase):
                         ]
                     )
             self.assertEqual(status, 0)
+            prepare.assert_called_once()
             self.assertIn(f"{CP_IMAGE}:1.2.3", out.getvalue())
             self.assertIn(f"{EP_IMAGE}:1.2.3", out.getvalue())
             self.assertIn(f"{EDGE_IMAGE}:1.2.3", out.getvalue())
