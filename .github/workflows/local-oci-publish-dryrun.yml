@@ -1,0 +1,127 @@
+name: One-time local OCI publication dry-run
+
+on:
+  push:
+    branches:
+      - ci/local-oci-publish-dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: envai-teams-local-oci-dryrun
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    if: github.repository == 'digitalygo/envai-teams' && github.ref == 'refs/heads/ci/local-oci-publish-dry-run' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: v3.1.3
+      VERSION: 3.1.3
+      COMMIT_SHA: 6606d0320b50273ad383a5824d2df5782c3286c1
+      IMAGE_BASE: ghcr.io/digitalygo/envai-teams
+    steps:
+      - name: Check out exact release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6606d0320b50273ad383a5824d2df5782c3286c1
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out publication helper at workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: .publisher
+
+      - name: Set up job-owned Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e
+
+      - name: Prepare isolated local OCI and evidence root
+        id: local
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/envai-oci.XXXXXXXX")"
+          chmod 700 "$root"
+          echo "root=$root" >> "$GITHUB_OUTPUT"
+
+      - name: Build and scan control-plane
+        id: cp
+        uses: ./.publisher/.github/actions/build-scan-local
+        with:
+          component: control-plane
+          context: ./apps/control-plane
+          file: ./Dockerfile.control-plane
+          root: ${{ steps.local.outputs.root }}
+          builder: ${{ steps.buildx.outputs.name }}
+          image-base: ${{ env.IMAGE_BASE }}
+          version: ${{ env.VERSION }}
+          release: ${{ env.RELEASE_TAG }}
+          sha: ${{ env.COMMIT_SHA }}
+
+      - name: Build and scan execution-plane
+        id: ep
+        uses: ./.publisher/.github/actions/build-scan-local
+        with:
+          component: execution-plane
+          context: ./apps/execution-plane
+          file: ./Dockerfile.execution-plane
+          root: ${{ steps.local.outputs.root }}
+          builder: ${{ steps.buildx.outputs.name }}
+          image-base: ${{ env.IMAGE_BASE }}
+          version: ${{ env.VERSION }}
+          release: ${{ env.RELEASE_TAG }}
+          sha: ${{ env.COMMIT_SHA }}
+
+      - name: Build and scan edge
+        id: edge
+        uses: ./.publisher/.github/actions/build-scan-local
+        with:
+          component: edge
+          context: ./infra/edge
+          file: ./Dockerfile.edge
+          root: ${{ steps.local.outputs.root }}
+          builder: ${{ steps.buildx.outputs.name }}
+          image-base: ${{ env.IMAGE_BASE }}
+          version: ${{ env.VERSION }}
+          release: ${{ env.RELEASE_TAG }}
+          sha: ${{ env.COMMIT_SHA }}
+
+      - name: Build and scan console
+        id: console
+        uses: ./.publisher/.github/actions/build-scan-local
+        with:
+          component: console
+          context: ./apps/console
+          file: ./Dockerfile.console
+          target: console-runtime
+          root: ${{ steps.local.outputs.root }}
+          builder: ${{ steps.buildx.outputs.name }}
+          image-base: ${{ env.IMAGE_BASE }}
+          version: ${{ env.VERSION }}
+          release: ${{ env.RELEASE_TAG }}
+          sha: ${{ env.COMMIT_SHA }}
+
+      - name: Require all four clean local OCI layouts before GHCR access
+        id: scans_complete
+        env:
+          OCI_ROOT: ${{ steps.local.outputs.root }}
+        run: |
+          python3 .publisher/.github/scripts/docker-publish.py verify-local-set \
+            --evidence "$OCI_ROOT/evidence-control-plane.json" "$OCI_ROOT/evidence-execution-plane.json" "$OCI_ROOT/evidence-edge.json" "$OCI_ROOT/evidence-console.json" \
+            --expected-image-base "$IMAGE_BASE" --layout-root "$OCI_ROOT" --release-tag "$RELEASE_TAG" --sha "$COMMIT_SHA"
+
+      - name: Report only local disk footprint
+        env:
+          OCI_ROOT: ${{ steps.local.outputs.root }}
+        run: |
+          du -sh "$OCI_ROOT/control-plane" "$OCI_ROOT/execution-plane" "$OCI_ROOT/edge" "$OCI_ROOT/console"
+          df -h "$OCI_ROOT"
+          echo "Dry run complete: four clean OCI layouts verified locally; no registry writes."
