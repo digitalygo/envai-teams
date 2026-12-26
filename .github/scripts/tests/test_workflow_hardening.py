@@ -14,7 +14,7 @@ LOCAL_BUILD_ACTION = REPOSITORY_ROOT / ".github/actions/build-scan-local/action.
 WORKFLOW_FILES = (
     "control-plane-ci.yml",
     "console-ci.yml",
-    "docker-publish.yml",
+    "docker-publish-staged.yml",
     "execution-plane-ci.yml",
     "release-automation-ci.yml",
     "release.yml",
@@ -27,7 +27,7 @@ PROTECTED_SECURITY_WORKFLOW_FILES = (
 RUNNER_LABEL_COUNTS = {
     "control-plane-ci.yml": 2,
     "console-ci.yml": 1,
-    "docker-publish.yml": 4,
+    "docker-publish-staged.yml": 4,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 2,
     "release.yml": 1,
@@ -36,7 +36,7 @@ RUNNER_LABEL_COUNTS = {
 SETUP_GO_BLOCK_COUNTS = {
     "control-plane-ci.yml": 0,
     "console-ci.yml": 0,
-    "docker-publish.yml": 1,
+    "docker-publish-staged.yml": 1,
     "execution-plane-ci.yml": 3,
     "release-automation-ci.yml": 0,
     "release.yml": 0,
@@ -259,7 +259,7 @@ class TestSetupGoCache(unittest.TestCase):
                 self.assertIn(f"cache-dependency-path: {GO_SUM_FILE}", block, name)
 
     def test_docker_publish_crane_jobs_declare_canonical_cache(self):
-        text = read_workflow("docker-publish.yml")
+        text = read_workflow("docker-publish-staged.yml")
         for job in ("promote",):
             blocks = setup_go_blocks(extract_job_block(text, job))
             self.assertEqual(1, len(blocks), job)
@@ -270,7 +270,7 @@ class TestSetupGoCache(unittest.TestCase):
         self.assertTrue((REPOSITORY_ROOT / GO_VERSION_FILE).is_file())
         self.assertTrue((REPOSITORY_ROOT / GO_SUM_FILE).is_file())
         self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "execution-plane-ci.yml").is_file())
-        self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "docker-publish.yml").is_file())
+        self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "docker-publish-staged.yml").is_file())
 
 
 class TestDebugUIContractGate(unittest.TestCase):
@@ -307,7 +307,7 @@ class TestTrivyHardening(unittest.TestCase):
         self.assertEqual({"Scan secrets"}, set(scan_step_blocks(self.workflow_text)))
         for token in PUBLISH_VULNERABILITY_SCAN_FORBIDDEN:
             self.assertNotIn(token, self.workflow_text)
-        promote = extract_job_block(read_workflow("docker-publish.yml"), "promote")
+        promote = extract_job_block(read_workflow("docker-publish-staged.yml"), "promote")
         self.assertEqual(promote.count("uses: ./.publisher/.github/actions/build-scan-local"), 4)
         self.assertIn("verify-local-set", promote)
 
@@ -366,10 +366,10 @@ class TestDetectorRegressionProbes(unittest.TestCase):
         self.assertTrue(any("ubuntu-latest" in violation for violation in violations))
 
     def test_missing_cache_path_mutation_is_rejected(self):
-        baseline = WORKFLOWS_DIR / "docker-publish.yml"
+        baseline = WORKFLOWS_DIR / "docker-publish-staged.yml"
         self.assertEqual([], setup_go_cache_violations(baseline))
         target = self.make_temp_workflow(
-            "docker-publish.yml",
+            "docker-publish-staged.yml",
             lambda text: text.replace(f"cache-dependency-path: {GO_SUM_FILE}\n", ""),
         )
         violations = setup_go_cache_violations(target)

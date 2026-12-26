@@ -1,4 +1,4 @@
-name: Docker publish
+name: Docker publish (scanned OCI)
 
 on:
   release:
@@ -33,6 +33,30 @@ jobs:
       sha: ${{ steps.verify.outputs.sha }}
       short_sha: ${{ steps.verify.outputs.short_sha }}
     steps:
+      - name: Require trusted recovery ref or matching release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+                echo "::error::Manual recovery must run from the updated main workflow"
+                exit 1
+              fi
+              ;;
+            release)
+              if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+                echo "::error::Release event ref does not match the published tag"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported publication event"
+              exit 1
+              ;;
+          esac
+
       - name: Resolve release coordinates
         id: resolve
         env:

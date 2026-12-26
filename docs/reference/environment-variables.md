@@ -667,14 +667,14 @@ Eseguibile `cmd/subagent-lab`, non fa parte del gateway di produzione. I test li
 
 ## Segreti CI (GitHub Actions)
 
-Segreti del repository letti da `docker-publish.yml`, `release.yml` e `trigger-build.yml`. Vivono nelle impostazioni GitHub, non in `.env` dell'applicazione né nel browser. Non vanno mai committati.
+Segreti del repository letti da `docker-publish-staged.yml`, `release.yml` e `trigger-build.yml`. Vivono nelle impostazioni GitHub, non in `.env` dell'applicazione né nel browser. Non vanno mai committati.
 
 | Segreto | Workflow | Uso |
 | --- | --- | --- |
 | `RELEASE_TOKEN` | `release.yml`, `trigger-build.yml` | Pubblicazione della release e push del commit di trigger. Se manca il workflow fallisce e non ripiega su `GITHUB_TOKEN` |
-| `SWARM_REPOSITORY_DISPATCH_TOKEN` | `docker-publish.yml` (job `dispatch`) | Dispatch verso il repository Swarm dopo la promozione |
-| `KCHAT_WEBHOOK_URL` | `docker-publish.yml` (job `notify`) | Webhook di notifica dell'esito |
-| `GITHUB_TOKEN` | `docker-publish.yml` | Token automatico di GitHub: login al registry, credenziali Trivy e `GH_TOKEN` (`github.token`) |
+| `SWARM_REPOSITORY_DISPATCH_TOKEN` | `docker-publish-staged.yml` (job `dispatch`) | Dispatch verso il repository Swarm dopo la promozione |
+| `KCHAT_WEBHOOK_URL` | `docker-publish-staged.yml` (job `notify`) | Webhook di notifica dell'esito |
+| `GITHUB_TOKEN` | `docker-publish-staged.yml` | Token automatico di GitHub: login al registry, credenziali Trivy e `GH_TOKEN` (`github.token`) |
 
 Variabili standard e calcolate dei workflow (`GITHUB_*`, `RUNNER_*`, `CI`, `GOFLAGS`, `COMPOSER_*`, `NODE_*` e valori intermedi dei job come `VERSION`, `IMAGE`, `DIGEST`, `RELEASE_TAG`) non sono manopole utente e non vengono catalogate.
 
