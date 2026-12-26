@@ -10,7 +10,7 @@ import unittest
 import yaml
 from pathlib import Path
 
-WORKFLOW_PATH = Path(__file__).resolve().parent.parent.parent / "workflows" / "docker-publish.yml"
+WORKFLOW_PATH = Path(__file__).resolve().parent.parent.parent / "workflows" / "docker-publish-staged.yml"
 CONTROL_PLANE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.control-plane"
 CONSOLE_DOCKERFILE_PATH = Path(__file__).resolve().parent.parent.parent.parent / "Dockerfile.console"
 CONSOLE_CADDY_GO_MOD_PATH = Path(__file__).resolve().parent.parent.parent.parent / "apps/console/caddy/go.mod"
@@ -100,6 +100,12 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         cls.promote_block = extract_job_block(cls.workflow_text, "promote")
         cls.dispatch_block = extract_job_block(cls.workflow_text, "dispatch")
         cls.notify_block = extract_job_block(cls.workflow_text, "notify")
+
+    def test_legacy_workflow_path_is_absent_and_recovery_uses_trusted_revision(self):
+        self.assertFalse((WORKFLOW_PATH.parent / "docker-publish.yml").exists())
+        self.assertIn("Require trusted recovery ref or matching release tag", self.workflow_text)
+        self.assertIn("ref: ${{ github.workflow_sha }}", self.promote_block)
+        self.assertIn("Require published GitHub release for manual recovery", self.workflow_text)
 
     def test_promote_checkout_precedes_all_component_builds(self):
         steps = extract_steps(self.promote_block)
@@ -313,7 +319,7 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         self.assertIn("image_base:", outputs_part)
         self.assertNotIn("image:", outputs_part)
         steps = extract_steps(validate_block)
-        resolve_step = steps[0]
+        resolve_step = next(step for step in steps if "id: resolve" in step)
         self.assertIn('echo "image_base=${image_base}"', resolve_step)
         self.assertNotIn('echo "image=${image_base}"', resolve_step)
 
@@ -406,7 +412,7 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         spec_text = ci_spec_path.read_text(encoding="utf-8")
         for expected in (
             "digitalygo/envai-teams",
-            ".github/workflows/docker-publish.yml",
+            ".github/workflows/docker-publish-staged.yml",
             "validate, promote, dispatch, notify",
             "ubuntu-24.04",
             "2026-11-28",

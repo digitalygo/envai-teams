@@ -681,10 +681,13 @@ class TestDevDockerPublishHelper(unittest.TestCase):
 class TestDevDockerPublishWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.workflow_text = read_workflow("docker-publish.yml")
+        cls.workflow_text = read_workflow("docker-publish-staged.yml")
         cls.workflow = yaml.safe_load(cls.workflow_text)
         validate_block = extract_job_block(cls.workflow_text, "validate")
         validate_steps = extract_steps(validate_block)
+        cls.trust_script = extract_step_run_script(
+            next(step for step in validate_steps if "Require trusted recovery ref or matching release tag" in step)
+        )
         cls.resolve_script = extract_step_run_script(
             next(step for step in validate_steps if "id: resolve" in step)
         )
@@ -744,6 +747,25 @@ class TestDevDockerPublishWorkflow(unittest.TestCase):
             timeout=10,
             check=False,
         )
+
+    def test_publication_event_ref_is_fail_closed(self):
+        for event, ref, expected in (
+            ("workflow_dispatch", "refs/heads/main", 0),
+            ("workflow_dispatch", "refs/heads/alpha", 1),
+            ("workflow_dispatch", "refs/tags/v3.1.3", 1),
+            ("workflow_dispatch", "refs/heads/ci/private-staging-bootstrap", 1),
+            ("release", "refs/tags/v3.1.3", 0),
+            ("release", "refs/tags/v3.1.2", 1),
+            ("release", "refs/heads/main", 1),
+            ("push", "refs/heads/main", 1),
+        ):
+            with self.subTest(event=event, ref=ref):
+                proc = self._run_step(self.trust_script, {
+                    "GITHUB_EVENT_NAME": event,
+                    "GITHUB_REF": ref,
+                    "RELEASE_TAG": "v3.1.3",
+                })
+                self.assertEqual(expected, proc.returncode, proc.stderr)
 
     def test_resolve_routes_all_channels_and_rejects_invalid_dev_tags(self):
         cases = (
