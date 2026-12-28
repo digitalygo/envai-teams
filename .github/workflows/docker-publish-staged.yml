@@ -204,6 +204,21 @@ jobs:
           persist-credentials: false
           path: .publisher
 
+      - name: Set up exact Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12.3'
+
+      - name: Verify Python runtime
+        run: |
+          command -v python3
+          actual="$(python3 -c 'import platform; print(platform.python_version())')"
+          echo "Python $actual"
+          test "$actual" = "3.12.3" || { echo "::error::Expected Python 3.12.3"; exit 1; }
+
+      - name: Install checksum-verified Trivy
+        run: bash .publisher/.github/scripts/install-release-trivy.sh
+
       - name: Set up job-owned Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e
@@ -288,6 +303,15 @@ jobs:
           go-version-file: apps/execution-plane/go.mod
           cache: false
           cache-dependency-path: apps/execution-plane/go.sum
+
+      - name: Verify Go runtime
+        working-directory: apps/execution-plane
+        run: |
+          command -v go
+          expected="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+          actual="$(GOTOOLCHAIN=local go env GOVERSION)"
+          echo "Go $actual (expected $expected)"
+          test "$actual" = "$expected" || { echo "::error::Unexpected Go runtime"; exit 1; }
 
       - name: Install crane binary
         run: |
@@ -485,7 +509,7 @@ jobs:
             esac
             case "${component_outcome}" in
               success) component_status="success (${component_ref:-scanned})" ;;
-              failure:paths|failure:build|failure:digest|failure:secret|failure:evidence|failure:prune) component_status="failed (${component_outcome#failure:})" ;;
+              failure:paths|failure:build|failure:digest|failure:secret|failure:secret-findings|failure:secret-operational|failure:evidence|failure:prune) component_status="failed (${component_outcome#failure:})" ;;
               failure) component_status="failed (build or scan)" ;;
               cancelled) component_status="cancelled" ;;
               *) component_status="not run" ;;

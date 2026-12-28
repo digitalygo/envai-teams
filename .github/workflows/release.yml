@@ -78,6 +78,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up exact Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.12.3'
+
+      - name: Verify Python runtime
+        run: |
+          command -v python3
+          actual="$(python3 -c 'import platform; print(platform.python_version())')"
+          echo "Python $actual"
+          test "$actual" = "3.12.3" || { echo "::error::Expected Python 3.12.3"; exit 1; }
+
       - name: Publish release
         id: publish
         env:

@@ -62,9 +62,8 @@ runs:
             exit 1
           fi
         done
-        mkdir "$ROOT/$COMPONENT" "$ROOT/cache-$COMPONENT"
+        mkdir "$ROOT/$COMPONENT"
         echo "layout=$ROOT/$COMPONENT" >> "$GITHUB_OUTPUT"
-        echo "cache=$ROOT/cache-$COMPONENT" >> "$GITHUB_OUTPUT"
 
     - name: Build isolated OCI image
       id: build
@@ -98,19 +97,23 @@ runs:
 
     - name: Scan secrets
       id: secret
+      shell: bash
       env:
-        TRIVY_IMAGE_CONFIG_SCANNERS: secret
-      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
-      with:
-        version: v0.75.0
-        cache: 'false'
-        cache-dir: ${{ steps.paths.outputs.cache }}
-        scan-type: image
-        input: ${{ steps.paths.outputs.layout }}
-        scanners: secret
-        severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-        exit-code: '1'
-        format: table
+        COMPONENT: ${{ inputs.component }}
+        OCI_ROOT: ${{ inputs.root }}
+        OCI_LAYOUT: ${{ steps.paths.outputs.layout }}
+        DIGEST: ${{ steps.verified.outputs.digest }}
+      run: |
+        result=0
+        python3 "$GITHUB_ACTION_PATH/../../scripts/docker-secret-scan.py" \
+          --component "$COMPONENT" --layout "$OCI_LAYOUT" --digest "$DIGEST" --scratch "$OCI_ROOT" || result=$?
+        case "$result" in
+          0) kind=clean ;;
+          1) kind=findings ;;
+          *) kind=operational ;;
+        esac
+        echo "kind=$kind" >> "$GITHUB_OUTPUT"
+        exit "$result"
 
     - name: Write local-only clean evidence
       id: evidence
@@ -150,6 +153,7 @@ runs:
         BUILD_OUTCOME: ${{ steps.build.outcome }}
         DIGEST_OUTCOME: ${{ steps.verified.outcome }}
         SECRET_OUTCOME: ${{ steps.secret.outcome }}
+        SECRET_KIND: ${{ steps.secret.outputs.kind }}
         EVIDENCE_OUTCOME: ${{ steps.evidence.outcome }}
         PRUNE_OUTCOME: ${{ steps.prune.outcome }}
       run: |
@@ -158,7 +162,14 @@ runs:
           key="${stage}_OUTCOME"
           case "${!key}" in
             success) ;;
-            failure) result="failure:${stage,,}"; break ;;
+            failure)
+              if [[ "$stage" == SECRET ]] && [[ "$SECRET_KIND" == findings || "$SECRET_KIND" == operational ]]; then
+                result="failure:secret-$SECRET_KIND"
+              else
+                result="failure:${stage,,}"
+              fi
+              break
+              ;;
             cancelled) result=cancelled; break ;;
             *) result=skipped; break ;;
           esac

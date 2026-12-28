@@ -1003,9 +1003,14 @@ class TestDevDockerPublishWorkflow(unittest.TestCase):
         self.assertFalse(any(step.get("name") == "Scan vulnerabilities" for step in build_steps))
         self.assertFalse(any(step.get("with", {}).get("scanners") == "vuln" for step in build_steps))
         secret = next(step for step in build_steps if step.get("id") == "secret")
-        self.assertEqual(secret["with"]["scanners"], "secret")
-        self.assertEqual(secret["with"]["severity"], "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL")
-        self.assertEqual(secret["with"]["exit-code"], "1")
+        self.assertIn("docker-secret-scan.py", secret["run"])
+        self.assertIn('exit "$result"', secret["run"])
+        self.assertNotIn("continue-on-error", secret)
+        scanner = (Path(__file__).resolve().parents[1] / "docker-secret-scan.py").read_text()
+        self.assertIn('"--scanners", "secret"', scanner)
+        self.assertIn('"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"', scanner)
+        self.assertIn('"--exit-code", str(FINDINGS_EXIT)', scanner)
+        self.assertIn('raise SecretFindings', scanner)
 
 
 class TestReleaseAndTriggerWorkflows(unittest.TestCase):
@@ -1030,6 +1035,8 @@ class TestReleaseAndTriggerWorkflows(unittest.TestCase):
                 "Require protected release ref",
                 "Preflight release token",
                 "Check out full history",
+                "Set up exact Python",
+                "Verify Python runtime",
                 "Publish release",
                 "Report release result",
             ],

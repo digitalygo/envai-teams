@@ -152,7 +152,8 @@ class TestDockerPublishWorkflowRegression(unittest.TestCase):
         for step in self.local_steps[:5]:
             self.assertNotIn("if", step)
             self.assertNotIn("continue-on-error", step)
-        self.assertIn("input: ${{ steps.paths.outputs.layout }}", self.local_text)
+        self.assertIn("OCI_LAYOUT: ${{ steps.paths.outputs.layout }}", self.local_text)
+        self.assertIn("docker-secret-scan.py", self.local_text)
         self.assertNotIn("image-ref:", self.local_text)
         self.assertNotIn("docker/login-action", self.local_text)
         self.assertNotIn("crane push", self.local_text)

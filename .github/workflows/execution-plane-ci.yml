@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 concurrency:
   group: execution-plane-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
@@ -32,6 +35,17 @@ jobs:
           go-version-file: apps/execution-plane/go.mod
           cache-dependency-path: apps/execution-plane/go.sum
 
+      - name: Verify Go runtime and dependencies
+        working-directory: apps/execution-plane
+        run: |
+          command -v go
+          expected="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+          actual="$(GOTOOLCHAIN=local go env GOVERSION)"
+          echo "Go $actual (expected $expected)"
+          test "$actual" = "$expected" || { echo "::error::Unexpected Go runtime"; exit 1; }
+          GOTOOLCHAIN=local go mod download
+          GOTOOLCHAIN=local go mod verify
+
       - name: Run tests with race detector
         run: go test -race ./...
 
@@ -52,6 +66,17 @@ jobs:
         with:
           go-version-file: apps/execution-plane/go.mod
           cache-dependency-path: apps/execution-plane/go.sum
+
+      - name: Verify Go runtime and dependencies
+        working-directory: apps/execution-plane
+        run: |
+          command -v go
+          expected="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+          actual="$(GOTOOLCHAIN=local go env GOVERSION)"
+          echo "Go $actual (expected $expected)"
+          test "$actual" = "$expected" || { echo "::error::Unexpected Go runtime"; exit 1; }
+          GOTOOLCHAIN=local go mod download
+          GOTOOLCHAIN=local go mod verify
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
@@ -76,11 +101,29 @@ jobs:
           go-version-file: apps/execution-plane/go.mod
           cache-dependency-path: apps/execution-plane/go.sum
 
+      - name: Verify Go runtime and dependencies
+        working-directory: apps/execution-plane
+        run: |
+          command -v go
+          expected="go$(awk '$1 == "go" {print $2; exit}' go.mod)"
+          actual="$(GOTOOLCHAIN=local go env GOVERSION)"
+          echo "Go $actual (expected $expected)"
+          test "$actual" = "$expected" || { echo "::error::Unexpected Go runtime"; exit 1; }
+          GOTOOLCHAIN=local go mod download
+          GOTOOLCHAIN=local go mod verify
+
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: '22'
+          node-version: '22.23.5'
           package-manager-cache: false
+
+      - name: Verify Node runtime
+        run: |
+          command -v node
+          actual="$(node --version)"
+          echo "Node $actual"
+          test "$actual" = "v22.23.5" || { echo "::error::Expected Node v22.23.5"; exit 1; }
 
       - name: Run debug UI tests
         run: node --test debug-ui/*.test.mjs

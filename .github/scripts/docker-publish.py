@@ -157,7 +157,7 @@ def _verify_blob(layout: Path, descriptor: dict) -> Path:
     return path
 
 
-def verify_oci_layout(layout_path: str, digest: str) -> str:
+def read_verified_oci(layout_path: str, digest: str) -> tuple[dict, dict]:
     expected = normalize_digest(digest)
     layout = Path(layout_path)
     if layout.is_symlink() or not layout.is_dir() or any(
@@ -186,7 +186,12 @@ def verify_oci_layout(layout_path: str, digest: str) -> str:
         raise DockerPublishError("OCI manifest has no layers")
     for layer in layers:
         _verify_blob(layout, layer)
-    return expected
+    return manifest, config
+
+
+def verify_oci_layout(layout_path: str, digest: str) -> str:
+    read_verified_oci(layout_path, digest)
+    return normalize_digest(digest)
 
 
 def verify_local_set(

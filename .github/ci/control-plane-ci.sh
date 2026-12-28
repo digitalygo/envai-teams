@@ -87,6 +87,11 @@ case "$command_name" in
     fi
     docker exec -i "$CI_CONTAINER_NAME" bash -e -o pipefail -s <<'PHP_GUARD'
 command -v php
+command -v composer
+if ! composer --no-ansi --version | grep -Eq '^Composer version 2\.10\.3( |$)'; then
+  printf 'CI requires Composer 2.10.3\n' >&2
+  exit 1
+fi
 php -r 'fwrite(STDOUT, "PHP_VERSION=" . PHP_VERSION . " MEMORY_LIMIT=" . ini_get("memory_limit") . PHP_EOL); exit(PHP_VERSION === "8.5.13" && ini_get("memory_limit") === "1G" ? 0 : 1);'
 if ! php_modules="$(php -m)"; then
   printf 'Failed to list PHP extensions\n' >&2

@@ -423,6 +423,12 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_php.chmod(0o755)
+            fake_composer = bin_dir / "composer"
+            fake_composer.write_text(
+                '#!/usr/bin/env bash\nprintf "Composer version %s\\n" "${FAKE_COMPOSER_VERSION:-2.10.3}"\n',
+                encoding="utf-8",
+            )
+            fake_composer.chmod(0o755)
             modules = "gd pdo_pgsql pgsql sqlite3 pdo_sqlite mbstring xml xmlreader dom zip bcmath sodium intl pcntl redis"
             base_env["FAKE_PHP_MODULES"] = modules
             good_php = subprocess.run(
@@ -435,6 +441,15 @@ class TestWikiRuntimeConfiguration(unittest.TestCase):
 
             calls = Path(base_env["RUNNER_TEMP"]) / "php-calls"
             self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["-m"])
+
+            bad_composer = subprocess.run(
+                ["bash", str(helper), "verify"],
+                env=dict(base_env, FAKE_COMPOSER_VERSION="2.10.2"),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_composer.returncode, 0)
+            self.assertIn("CI requires Composer 2.10.3", bad_composer.stderr)
 
             missing_dom = subprocess.run(
                 ["bash", str(helper), "verify"],

@@ -45,10 +45,11 @@ SETUP_GO_BLOCK_COUNTS = {
 PINNED_RUNNER = "ubuntu-24.04"
 GO_VERSION_FILE = "apps/execution-plane/go.mod"
 GO_SUM_FILE = "apps/execution-plane/go.sum"
-TRIVY_ACTION_PIN = "ed142fd0673e97e23eac54620cfb913e5ce36c25"
-DEPRECATED_TRIVY_PIN = "57a97c7e7821a5776cebc9bb87c984fa69cba8f1"
-TRIVY_CLI_VERSION = "v0.75.0"
-TRIVY_IGNORE_FILES = (".trivyignore", ".trivyignore.yaml", "trivy.yaml", "trivy.yml")
+TRIVY_INSTALLER = REPOSITORY_ROOT / ".github/scripts/install-release-trivy.sh"
+SECRET_SCANNER = REPOSITORY_ROOT / ".github/scripts/docker-secret-scan.py"
+TRIVY_ARCHIVE_SHA = "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
+TRIVY_CLI_VERSION = "0.75.0"
+TRIVY_IGNORE_FILES = (".trivyignore", ".trivyignore.yaml", "trivy.yaml", "trivy.yml", "trivy-secret.yaml")
 PUBLISH_VULNERABILITY_SCAN_FORBIDDEN = (
     "Scan vulnerabilities",
     "id: vuln",
@@ -60,15 +61,13 @@ PUBLISH_VULNERABILITY_SCAN_FORBIDDEN = (
 )
 SECRET_SCAN_REQUIRED = (
     "id: secret",
-    "TRIVY_IMAGE_CONFIG_SCANNERS: secret",
-    "scan-type: image",
-    "input: ${{ steps.paths.outputs.layout }}",
-    "scanners: secret",
-    "severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL",
-    "format: table",
-    "cache: 'false'",
-    "cache-dir: ${{ steps.paths.outputs.cache }}",
+    "DIGEST: ${{ steps.verified.outputs.digest }}",
+    "OCI_LAYOUT: ${{ steps.paths.outputs.layout }}",
+    'python3 "$GITHUB_ACTION_PATH/../../scripts/docker-secret-scan.py"',
+    '--component "$COMPONENT" --layout "$OCI_LAYOUT" --digest "$DIGEST" --scratch "$OCI_ROOT"',
+    'exit "$result"',
 )
+
 
 
 def read_workflow(name: str, directory: Path = WORKFLOWS_DIR) -> str:
@@ -130,22 +129,15 @@ def setup_go_cache_violations(path: Path) -> list[str]:
     return violations
 
 
-def trivy_references(text: str) -> list[str]:
-    return re.findall(r"aquasecurity/trivy-action@([^\s#]+)", text)
-
-
 def trivy_pin_violations(path: Path) -> list[str]:
     text = path.read_text(encoding="utf-8")
-    violations: list[str] = []
-    references = trivy_references(text)
-    if len(references) != 1:
-        violations.append(f"{path.name}: expected 1 trivy-action reference, found {len(references)}")
-    for reference in references:
-        if reference != TRIVY_ACTION_PIN:
-            violations.append(f"{path.name}: trivy-action pin {reference} is not the approved commit")
-    if DEPRECATED_TRIVY_PIN in text:
-        violations.append(f"{path.name}: deprecated trivy-action pin present")
-    return violations
+    required = (
+        "https://github.com/aquasecurity/trivy/releases/download/v0.75.0/trivy_0.75.0_Linux-64bit.tar.gz",
+        TRIVY_ARCHIVE_SHA,
+        "sha256sum --check",
+        "Version: 0.75.0",
+    )
+    return [f"{path.name}: missing pinned scanner identity/check {item}" for item in required if item not in text]
 
 
 def scan_step_blocks(text: str) -> dict[str, str]:
@@ -168,18 +160,12 @@ def scan_gate_violations(path: Path) -> list[str]:
     if block is None:
         violations.append(f"{path.name}: missing step Scan secrets")
     else:
-        if f"aquasecurity/trivy-action@{TRIVY_ACTION_PIN}" not in block:
-            violations.append(f"{path.name}: Scan secrets does not use the approved trivy-action commit")
         for token in SECRET_SCAN_REQUIRED:
             if token not in block:
                 violations.append(f"{path.name}: Scan secrets is missing {token}")
-        if re.findall(r"exit-code:\s*'([^']*)'", block) != ["1"]:
-            violations.append(f"{path.name}: Scan secrets does not fail with exit-code 1")
-        if f"version: {TRIVY_CLI_VERSION}" not in block:
-            violations.append(f"{path.name}: Scan secrets does not pin Trivy CLI {TRIVY_CLI_VERSION}")
         if "continue-on-error" in block or "if:" in block:
             violations.append(f"{path.name}: Scan secrets must run unconditionally and fail the job")
-    for token in PUBLISH_VULNERABILITY_SCAN_FORBIDDEN:
+    for token in (*PUBLISH_VULNERABILITY_SCAN_FORBIDDEN, "cache-to:", "cache-from:", "actions/upload-artifact", "aquasecurity/trivy-action@"):
         if token in text:
             violations.append(f"{path.name}: publish workflow must not contain vulnerability scan token {token}")
     return violations
@@ -273,12 +259,34 @@ class TestSetupGoCache(unittest.TestCase):
         self.assertTrue((REPOSITORY_ROOT / ".github" / "workflows" / "docker-publish-staged.yml").is_file())
 
 
+class TestExactRuntimePins(unittest.TestCase):
+    def test_service_versions_and_pinned_images(self):
+        text = read_workflow("control-plane-ci.yml")
+        self.assertRegex(text, r"postgres:18@sha256:[0-9a-f]{64}")
+        self.assertRegex(text, r"redis:8-alpine@sha256:[0-9a-f]{64}")
+        self.assertIn("Verify pinned CI service versions", text)
+        self.assertIn("18\\.7", text)
+        self.assertIn("8\\.12\\.2", text)
+        self.assertNotIn("restore-keys:", text)
+
+    def test_python_and_go_are_verified_before_execution(self):
+        for name in ("release.yml", "release-automation-ci.yml", "docker-publish-staged.yml",
+                     "weekly-vulnerability-monitoring.yml", "weekly-vulnerability-scan-leg.yml"):
+            text = read_workflow(name)
+            self.assertIn("actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405",text)
+            self.assertIn("python-version: '3.12.3'",text)
+            self.assertIn("platform.python_version()",text)
+        text=read_workflow("execution-plane-ci.yml")
+        self.assertEqual(text.count("go mod verify"),3)
+        self.assertEqual(text.count("GOTOOLCHAIN=local go env GOVERSION"),3)
+
+
 class TestDebugUIContractGate(unittest.TestCase):
     def test_real_proxy_gateway_contract_runs_with_both_toolchains(self):
         block = extract_job_block(read_workflow("execution-plane-ci.yml"), "debug-ui-contract")
         self.assertIn("persist-credentials: false", block)
         self.assertIn("uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38", block)
-        self.assertIn("node-version: '22'", block)
+        self.assertIn("node-version: '22.23.5'", block)
         self.assertIn("package-manager-cache: false", block)
         self.assertEqual(1, len(setup_go_blocks(block)))
         self.assertIn("run: node --test debug-ui/*.test.mjs", block)
@@ -293,14 +301,14 @@ class TestTrivyHardening(unittest.TestCase):
         cls.workflow_path = LOCAL_BUILD_ACTION
         cls.workflow_text = cls.workflow_path.read_text(encoding="utf-8")
 
-    def test_trivy_action_pins_are_full_approved_commit_sha(self):
-        self.assertEqual([], trivy_pin_violations(self.workflow_path))
-        self.assertEqual([TRIVY_ACTION_PIN], trivy_references(self.workflow_text))
-        self.assertRegex(TRIVY_ACTION_PIN, r"^[0-9a-f]{40}$")
-        self.assertNotIn(DEPRECATED_TRIVY_PIN, self.workflow_text)
+    def test_trivy_installer_pins_archive_hash_and_version(self):
+        self.assertEqual([], trivy_pin_violations(TRIVY_INSTALLER))
+        self.assertRegex(TRIVY_ARCHIVE_SHA, r"^[0-9a-f]{64}$")
+        self.assertIn("bash .publisher/.github/scripts/install-release-trivy.sh", read_workflow("docker-publish-staged.yml"))
+        self.assertIn("bash .github/scripts/install-release-trivy.sh", read_workflow("release-automation-ci.yml"))
 
-    def test_deprecated_trivy_action_pin_is_absent(self):
-        self.assertNotIn(f"trivy-action@{DEPRECATED_TRIVY_PIN}", self.workflow_text)
+    def test_legacy_trivy_action_is_absent(self):
+        self.assertNotIn("aquasecurity/trivy-action@", self.workflow_text)
 
     def test_scan_steps_keep_full_enforcement_gates(self):
         self.assertEqual([], scan_gate_violations(self.workflow_path))
@@ -311,15 +319,13 @@ class TestTrivyHardening(unittest.TestCase):
         self.assertEqual(promote.count("uses: ./.publisher/.github/actions/build-scan-local"), 4)
         self.assertIn("verify-local-set", promote)
 
-    def test_trivy_cache_is_disabled_job_scoped_and_setup_is_not_skipped(self):
-        self.assertNotIn("skip-setup-trivy:", self.workflow_text)
+    def test_trivy_scratch_is_job_scoped_without_external_cache_or_reports(self):
         self.assertIn('"$RUNNER_TEMP"/envai-oci.*', self.workflow_text)
-        self.assertIn('mkdir "$ROOT/$COMPONENT" "$ROOT/cache-$COMPONENT"', self.workflow_text)
-        self.assertNotIn(".cache/trivy", self.workflow_text)
+        self.assertIn('mkdir "$ROOT/$COMPONENT"', self.workflow_text)
         self.assertNotIn("actions/cache", self.workflow_text)
-        for name, block in scan_step_blocks(self.workflow_text).items():
-            self.assertIn("cache: 'false'", block, name)
-            self.assertIn("cache-dir: ${{ steps.paths.outputs.cache }}", block, name)
+        source = SECRET_SCANNER.read_text()
+        self.assertIn('tempfile.TemporaryDirectory(prefix="secret-scan-", dir=scratch_root)', source)
+        self.assertIn('shutil.rmtree(scratch)', source)
         self.assertNotIn("cache-from:", self.workflow_text)
         self.assertNotIn("cache-to:", self.workflow_text)
         self.assertIn("DOCKER_BUILD_RECORD_UPLOAD: 'false'", self.workflow_text)
@@ -375,31 +381,28 @@ class TestDetectorRegressionProbes(unittest.TestCase):
         violations = setup_go_cache_violations(target)
         self.assertTrue(any(GO_SUM_FILE in violation for violation in violations))
 
-    def test_deprecated_pin_mutation_is_rejected(self):
-        baseline = LOCAL_BUILD_ACTION
-        self.assertEqual([], trivy_pin_violations(baseline))
-        target = self.make_temp_workflow(
-            "local-build-action.yml",
-            lambda text: text.replace(TRIVY_ACTION_PIN, DEPRECATED_TRIVY_PIN),
-        )
-        violations = trivy_pin_violations(target)
-        self.assertTrue(any(DEPRECATED_TRIVY_PIN in violation for violation in violations))
+    def test_unverified_scanner_mutation_is_rejected(self):
+        self.assertEqual([], trivy_pin_violations(TRIVY_INSTALLER))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        target = Path(directory.name) / "installer.sh"
+        target.write_text(TRIVY_INSTALLER.read_text().replace(TRIVY_ARCHIVE_SHA, "0" * 64))
+        self.assertTrue(trivy_pin_violations(target))
 
     def test_exit_code_downgrade_mutation_is_rejected(self):
         target = self.make_temp_workflow(
             "local-build-action.yml",
-            lambda text: text.replace("exit-code: '1'", "exit-code: '0'"),
+            lambda text: text.replace('exit "$result"', "exit 0"),
         )
-        violations = scan_gate_violations(target)
-        self.assertTrue(any("exit-code 1" in violation for violation in violations))
+        self.assertTrue(any("exit" in violation for violation in scan_gate_violations(target)))
 
-    def test_cache_enable_mutation_is_rejected(self):
+    def test_external_cache_mutation_is_rejected(self):
         target = self.make_temp_workflow(
             "local-build-action.yml",
-            lambda text: text.replace("cache: 'false'", "cache: 'true'"),
+            lambda text: text.replace("provenance: false", "provenance: false\n        cache-to: type=gha"),
         )
-        violations = scan_gate_violations(target)
-        self.assertTrue(any("cache: 'false'" in violation for violation in violations))
+        self.assertTrue(any("cache-to:" in violation for violation in scan_gate_violations(target)))
+
 
 class TestWeeklyReporterWorkflow(unittest.TestCase):
     @classmethod
