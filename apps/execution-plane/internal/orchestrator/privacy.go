@@ -233,10 +233,12 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			rejection.detail = detail
 			return Message{}, rejection, err
 		}
-	} else if detail, err = validateSchemaTextDetailed(ctx, turn, message.ToolCallID); err != nil {
-		rejection.field = "tool_call_id"
-		rejection.detail = detail
-		return Message{}, rejection, err
+	} else if message.Role != "tool" || !message.clientCorrelation.valid(turn, message.ToolCallID) {
+		if detail, err = validateSchemaTextDetailed(ctx, turn, message.ToolCallID); err != nil {
+			rejection.field = "tool_call_id"
+			rejection.detail = detail
+			return Message{}, rejection, err
+		}
 	}
 	message.Content = content
 	message.ToolCalls = append([]ToolCall(nil), message.ToolCalls...)
@@ -259,10 +261,12 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 				return Message{}, rejection, err
 			}
 		} else {
-			if detail, err = validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
-				rejection.field = "tool_call_id"
-				rejection.detail = detail
-				return Message{}, rejection, err
+			if !call.clientCorrelation.valid(turn, call.ID) || call.clientCorrelation.toolName != call.Name {
+				if detail, err = validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
+					rejection.field = "tool_call_id"
+					rejection.detail = detail
+					return Message{}, rejection, err
+				}
 			}
 			if detail, err = validateSchemaTextDetailed(ctx, turn, call.Name); err != nil {
 				rejection.field = "tool_call_name"
@@ -392,6 +396,21 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			}
 			call.ID = correlation
 			call.wikiCorrelationID = correlation
+			validatedCalls[index] = call
+		} else if turn != nil && isOfferedClientTool(call.Name, offeredTools) {
+			if strings.TrimSpace(call.ID) == "" {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			}
+			correlation, err := mintApprovedCorrelationToken()
+			if err != nil {
+				rejection.field = "tool_call_id"
+				rejection.detail = "malformed_tool_call_id"
+				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			}
+			call.ID = correlation
+			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
 			validatedCalls[index] = call
 		}
 	}
@@ -1112,6 +1131,9 @@ func approvedResultProvenanceValid(ctx context.Context, turn *pii.Turn, message 
 
 func approvedToolResultMessage(call ToolCall, content string) Message {
 	message := Message{Role: "tool", Content: content, ToolCallID: call.ID}
+	if call.clientCorrelation != nil && call.clientCorrelation.correlationID == call.ID && call.clientCorrelation.toolName == call.Name {
+		message.clientCorrelation = call.clientCorrelation
+	}
 	if call.wikiCorrelationID != "" && call.wikiCorrelationID == call.ID && isReadOnlyWikiTool(call.Name) {
 		message.wikiCorrelationID = call.ID
 	}

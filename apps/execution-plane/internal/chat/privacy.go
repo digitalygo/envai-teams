@@ -499,6 +499,10 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 }
 
 func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.Message) ([]orchestrator.Message, error) {
+	history, err := orchestrator.RekeyProtectedHistoryCorrelations(turn, history)
+	if err != nil {
+		return nil, err
+	}
 	protected := make([]orchestrator.Message, len(history))
 	for index, message := range history {
 		protectedMessage, err := orchestrator.ProtectMessage(ctx, turn, message)

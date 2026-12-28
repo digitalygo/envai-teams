@@ -260,8 +260,15 @@ func TestUnapprovedProposalPreservedAndDispatchStillProtected(t *testing.T) {
 				t.Fatalf("provider response=%+v err=%v", response.Message, err)
 			}
 			call := response.Message.ToolCalls[0]
-			if call.approvedMark != nil || call.ID != protocolCallIDOne || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
+			if call.approvedMark != nil || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
 				t.Fatalf("unapproved provider proposal changed or elevated: %+v", call)
+			}
+			if isOfferedClientTool(call.Name, tc.offered) {
+				if call.ID == protocolCallIDOne || call.clientCorrelation == nil || !call.clientCorrelation.valid(turn, call.ID) {
+					t.Fatal("offered client correlation was not safely re-keyed")
+				}
+			} else if call.ID != protocolCallIDOne || call.clientCorrelation != nil {
+				t.Fatal("unoffered client ID changed")
 			}
 			assertNotAnalyzed(t, analyzer, protocolCallIDOne, "Din Din")
 			if _, err := protectExternalToolCall(ctx, turn, call); !errors.Is(err, ErrPrivacyBoundary) {
