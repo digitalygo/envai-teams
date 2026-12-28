@@ -91,10 +91,11 @@ func (m Member) CapabilityHint() string {
 }
 
 type TeamDefinition struct {
-	ID           string
-	Name         string
-	Orchestrator AgentDefinition
-	Members      []Member
+	ChatCompactionThreshold *float64
+	ID                      string
+	Name                    string
+	Orchestrator            AgentDefinition
+	Members                 []Member
 }
 
 func (t TeamDefinition) MemberByType(name string) (Member, bool) {

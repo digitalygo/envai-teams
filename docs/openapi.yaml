@@ -1960,7 +1960,7 @@ paths:
     put:
       operationId: updateChat
       summary: Update a chat
-      description: 'Updates only the server-managed `title`. `team_id`, `workspace_id`, `project_id` and ownership
+      description: 'Updates the chat `title` and optional `compaction_threshold`. `team_id`, `workspace_id`, `project_id` and ownership
         fields are prohibited with 422: the team, workspace and project of a chat are immutable.
 
         '
@@ -13130,6 +13130,7 @@ components:
       - created_by_user_id
       - team_id
       - title
+      - compaction_threshold
       - created_at
       - updated_at
       properties:
@@ -13166,7 +13167,13 @@ components:
           - string
           - 'null'
           maxLength: 255
-          description: Server/runtime-managed chat title, null before it is generated; the only mutable field
+          description: Server/runtime-managed chat title, null before it is generated
+        compaction_threshold:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 1
+          description: Optional chat-level fraction of the resolved model context window. Null inherits the gateway CHAT_COMPACTION_THRESHOLD; omit on update to keep the current value.
+          example: 0.95
         created_at:
           type: string
           format: date-time
@@ -13201,6 +13208,12 @@ components:
       required:
       - team_id
       properties:
+        compaction_threshold:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 1
+          description: Optional chat-level fraction of the resolved model context window. Null inherits the gateway CHAT_COMPACTION_THRESHOLD; omit on update to keep the current value.
+          example: 0.95
         team_id:
           type: string
           maxLength: 31
@@ -13463,11 +13476,17 @@ components:
 
     ChatUpdateRequest:
       type: object
-      description: 'Payload to update a chat. Only `title` is updatable. `team_id`, `workspace_id`, `project_id`,
+      description: 'Payload to update a chat. Only `title` and `compaction_threshold` are updatable. `team_id`, `workspace_id`, `project_id`,
         `created_by_user_id`, `user_id` and `id` are prohibited with 422; the team of a chat is immutable.
 
         '
       properties:
+        compaction_threshold:
+          type: [number, 'null']
+          exclusiveMinimum: 0
+          maximum: 1
+          description: Optional chat-level fraction of the resolved model context window. Null inherits the gateway CHAT_COMPACTION_THRESHOLD; omit on update to keep the current value.
+          example: 0.95
         title:
           type:
           - string

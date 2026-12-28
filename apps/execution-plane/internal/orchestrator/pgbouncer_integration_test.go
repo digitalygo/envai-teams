@@ -110,6 +110,9 @@ func TestPgbouncerTeamResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveTeam() error = %v", err)
 	}
+	if team.ChatCompactionThreshold == nil || *team.ChatCompactionThreshold != .95 {
+		t.Fatalf("chat threshold = %v, want 0.95", team.ChatCompactionThreshold)
+	}
 	if team.ID != fx.teamID {
 		t.Errorf("team.ID = %q, want %q", team.ID, fx.teamID)
 	}

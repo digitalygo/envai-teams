@@ -42,6 +42,7 @@ final class StoreChatAction
             $chat->forceFill([
                 'project_id' => $context->projectId(),
                 'created_by_user_id' => $context->actorUserId(),
+                'compaction_threshold' => $data->get('compaction_threshold'),
             ]);
             $workspace->chats()->save($chat);
 

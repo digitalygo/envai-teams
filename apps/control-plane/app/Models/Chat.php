@@ -29,6 +29,11 @@ class Chat extends Model
         'team_id',
     ];
 
+    protected function casts(): array
+    {
+        return ['compaction_threshold' => 'float'];
+    }
+
     public function project(): BelongsTo
     {
         return $this->belongsTo(Project::class);

@@ -18,10 +18,11 @@ See [Workspace knowledge guide](../guides/workspace-knowledge.md) for managing w
 Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an explicit `team_id` in the request body (`workspace_id`, `project_id`, `created_by_user_id`, and `user_id` are prohibited in the body):
 
 - The platform has no implicit default team. Omitting `team_id` or referencing a team outside the workspace's project fails validation (`422 Unprocessable Entity`).
-- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) and chat updates (`PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`, which accepts only `title`) accept no team override.
+- The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) and chat updates (`PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`, which accepts `title` and `compaction_threshold`) accept no team override.
 - A team that has active chats cannot be deleted until those chats are deleted.
 - All authorized members and API keys of the project share the same chat conversation history, while each turn records the specific `api_key_id` that initiated it. SSE subscribers never change the payer of a turn.
 - Each chat has a `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored, while `PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}` can update `title`). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
+- A chat can optionally set `compaction_threshold` on create or update, a numeric fraction greater than zero and at most one (for example `0.95` for 95%). Omit when creating, or set `null` on update, to inherit the gateway's global threshold (code default 0.65). Omission on update preserves the stored value. The threshold is resolved with the chat each turn; it governs when compaction starts relative to the selected model context window, not the model limit or attachment admission budget. Existing relay and disabled-compaction paths remain unchanged.
 
 ## Turn lifecycle and `turn_id` correlation
 

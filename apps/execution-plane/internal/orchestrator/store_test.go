@@ -12,7 +12,7 @@ import (
 
 // Mock columns as returned by the store queries.
 var (
-	chatCols     = []string{"team_id"}
+	chatCols     = []string{"team_id", "compaction_threshold"}
 	teamCols     = []string{"id", "name", "orchestrator_id"}
 	agentCols    = []string{"id", "name", "description", "system_prompt", "model", "mode", "tools_enabled", "external_tools_enabled", "permissions", "can_write_knowledge", "can_write_skills", "config"}
 	memberCols   = append([]string{"position", "role"}, agentCols...)
@@ -47,7 +47,7 @@ func TestResolveTeam(t *testing.T) {
 	store := NewStore(mock)
 
 	expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testProjectID).
-		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID))
+		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID, .95))
 	expectQuery(mock, teamQuery).WithArgs(testTeamID, testProjectID).
 		WillReturnRows(pgxmock.NewRows(teamCols).AddRow(testTeamID, "Team A", "agt_orb"))
 	expectQuery(mock, agentQuery).WithArgs("agt_orb", testProjectID).
@@ -71,6 +71,9 @@ func TestResolveTeam(t *testing.T) {
 		t.Fatalf("ResolveTeam() error = %v", err)
 	}
 
+	if team.ChatCompactionThreshold == nil || *team.ChatCompactionThreshold != .95 {
+		t.Fatalf("chat threshold = %v", team.ChatCompactionThreshold)
+	}
 	if team.ID != testTeamID || team.Name != "Team A" {
 		t.Errorf("team = %s %q, want %s %q", team.ID, team.Name, testTeamID, "Team A")
 	}
@@ -166,7 +169,7 @@ func TestResolveTeamNoTeamID(t *testing.T) {
 			mock := newStoreMock(t)
 			store := NewStore(mock)
 			expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testProjectID).
-				WillReturnRows(pgxmock.NewRows(chatCols).AddRow(tt.teamID))
+				WillReturnRows(pgxmock.NewRows(chatCols).AddRow(tt.teamID, nil))
 
 			_, err := store.ResolveTeam(context.Background(), testProjectID, testWsID, testChatID)
 			if !errors.Is(err, ErrTeamRequired) {
@@ -185,7 +188,7 @@ func TestResolveTeamMissingTeamRow(t *testing.T) {
 	mock := newStoreMock(t)
 	store := NewStore(mock)
 	expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testProjectID).
-		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID))
+		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID, nil))
 	expectQuery(mock, teamQuery).WithArgs(testTeamID, testProjectID).
 		WillReturnError(pgx.ErrNoRows)
 
@@ -204,7 +207,7 @@ func TestResolveTeamMissingOrchestrator(t *testing.T) {
 	mock := newStoreMock(t)
 	store := NewStore(mock)
 	expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testProjectID).
-		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID))
+		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID, nil))
 	expectQuery(mock, teamQuery).WithArgs(testTeamID, testProjectID).
 		WillReturnRows(pgxmock.NewRows(teamCols).AddRow(testTeamID, "Team A", "agt_orb"))
 	expectQuery(mock, agentQuery).WithArgs("agt_orb", testProjectID).
@@ -226,7 +229,7 @@ func TestResolveTeamJSONParsing(t *testing.T) {
 	store := NewStore(mock)
 
 	expectQuery(mock, chatQuery).WithArgs(testChatID, testWsID, testProjectID).
-		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID))
+		WillReturnRows(pgxmock.NewRows(chatCols).AddRow(testTeamID, nil))
 	expectQuery(mock, teamQuery).WithArgs(testTeamID, testProjectID).
 		WillReturnRows(pgxmock.NewRows(teamCols).AddRow(testTeamID, "Team A", "agt_orb"))
 	expectQuery(mock, agentQuery).WithArgs("agt_orb", testProjectID).

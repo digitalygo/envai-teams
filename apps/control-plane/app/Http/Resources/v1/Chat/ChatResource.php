@@ -21,6 +21,7 @@ final class ChatResource extends JsonResource
             'created_by_user_id' => $this->created_by_user_id,
             'team_id' => $this->team_id,
             'title' => $this->title,
+            'compaction_threshold' => $this->compaction_threshold,
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

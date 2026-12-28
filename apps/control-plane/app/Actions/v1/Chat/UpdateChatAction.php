@@ -36,8 +36,10 @@ final class UpdateChatAction
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($data->has('title')) {
-                $current->forceFill(['title' => $data->get('title')])->save();
+            $updates = $data->only(['title', 'compaction_threshold']);
+
+            if ($updates->isNotEmpty()) {
+                $current->forceFill($updates->all())->save();
             }
 
             $this->audit->record(

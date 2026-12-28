@@ -34,7 +34,7 @@ func NewStore(db DBTX) *Store {
 }
 
 const (
-	chatQuery                = `SELECT c.team_id FROM chats c JOIN workspaces w ON w.id=c.workspace_id AND w.project_id=c.project_id JOIN projects p ON p.id=c.project_id JOIN companies co ON co.id=p.company_id JOIN teams t ON t.id=c.team_id AND t.project_id=c.project_id WHERE c.id=$1 AND c.workspace_id=$2 AND c.project_id=$3 AND c.deleted_at IS NULL AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND t.deleted_at IS NULL`
+	chatQuery                = `SELECT c.team_id, c.compaction_threshold FROM chats c JOIN workspaces w ON w.id=c.workspace_id AND w.project_id=c.project_id JOIN projects p ON p.id=c.project_id JOIN companies co ON co.id=p.company_id JOIN teams t ON t.id=c.team_id AND t.project_id=c.project_id WHERE c.id=$1 AND c.workspace_id=$2 AND c.project_id=$3 AND c.deleted_at IS NULL AND w.deleted_at IS NULL AND p.deleted_at IS NULL AND co.deleted_at IS NULL AND t.deleted_at IS NULL`
 	teamQuery                = `SELECT id, name, orchestrator_id FROM teams WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL`
 	agentQuery               = `SELECT id, name, description, system_prompt, model, mode, tools_enabled, external_tools_enabled, permissions, can_write_knowledge, can_write_skills, config FROM agent_definitions WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL`
 	membersQuery             = `SELECT ta.position, ta.role, ad.id, ad.name, ad.description, ad.system_prompt, ad.model, ad.mode, ad.tools_enabled, ad.external_tools_enabled, ad.permissions, ad.can_write_knowledge, ad.can_write_skills, ad.config FROM team_agents ta JOIN agent_definitions ad ON ad.id = ta.agent_definition_id AND ad.project_id=ta.project_id AND ad.deleted_at IS NULL WHERE ta.team_id=$1 AND ta.project_id=$2 ORDER BY ta.position`
@@ -51,7 +51,8 @@ const (
 // error (ErrTeamRequired, ErrTeamNotFound, or the load failure).
 func (s *Store) ResolveTeam(ctx context.Context, projectID, workspaceID, chatID string) (TeamDefinition, error) {
 	var teamID sql.NullString
-	err := s.db.QueryRow(ctx, chatQuery, chatID, workspaceID, projectID).Scan(&teamID)
+	var threshold sql.NullFloat64
+	err := s.db.QueryRow(ctx, chatQuery, chatID, workspaceID, projectID).Scan(&teamID, &threshold)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TeamDefinition{}, fmt.Errorf("%w: chat %s", ErrChatNotFound, chatID)
 	}
@@ -61,7 +62,14 @@ func (s *Store) ResolveTeam(ctx context.Context, projectID, workspaceID, chatID 
 	if !teamID.Valid || teamID.String == "" {
 		return TeamDefinition{}, fmt.Errorf("%w: chat %s has no team assigned", ErrTeamRequired, chatID)
 	}
-	return s.loadTeam(ctx, projectID, teamID.String)
+	team, err := s.loadTeam(ctx, projectID, teamID.String)
+	if err != nil {
+		return TeamDefinition{}, err
+	}
+	if threshold.Valid {
+		team.ChatCompactionThreshold = &threshold.Float64
+	}
+	return team, nil
 }
 
 func (s *Store) loadTeam(ctx context.Context, projectID, teamID string) (TeamDefinition, error) {

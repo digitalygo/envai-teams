@@ -439,7 +439,7 @@ Lo staging dei soli originali si attiva con `WIKI_ORIGINAL_SOURCES_ENABLED=true`
 | `IMAGE_GENERATION_WEBHOOK_URL` | No | Non impostata | URL HTTPS pubblico, path `/api/v1/atp/v3/image-generations/notifications` | URL pubblico HTTPS per le notifiche asincrone della generazione immagini; se manca la registrazione del tool non avviene. |
 | `SUBAGENT_DEPTH` | No | `1` | Intero non negativo | Profondità massima dei subagent |
 | `EXECUTION_SIGNING_KEK` | Sì | Non impostata | Base64 standard di una chiave di 32 byte, la stessa sui due piani | KEK per la firma dei client tool (PHP e Go, stesso valore) |
-| `CHAT_COMPACTION_THRESHOLD` | No | `0.65` | Numero reale finito maggiore di 0 e non oltre 1 | Frazione della finestra del modello che fa scattare la compattazione; non modifica la finestra effettiva del modello. |
+| `CHAT_COMPACTION_THRESHOLD` | No | `0.65` | Numero reale finito maggiore di 0 e non oltre 1 | Frazione globale della finestra del modello che fa scattare la compattazione quando la chat non ha un proprio compaction_threshold; non modifica la finestra effettiva del modello. |
 | `CHAT_IDLE_EVICT` | No | `24h` | Durata Go positiva con unità | Inattività prima dell'espulsione di una chat dalla memoria |
 | `CHAT_TRACE_QUEUE` | No | `4096` | Intero positivo | Capacità coda trace (valori `> 0`) |
 | `CHAT_TRACE_FLUSH_INTERVAL` | No | `250ms` | Durata Go positiva con unità | Intervallo di flush trace |

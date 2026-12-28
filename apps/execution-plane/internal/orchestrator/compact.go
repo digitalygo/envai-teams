@@ -21,6 +21,13 @@ func (c CompactionConfig) Enabled() bool {
 	return c.Threshold > 0 && c.Threshold <= 1
 }
 
+func (c CompactionConfig) forChat(threshold *float64) CompactionConfig {
+	if c.Enabled() && threshold != nil && *threshold > 0 && *threshold <= 1 {
+		c.Threshold = *threshold
+	}
+	return c
+}
+
 func CompactionConfigFromEnv() CompactionConfig {
 	return CompactionConfig{
 		Threshold: envTokenFloat("CHAT_COMPACTION_THRESHOLD", DefaultCompactionThreshold),

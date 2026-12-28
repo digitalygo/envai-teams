@@ -614,7 +614,7 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
 	st.model = model
-	st.compaction = rt.compactionConfig()
+	st.compaction = rt.compactionConfig().forChat(team.ChatCompactionThreshold)
 	if st.isPlanTurn() {
 		st.compaction = CompactionConfig{}
 	} else if st.compaction.Enabled() {
@@ -949,13 +949,12 @@ func (rt *Runtime) ValidateSelectedModelAttachmentContext(ctx context.Context, p
 }
 
 func (rt *Runtime) validateAttachmentContext(ctx context.Context, projectID, workspace, chat, model string, history []Message, exact bool) error {
-	cfg := rt.compactionConfig()
-	if !cfg.Enabled() {
-		return errors.New("context budget is not configured")
-	}
 	team, err := rt.resolver.ResolveTeam(ctx, projectID, workspace, chat)
 	if err != nil {
 		return err
+	}
+	if !rt.compactionConfig().forChat(team.ChatCompactionThreshold).Enabled() {
+		return errors.New("context budget is not configured")
 	}
 	resolved := model
 	if !exact {

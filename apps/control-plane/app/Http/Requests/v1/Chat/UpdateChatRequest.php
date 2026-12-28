@@ -25,6 +25,7 @@ final class UpdateChatRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'compaction_threshold' => ['sometimes', 'nullable', 'numeric:strict', 'gt:0', 'lte:1'],
             'title' => ['sometimes', 'nullable', 'string', 'max:255'],
             'team_id' => ['prohibited'],
             'workspace_id' => ['prohibited'],
