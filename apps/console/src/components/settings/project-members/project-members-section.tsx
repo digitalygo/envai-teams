@@ -1,6 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSaveOutcome } from '@/components/save-outcome';
 import { useTranslations } from 'next-intl';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
@@ -50,6 +51,7 @@ export function ProjectMembersSection({
   projectId,
   userId,
 }: ProjectMembersSectionProps) {
+  const saveNotice = useSaveOutcome();
   const t = useTranslations('projectMembers');
   const queryClient = useQueryClient();
   const { reload } = useProjectContext();
@@ -120,14 +122,14 @@ export function ProjectMembersSection({
         return;
       }
       setAssignEpoch((current) => current + 1);
-      setAnnouncement(t('assign.assigned', { email: assignment.email ?? t('emailUnknown') }));
+      saveNotice.success(t('assign.assigned', { email: assignment.email ?? t('emailUnknown') }));
       invalidateAccessData();
     },
     onError: (error, variables) => {
       if (!isLive(variables)) {
         return;
       }
-      setAssignEpoch((current) => current + 1);
+      saveNotice.failure(error);
       invalidateAccessData();
       if (isRightsLoss(error)) {
         reload();
@@ -250,7 +252,7 @@ export function ProjectMembersSection({
   const activePage = Math.min(page, pageCount);
 
   const pagedRows = rows.slice((activePage - 1) * tablePageSize, activePage * tablePageSize);
-  const mutationError = assignMutation.error ?? removeMutation.error;
+  const removalError = removeMutation.error;
   const snapshotError = snapshotQuery.isError ? snapshotQuery.error : null;
   const dialogTarget = snapshotError !== null ? null : removeTarget;
   const comboboxStatus =
@@ -277,7 +279,7 @@ export function ProjectMembersSection({
         {announcement}
       </p>
 
-      {mutationError !== null && <ResourceErrorState error={mutationError} onRetry={retryList} />}
+      {removalError !== null && <ResourceErrorState error={removalError} onRetry={retryList} />}
 
       {snapshotQuery.isPending ? (
         <ResourceState variant="loading" title={t('loading')} />

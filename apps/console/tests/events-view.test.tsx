@@ -280,7 +280,7 @@ describe('events route scope and URL state', () => {
     if (state === 'missing-project') context.project = null;
     if (state === 'unconfirmed') context.status = 'loading';
     const { container } = renderWithProviders(<EventsView />);
-    expect(container).toBeEmptyDOMElement();
+    expect(container.querySelector(':scope > :not([data-save-outcome-region])')).toBeNull();
     expect(logsMock).not.toHaveBeenCalled();
     expect(usageMock).not.toHaveBeenCalled();
     expect(typesMock).not.toHaveBeenCalled();

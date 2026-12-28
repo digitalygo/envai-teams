@@ -7,6 +7,13 @@ import { useRouter } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import { ResourceState } from '@/components/resource-state';
 import { Badge } from '@/components/ui/badge';
+import {
+  prioritizeCreated,
+  ResourceFeedback,
+  useResourceFeedback,
+  publishResourceDeletion,
+} from '@/components/resource-feedback';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfirmDialog } from '@/components/ui/dialog';
@@ -32,6 +39,8 @@ export function ProjectSkillsList({ skills }: { skills: readonly ProjectSkill[] 
   const router = useRouter();
   const queryClient = useQueryClient();
   const context = useProjectContext();
+  const feedback = useResourceFeedback(context.scope, 'skills');
+  const createdId = feedback?.kind === 'created' ? feedback.id : undefined;
   const [search, setSearch] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ProjectSkill | null>(null);
   const deleteRequestedRef = useRef(false);
@@ -62,6 +71,7 @@ export function ProjectSkillsList({ skills }: { skills: readonly ProjectSkill[] 
       queryClient.setQueryData<ProjectSkill[]>(projectSkillsQueryKey(scope), (current) =>
         current === undefined ? current : current.filter((skill) => skill.id !== target.id),
       );
+      publishResourceDeletion(queryClient, scope, 'skills');
       setDeleteTarget(null);
       deleteRequestedRef.current = false;
     },
@@ -101,6 +111,9 @@ export function ProjectSkillsList({ skills }: { skills: readonly ProjectSkill[] 
         </h1>
         <p className="text-base leading-relaxed text-ink-muted">{t('intro')}</p>
       </header>
+      {feedback?.kind === 'deleted' && (
+        <ResourceFeedback focus>{t('list.deleted')}</ResourceFeedback>
+      )}
 
       <ProjectSkillNotice />
 
@@ -170,8 +183,14 @@ export function ProjectSkillsList({ skills }: { skills: readonly ProjectSkill[] 
               </tr>
             </thead>
             <tbody>
-              {filtered.map((skill) => (
-                <tr key={skill.id} className="border-b border-border last:border-b-0">
+              {prioritizeCreated(filtered, createdId).map((skill) => (
+                <tr
+                  key={skill.id}
+                  className={cn(
+                    'border-b border-border last:border-b-0',
+                    skill.id === createdId && 'bg-accent-soft',
+                  )}
+                >
                   <td className="px-4 py-3 font-medium">
                     <div className="flex flex-wrap items-center gap-2">
                       <Link
@@ -180,6 +199,9 @@ export function ProjectSkillsList({ skills }: { skills: readonly ProjectSkill[] 
                       >
                         {skill.name}
                       </Link>
+                      {skill.id === createdId && (
+                        <Badge variant="accent">{t('list.newBadge')}</Badge>
+                      )}
                       <Badge variant="neutral">{t('list.projectBadge')}</Badge>
                     </div>
                   </td>

@@ -3,8 +3,9 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
 import { useTranslations } from 'next-intl';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, type ReactNode } from 'react';
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { FullStatus } from '@/components/full-status';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
 import { EmailVerificationBanner } from '@/components/shell/email-verification-banner';
@@ -146,6 +147,7 @@ export function ManagementShell({ projectScoped = true, children }: ManagementSh
   const sessionView = sessionViewFor(session);
   const expiryHandled = useRef(false);
   const pathname = usePathname();
+  const search = useSearchParams();
   const { refetch: refetchSession } = session;
   const entryPathname = useRef(pathname);
   const themePreference = useAppearancePreference();
@@ -221,16 +223,18 @@ export function ManagementShell({ projectScoped = true, children }: ManagementSh
             <main
               id="console-content"
               tabIndex={-1}
-              className="mx-auto flex w-full max-w-7xl flex-1 scroll-mt-36 flex-col gap-8 px-4 py-6 outline-none sm:px-6 lg:scroll-mt-24 lg:px-10 lg:py-8"
+              className="mx-auto flex w-full max-w-7xl flex-1 scroll-mt-36 flex-col gap-8 [overflow-anchor:none] px-4 py-6 outline-none sm:px-6 lg:scroll-mt-24 lg:px-10 lg:py-8"
             >
-              {!user.email_verified && <EmailVerificationBanner />}
-              <Suspense fallback={<ShellContentPending />}>
-                {projectScoped ? (
-                  <ProjectScopedContent user={user}>{children}</ProjectScopedContent>
-                ) : (
-                  renderChildren(children, user)
-                )}
-              </Suspense>
+              <SaveOutcomeProvider route={`${pathname}?${search.toString()}`}>
+                {!user.email_verified && <EmailVerificationBanner />}
+                <Suspense fallback={<ShellContentPending />}>
+                  {projectScoped ? (
+                    <ProjectScopedContent user={user}>{children}</ProjectScopedContent>
+                  ) : (
+                    renderChildren(children, user)
+                  )}
+                </Suspense>
+              </SaveOutcomeProvider>
             </main>
           </div>
         </div>

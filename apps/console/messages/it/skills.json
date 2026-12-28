@@ -14,12 +14,16 @@
     "saving": "Salvataggio in corso…",
     "creating": "Creazione in corso…",
     "cancel": "Annulla",
+    "backToList": "Torna all’elenco",
     "delete": "Elimina",
     "deleteConfirm": "Elimina skill",
     "back": "Torna alle skill di progetto",
     "dismiss": "Chiudi"
   },
   "list": {
+    "created": "Skill creata.",
+    "newBadge": "Novità",
+    "deleted": "Skill eliminata.",
     "title": "Skill del progetto",
     "filterLabel": "Cerca una skill",
     "filterPlaceholder": "Cerca per nome, descrizione o contenuto…",

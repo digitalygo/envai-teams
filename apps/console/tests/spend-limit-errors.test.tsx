@@ -347,7 +347,9 @@ describe('spend limit save failures', () => {
     await editAndSaveDraft();
 
     expect(await screen.findByText(billingMessages.limits.updateErrorTitle)).toBeInTheDocument();
-    expect(screen.getByText(commonMessages.errors.validation)).toBeInTheDocument();
+    expect(
+      screen.getByText(commonMessages.errors.saveValidation, { exact: false }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText(billingMessages.limits.amountLabel)).toHaveValue('0.003');
     expect(screen.queryByText(billingMessages.limits.saved)).toBeNull();
     expect(screen.queryByText(billingMessages.limits.disabledTitle)).toBeNull();

@@ -8,6 +8,7 @@ import workspaceMessages from '../messages/it/workspaces.json';
 import { messages } from '@/i18n/messages';
 import { ApiError } from '@/lib/api/errors';
 import type { Workspace } from '@/lib/workspaces/schemas';
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { WorkspaceManager } from '@/components/workspaces/workspace-manager';
 import {
   createWorkspace,
@@ -125,7 +126,9 @@ function renderWorkspaceManager(workspaces?: Workspace[]) {
       timeZone="Europe/Rome"
     >
       <QueryClientProvider client={queryClient}>
-        <WorkspaceManager />
+        <SaveOutcomeProvider route={`/workspace?${state.search}`}>
+          <WorkspaceManager />
+        </SaveOutcomeProvider>
       </QueryClientProvider>
     </NextIntlClientProvider>
   );
@@ -193,7 +196,7 @@ describe('workspace manager', () => {
       }),
     );
     expect(state.push).toHaveBeenCalledWith(expect.stringContaining('workspace=wsp-new'));
-    expect(await screen.findByText('Workspace creato.')).toBeInTheDocument();
+    expect(screen.queryByText('Workspace creato.')).not.toBeInTheDocument();
     vi.mocked(listWorkspaces).mockResolvedValue([
       primaryWorkspace,
       secondaryWorkspace,

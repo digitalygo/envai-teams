@@ -27,6 +27,7 @@
     "createMemorySubmit": "Crea file della memoria",
     "saveFile": "Salva file",
     "saving": "Salvataggio in corso",
+    "retryFiles": "Riprova",
     "download": "Scarica file",
     "deleteFile": "Elimina file",
     "deleteFolder": "Elimina cartella",
@@ -43,6 +44,12 @@
   "folder": {
     "title": "Contenuto della cartella",
     "currentOnly": "La ricerca riguarda solo questa cartella e non include le sottocartelle."
+  },
+  "feedback": {
+    "fileCreated": "File creato.",
+    "skillCreated": "Skill del workspace creata.",
+    "memoryCreated": "File della memoria creato.",
+    "fileSaved": "Modifiche salvate."
   },
   "editor": {
     "label": "Contenuto del file",
@@ -79,6 +86,8 @@
   },
   "errors": {
     "invalidPathTitle": "Percorso non valido",
+    "serviceUnavailableTitle": "File del workspace non disponibili",
+    "serviceUnavailableBody": "Wiki, skill e memoria non si possono aprire in questo momento. Riprova tra poco; se il problema continua, chiedi all’amministratore di controllare il servizio dei file.",
     "invalidCreatePath": "Inserisci un percorso assoluto valido senza segmenti riservati o caratteri di controllo.",
     "managedWikiCreatePath": "La Wiki è gestita dal servizio di indicizzazione. Per creare un file manualmente, usa un percorso come /notes/README.md.",
     "invalidSkillName": "Usa lettere e numeri separati da trattini.",

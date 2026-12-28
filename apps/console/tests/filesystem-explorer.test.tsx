@@ -1,3 +1,4 @@
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -162,7 +163,7 @@ function renderExplorer(
       timeZone="Europe/Rome"
     >
       <QueryClientProvider client={queryClient}>
-        <>
+        <SaveOutcomeProvider>
           <FilesystemExplorer
             scope={currentScope}
             workspaceId="wsp-a"
@@ -171,7 +172,7 @@ function renderExplorer(
             onGuardChange={onGuardChange}
           />
           {options.observeSession && <SessionProbe />}
-        </>
+        </SaveOutcomeProvider>
       </QueryClientProvider>
     </NextIntlClientProvider>,
   );
@@ -609,6 +610,22 @@ describe('filesystem explorer', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(messages.common.errors.notFound);
     await user.click(screen.getByRole('button', { name: 'Riprova' }));
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('explains a file service outage and reloads the same workspace path on retry', async () => {
+    const user = userEvent.setup();
+    vi.mocked(readWorkspaceFile).mockRejectedValueOnce(new ApiError('unavailable', 503));
+    renderExplorer('/skills', skillsDirectory);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      filesystemMessages.errors.serviceUnavailableTitle,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      filesystemMessages.errors.serviceUnavailableBody,
+    );
+    await user.click(screen.getByRole('button', { name: filesystemMessages.actions.retryFiles }));
+    expect(await screen.findByRole('button', { name: 'Crea skill' })).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(readWorkspaceFile).toHaveBeenCalledTimes(2);
   });
 

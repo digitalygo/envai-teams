@@ -144,12 +144,12 @@ test.describe('workspace management', () => {
     await createForm.getByRole('button', { name: 'Crea workspace', exact: true }).click();
 
     await expect(page).toHaveURL(/workspace=.*wsp_01j6abcdefghjkmnpqrstvwxyz/);
-    await expect(page.getByText('Workspace creato.')).toBeVisible();
+    await expect(page.locator('[data-save-outcome=success]')).toHaveText(/Workspace creato/);
     const editForm = page.locator('#workspace-edit');
     await editForm.getByLabel('Nome', { exact: true }).fill('Workspace aggiornato');
     await editForm.getByLabel('Descrizione', { exact: true }).fill('Descrizione aggiornata');
     await editForm.getByRole('button', { name: 'Salva modifiche', exact: true }).click();
-    await expect(page.getByText('Modifiche salvate.')).toBeVisible();
+    await expect(page.locator('[data-save-outcome=success]')).toHaveText(/Modifiche salvate/);
 
     const createRequest = requests.find(
       (request) => request.method === 'POST' && request.url.endsWith('/workspaces'),

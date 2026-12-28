@@ -33,6 +33,8 @@
     }
   },
   "list": {
+    "created": "Agente creato.",
+    "newBadge": "Novità",
     "tableLabel": "Agenti del progetto",
     "filterLabel": "Filtra per nome",
     "filterPlaceholder": "Cerca un agente…",
@@ -78,6 +80,8 @@
     "saveEdit": "Salva modifiche",
     "saving": "Salvataggio in corso",
     "noChanges": "Nessuna modifica da salvare.",
+    "saved": "Modifiche salvate.",
+    "returnToList": "Torna all’elenco",
     "delete": "Elimina",
     "name": "Nome",
     "description": "Descrizione",
@@ -109,6 +113,9 @@
     "deleteBody": "L'agente \"{name}\" verrà rimosso dal progetto. L'eliminazione non è possibile se l'agente è orchestratore di un team.",
     "deleteConfirm": "Elimina agente",
     "errors": {
+      "serverName": "Controlla che il nome dell’agente sia valido e unico nel progetto.",
+      "serverPrompt": "Controlla le istruzioni nel prompt di sistema.",
+      "serverPermissions": "Controlla il formato JSON dei permessi.",
       "nameRequired": "Inserisci un nome per l'agente.",
       "promptRequired": "Inserisci un prompt di sistema.",
       "permissionsInvalid": "Il JSON dei permessi non è valido.",

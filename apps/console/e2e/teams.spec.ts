@@ -195,12 +195,21 @@ test.describe('teams management', () => {
     await page.getByRole('button', { name: 'Crea team' }).first().click();
     await expect(page).toHaveURL(/team=new/);
 
+    const create = page.getByRole('button', { name: 'Crea team' }).last();
+    await create.click();
+    await expect(page.getByLabel('Nome', { exact: true })).toBeFocused();
     await page.getByLabel('Nome', { exact: true }).fill('team-nuovo');
+    await create.click();
+    await expect(page.getByLabel('Orchestratore')).toBeFocused();
     await page.getByLabel('Orchestratore').selectOption(orchestratorAgent.id);
     await page.getByLabel('Aggiungi membro').selectOption(writerAgent.id);
     await page.getByRole('button', { name: 'Crea team' }).last().click();
 
-    await expect(page).toHaveURL(/team=team_01j5e2eteam0000000000000a/);
+    await expect(page).toHaveURL((url) => !url.searchParams.has('team'));
+    await expect(page.getByRole('status').filter({ hasText: 'Team creato' })).toBeVisible();
+    await expect(page.getByRole('row').filter({ hasText: researchTeam.name })).toContainText(
+      'Novità',
+    );
     await expect
       .poll(
         () =>

@@ -1,3 +1,4 @@
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { render, type RenderResult } from '@testing-library/react';
@@ -161,7 +162,9 @@ export function renderTeamsView(
   const result = render(
     <NextIntlClientProvider locale="it" messages={teamMessages} timeZone="Europe/Rome">
       <QueryClientProvider client={queryClient}>
-        <ProjectProvider user={testUser}>{ui}</ProjectProvider>
+        <ProjectProvider user={testUser}>
+          <SaveOutcomeProvider>{ui}</SaveOutcomeProvider>
+        </ProjectProvider>
       </QueryClientProvider>
     </NextIntlClientProvider>,
   );
@@ -178,7 +181,9 @@ export function renderTeamsScoped(
   const tree = (inner: ReactElement) => (
     <NextIntlClientProvider locale="it" messages={teamMessages} timeZone="Europe/Rome">
       <QueryClientProvider client={queryClient}>
-        <ProjectProvider user={testUser}>{inner}</ProjectProvider>
+        <ProjectProvider user={testUser}>
+          <SaveOutcomeProvider>{inner}</SaveOutcomeProvider>
+        </ProjectProvider>
       </QueryClientProvider>
     </NextIntlClientProvider>
   );

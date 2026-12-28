@@ -9,6 +9,7 @@ import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { NextIntlClientProvider } from 'next-intl';
 import { render, type RenderOptions, type RenderResult } from '@testing-library/react';
 import type { ReactElement, ReactNode } from 'react';
+import { SaveOutcomeProvider } from '@/components/save-outcome';
 import { messages } from '@/i18n/messages';
 import projectMembersMessages from '../../messages/it/project-members.json';
 import { apiClient } from '@/lib/api/client';
@@ -372,7 +373,9 @@ export function renderProjectMembers(
     ...options,
     wrapper: ({ children }: { children: ReactNode }) => (
       <NextIntlClientProvider locale="it" messages={mergedMessages} timeZone="Europe/Rome">
-        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        <QueryClientProvider client={queryClient}>
+          <SaveOutcomeProvider>{children}</SaveOutcomeProvider>
+        </QueryClientProvider>
       </NextIntlClientProvider>
     ),
   });

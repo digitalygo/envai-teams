@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ResourceErrorState, ResourceState } from '@/components/resource-state';
+import { focusInvalidSaveField, useSaveOutcome } from '@/components/save-outcome';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/ui/field';
@@ -47,33 +48,6 @@ function descriptionMetadata(
   return metadata;
 }
 
-function messageForError(error: ApiError, t: ReturnType<typeof useTranslations>): string {
-  switch (error.kind) {
-    case 'unauthenticated':
-      return t('errors.api.unauthenticated');
-    case 'emailNotVerified':
-      return t('errors.api.emailNotVerified');
-    case 'forbidden':
-      return t('errors.api.forbidden');
-    case 'notFound':
-      return t('errors.api.notFound');
-    case 'conflict':
-      return t('errors.api.conflict');
-    case 'csrf':
-      return t('errors.api.csrf');
-    case 'validation':
-      return t('errors.api.validation');
-    case 'unavailable':
-      return t('errors.api.unavailable');
-    case 'rateLimit':
-      return t('errors.api.rateLimit');
-    case 'network':
-      return t('errors.api.network');
-    default:
-      return t('errors.api.server');
-  }
-}
-
 type WorkspaceMutationVariables = {
   scope: TenancyScope;
   projectId: string;
@@ -90,26 +64,19 @@ export function WorkspaceManager() {
 
 function WorkspaceManagerScope() {
   const searchParams = useSearchParams();
-  const [feedback, setFeedback] = useState('');
   const workspaceKey = searchParams.get('workspace') ?? 'none';
-  return (
-    <WorkspaceManagerContent key={workspaceKey} feedback={feedback} setFeedback={setFeedback} />
-  );
+  return <WorkspaceManagerContent key={workspaceKey} />;
 }
 
-function WorkspaceManagerContent({
-  feedback,
-  setFeedback,
-}: {
-  feedback: string;
-  setFeedback: (feedback: string) => void;
-}) {
+function WorkspaceManagerContent() {
   const t = useTranslations('workspaces');
+  const saveNotice = useSaveOutcome();
   const context = useProjectContext();
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [pendingNotice, setPendingNotice] = useState(false);
   const [workspaceFormDraft, setWorkspaceFormDraft] = useState<{
     key: string;
     name: string;
@@ -178,15 +145,26 @@ function WorkspaceManagerContent({
       ]);
       setCreateOpen(false);
       setWorkspaceFormDraft(null);
-      setFeedback(t('feedback.created'));
+
       if (
         activeRef.current &&
         context.scopeKey === `${variables.scope.companyId}:${variables.scope.projectId}`
       ) {
-        router.push(context.hrefFor('/workspace', { workspace: workspace.id, path: '/' }));
+        const href = context.hrefFor('/workspace', { workspace: workspace.id, path: '/' });
+        saveNotice.success(t('feedback.created'), href);
+        router.push(href);
+      }
+    },
+    onError: (error) => {
+      if (!activeRef.current) return;
+      saveNotice.failure(error, t(`errors.api.${error.kind}`));
+      if (error.fields.name) focusInvalidSaveField('workspace-create-name');
+      else if (error.fields.description || error.fields['metadata.description']) {
+        focusInvalidSaveField('workspace-create-description');
       }
     },
   });
+
   const updateMutation = useMutation<Workspace, ApiError, WorkspaceUpdateVariables>({
     mutationFn: (variables) =>
       updateWorkspace({
@@ -204,7 +182,15 @@ function WorkspaceManagerContent({
       );
       queryClient.setQueryData(workspaceDetailsQueryKey(variables.scope, workspace.id), workspace);
       setWorkspaceFormDraft(null);
-      setFeedback(t('feedback.saved'));
+      saveNotice.success(t('feedback.saved'));
+    },
+    onError: (error) => {
+      if (!activeRef.current) return;
+      saveNotice.failure(error, t(`errors.api.${error.kind}`));
+      if (error.fields.name) focusInvalidSaveField('workspace-edit-name');
+      else if (error.fields.description || error.fields['metadata.description']) {
+        focusInvalidSaveField('workspace-edit-description');
+      }
     },
   });
   const workspacePending = createMutation.isPending || updateMutation.isPending;
@@ -236,35 +222,35 @@ function WorkspaceManagerContent({
 
   const canLeaveWorkspace = useCallback(() => {
     if (workspacePending || fileGuardRef.current.pending) {
-      setFeedback(t('errors.pending'));
+      setPendingNotice(true);
       return false;
     }
     if (!workspaceGuard.confirmLeave()) {
       return false;
     }
     return fileGuardRef.current.confirmLeave();
-  }, [workspacePending, workspaceGuard, setFeedback, t]);
+  }, [workspacePending, workspaceGuard]);
 
   const navigateToWorkspace = useCallback(
     (nextWorkspaceId: string) => {
       if (!canLeaveWorkspace()) {
         return;
       }
-      setFeedback('');
+      saveNotice.clear?.();
       router.push(context.hrefFor('/workspace', { workspace: nextWorkspaceId, path: '/' }));
     },
-    [canLeaveWorkspace, context, router, setFeedback],
+    [canLeaveWorkspace, context, router, saveNotice.clear],
   );
 
   function toggleCreate() {
     if (workspacePending) {
-      setFeedback(t('errors.pending'));
+      setPendingNotice(true);
       return;
     }
     if (!canLeaveWorkspace()) {
       return;
     }
-    setFeedback('');
+    saveNotice.clear?.();
     setCreateOpen((open) => !open);
     setWorkspaceFormDraft(null);
     createMutation.reset();
@@ -286,7 +272,8 @@ function WorkspaceManagerContent({
     if (scope === null || values.name.trim() === '' || workspacePending) {
       return;
     }
-    setFeedback('');
+    saveNotice.clear?.();
+    setPendingNotice(false);
     if (createOpen) {
       createMutation.mutate({
         projectId: scope.projectId,
@@ -337,20 +324,11 @@ function WorkspaceManagerContent({
         </Button>
       </header>
 
-      {feedback !== '' && (
+      {pendingNotice && workspacePending && (
         <p role="status" className="text-sm text-ink-muted">
-          {feedback}
+          {t('errors.pending')}
         </p>
       )}
-      {(createMutation.error !== null || updateMutation.error !== null) && (
-        <p
-          role="alert"
-          className="rounded-lg border border-danger/30 bg-surface px-4 py-3 text-sm text-danger"
-        >
-          {messageForError((createMutation.error ?? updateMutation.error) as ApiError, t)}
-        </p>
-      )}
-
       <div className="grid gap-6 lg:grid-cols-[minmax(15rem,0.8fr)_minmax(0,2fr)]">
         <Card className="h-fit">
           <CardHeader>
@@ -394,6 +372,7 @@ function WorkspaceManagerContent({
               name={name}
               description={description}
               pending={createMutation.isPending}
+              fieldErrors={createMutation.error?.fields}
               onNameChange={updateWorkspaceName}
               onDescriptionChange={updateWorkspaceDescription}
               onSubmit={submitWorkspace}
@@ -428,6 +407,7 @@ function WorkspaceManagerContent({
                 name={name}
                 description={description}
                 pending={updateMutation.isPending}
+                fieldErrors={updateMutation.error?.fields}
                 onNameChange={updateWorkspaceName}
                 onDescriptionChange={updateWorkspaceDescription}
                 onSubmit={submitWorkspace}
@@ -461,6 +441,7 @@ function WorkspaceForm({
   name,
   description,
   pending,
+  fieldErrors,
   onNameChange,
   onDescriptionChange,
   onSubmit,
@@ -470,6 +451,7 @@ function WorkspaceForm({
   name: string;
   description: string;
   pending: boolean;
+  fieldErrors?: ApiError['fields'];
   onNameChange: (value: string) => void;
   onDescriptionChange: (value: string) => void;
   onSubmit: (
@@ -492,7 +474,11 @@ function WorkspaceForm({
           className="flex flex-col gap-5"
           onSubmit={(event) => onSubmit(event, { name, description })}
         >
-          <Field id={`${formId}-name`} label={t('form.name')}>
+          <Field
+            id={`${formId}-name`}
+            label={t('form.name')}
+            error={fieldErrors?.name ? t('errors.invalidName') : undefined}
+          >
             {(control) => (
               <Input
                 {...control}
@@ -505,7 +491,15 @@ function WorkspaceForm({
               />
             )}
           </Field>
-          <Field id={`${formId}-description`} label={t('form.descriptionLabel')}>
+          <Field
+            id={`${formId}-description`}
+            label={t('form.descriptionLabel')}
+            error={
+              fieldErrors?.description || fieldErrors?.['metadata.description']
+                ? t('errors.invalidDescription')
+                : undefined
+            }
+          >
             {(control) => (
               <Textarea
                 {...control}

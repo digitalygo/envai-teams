@@ -17,6 +17,7 @@
     "projectNotFoundBody": "Il progetto richiesto non esiste o non è più disponibile per il tuo account. Seleziona un altro progetto per continuare."
   },
   "createProject": {
+    "saved": "Progetto creato.",
     "action": "Nuovo progetto",
     "title": "Nuovo progetto",
     "intro": "Il progetto viene creato nell'azienda indicata qui sotto. Team, agenti, workspace e chiavi API non vengono creati in automatico.",
