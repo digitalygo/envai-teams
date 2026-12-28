@@ -188,7 +188,7 @@ test.describe('overview desktop layout', () => {
     await page.goto('/console/dashboard/');
 
     for (const label of [
-      'Spesa',
+      'Addebiti',
       'Chiamate AI',
       'Turni registrati',
       'Risorse',

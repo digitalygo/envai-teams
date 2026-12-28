@@ -70,7 +70,7 @@ test.describe('mobile layout at 320px', () => {
 
     await page.goto('/console/dashboard/');
 
-    await expect(page.getByText('Spesa', { exact: true })).toBeVisible();
+    await expect(page.getByText('Addebiti', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Risorse', exact: true })).toBeVisible();
     await expect(
       page.getByRole('heading', { name: 'Chiamate recenti', exact: true }),
