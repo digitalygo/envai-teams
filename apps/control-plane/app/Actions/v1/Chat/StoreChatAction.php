@@ -43,6 +43,7 @@ final class StoreChatAction
                 'project_id' => $context->projectId(),
                 'created_by_user_id' => $context->actorUserId(),
                 'compaction_threshold' => $data->get('compaction_threshold'),
+                'title' => $data->get('title'),
             ]);
             $workspace->chats()->save($chat);
 

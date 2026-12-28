@@ -139,8 +139,11 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 - Loop and iteration guards bound one turn's work and reset at every new turn.
   Usage is recorded per turn and aggregated over the chat lifetime
   (informational only; no cumulative budget).
-- A chat has a server-managed `title`, nullable until a title is generated.
-  When the stored title is missing, the first turn generates one before the
+- A chat has a nullable `title` of up to 255 characters, optionally supplied on
+  chat creation or set by an authorized chat update. A nonblank stored title
+  skips automatic title inference.
+  By default (the primary agent's `permissions.set_chat_title` is omitted or
+  `true`), when the stored title is missing, the first turn generates one before the
   first assistant output and emits `chat.title.updated` only after the new
   value is persisted. If generation fails and a nonblank user message
   yields no usable value, for example when it contains only control
@@ -148,7 +151,15 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
   rename follows the same rule: persist first,
   emit only on change. A write that leaves the stored title unchanged emits
   nothing. Restore does not change the title, and fork does not copy it to the
-  destination.
+  destination. An explicit JSON boolean `permissions.set_chat_title: false`
+  on the primary agent disables automatic inference and fallback, hides the
+  runtime `set_chat_title` tool, and denies its execution. Existing titles are
+  preserved and a missing title stays missing. Non-boolean legacy values are
+  ignored, leaving title management enabled. Subagents never receive the tool.
+  Authorized chat creation and updates can set a title independently of this
+  permission. The ATP v3 marker `agent_set_chat_title_permission` advertises
+  support for the opt-out and initial chat title in this version, without
+  changing ATP v2.
 - A chat is never closed by the gateway. Archival and deletion are control-plane
   concerns. Chat runtime state is evicted after 24 hours of inactivity (no
   non-ping events). The gateway attempts asynchronous best-effort context
@@ -456,7 +467,7 @@ gateway, and `task.started`, `task.event`, `task.completed`,
 `chat.delivery.delivered` when native detached tasks are enabled. `families`
 contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools`, `chat_title`, `cron`, and
+`background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
 `local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_inference_relay` when enabled); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
@@ -880,7 +891,7 @@ Three rules keep the protocol evolvable.
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The base response lists the current turn,
 agent, chat, cron, billing, and artifact events, and features `replay`, `fork`,
-`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `cron`,
+`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `cron`,
 and `agent_artifacts`. Opt-in PII anonymization adds `turn.anonymization.started`,
 `turn.anonymization.finished`, `turn.dictionary.delta`, and `pii_anonymization`
 (SDK consumers should check capabilities optionally and ignore additive event

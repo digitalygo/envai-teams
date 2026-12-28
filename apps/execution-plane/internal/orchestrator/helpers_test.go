@@ -19,6 +19,7 @@ type providerCall struct {
 	messages []Message
 	tools    []Tool
 	ctxDone  bool
+	purpose  string
 }
 
 // providerHandler is one scripted Chat response. Handlers are consumed FIFO;
@@ -50,15 +51,16 @@ func (f *fakeProvider) Chat(ctx context.Context, model string, messages []Messag
 		tools:    append([]Tool(nil), tools...),
 		ctxDone:  ctx.Err() != nil,
 	}
-	f.calls = append(f.calls, call)
 	if scope, ok := usage.FromContext(ctx); ok {
+		call.purpose = scope.Purpose
 		f.scopes = append(f.scopes, scope)
 	}
+	f.calls = append(f.calls, call)
 	var queue *[]providerHandler
 	switch {
 	case isTitleCall(call):
 		queue = &f.titleHandlers
-	case isParentTools(tools):
+	case isParentCall(call):
 		queue = &f.parentHandlers
 	default:
 		queue = &f.childHandlers
@@ -82,6 +84,13 @@ func isTitleCall(call providerCall) bool {
 	return call.messages[0].Role == "system" &&
 		call.messages[0].Content == chatTitleSystemPrompt &&
 		call.messages[1].Role == "user"
+}
+
+func isParentCall(call providerCall) bool {
+	if call.purpose != "" {
+		return call.purpose == "orchestrator"
+	}
+	return isParentTools(call.tools)
 }
 
 func isParentTools(tools []Tool) bool {
@@ -128,7 +137,7 @@ func (f *fakeProvider) CallCount() int {
 func (f *fakeProvider) ParentCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
-		if isParentTools(c.tools) {
+		if isParentCall(c) {
 			out = append(out, c)
 		}
 	}
@@ -148,7 +157,7 @@ func (f *fakeProvider) TitleCalls() []providerCall {
 func (f *fakeProvider) ChildCalls() []providerCall {
 	out := make([]providerCall, 0)
 	for _, c := range f.Calls() {
-		if !isParentTools(c.tools) && !isTitleCall(c) {
+		if !isParentCall(c) && !isTitleCall(c) {
 			out = append(out, c)
 		}
 	}

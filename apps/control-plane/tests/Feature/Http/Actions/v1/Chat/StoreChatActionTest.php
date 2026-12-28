@@ -42,14 +42,16 @@ describe('Store Chat endpoint', function (): void {
             ->assertCreated()
             ->assertJsonPath('data.team_id', $team->getKey())
             ->assertJsonPath('data.project_id', $project->getKey())
-            ->assertJsonPath('data.created_by_user_id', null);
+            ->assertJsonPath('data.created_by_user_id', null)
+            ->assertJsonPath('data.title', null);
 
         $chat = Chat::query()->where('workspace_id', $workspace->getKey())->sole();
         expect($chat->team_id)->toBe($team->getKey());
         expect($chat->project_id)->toBe($project->getKey());
+        expect($chat->title)->toBeNull();
     });
 
-    it('returns a null title on creation and ignores a client supplied title', function (): void {
+    it('sets the supplied title and compaction threshold in the same creation request', function (): void {
         $project = Project::factory()->create();
         $token = projectToken($project);
         $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
@@ -58,16 +60,88 @@ describe('Store Chat endpoint', function (): void {
         $response = $this->withToken($token)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
             'team_id' => $team->getKey(),
             'title' => 'Client supplied title',
+            'compaction_threshold' => 0.95,
         ]);
 
         $response
             ->assertCreated()
-            ->assertJsonPath('data.title', null)
+            ->assertJsonPath('data.title', 'Client supplied title')
+            ->assertJsonPath('data.compaction_threshold', 0.95)
             ->assertJsonStructure(['data' => ['title']]);
 
         $chat = Chat::query()->where('workspace_id', $workspace->getKey())->sole();
-        expect($chat->title)->toBeNull();
+        expect($chat->title)->toBe('Client supplied title')
+            ->and($chat->compaction_threshold)->toBe(0.95);
+
+        $this->withToken($token)->getJson('/api/v1/workspaces/'.$workspace->getKey().'/chats/'.$chat->getKey())
+            ->assertOk()
+            ->assertJsonPath('data.title', 'Client supplied title')
+            ->assertJsonPath('data.compaction_threshold', 0.95);
     });
+
+    it('uses the same title normalization as manual title updates', function (?string $value, ?string $expected): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+        $team = Team::factory()->create(['project_id' => $project->getKey()]);
+        $url = '/api/v1/workspaces/'.$workspace->getKey().'/chats';
+
+        $created = $this->withToken($token)->postJson($url, [
+            'team_id' => $team->getKey(),
+            'title' => $value,
+        ])->assertCreated()
+            ->assertJsonPath('data.title', $expected)
+            ->json('data.id');
+        $manual = Chat::factory()->create([
+            'project_id' => $project->getKey(),
+            'workspace_id' => $workspace->getKey(),
+            'team_id' => $team->getKey(),
+        ]);
+
+        $this->withToken($token)->putJson($url.'/'.$manual->getKey(), ['title' => $value])
+            ->assertOk()
+            ->assertJsonPath('data.title', $expected);
+
+        expect(Chat::query()->findOrFail($created)->title)->toBe($expected)
+            ->and($manual->fresh()->title)->toBe($expected);
+    })->with([
+        'explicit null' => [null, null],
+        'empty' => ['', null],
+        'blank' => ['   ', null],
+        'padded title' => ['  Project delivery  ', 'Project delivery'],
+        'maximum Unicode title' => [str_repeat('🚀', 255), str_repeat('🚀', 255)],
+    ]);
+
+    it('rejects the same invalid titles as manual title updates without creating a chat', function (mixed $title): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $workspace = Workspace::factory()->create(['project_id' => $project->getKey()]);
+        $team = Team::factory()->create(['project_id' => $project->getKey()]);
+        $existing = Chat::factory()->create([
+            'project_id' => $project->getKey(),
+            'workspace_id' => $workspace->getKey(),
+            'team_id' => $team->getKey(),
+        ]);
+        $url = '/api/v1/workspaces/'.$workspace->getKey().'/chats';
+
+        $create = $this->withToken($token)->postJson($url, [
+            'team_id' => $team->getKey(),
+            'title' => $title,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('title', 'error.details');
+        $update = $this->withToken($token)->putJson($url.'/'.$existing->getKey(), ['title' => $title])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('title', 'error.details');
+
+        expect($create->json('error.details.title'))->toBe($update->json('error.details.title'))
+            ->and(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(1)
+            ->and($existing->fresh()->title)->toBeNull();
+    })->with([
+        'number' => [123],
+        'boolean' => [false],
+        'array' => [['not a title']],
+        'overlength' => [str_repeat('🚀', 256)],
+    ]);
 
     it('rejects a team_id longer than 31 characters', function (): void {
         $project = Project::factory()->create();
@@ -108,6 +182,7 @@ describe('Store Chat endpoint', function (): void {
 
         $response = $this->withToken($token)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
             'team_id' => $foreignTeam->getKey(),
+            'title' => 'Cannot create in another project',
         ]);
 
         $response
@@ -197,12 +272,18 @@ describe('Store Chat endpoint', function (): void {
         $token = projectToken($project);
         $otherProject = Project::factory()->create();
         $workspace = Workspace::factory()->create(['project_id' => $otherProject->getKey()]);
+        $team = Team::factory()->create(['project_id' => $otherProject->getKey()]);
 
-        $response = $this->withToken($token)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", []);
+        $response = $this->withToken($token)->postJson("/api/v1/workspaces/{$workspace->getKey()}/chats", [
+            'team_id' => $team->getKey(),
+            'title' => 'Cannot create in another workspace',
+        ]);
 
         $response
             ->assertStatus(404)
             ->assertJsonPath('error.type', 'not_found');
+
+        expect(Chat::query()->where('workspace_id', $workspace->getKey())->count())->toBe(0);
     });
 
     it('returns 404 for a non-existent workspace', function (): void {

@@ -61,7 +61,7 @@ The command must print `true`. Passing `model` explicitly on both agent definiti
 
 - `name` is required and unique per project.
 - `mode` must be `"subagent"` for specialists invoked via `delegate_task`, and `"primary"` for team orchestrators.
-- Setting `external_tools_enabled` to `[]` disables external client tools while keeping the orchestrator's built-in `delegate_task` and `set_chat_title` server tools active.
+- Setting `external_tools_enabled` to `[]` disables external client tools without changing built-in server tool permissions. The orchestrator's `set_chat_title` is enabled by default; to disable both title inference and the runtime tool, set `permissions.set_chat_title` to `false` (see [Chat title permission](../concepts/agents-and-teams.md#chat-title-permission)).
 
 First, create the `starter-writer` subagent and capture `SUBAGENT_ID`:
 
@@ -196,6 +196,18 @@ export CHAT_ID
 echo "CHAT_ID=$CHAT_ID"
 ```
 
+To create a chat with a title instead, include optional `title` (nullable string, maximum 255 characters) and, if desired, `compaction_threshold` in the same request:
+
+```json
+{
+  "team_id": "team_01j5abcdefghjkmnpqrstvwxyz",
+  "title": "Q3 rollout plan",
+  "compaction_threshold": 0.95
+}
+```
+
+Use the actual team ID from the previous step. The stored nonblank title skips first-turn title inference; omission or `null` leaves the chat untitled until it is set.
+
 ## 6. Start a turn over ATP v3
 
 Canonical ATP v3 execution requests live under `/api/v1/atp/v3/*` and require the header `X-Envai-Contract-Version: 3`. Omitting the version header or calling legacy `/api/v1/chats/{chat_id}/*` mutation paths fails before turn admission with HTTP `426 Upgrade Required` (`contract_upgrade_required`).
@@ -224,7 +236,7 @@ echo "$TURN_RESPONSE" | jq -e '.status == "accepted"' \
 
 The command prints `true` and a `TURN_ID` prefixed with `cmpl_`. HTTP `202 Accepted` (`{ "status": "accepted", "turn_id": "cmpl_..." }`) confirms only that the gateway admitted the turn. It does not mean the turn finished; completion is signaled only by a terminal event on the SSE stream.
 
-On the first turn of a chat without a title, the gateway also runs title generation (persisting the title and emitting `chat.title.updated`), which makes an additional model call and contributes to turn usage and cost. If that title request fails, the gateway uses a fallback title and the turn continues.
+By default, on the first turn of a chat without a title, the gateway also runs title generation (persisting the title and emitting `chat.title.updated`), which makes an additional model call and contributes to turn usage and cost. If that title request fails, the gateway uses a fallback title and the turn continues. With the primary agent's `permissions.set_chat_title: false`, the gateway skips both inference and fallback title updates, with the title tool disabled as well.
 
 ## 7. Stream and replay turn events
 

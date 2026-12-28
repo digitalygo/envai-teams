@@ -17,7 +17,7 @@ Every agent definition requires a `mode` field (`"primary"` or `"subagent"`):
 
 | Mode | Purpose | Built-in server tools |
 | --- | --- | --- |
-| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (with an eligible subagent), `set_chat_title`, and the utilities below |
+| `primary` | Team orchestrator (`orchestrator_id` on a team). Plans the turn, coordinates work, and synthesizes the final response for the user. | `delegate_task` (with an eligible subagent), `set_chat_title` (enabled by default), and the utilities below |
 | `subagent` | Specialist member on a team (`members[]`). Executes a focused task delegated by the orchestrator and returns its final output to the parent loop. | Never receives `delegate_task` (at default depth `1`) or `set_chat_title` |
 
 Agent definitions never expose a `MAX_TOKENS` setting. Context compaction thresholds and loop iteration limits are enforced per turn by the execution plane, not per agent definition.
@@ -87,6 +87,22 @@ If no root orchestrator candidate is available and no valid platform default exi
 The orchestrator can use `execute`, `exa_search`, `exa_contents`, `calculator`, and `convert_units` directly, even on a team without subagents. They are enabled by default for the orchestrator; set the corresponding existing permission (`execute`, `websearch`, `webfetch`, `calculator`, or `unit_converter`) to `false` to disable each one. The default does not grant subagents any new permissions.
 
 Each orchestrator `execute` call uses a fresh, isolated Sprite and does not share its files with later calls, subagents, or the workspace. Exa and Sprite require configured credentials and retain the platform's existing billing and usage checks. Calculator and unit conversion are local computations.
+
+## Chat title permission
+
+The primary orchestrator's `permissions.set_chat_title` controls runtime title management. The key is optional and defaults to enabled (omitted, JSON boolean `true`, or a non-boolean legacy value). Set it to the JSON boolean `false` on the agent definition through `POST /api/v1/agents` or `PUT /api/v1/agents/{agent_id}`:
+
+```json
+{
+  "permissions": {
+    "set_chat_title": false
+  }
+}
+```
+
+For an existing agent, preserve its other permission keys when submitting this object. In the Console agent editor, use **Permessi → Può impostare il titolo automatico della chat**. The switch is disabled for subagents and when the raw permissions JSON cannot be safely edited.
+
+This disables automatic title inference and fallback updates, removes the built-in `set_chat_title` tool from the model's available tools, and denies runtime calls to that tool with `permission_denied` on turns using this primary agent. A chat's existing title is left unchanged, including a missing title. Subagents never receive the title tool, regardless of their own permission. The control affects runtime title management only; authorized callers can still set an initial title on chat creation or manually update it. Clients can discover support for this runtime opt-out and the initial title field via `agent_set_chat_title_permission` in ATP v3 capabilities.
 
 ## Tool permissions: built-in intersection versus client tools
 

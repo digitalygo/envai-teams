@@ -80,7 +80,7 @@ A successful registration returns `201 Created`. All identifiers in the examples
 The control plane enforces these rules on `POST /api/v1/tools`:
 
 - `name` is required, must match `^[a-z][a-z0-9_]{0,254}$` (1 to 255 characters), and must be unique among the tools registered in the project. Different projects can register the same tool name independently.
-- Reserved platform tool names are rejected with `422 validation_error`: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `set_chat_title`, and `delegate_task`. In particular, `set_chat_title` is a reserved built-in server tool offered only to the orchestrator and is never treated as a client tool.
+- Reserved platform tool names are rejected with `422 validation_error`: `read`, `list`, `stat`, `write`, `execute`, `wiki_read`, `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`, `convert_units`, `set_chat_title`, and `delegate_task`. In particular, `set_chat_title` is a reserved built-in server tool offered only to the orchestrator when its `permissions.set_chat_title` is omitted or `true`, and is never treated as a client tool.
 - `kind` is optional and must be `"client"` when supplied.
 - `description` is optional (`nullable` string, up to 65,535 characters) and is passed to the model as the tool description.
 - `parameters` is required and must be a JSON Schema object whose top-level `type` is `"object"`.

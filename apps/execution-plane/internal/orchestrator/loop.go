@@ -151,7 +151,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if names := invocableNames(st.team); len(names) > 0 {
 			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
 		}
-		tools = append(tools, SetChatTitleTool())
+		if chatTitleEnabled(st.team.Orchestrator) {
+			tools = append(tools, SetChatTitleTool())
+		}
 		if st.perms["generate_image"] {
 			tools = append(tools, generateImageTool())
 		}

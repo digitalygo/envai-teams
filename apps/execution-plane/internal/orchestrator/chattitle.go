@@ -73,6 +73,11 @@ func (s *Store) SetChatTitle(ctx context.Context, projectID, workspaceID, chatID
 	return false, nil
 }
 
+func chatTitleEnabled(agent AgentDefinition) bool {
+	allowed, explicit := agent.Permissions[setChatTitleToolName]
+	return agent.Mode != ModeSubagent && (!explicit || allowed)
+}
+
 func SetChatTitleTool() Tool {
 	return Tool{
 		Kind:        ToolKindServer,
@@ -196,6 +201,9 @@ func (rt *Runtime) chatTitleStoreRef() ChatTitleStore {
 }
 
 func (rt *Runtime) ensureChatTitle(st *turnState) error {
+	if !chatTitleEnabled(st.team.Orchestrator) {
+		return nil
+	}
 	store := rt.chatTitleStoreRef()
 	if store == nil {
 		return nil
@@ -305,6 +313,9 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 }
 
 func (rt *Runtime) executeParentSetChatTitle(st *turnState, tc ToolCall) toolResult {
+	if !chatTitleEnabled(st.team.Orchestrator) {
+		return toolResult{content: StructuredToolError("permission_denied", "set_chat_title is disabled for this agent"), isError: true}
+	}
 	callID := NewCallID()
 	ref := orchestratorRef(st.team, st.parentInstanceID)
 	args := parsedArgsOrEmpty(tc.Arguments)
@@ -342,6 +353,9 @@ func (rt *Runtime) executeParentSetChatTitle(st *turnState, tc ToolCall) toolRes
 }
 
 func (rt *Runtime) runSetChatTitle(st *turnState, args map[string]any) (string, bool) {
+	if !chatTitleEnabled(st.team.Orchestrator) {
+		return StructuredToolError("permission_denied", "set_chat_title is disabled for this agent"), true
+	}
 	title, err := parseSetChatTitleTitle(args)
 	if err != nil {
 		return StructuredToolError(toolErrCode(err, "invalid_args"), err.Error()), true

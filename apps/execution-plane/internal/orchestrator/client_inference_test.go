@@ -10,6 +10,7 @@ import (
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 type planStreamProvider struct {
@@ -43,9 +44,12 @@ func (p *planStreamProvider) ChatStream(ctx context.Context, model string, messa
 func (p *planStreamProvider) call(ctx context.Context, model string, messages []Message, tools []Tool) (ProviderResponse, error) {
 	p.mu.Lock()
 	call := providerCall{model: model, messages: cloneMessages(messages), tools: append([]Tool(nil), tools...)}
+	if scope, ok := usage.FromContext(ctx); ok {
+		call.purpose = scope.Purpose
+	}
 	p.calls = append(p.calls, call)
 	route := "child"
-	if isParentTools(tools) {
+	if isParentCall(call) {
 		route = "parent"
 	}
 	queue := p.handlers[route]

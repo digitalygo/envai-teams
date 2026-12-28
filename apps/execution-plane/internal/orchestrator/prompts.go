@@ -59,6 +59,13 @@ func OrchestratorPrompt(def AgentDefinition, memberNames []string) string {
 		} else {
 			tmpl = orchestratorSystemPrompt
 		}
+		if !chatTitleEnabled(def) {
+			if len(memberNames) == 0 {
+				tmpl = strings.Replace(tmpl, "Tool:\n"+orchestratorSetChatTitleTool+"\n\n", "", 1)
+			} else {
+				tmpl = strings.Replace(tmpl, orchestratorSetChatTitleTool+"\n", "", 1)
+			}
+		}
 	}
 	return replacePlaceholders(tmpl, map[string]string{
 		"{{member_names}}": strings.Join(memberNames, ", "),

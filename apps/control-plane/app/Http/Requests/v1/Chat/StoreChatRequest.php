@@ -29,6 +29,7 @@ final class StoreChatRequest extends FormRequest
     {
         return [
             'compaction_threshold' => ['sometimes', 'nullable', 'numeric:strict', 'gt:0', 'lte:1'],
+            'title' => ['sometimes', 'nullable', 'string', 'max:255'],
             'team_id' => ['required', 'string', 'max:31', Rule::exists('teams', 'id')->where('project_id', app(ProjectContext::class)->projectId())->whereNull('deleted_at')],
             'workspace_id' => ['prohibited'],
             'project_id' => ['prohibited'],

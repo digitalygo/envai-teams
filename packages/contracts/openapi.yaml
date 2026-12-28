@@ -1732,7 +1732,7 @@ paths:
         per project, and not be a reserved platform tool name (`read`, `list`, `stat`, `write`, `execute`, `wiki_read`,
         `wiki_ls`, `wiki_write`, `skill_read`, `skill_list`, `skill_write`, `exa_search`, `exa_contents`, `calculator`,
         `convert_units`, `delegate_task`, `set_chat_title`, `cron`). `set_chat_title` is a built-in `server` tool
-        available only to the orchestrator, never a `client` tool. The native `cron` tool is not registered here;
+        available only to the orchestrator unless its `permissions.set_chat_title` is explicitly false, never a `client` tool. The native `cron` tool is not registered here;
         it is enabled per agent through `tools_enabled` and derived permissions. `parameters` must be a JSON Schema
         with root type `object`; `timeout_seconds` defaults to 120 and is capped at 600.
       tags:
@@ -1877,7 +1877,7 @@ paths:
       description: 'Creates a chat with id `cht_<ulid>` inside the workspace. The chat selects the team through
         a mandatory `team_id`. `chats.team_id` is a required 31-character `team_<ulid>` reference with a foreign
         key to `teams`; chat creation validates that the team exists and belongs to the same project as the
-        workspace, 422 otherwise. Omitting `team_id` is rejected with 422.
+        workspace, 422 otherwise. Omitting `team_id` is rejected with 422. The optional nullable `title` accepts a string up to 255 characters and can be supplied with `compaction_threshold`; an existing nonblank title skips automatic title inference.
 
         '
       tags:
@@ -12606,7 +12606,10 @@ components:
         features:
           type: array
           description: >-
-            Optional protocol features implemented by the server. Require `delegated_job_lifecycle` before enabling
+            Optional protocol features implemented by the server. `agent_set_chat_title_permission` advertises
+            the ATP v3 primary-agent opt-out of automatic title inference and runtime title mutation, along with initial chat title support
+            in the control-plane create request.
+            Require `delegated_job_lifecycle` before enabling
             workflows that use complete delegated-job outcomes; `cross_team_delegation` alone is insufficient.
             `chat_attachment_ocr_pii` advertises protected OCR for supported attachments on `anonymize: true` turns.
             It requires chat attachments and protected OCR to be enabled, with an OCR resolver and PII service configured.
@@ -13167,7 +13170,7 @@ components:
           - string
           - 'null'
           maxLength: 255
-          description: Server/runtime-managed chat title, null before it is generated
+          description: Chat title set by an authorized create/update or runtime title management; null when unset
         compaction_threshold:
           type: [number, 'null']
           exclusiveMinimum: 0
@@ -13208,6 +13211,13 @@ components:
       required:
       - team_id
       properties:
+        title:
+          type:
+          - string
+          - 'null'
+          maxLength: 255
+          description: Optional initial chat title. Omission or null leaves the title unset; a stored nonblank title skips automatic inference.
+          example: Q3 rollout plan
         compaction_threshold:
           type: [number, 'null']
           exclusiveMinimum: 0
@@ -13781,7 +13791,12 @@ components:
         permissions:
           type: object
           additionalProperties: true
-          description: Free form permissions object, default empty object
+          description: >-
+            Free form permissions object, default empty object. For a primary agent, omitted
+            or boolean true set_chat_title enables automatic title inference and the runtime title tool;
+            explicit boolean false disables both, including fallback title updates and runtime
+            title mutation. Non-boolean legacy values are ignored (enabled by default).
+            Subagents never receive the title tool. Authorized chat creation and updates can set a title independently of this permission.
         can_write_knowledge:
           type: boolean
           description: Whether the agent may write wiki knowledge, default false
@@ -13880,7 +13895,12 @@ components:
         permissions:
           type: object
           additionalProperties: true
-          description: Free form permissions object, default empty object
+          description: >-
+            Free form permissions object, default empty object. For a primary agent, omitted
+            or boolean true set_chat_title enables automatic title inference and the runtime title tool;
+            explicit boolean false disables both, including fallback title updates and runtime
+            title mutation. Non-boolean legacy values are ignored (enabled by default).
+            Subagents never receive the title tool. Authorized chat creation and updates can set a title independently of this permission.
         can_write_knowledge:
           type: boolean
           description: Whether the agent may write wiki knowledge, default false
@@ -13973,7 +13993,12 @@ components:
         permissions:
           type: object
           additionalProperties: true
-          description: Free form permissions object, default empty object
+          description: >-
+            Free form permissions object, default empty object. For a primary agent, omitted
+            or boolean true set_chat_title enables automatic title inference and the runtime title tool;
+            explicit boolean false disables both, including fallback title updates and runtime
+            title mutation. Non-boolean legacy values are ignored (enabled by default).
+            Subagents never receive the title tool. Authorized chat creation and updates can set a title independently of this permission.
         can_write_knowledge:
           type: boolean
           description: Whether the agent may write wiki knowledge, default false

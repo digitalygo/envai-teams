@@ -266,6 +266,61 @@ test.describe('agent editor general layout at 1440px', () => {
     await expect(page.getByText('Obbligatorio. Nome univoco nel progetto')).toHaveCount(0);
   });
 
+  test('toggles title inference with keyboard, saves only the permission and reloads at mobile width', async ({
+    page,
+  }) => {
+    const requests: LoggedRequest[] = [];
+    await mockAuthApi(page, { requests });
+    await mockAgentApi(page, requests);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(editorUrl());
+    await page.getByRole('tab', { name: 'Permessi' }).click();
+    const toggle = page.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toBeChecked();
+    const bounds = await toggle.boundingBox();
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    await expect(toggle).not.toBeChecked();
+    await page.getByRole('button', { name: 'Salva modifiche' }).click();
+    await expect
+      .poll(() =>
+        requestsToUrl(requests, `/agents/${editorAgent.id}`)
+          .filter((request) => request.method === 'PUT')
+          .map((request) => request.body),
+      )
+      .toEqual([{ permissions: { web: true, set_chat_title: false } }]);
+    await page.reload();
+    await page.getByRole('tab', { name: 'Permessi' }).click();
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await page.getByRole('button', { name: 'Salva modifiche' }).click();
+    await expect
+      .poll(() =>
+        requestsToUrl(requests, `/agents/${editorAgent.id}`)
+          .filter((request) => request.method === 'PUT')
+          .map((request) => request.body),
+      )
+      .toEqual([
+        { permissions: { web: true, set_chat_title: false } },
+        { permissions: { web: true, set_chat_title: true } },
+      ]);
+    await page.getByRole('tab', { name: 'Generale' }).click();
+    await page.getByRole('combobox', { name: 'Modalità' }).selectOption('subagent');
+    await page.getByRole('tab', { name: 'Permessi' }).click();
+    await expect(toggle).toBeDisabled();
+    await expect(toggle).not.toBeChecked();
+    expect(
+      requestsToUrl(requests, `/agents/${editorAgent.id}`).filter(
+        (request) => request.method === 'PUT',
+      ),
+    ).toHaveLength(2);
+  });
+
   test('searches the model catalog by name and id and commits only chosen options', async ({
     page,
   }) => {

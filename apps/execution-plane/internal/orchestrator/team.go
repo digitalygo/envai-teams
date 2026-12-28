@@ -30,8 +30,6 @@ func (t *ToolSpec) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// PermissionSet is the parsed jsonb permissions object of an agent
-// definition; non-boolean values are coerced with their truthiness.
 type PermissionSet map[string]bool
 
 // AgentDefinition is a runtime agent loaded from agent_definitions;
@@ -157,6 +155,12 @@ func parsePermissions(raw []byte) PermissionSet {
 	}
 	perms := make(PermissionSet, len(obj))
 	for key, value := range obj {
+		if key == setChatTitleToolName {
+			if enabled, ok := value.(bool); ok {
+				perms[key] = enabled
+			}
+			continue
+		}
 		perms[key] = boolValue(value)
 	}
 	return perms

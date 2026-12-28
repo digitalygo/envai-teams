@@ -21,8 +21,20 @@ Creating a chat (`POST /api/v1/workspaces/{workspace_id}/chats`) requires an exp
 - The team binding is fixed for the life of the chat. Execution requests (`POST /api/v1/atp/v3/chats/{chat_id}/messages`) and chat updates (`PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`, which accepts `title` and `compaction_threshold`) accept no team override.
 - A team that has active chats cannot be deleted until those chats are deleted.
 - All authorized members and API keys of the project share the same chat conversation history, while each turn records the specific `api_key_id` that initiated it. SSE subscribers never change the payer of a turn.
-- Each chat has a `title` (nullable at creation, up to 255 characters; client-supplied `title` values on chat creation are ignored, while `PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}` can update `title`). When a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
+- Each chat has a `title` (optional at creation, nullable, and up to 255 characters). Set it in the creation request or update it later with `PUT /api/v1/workspaces/{workspace_id}/chats/{chat_id}`. Omission or `null` on create leaves the title unset; the normal API string normalization and validation apply. An existing nonblank title skips automatic title inference. With the primary orchestrator's `permissions.set_chat_title` omitted or `true`, when a chat has no stored title on its first turn, or when the orchestrator invokes `set_chat_title`, the gateway persists the new title to `chats.title` and emits `chat.title.updated` only if the persisted value changed. Explicit `false` disables automatic title inference and the runtime title tool, leaving the stored title unchanged (including `null`); the existing chat CRUD API is unaffected. See [Chat title permission](agents-and-teams.md#chat-title-permission). If the title-generation provider request fails, the gateway uses a fallback title and the turn continues. Only a database failure while loading or persisting the title fails the turn, with code `title_update_failed`.
 - A chat can optionally set `compaction_threshold` on create or update, a numeric fraction greater than zero and at most one (for example `0.95` for 95%). Omit when creating, or set `null` on update, to inherit the gateway's global threshold (code default 0.65). Omission on update preserves the stored value. The threshold is resolved with the chat each turn; it governs when compaction starts relative to the selected model context window, not the model limit or attachment admission budget. Existing relay and disabled-compaction paths remain unchanged.
+
+For example, send the following JSON to `POST /api/v1/workspaces/{workspace_id}/chats` to create a pre-titled chat with a 95% compaction threshold:
+
+```json
+{
+  "team_id": "team_01j5abcdefghjkmnpqrstvwxyz",
+  "title": "Q3 rollout plan",
+  "compaction_threshold": 0.95
+}
+```
+
+The `201 Created` response includes the stored title and threshold. The first turn does not infer a title when the chat already has one. The primary agent may still invoke `set_chat_title` unless the agent permission explicitly denies it; manual chat updates remain authorized independently.
 
 ## Turn lifecycle and `turn_id` correlation
 
@@ -70,7 +82,7 @@ Under ATP v3 (`X-Envai-Contract-Version: 3`):
 
 Query `GET /api/v1/atp/v3/capabilities` with `X-Envai-Contract-Version: 3` to inspect the server's active protocol features:
 
-- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, and `chat_title`, plus `chat_attachments`, `chat_attachment_originals` and `wiki_original_sources` when enabled) before enabling optional client behaviors.
+- Check `capabilities.features` (`replay`, `fork`, `restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, and `agent_set_chat_title_permission`, plus `chat_attachments`, `chat_attachment_originals` and `wiki_original_sources` when enabled) before enabling optional client behaviors.
 - Do not infer feature availability from event names declared in `events.json` alone. For example, `steer` and `approval` are absent from `capabilities.features` (`POST .../steer` records `turn.steered` without injecting text into the active LLM loop, and `POST .../approval` returns `409 Conflict`).
 
 ## References

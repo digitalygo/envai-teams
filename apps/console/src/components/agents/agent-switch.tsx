@@ -6,19 +6,31 @@ type AgentSwitchProps = {
   id: string;
   label: string;
   checked: boolean;
+  disabled?: boolean;
+  descriptionId?: string;
   onCheckedChange: (checked: boolean) => void;
 };
 
-export function AgentSwitch({ id, label, checked, onCheckedChange }: AgentSwitchProps) {
+export function AgentSwitch({
+  id,
+  label,
+  checked,
+  disabled,
+  descriptionId,
+  onCheckedChange,
+}: AgentSwitchProps) {
   return (
     <button
       type="button"
       role="switch"
       id={id}
       aria-checked={checked}
+      aria-describedby={descriptionId}
+      disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(
         'flex min-h-11 w-full items-center gap-3 rounded-lg px-1 text-left text-sm font-medium text-ink',
+        'disabled:cursor-not-allowed disabled:opacity-60',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-page',
       )}
     >

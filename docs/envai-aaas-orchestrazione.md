@@ -14,7 +14,7 @@ Stack: Go gateway + container team Go + fake filesystem api + Sprite per session
 ## 2. Concetti
 
 - **team**: definizione salvata su Postgres `{orchestratore, members: [researcher, coder, explore...]}`. Ogni member ha `name`, `system_prompt`, `model` opzionale, `permission` e `mode` (`primary` o `subagent`).
-- **chat**: l'unica entità di esecuzione (conversazione). Ogni chat ha `chat_id` (e `workspace_id`) e un `title` nullable gestito server-side (max 255), restituito da create/get/list e non impostabile via API. Un turno si apre quando il gateway accetta un messaggio e termina solo con l'evento terminale dell'orchestratore. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
+- **chat**: l'unica entità di esecuzione (conversazione). Ogni chat ha `chat_id` (e `workspace_id`) e un `title` nullable (max 255), impostabile facoltativamente alla creazione o tramite aggiornamento API autorizzato e restituito da create/get/list. Un titolo non vuoto già presente evita la generazione automatica del titolo. Un turno si apre quando il gateway accetta un messaggio e termina solo con l'evento terminale dell'orchestratore. La catena di delega si ricostruisce da `agent.parent_id` (null per l'orchestratore, valorizzato per il subagent) e serve a calcolare `depth`.
 - **delegate_task**: tool di delega visto dall'orchestratore. Non è un tool esterno, è intercettato dal gateway.
 - **set_chat_title**: tool built-in `server` sempre disponibile all'orchestratore, non configurabile in `external_tools_enabled` e mai visibile ai subagent. Rinomina la chat con un `title` senza argomenti di routing.
 

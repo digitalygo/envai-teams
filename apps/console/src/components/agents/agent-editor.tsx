@@ -10,9 +10,12 @@ import {
   agentFormIssues,
   agentFormStateFromAgent,
   agentUpdatePayload,
+  canEditChatTitlePermission,
+  chatTitlePermission,
   emptyAgentFormState,
   isAgentFormDirty,
   parseJsonContainer,
+  setChatTitlePermission,
   type AgentFormIssue,
   type AgentFormState,
 } from '@/lib/agents/agent-form-state';
@@ -356,6 +359,8 @@ function AgentEditorForm({
   });
 
   const permissionsInvalid = submitted && !parseJsonContainer(state.permissionsText).ok;
+  const titlePermission = chatTitlePermission(state.permissionsText);
+  const titlePermissionEditable = canEditChatTitlePermission(state.permissionsText);
   const configIssue = !submitted
     ? undefined
     : issues.includes('configInvalid')
@@ -532,6 +537,33 @@ function AgentEditorForm({
                   <legend className="text-sm font-medium text-ink">
                     {t('editor.permissions')}
                   </legend>
+                  <div>
+                    <AgentSwitch
+                      id="agent-set-chat-title"
+                      label={t('editor.canSetChatTitle')}
+                      checked={state.mode === 'primary' && titlePermission === true}
+                      disabled={state.mode !== 'primary' || !titlePermissionEditable}
+                      descriptionId="agent-set-chat-title-hint"
+                      onCheckedChange={(enabled) =>
+                        setState((current) => ({
+                          ...current,
+                          permissionsText: setChatTitlePermission(current.permissionsText, enabled),
+                        }))
+                      }
+                    />
+                    <p
+                      id="agent-set-chat-title-hint"
+                      className="text-sm leading-relaxed text-ink-muted"
+                    >
+                      {t(
+                        state.mode !== 'primary'
+                          ? 'editor.chatTitleSubagentHint'
+                          : !titlePermissionEditable
+                            ? 'editor.chatTitleInvalidHint'
+                            : 'editor.chatTitleHint',
+                      )}
+                    </p>
+                  </div>
                   <AgentSwitch
                     id="agent-write-knowledge"
                     label={t('editor.canWriteKnowledge')}

@@ -472,6 +472,97 @@ describe('AgentEditorPage edit mode', () => {
     });
   });
 
+  it('edits the title permission without altering other permission keys or agent fields', async () => {
+    const user = userEvent.setup();
+    const permissions = { ...testAgentPrimary.permissions, set_chat_title: false };
+    const { requests } = renderAgentsView(<AgentsView />, {
+      routes: editorRoutes([putAgentRoute(testAgentPrimary, { ...testAgentPrimary, permissions })]),
+    });
+    await screen.findByText('Modifica agente');
+    await user.click(screen.getByRole('tab', { name: 'Permessi' }));
+    const control = screen.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    expect(control).toBeChecked();
+    await user.click(control);
+    expect(control).not.toBeChecked();
+    expect(
+      JSON.parse((screen.getByRole('textbox', { name: 'Permessi' }) as HTMLTextAreaElement).value),
+    ).toEqual(permissions);
+    await user.click(screen.getByRole('button', { name: 'Salva modifiche' }));
+    await waitFor(() => {
+      expect(
+        requestsToUrl(requests, `/agents/${testAgentPrimary.id}`).find(
+          (request) => request.method === 'put',
+        )?.data,
+      ).toEqual({ permissions });
+    });
+  });
+
+  it('synchronizes the switch with direct JSON changes without destroying invalid or opaque data', async () => {
+    const user = userEvent.setup();
+    renderAgentsView(<AgentsView />, { routes: editorRoutes() });
+    await screen.findByText('Modifica agente');
+    await user.click(screen.getByRole('tab', { name: 'Permessi' }));
+    const control = screen.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    const raw = screen.getByRole('textbox', { name: 'Permessi' });
+    fireEvent.change(raw, { target: { value: '{"set_chat_title":false,"read":true}' } });
+    expect(control).not.toBeChecked();
+    await user.click(control);
+    expect(control).toBeChecked();
+    expect(JSON.parse((raw as HTMLTextAreaElement).value)).toEqual({
+      read: true,
+      set_chat_title: true,
+    });
+    for (const value of ['{broken', '["opaque"]']) {
+      fireEvent.change(raw, { target: { value } });
+      expect(control).toBeDisabled();
+      if (value === '["opaque"]') expect(control).toBeChecked();
+      await user.click(control);
+      expect(raw).toHaveValue(value);
+    }
+    fireEvent.change(raw, { target: { value: '{"set_chat_title":"false","read":true}' } });
+    expect(control).toBeEnabled();
+    expect(control).toBeChecked();
+    await user.click(control);
+    expect(JSON.parse((raw as HTMLTextAreaElement).value)).toEqual({
+      set_chat_title: false,
+      read: true,
+    });
+    fireEvent.change(raw, { target: { value: '{}' } });
+    expect(control).toBeEnabled();
+    expect(control).toBeChecked();
+  });
+
+  it('disables title inference for a child while retaining its stored preference when mode changes back', async () => {
+    const user = userEvent.setup();
+    renderAgentsView(<AgentsView />, { routes: editorRoutes() });
+    await screen.findByText('Modifica agente');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Modalità' }), 'subagent');
+    await user.click(screen.getByRole('tab', { name: 'Permessi' }));
+    const control = screen.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    expect(control).toBeDisabled();
+    expect(control).not.toBeChecked();
+    expect(control).toHaveAccessibleDescription(
+      "Il titolo automatico è riservato all'orchestratore principale, non ai sottoagenti.",
+    );
+    expect(
+      JSON.parse((screen.getByRole('textbox', { name: 'Permessi' }) as HTMLTextAreaElement).value),
+    ).toEqual(testAgentPrimary.permissions);
+    await user.click(screen.getByRole('tab', { name: 'Generale' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Modalità' }), 'primary');
+    await user.click(screen.getByRole('tab', { name: 'Permessi' }));
+    const restored = screen.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    expect(restored).toBeEnabled();
+    expect(restored).toBeChecked();
+  });
+
   it('reports no changes when the form matches the saved agent', async () => {
     const user = userEvent.setup();
     const { requests } = renderAgentsView(<AgentsView />, { routes: editorRoutes() });
@@ -680,6 +771,28 @@ describe('AgentEditorPage create mode', () => {
       can_write_knowledge: false,
       can_write_skills: false,
       config: [],
+    });
+  });
+
+  it('can explicitly disable automatic titles on creation from the empty-array default', async () => {
+    const user = userEvent.setup();
+    const { requests } = createView();
+    await screen.findByText('Nuovo agente');
+    await user.type(screen.getByRole('textbox', { name: 'Nome' }), 'nuovo-agente');
+    await user.click(screen.getByRole('tab', { name: 'Istruzioni' }));
+    fireEvent.change(promptField(), { target: { value: 'Prompt del nuovo agente.' } });
+    await user.click(screen.getByRole('tab', { name: 'Permessi' }));
+    const control = screen.getByRole('switch', {
+      name: 'Può impostare il titolo automatico della chat',
+    });
+    expect(control).toBeChecked();
+    await user.click(control);
+    expect(control).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Crea agente' }));
+    await waitFor(() => {
+      expect(
+        requestsToUrl(requests, '/agents').find((request) => request.method === 'post')?.data,
+      ).toMatchObject({ permissions: { set_chat_title: false }, name: 'nuovo-agente' });
     });
   });
 

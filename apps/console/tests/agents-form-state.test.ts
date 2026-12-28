@@ -5,11 +5,14 @@ import {
   agentFormStateFromAgent,
   agentUpdatePayload,
   appendToolEntry,
+  canEditChatTitlePermission,
+  chatTitlePermission,
   emptyAgentFormState,
   isAgentFormDirty,
   parseJsonContainer,
   removeToolEntry,
   renameToolEntry,
+  setChatTitlePermission,
   stableJsonText,
 } from '@/lib/agents/agent-form-state';
 import { setTenancyMock } from './helpers';
@@ -23,6 +26,69 @@ import {
 
 afterEach(() => {
   setTenancyMock();
+});
+
+describe('chat title permission', () => {
+  it.each([
+    '[]',
+    '{}',
+    '{"set_chat_title":true}',
+    '{"read":false}',
+    '{"set_chat_title":null}',
+    '{"set_chat_title":"false"}',
+    '{"set_chat_title":0}',
+  ])('defaults to enabled for %s without modifying stored permissions', (text) => {
+    expect(chatTitlePermission(text)).toBe(true);
+    expect(canEditChatTitlePermission(text)).toBe(true);
+    expect(setChatTitlePermission(text, true)).toBe(text);
+  });
+
+  it('flips the exact key, retaining every unrelated permission and default payload semantics', () => {
+    const original = '{"read":false,"nested":{"future":1},"opaque":["value"]}';
+    const disabled = setChatTitlePermission(original, false);
+    expect(JSON.parse(disabled)).toEqual({
+      read: false,
+      nested: { future: 1 },
+      opaque: ['value'],
+      set_chat_title: false,
+    });
+    expect(chatTitlePermission(disabled)).toBe(false);
+    expect(setChatTitlePermission(disabled, false)).toBe(disabled);
+    expect(JSON.parse(setChatTitlePermission(disabled, true))).toEqual({
+      read: false,
+      nested: { future: 1 },
+      opaque: ['value'],
+      set_chat_title: true,
+    });
+    const creation = emptyAgentFormState();
+    expect(agentCreatePayload(creation).permissions).toEqual([]);
+    expect(
+      agentCreatePayload({
+        ...creation,
+        permissionsText: setChatTitlePermission(creation.permissionsText, false),
+      }).permissions,
+    ).toEqual({ set_chat_title: false });
+  });
+
+  it.each(['{broken', 'null'])('does not overwrite ambiguous or invalid JSON %s', (text) => {
+    expect(chatTitlePermission(text)).toBeNull();
+    expect(canEditChatTitlePermission(text)).toBe(false);
+    expect(setChatTitlePermission(text, false)).toBe(text);
+    expect(setChatTitlePermission(text, true)).toBe(text);
+  });
+  it('reflects legacy enabled permission without converting a nonempty list', () => {
+    const list = '["opaque"]';
+    expect(chatTitlePermission(list)).toBe(true);
+    expect(canEditChatTitlePermission(list)).toBe(false);
+    expect(setChatTitlePermission(list, false)).toBe(list);
+    expect(setChatTitlePermission(list, true)).toBe(list);
+  });
+
+  it('can explicitly replace a legacy nonboolean key while preserving other values', () => {
+    expect(
+      JSON.parse(setChatTitlePermission('{"set_chat_title":"false","read":true}', false)),
+    ).toEqual({ set_chat_title: false, read: true });
+  });
 });
 
 describe('agentFormStateFromAgent', () => {

@@ -43,6 +43,31 @@ export function parseJsonContainer(
   }
 }
 
+export function chatTitlePermission(text: string): boolean | null {
+  const permissions = parseJsonContainer(text);
+  if (!permissions.ok) {
+    return null;
+  }
+  return Array.isArray(permissions.value) || permissions.value.set_chat_title !== false;
+}
+
+export function canEditChatTitlePermission(text: string): boolean {
+  const permissions = parseJsonContainer(text);
+  return permissions.ok && (!Array.isArray(permissions.value) || permissions.value.length === 0);
+}
+
+export function setChatTitlePermission(text: string, enabled: boolean): string {
+  const permissions = parseJsonContainer(text);
+  if (!permissions.ok || (Array.isArray(permissions.value) && permissions.value.length !== 0)) {
+    return text;
+  }
+  const values = Array.isArray(permissions.value) ? {} : permissions.value;
+  if ((values.set_chat_title !== false) === enabled) {
+    return text;
+  }
+  return stableJsonText({ ...values, set_chat_title: enabled });
+}
+
 export function emptyAgentFormState(): AgentFormState {
   return {
     name: '',
