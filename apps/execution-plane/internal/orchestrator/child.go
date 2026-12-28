@@ -143,6 +143,8 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 
 	iter := 0
+	usedNumericToolReplan := false
+	pendingNumericToolReplan := false
 	var toolFPs []string
 	var loopWarnings int
 	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
@@ -177,8 +179,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		iter++
 
+		providerHistory := history
+		if pendingNumericToolReplan {
+			// The rejected proposal is not persisted or sent back to inference.
+			// As for the parent, only a fixed system-owned hint crosses the boundary.
+			providerHistory = append(append([]Message(nil), history...), Message{Role: "system", Content: numericToolReplanHint, piiPrepared: true})
+			pendingNumericToolReplan = false
+		}
 		if hasAttachments && child.clientProvider == nil {
-			if err := rt.checkAttachmentProviderInput(ctx, c.Model, history, tools); err != nil {
+			if err := rt.checkAttachmentProviderInput(ctx, c.Model, providerHistory, tools); err != nil {
 				return "", err
 			}
 		}
@@ -191,12 +200,12 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		finishCost := usage.BeginCost(ctx)
 		if sp, ok := provider.(StreamingProvider); ok {
-			res, err = sp.ChatStream(ctx, c.Model, history, tools, func(delta string) error {
+			res, err = sp.ChatStream(ctx, c.Model, providerHistory, tools, func(delta string) error {
 				streamed += delta
 				return child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": delta})
 			})
 		} else {
-			res, err = provider.Chat(ctx, c.Model, history, tools)
+			res, err = provider.Chat(ctx, c.Model, providerHistory, tools)
 		}
 		finishCost(providerCostObservation(res, err))
 		child.addProviderUsage(res.PromptTokens, res.CompletionTokens, res.CostUSD)
@@ -233,6 +242,17 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if len(res.Message.ToolCalls) > 0 {
 			outboundCalls, protectErr := prepareToolDispatch(ctx, child.st.req.PrivacyTurn, res.Message.ToolCalls)
 			if protectErr != nil {
+				var rejected *rewrittenNumericToolArgument
+				if errors.As(protectErr, &rejected) && !usedNumericToolReplan && iter < maxChildIterations && ctx.Err() == nil {
+					if _, offered := childClientToolByName[rejected.toolName]; offered && allowedTools[rejected.toolName] && child.st.permitsRelayClientTool(rejected.toolName) {
+						// prepareToolDispatch validates the complete batch before execution.
+						// Discard the whole assistant proposal, including its call IDs and arguments.
+						history = history[:len(history)-1]
+						usedNumericToolReplan = true
+						pendingNumericToolReplan = true
+						continue
+					}
+				}
 				child.st.failPrivacy()
 				return "", protectErr
 			}
