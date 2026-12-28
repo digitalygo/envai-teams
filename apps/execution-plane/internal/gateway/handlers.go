@@ -542,7 +542,7 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, ok := a.chatByRequest(w, r)
+	identity, target, ok := a.authorizedTarget(w, r)
 	if !ok {
 		return
 	}
@@ -551,7 +551,11 @@ func (a *api) eventsChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid after cursor")
 		return
 	}
-	identity, _ := auth.IdentityFromContext(r.Context())
+	c, err := a.mgr.GetOrCreateForEventStream(r.Context(), target.ProjectID, target.WorkspaceID, target.ChatID)
+	if err != nil {
+		writeChatLoadError(w, err)
+		return
+	}
 	r = r.WithContext(chat.WithTargetReauthorization(r.Context(), func(ctx context.Context) error {
 		_, err := a.authDB.ResolveChatTarget(ctx, c.ChatID(), identity.ProjectID)
 		return err

@@ -323,7 +323,12 @@ limits and the explicit reliability limits are documented in
 
 ### Stream events
 
-`GET /api/v1/atp/v3/chats/{chat_id}/events` returns the chat event stream. Replay with
+`GET /api/v1/atp/v3/chats/{chat_id}/events` returns the chat event stream. An
+existing authorized chat can open its stream and receive the readiness ping
+before its first message, even when the default root model cannot be resolved.
+Opening or replaying the stream does not resolve a model, invoke a provider, or
+reserve credits. Model selection and billing admission happen when a turn is
+requested. Replay with
 `?after=<seq>` to receive retained events strictly after that sequence number.
 A client detects any missing sequence and must not silently accept a partial
 history. In the current Envai implementation retention is an in-memory window

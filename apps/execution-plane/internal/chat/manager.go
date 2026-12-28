@@ -287,6 +287,10 @@ func (m *Manager) GetOrCreateForMessageAdmission(ctx context.Context, projectID,
 	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{skipModelResolution: true})
 }
 
+func (m *Manager) GetOrCreateForEventStream(ctx context.Context, projectID, workspaceID, chatID string) (*Chat, error) {
+	return m.getOrCreate(ctx, projectID, workspaceID, chatID, chatLoadOptions{skipModelResolution: true})
+}
+
 func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatID string, options chatLoadOptions) (*Chat, error) {
 	if options.strictHydration && m.cfg.ContextStore == nil {
 		return nil, errors.New("chat: cron hydration failed: chat context store is not configured")
