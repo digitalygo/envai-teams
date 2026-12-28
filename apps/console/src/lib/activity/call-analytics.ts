@@ -17,6 +17,9 @@ const activityDaySchema = z
     measured_input_calls: count,
     measured_output_calls: count,
     charged_calls: count,
+    provider_cost: z
+      .object({ currency: z.literal('EUR'), amount: z.string().regex(/^\d{1,20}(?:\.\d{1,12})?$/) })
+      .nullish(),
     customer_cost: z
       .object({
         currency: z.literal('EUR'),
@@ -39,11 +42,11 @@ const activityAnalyticsSchema = z.object({
 
 export type CallActivityDay = z.infer<typeof activityDaySchema>;
 export type CallActivity = z.infer<typeof activityAnalyticsSchema>;
-export type CallActivityMetric = 'spend' | 'invocations' | 'tokens';
-export const callActivityMetrics = ['spend', 'invocations', 'tokens'] as const;
+export type CallActivityMetric = 'cost' | 'spend' | 'invocations' | 'tokens';
+export const callActivityMetrics = ['cost', 'spend', 'invocations', 'tokens'] as const;
 
 export function readCallActivityMetric(value: string | null): CallActivityMetric {
-  return value === 'spend' || value === 'tokens' ? value : 'invocations';
+  return value === 'cost' || value === 'spend' || value === 'tokens' ? value : 'invocations';
 }
 
 export function callActivityQueryKey(
@@ -105,5 +108,9 @@ export function aggregateCallActivity(days: readonly CallActivityDay[]) {
     sumActivityMoney(
       days.flatMap((day) => (day.customer_cost == null ? [] : [day.customer_cost])),
     )[0]?.amount ?? null;
-  return { calls, tokens, input, output, spend };
+  const cost =
+    sumActivityMoney(
+      days.flatMap((day) => (day.provider_cost == null ? [] : [day.provider_cost])),
+    )[0]?.amount ?? null;
+  return { calls, tokens, input, output, spend, cost };
 }

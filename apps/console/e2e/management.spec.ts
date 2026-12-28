@@ -198,7 +198,7 @@ test.describe('project overview reports', () => {
 
     await page.goto('/console/dashboard/');
 
-    await expect(page.getByText('Spesa', { exact: true })).toBeVisible();
+    await expect(page.getByText('Addebiti', { exact: true })).toBeVisible();
     await expect(page.getByText('Oggi · UTC', { exact: true })).toHaveCount(0);
     await expect(page.locator('.lucide-calendar-days')).toHaveCount(0);
     await expect(page.getByText('0,11', { exact: true })).toBeVisible();

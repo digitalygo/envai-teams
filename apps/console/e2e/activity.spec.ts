@@ -112,7 +112,7 @@ for (const width of [320, 1440]) {
     expect(periodPanel!.x + periodPanel!.width).toBeLessThanOrEqual(width);
     await page.getByRole('button', { name: 'Ultimi 90 giorni' }).click();
     let previousChartBottom = Number.NEGATIVE_INFINITY;
-    for (const metric of ['Spesa osservata', 'Chiamate AI', 'Token osservati']) {
+    for (const metric of ['Costo osservato', 'Addebiti', 'Chiamate AI', 'Token osservati']) {
       const chart = page.getByRole('group', { name: `Andamento giornaliero · ${metric}` });
       await expect(chart.getByRole('button')).toHaveCount(90);
       const geometry = await chart.evaluate((element) => {
@@ -157,7 +157,7 @@ for (const width of [320, 1440]) {
     await expect(page.getByRole('heading', { name: 'Distribuzione delle durate' })).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Chiamate AI', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Token osservati', exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Spesa osservata', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Addebiti', exact: true })).toBeVisible();
     await expect(page.getByRole('option', { name: 'Produzione' })).toHaveCount(1);
     await page.getByLabel('Filtra per chiave API').selectOption(keyId);
     await page.locator('#activity-filter-models').click();
@@ -178,7 +178,7 @@ for (const width of [320, 1440]) {
         .getByRole('button', { name: / – / })
         .first(),
     ).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Analizza Spesa osservata' })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'Analizza Addebiti' })).toHaveAttribute(
       'href',
       /metric=spend.*group=week/,
     );

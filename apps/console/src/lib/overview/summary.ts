@@ -2,6 +2,7 @@ import type { MoneyLine, ProjectLogEntry, UsageReportDay } from './schemas';
 
 export type UsageDaySummary = {
   spend: readonly MoneyLine[];
+  providerCost: readonly MoneyLine[];
   invocations: number;
   unknownInvocations: number;
   notSubmittedInvocations: number;
@@ -15,6 +16,7 @@ export type UsageDaySummary = {
 export function summarizeUsageDay(day: UsageReportDay): UsageDaySummary {
   return {
     spend: day.customer_cost ? [day.customer_cost] : [],
+    providerCost: day.provider_cost ? [day.provider_cost] : [],
     invocations: day.invocation_count,
     unknownInvocations: day.unknown_invocations,
     notSubmittedInvocations: day.not_submitted_invocations,

@@ -6246,6 +6246,10 @@ paths:
                               currency:
                                 type: string
                                 enum: [EUR]
+                          cost_provenance:
+                            type: [string, 'null']
+                            enum: [provider_reported, tariff_calculated, null]
+                            description: Distinguishes provider-reported cost from a calculated tariff estimate.
                           cost:
                             type: object
                             nullable: true
@@ -6341,6 +6345,8 @@ paths:
                               currency:
                                 type: string
                                 enum: [EUR]
+                          provider_cost:
+                            $ref: '#/components/schemas/ObservedEurCost'
                           charged_calls:
                             type: integer
                             minimum: 0
@@ -6404,6 +6410,10 @@ paths:
                           nullable: true
                         customer_cost:
                           $ref: '#/components/schemas/SettledCustomerCost'
+                        cost_provenance:
+                          type: [string, 'null']
+                          enum: [provider_reported, tariff_calculated, null]
+                          description: Distinguishes provider-reported cost from a calculated tariff estimate.
                         cost:
                           type: object
                           nullable: true
@@ -10408,6 +10418,17 @@ components:
       properties:
         data:
           $ref: '#/components/schemas/CleanupResult'
+    ObservedEurCost:
+      type: [object, 'null']
+      description: Exact provider-reported amount in EUR under the existing numeric parity convention for supported currencies, not a market conversion or wallet debit. Null means no supported observed amount.
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          enum: [EUR]
+        amount:
+          type: string
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{12}$'
     SettledCustomerCost:
       type: [object, 'null']
       description: Verified EUR settlement total; null when there is no verified settlement, not zero.
@@ -10561,6 +10582,8 @@ components:
           description: UTC calendar day
         customer_cost:
           $ref: '#/components/schemas/SettledCustomerCost'
+        provider_cost:
+          $ref: '#/components/schemas/ObservedEurCost'
         totals:
           type: array
           items:

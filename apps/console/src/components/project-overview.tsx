@@ -20,6 +20,7 @@ import type { Agent } from '@/lib/agents/schemas';
 import { agentsQueryKey, listAgents } from '@/lib/agents/service';
 import type { ApiError } from '@/lib/api/errors';
 import { moneyInputFromAmount } from '@/lib/billing/money';
+import { formatCallMoney } from '@/lib/calls/cost';
 import { formatUtcDateTime } from '@/lib/format-date';
 import { formatTokens, providerName } from '@/lib/models/directory';
 import type { MoneyLine, RecentCall, UsageReportDay } from '@/lib/overview/schemas';
@@ -107,6 +108,12 @@ function ActivitySection({
           </dt>
           <dd className="flex flex-col gap-1">
             <MoneyLines lines={summary.spend} emptyLabel={t('activity.spendNoData')} />
+            {summary.providerCost.length > 0 && (
+              <>
+                <span className="text-xs text-ink-muted">{t('activity.providerCostLabel')}</span>
+                <MoneyLines lines={summary.providerCost} emptyLabel={t('activity.spendNoData')} />
+              </>
+            )}
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-5 shadow-[0_1px_2px_rgba(35,37,29,0.03)]">
@@ -218,7 +225,15 @@ function ResourceCountCard({
   );
 }
 
-const recentCallColumns = ['when', 'model', 'provider', 'input', 'output', 'cost'] as const;
+const recentCallColumns = [
+  'when',
+  'model',
+  'provider',
+  'input',
+  'output',
+  'cost',
+  'charge',
+] as const;
 
 function RecentCallsSection({
   entries,
@@ -272,9 +287,11 @@ function RecentCallsSection({
             provider: providerName(entry.provider),
             input: formatTokens(entry.input_tokens),
             output: formatTokens(entry.output_tokens),
-            cost: entry.customer_cost
-              ? `${moneyInputFromAmount(entry.customer_cost.amount).replace('.', ',')} €`
-              : null,
+            cost:
+              entry.cost_provenance === 'tariff_calculated' && formatCallMoney(entry.cost) !== null
+                ? t('calls.costWithEstimate', { amount: formatCallMoney(entry.cost) ?? '' })
+                : formatCallMoney(entry.cost),
+            charge: formatCallMoney(entry.customer_cost),
           };
           return (
             <tr

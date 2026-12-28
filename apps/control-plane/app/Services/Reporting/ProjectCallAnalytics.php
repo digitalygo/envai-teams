@@ -16,12 +16,13 @@ final class ProjectCallAnalytics
     public function summarize(Builder $scope, CarbonImmutable $from, CarbonImmutable $to): array
     {
         $scopedCalls = $scope->select(['i.started_at', 'charged.amount as customer_amount'])
+            ->selectRaw("CASE WHEN chosen.provenance = 'provider_reported' AND chosen.currency IN ('EUR', 'USD') THEN chosen.amount END AS provider_amount")
             ->selectRaw("i.usage->>'input_tokens' AS input_tokens, i.usage->>'output_tokens' AS output_tokens");
 
         // Match the history's scope before aggregating. Avoid casting a malformed JSON usage value;
         // zero is accepted only from a real observation or an empty day.
         $tokens = DB::query()->fromSub($scopedCalls, 'scoped')
-            ->select('customer_amount')
+            ->select(['customer_amount', 'provider_amount'])
             ->selectRaw("(started_at AT TIME ZONE 'UTC')::date AS date")
             ->selectRaw("CASE WHEN input_tokens ~ '^(0|[1-9][0-9]{0,15})$' THEN input_tokens::bigint END AS observed_input")
             ->selectRaw("CASE WHEN output_tokens ~ '^(0|[1-9][0-9]{0,15})$' THEN output_tokens::bigint END AS observed_output");
@@ -36,7 +37,8 @@ final class ProjectCallAnalytics
                 count(*) FILTER (WHERE observed_input <= ?) AS measured_input_calls,
                 count(*) FILTER (WHERE observed_output <= ?) AS measured_output_calls,
                 count(customer_amount) AS charged_calls,
-                sum(customer_amount) AS customer_amount
+                sum(customer_amount) AS customer_amount,
+                sum(provider_amount) AS provider_amount
                 SQL, array_fill(0, 4, self::MAX_SAFE_TOKEN_TOTAL))->groupBy('date')->get()->keyBy('date');
         });
 
@@ -52,6 +54,7 @@ final class ProjectCallAnalytics
                 'measured_input_calls' => (int) ($row?->measured_input_calls ?? 0),
                 'measured_output_calls' => (int) ($row?->measured_output_calls ?? 0),
                 'customer_cost' => CustomerSpend::amount($row?->customer_amount),
+                'provider_cost' => CustomerSpend::amount($row?->provider_amount),
                 'charged_calls' => (int) ($row?->charged_calls ?? 0),
             ];
         }

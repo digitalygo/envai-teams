@@ -206,6 +206,22 @@ describe('Project usage endpoint', function (): void {
             ->and($filtered[$today]['media']['customer_cost'])->toBe(['currency' => 'EUR', 'amount' => '9.000000000003']);
     });
 
+    it('reports exact known provider cost in EUR independent of customer charges', function (): void {
+        config(['billing.enabled' => false]);
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        $day = now()->toDateString();
+        $this->seedInvocation($project, $workspace, $key, 'USD', '0.000000000001', day: $day);
+        $this->seedInvocation($project, $workspace, $key, 'EUR', '0.000000000001', day: $day);
+        $this->seedInvocation($project, $workspace, $key, 'USD', '9', 'tariff_calculated', $day);
+
+        $this->withToken($token)->getJson('/api/v1/projects/'.$project->getKey().'/usage?from='.$day.'&to='.$day)
+            ->assertOk()->assertJsonPath('data.0.provider_cost.amount', '0.000000000002')
+            ->assertJsonPath('data.0.provider_cost.currency', 'EUR')
+            ->assertJsonPath('data.0.customer_cost', null);
+    });
+
     it('filters by an authorized api key and hides a key of another project', function (): void {
         $company = $this->createCompany();
         $project = $this->createProject($company);

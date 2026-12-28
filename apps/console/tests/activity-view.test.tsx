@@ -75,6 +75,7 @@ function report(window: { from: string; to: string }): CallActivity {
         measured_output_calls: 2,
         charged_calls: 1,
         customer_cost: { currency: 'EUR', amount: '0.010000000001' },
+        provider_cost: { currency: 'EUR', amount: '0.020000000001' },
       },
       {
         date: window.to,
@@ -116,11 +117,12 @@ beforeEach(() => {
 });
 
 describe('Activity call analytics', () => {
-  it('only shows calls, tokens and EUR spend, not technical charts or retired subtexts', async () => {
+  it('shows calls, tokens, observed EUR cost and settled EUR debits without technical charts', async () => {
     renderWithProviders(<ActivityView />);
     const summary = await screen.findByRole('region', { name: 'Riepilogo dei consumi' });
-    expect(within(summary).getAllByRole('link')).toHaveLength(3);
+    expect(within(summary).getAllByRole('link')).toHaveLength(4);
     expect(within(summary).getByText('0,010000000001 €')).toBeVisible();
+    expect(within(summary).getByText('0,020000000001 €')).toBeVisible();
     expect(within(summary).getByText('3')).toBeVisible();
     expect(within(summary).getByText('100')).toBeVisible();
     expect(screen.getByText('Token input')).toBeVisible();
@@ -170,7 +172,7 @@ describe('Activity call analytics', () => {
       'href',
       expect.stringContaining('api_key_ids%5B0%5D='),
     );
-    const spendLink = await screen.findByRole('link', { name: 'Analizza Spesa osservata' });
+    const spendLink = await screen.findByRole('link', { name: 'Analizza Addebiti' });
     expect(spendLink.getAttribute('href')).toContain('models%5B1%5D=lab%2Fmodel-two');
     await user.click(screen.getByRole('button', { name: 'Azzera filtri' }));
     expect(screen.getByRole('combobox', { name: 'Filtra per chiave API' })).toHaveValue('');
@@ -274,9 +276,9 @@ describe('Activity call analytics', () => {
     const unregister = registerNavigationGuard({ pending: true, confirmLeave: () => false });
     try {
       renderWithProviders(<ActivityView />);
-      expect(
-        fireEvent.click(await screen.findByRole('link', { name: 'Analizza Spesa osservata' })),
-      ).toBe(false);
+      expect(fireEvent.click(await screen.findByRole('link', { name: 'Analizza Addebiti' }))).toBe(
+        false,
+      );
       await userEvent.selectOptions(screen.getByLabelText('Raggruppa grafici per'), 'week');
       expect(navigation.push).not.toHaveBeenCalled();
     } finally {

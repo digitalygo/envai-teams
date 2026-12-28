@@ -382,8 +382,9 @@ describe('ProjectOverview recent calls', () => {
           id: 'ainv_zero',
           model: null,
           input_tokens: null,
-          cost: { amount: '0.000000000000', currency: 'EUR' },
-          customer_cost: { amount: '0.000000000000', currency: 'EUR' },
+          cost: { amount: '0.000000000000', currency: 'USD' },
+          cost_provenance: 'provider_reported',
+          customer_cost: null,
         }),
       ],
     });

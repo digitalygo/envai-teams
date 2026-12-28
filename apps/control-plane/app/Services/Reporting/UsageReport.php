@@ -102,10 +102,11 @@ final class UsageReport
                 count(*) FILTER (WHERE NOT submission.not_submitted AND chosen.amount IS NULL) AS unknown_invocations,
                 count(*) FILTER (WHERE submission.not_submitted) AS not_submitted_invocations,
                 sum(chosen.amount) AS amount,
+                sum(chosen.amount) FILTER (WHERE NOT submission.not_submitted AND chosen.provenance = \'provider_reported\' AND UPPER(chosen.currency) IN (\'EUR\', \'USD\') AND chosen.amount >= 0 AND chosen.amount < 1000000000000000000) AS provider_amount,
                 sum(charged.amount) FILTER (WHERE NOT submission.not_submitted) AS customer_amount
             FROM ai_invocations i
             LEFT JOIN LATERAL (
-                SELECT o.currency, o.amount
+                SELECT o.currency, o.amount, o.provenance
                 FROM usage_cost_observations o
                 WHERE o.invocation_id = i.id
                   AND o.provenance IN (\'provider_reported\', \'tariff_calculated\')
@@ -191,6 +192,7 @@ final class UsageReport
         return [
             'date' => $day,
             'customer_cost' => null,
+            'provider_cost' => null,
             'totals' => [],
             'invocation_count' => 0,
             'unknown_invocations' => 0,
@@ -216,6 +218,11 @@ final class UsageReport
         if ($row->customer_amount !== null) {
             $total = DecimalAmount::add($day['customer_cost']['amount'] ?? '0', (string) $row->customer_amount);
             $day['customer_cost'] = CustomerSpend::amount($total);
+        }
+
+        if ($row->provider_amount !== null) {
+            $total = DecimalAmount::add($day['provider_cost']['amount'] ?? '0', (string) $row->provider_amount);
+            $day['provider_cost'] = CustomerSpend::amount($total);
         }
 
         $day['invocation_count'] += (int) $row->invocation_count;

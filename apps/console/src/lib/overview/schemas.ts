@@ -60,6 +60,7 @@ export type UsageProjectBreakdown = z.infer<typeof usageProjectBreakdownSchema>;
 
 export const usageReportDaySchema = z.object({
   customer_cost: customerCostSchema,
+  provider_cost: customerCostSchema,
   date: z.string(),
   totals: z.array(moneyLineSchema),
   invocation_count: z.number(),
@@ -108,6 +109,7 @@ export const recentCallSchema = z.object({
   input_tokens: z.number().int().nonnegative().nullable(),
   output_tokens: z.number().int().nonnegative().nullable(),
   cost: observedCallCostSchema.nullable(),
+  cost_provenance: z.enum(['provider_reported', 'tariff_calculated']).nullish(),
   customer_cost: customerCostSchema,
 });
 export type RecentCall = z.infer<typeof recentCallSchema>;

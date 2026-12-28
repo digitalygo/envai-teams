@@ -180,9 +180,9 @@ describe('Project call history', function (): void {
             ->assertOk()->assertExactJson([
                 'window' => ['from' => '2026-01-15', 'to' => '2026-01-17', 'timezone' => 'UTC'],
                 'daily' => [
-                    ['date' => '2026-01-15', 'call_count' => 3, 'input_tokens' => 18, 'output_tokens' => 5, 'measured_input_calls' => 2, 'measured_output_calls' => 2, 'charged_calls' => 0, 'customer_cost' => null],
-                    ['date' => '2026-01-16', 'call_count' => 0, 'input_tokens' => 0, 'output_tokens' => 0, 'measured_input_calls' => 0, 'measured_output_calls' => 0, 'charged_calls' => 0, 'customer_cost' => null],
-                    ['date' => '2026-01-17', 'call_count' => 1, 'input_tokens' => null, 'output_tokens' => null, 'measured_input_calls' => 0, 'measured_output_calls' => 0, 'charged_calls' => 0, 'customer_cost' => null],
+                    ['date' => '2026-01-15', 'call_count' => 3, 'input_tokens' => 18, 'output_tokens' => 5, 'measured_input_calls' => 2, 'measured_output_calls' => 2, 'charged_calls' => 0, 'customer_cost' => null, 'provider_cost' => ['currency' => 'EUR', 'amount' => '3.750000000000']],
+                    ['date' => '2026-01-16', 'call_count' => 0, 'input_tokens' => 0, 'output_tokens' => 0, 'measured_input_calls' => 0, 'measured_output_calls' => 0, 'charged_calls' => 0, 'customer_cost' => null, 'provider_cost' => null],
+                    ['date' => '2026-01-17', 'call_count' => 1, 'input_tokens' => null, 'output_tokens' => null, 'measured_input_calls' => 0, 'measured_output_calls' => 0, 'charged_calls' => 0, 'customer_cost' => null, 'provider_cost' => ['currency' => 'EUR', 'amount' => '1.250000000000']],
                 ],
             ]);
         $this->getJson(projectCallsUrl($project, $criteria))->assertOk()->assertJsonCount(4, 'data');
@@ -241,7 +241,34 @@ describe('Project call history', function (): void {
             ->assertJsonPath('daily.0.call_count', 3)
             ->assertJsonPath('daily.0.charged_calls', 2)
             ->assertJsonPath('daily.0.customer_cost.currency', 'EUR')
-            ->assertJsonPath('daily.0.customer_cost.amount', '0.000123456789');
+            ->assertJsonPath('daily.0.customer_cost.amount', '0.000123456789')
+            ->assertJsonPath('daily.0.provider_cost.amount', '4.500000000000')
+            ->assertJsonPath('daily.0.provider_cost.currency', 'EUR');
+    });
+
+    it('reports observed EUR costs when billing is disabled without creating a reservation or debit', function (): void {
+        config(['billing.enabled' => false]);
+        $company = $this->createCompany();
+        $user = $this->companyAdmin($company);
+        $project = $this->projectFor($user);
+        [$key] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        $day = '2026-01-15';
+        $this->seedInvocation($project, $workspace, $key, 'USD', '0.000123456789', day: $day);
+        $this->seedInvocation($project, $workspace, $key, 'EUR', '0.000000000001', day: $day);
+        $this->seedInvocation($project, $workspace, $key, 'USD', '0', day: '2026-01-16');
+        $this->seedInvocation($project, $workspace, $key, 'GBP', '9', day: '2026-01-17');
+        $this->seedInvocation($project, $workspace, $key, 'USD', '7', 'tariff_calculated', '2026-01-17');
+
+        $url = projectCallsUrl($project, ['from' => $day, 'to' => '2026-01-17', 'view' => 'analytics']);
+        $this->actingAs($user)->getJson($url)->assertOk()
+            ->assertJsonPath('daily.0.provider_cost.amount', '0.000123456790')
+            ->assertJsonPath('daily.0.provider_cost.currency', 'EUR')
+            ->assertJsonPath('daily.0.customer_cost', null)
+            ->assertJsonPath('daily.1.provider_cost.amount', '0.000000000000')
+            ->assertJsonPath('daily.2.provider_cost', null);
+        expect(DB::table('billing_reservations')->where('project_id', $project->getKey())->count())->toBe(0)
+            ->and(DB::table('billing_transactions')->where('project_id', $project->getKey())->count())->toBe(0);
     });
 
     it('rejects anonymous viewers and project keys', function (): void {

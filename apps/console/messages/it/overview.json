@@ -2,7 +2,8 @@
   "title": "Panoramica",
   "activity": {
     "title": "Attività di oggi",
-    "spendLabel": "Spesa",
+    "spendLabel": "Addebiti",
+    "providerCostLabel": "Costo osservato in euro",
     "spendNoData": "Costi non disponibili per oggi.",
     "mediaLabel": "Costi media",
     "mediaNoData": "Costi media non disponibili per oggi.",
@@ -35,15 +36,19 @@
       "provider": "Provider",
       "input": "Token in",
       "output": "Token out",
-      "cost": "Addebito"
+      "cost": "Costo chiamata (€)",
+      "charge": "Addebito"
     },
+    "costSource": "Fonte del costo",
+    "tariffEstimate": "Stima da tariffa",
+    "costWithEstimate": "{amount} (stima)",
     "empty": "Nessuna chiamata recente con costo registrato.",
     "loading": "Caricamento delle chiamate recenti…",
     "missing": "–"
   },
   "callHistory": {
     "title": "Chiamate",
-    "subtitle": "Le chiamate inviate nel progetto e i relativi addebiti in euro.",
+    "subtitle": "Le chiamate inviate nel progetto, con costi e addebiti in euro. I costi in valuta supportata seguono la parità numerica di fatturazione, non un cambio di mercato.",
     "viewAll": "Vedi tutte le chiamate",
     "table": "Storico delle chiamate del progetto",
     "models": "Modello",

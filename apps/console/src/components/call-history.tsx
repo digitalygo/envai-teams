@@ -14,7 +14,7 @@ import { type ActivityWindow } from '@/lib/activity/service';
 import { activityReportParams, readActivityWindow } from '@/lib/activity/url-state';
 import { apiKeysQueryKey, listApiKeys } from '@/lib/apikeys/service';
 import { toApiError } from '@/lib/api/errors';
-import { moneyInputFromAmount } from '@/lib/billing/money';
+import { formatCallMoney } from '@/lib/calls/cost';
 import {
   callFilterParams,
   callHistoryQueryKey,
@@ -33,13 +33,7 @@ import { confirmNavigationLeave } from '@/lib/tenancy/navigation-guard';
 import { useProjectContext } from '@/lib/tenancy/project-context';
 import type { TenancyScope } from '@/lib/tenancy/query-keys';
 
-const columns = ['when', 'model', 'provider', 'tokens', 'cost'] as const;
-
-function cost(item: CallHistoryRow): string | null {
-  return item.customer_cost
-    ? `${moneyInputFromAmount(item.customer_cost.amount).replace('.', ',')} €`
-    : null;
-}
+const columns = ['when', 'model', 'provider', 'tokens', 'cost', 'charge'] as const;
 
 function CallDetails({ call, onClose }: { call: CallHistoryRow; onClose: () => void }) {
   const t = useTranslations('overview.calls');
@@ -50,7 +44,11 @@ function CallDetails({ call, onClose }: { call: CallHistoryRow; onClose: () => v
     [t('columns.input'), formatTokens(call.input_tokens)],
     [h('inputCache'), formatTokens(call.cached_input_tokens)],
     [t('columns.output'), formatTokens(call.output_tokens)],
-    [t('columns.cost'), cost(call)],
+    [t('columns.cost'), formatCallMoney(call.cost)],
+    ...(call.cost_provenance === 'tariff_calculated'
+      ? [[t('costSource'), t('tariffEstimate')]]
+      : []),
+    [t('columns.charge'), formatCallMoney(call.customer_cost)],
     [h('key'), call.api_key_label],
     [h('status'), h(`states.${call.status}`)],
     [
@@ -96,6 +94,7 @@ function CallsTable({
     provider: t('columns.provider'),
     tokens: h('tokens'),
     cost: t('columns.cost'),
+    charge: t('columns.charge'),
   };
   return (
     <table
@@ -143,7 +142,11 @@ function CallsTable({
                 </span>
               </>
             ),
-            cost: cost(row),
+            cost:
+              row.cost_provenance === 'tariff_calculated' && formatCallMoney(row.cost) !== null
+                ? t('costWithEstimate', { amount: formatCallMoney(row.cost) ?? '' })
+                : formatCallMoney(row.cost),
+            charge: formatCallMoney(row.customer_cost),
           };
           return (
             <tr

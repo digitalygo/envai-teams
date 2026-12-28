@@ -18,13 +18,15 @@ import { guardNavigationClick } from '@/lib/tenancy/navigation-guard';
 const formatCount = (value: bigint) => value.toLocaleString('it-IT');
 
 function metricValue(values: ReturnType<typeof aggregateCallActivity>, metric: CallActivityMetric) {
+  if (metric === 'cost') return values.cost;
   if (metric === 'spend') return values.spend;
   if (metric === 'tokens') return values.tokens?.toString() ?? null;
   return values.calls.toString();
 }
 
 function displayValue(value: string, metric: CallActivityMetric) {
-  if (metric === 'spend') return `${formatActivityAmount(value).replace('.', ',')} €`;
+  if (metric === 'spend' || metric === 'cost')
+    return `${formatActivityAmount(value).replace('.', ',')} €`;
   return formatCount(BigInt(value));
 }
 
@@ -150,7 +152,10 @@ export function ActivityCallData({
   const charts = exploreMetric === undefined ? callActivityMetrics : [exploreMetric];
   return (
     <>
-      <section aria-label={t('usageHighlights')} className="grid gap-3 md:grid-cols-3">
+      <section
+        aria-label={t('usageHighlights')}
+        className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"
+      >
         {callActivityMetrics.map((metric) => {
           const value = metricValue(totals, metric);
           return (

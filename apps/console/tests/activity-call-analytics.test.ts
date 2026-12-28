@@ -82,6 +82,19 @@ describe('project call analytics', () => {
     ).rejects.toBeDefined();
   });
 
+  it('shows observed EUR cost even when no wallet debit exists', () => {
+    const totals = aggregateCallActivity([
+      {
+        ...daily[0]!,
+        customer_cost: null,
+        charged_calls: 0,
+        provider_cost: { currency: 'EUR', amount: '0.012345678901' },
+      },
+    ]);
+    expect(totals.cost).toBe('0.012345678901');
+    expect(totals.spend).toBeNull();
+  });
+
   it('aggregates currency exactly and keeps unknown and verified zero distinct', () => {
     expect(aggregateCallActivity(daily)).toEqual({
       calls: 3n,
@@ -89,6 +102,7 @@ describe('project call analytics', () => {
       output: 0n,
       tokens: 100n,
       spend: '0.000000000001',
+      cost: null,
     });
     expect(aggregateCallActivity([daily[1]!])).toEqual({
       calls: 1n,
@@ -96,16 +110,18 @@ describe('project call analytics', () => {
       output: 0n,
       tokens: 0n,
       spend: '0.000000000000',
+      cost: null,
     });
     expect(
       aggregateCallActivity([{ ...daily[0]!, input_tokens: null, customer_cost: null }]),
-    ).toEqual({ calls: 2n, input: null, output: null, tokens: null, spend: null });
+    ).toEqual({ calls: 2n, input: null, output: null, tokens: null, spend: null, cost: null });
     expect(aggregateCallActivity([])).toEqual({
       calls: 0n,
       input: 0n,
       output: 0n,
       tokens: 0n,
       spend: null,
+      cost: null,
     });
   });
 });

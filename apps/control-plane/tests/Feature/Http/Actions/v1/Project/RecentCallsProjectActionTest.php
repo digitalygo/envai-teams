@@ -71,13 +71,15 @@ describe('Recent project calls endpoint', function (): void {
                 'input_tokens' => 135,
                 'output_tokens' => 0,
                 'cost' => ['amount' => '0.000000000000', 'currency' => 'USD'],
+                'cost_provenance' => 'provider_reported',
                 'customer_cost' => null,
             ])
             ->and($response->json('data.1.id'))->toBe($estimated)
             ->and($response->json('data.1.model'))->toBe('model/fixture')
             ->and($response->json('data.1.input_tokens'))->toBeNull()
             ->and($response->json('data.1.output_tokens'))->toBeNull()
-            ->and($response->json('data.1.cost'))->toBe(['amount' => '0.300000000000', 'currency' => 'EUR']);
+            ->and($response->json('data.1.cost'))->toBe(['amount' => '0.300000000000', 'currency' => 'EUR'])
+            ->and($response->json('data.1.cost_provenance'))->toBe('tariff_calculated');
     });
 
     it('returns five newest priced calls in stable order without unsubmitted or foreign calls', function (): void {

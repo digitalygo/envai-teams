@@ -17,8 +17,9 @@ test('opens the call history, fills a second page, shares filters and shows a sc
     customer_cost: index === 0 ? null : { currency: 'EUR', amount: index === 1 ? '0' : '0.0007' },
     cost:
       index === 0
-        ? null
+        ? { currency: 'USD', amount: '0.000123000000' }
         : { currency: 'USD', amount: index === 1 ? '0.000000000000' : '0.000768150000' },
+    cost_provenance: index === 2 ? 'tariff_calculated' : 'provider_reported',
     duration_ms: 128,
     status: 'completed',
     error_code: null,
@@ -55,7 +56,9 @@ test('opens the call history, fills a second page, shares filters and shows a sc
   await expect(page.getByRole('heading', { name: 'Chiamate', exact: true })).toBeVisible();
   const table = page.getByRole('table', { name: 'Storico delle chiamate del progetto' });
   await expect(table.getByRole('row')).toHaveCount(31);
-  await expect(table.getByText('0 €', { exact: true })).toBeVisible();
+  await expect(table.getByText('0 €', { exact: true })).toHaveCount(2);
+  await expect(table.getByText('0,000123 €', { exact: true })).toBeVisible();
+  await expect(table.getByText('0,00076815 € (stima)', { exact: true })).toBeVisible();
   await expect(table.getByText(/USD/)).toHaveCount(0);
   await expect(table.getByText('Cache in: 0', { exact: true })).toBeVisible();
   await expect(table.getByText('Cache in: 800', { exact: true }).first()).toBeVisible();
