@@ -11,6 +11,8 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/decisions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -90,7 +92,7 @@ func (p privacyDecisionProvider) Decide(ctx context.Context, request decisions.R
 	if !ok {
 		return p.provider.Decide(ctx, request)
 	}
-	state, err := protectDecisionState(ctx, turn, request.State)
+	state, err := protectDecisionQueryState(ctx, turn, request.State)
 	if err != nil {
 		return decisions.Response{}, orchestrator.PrivacyBoundaryError(err)
 	}
@@ -110,6 +112,55 @@ func (p privacyDecisionProvider) Decide(ctx context.Context, request decisions.R
 		protected.Questions[name] = question
 	}
 	return p.provider.Decide(ctx, protected)
+}
+
+// Only the internal, typed category query for this exact protected retrieval turn
+// may carry the server's catalog category revision as protocol metadata. Generic
+// maps, unrelated scopes, and all other numbers/text retain normal protection.
+func protectDecisionQueryState(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	state, ok := value.(map[string]any)
+	if !ok || len(state) != 3 {
+		return protectDecisionState(ctx, turn, value)
+	}
+	category, typedCategory := state["category"].(wiki.Category)
+	entries, typedEntries := state["entries"].([]wiki.Entry)
+	question, typedQuestion := state["request"].(string)
+	scope, scoped := usage.FromContext(ctx)
+	privacyScope, claim := turn.Scope(), turn.Claim()
+	if !typedCategory || !typedEntries || !typedQuestion || !scoped ||
+		scope.Purpose != "category_query" || scope.OriginType != "turn" ||
+		scope.ProjectID != privacyScope.ProjectID || scope.WorkspaceID != privacyScope.WorkspaceID || scope.ChatID != privacyScope.ChatID ||
+		scope.OriginID != claim.TurnID || scope.APIKeyID != claim.APIKeyID || scope.ClaimFence != claim.Fence || scope.ClaimToken != claim.Token {
+		return protectDecisionState(ctx, turn, value)
+	}
+	if category.Revision < 0 || category.Revision > 1<<53-1 {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	projected, err := protectDecisionState(ctx, turn, map[string]any{
+		"request": question,
+		"entries": entries,
+		"category": map[string]any{
+			"category_id": category.ID,
+			"name":        category.Name,
+			"description": category.Description,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	row, ok := projected.(map[string]any)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	protectedCategory, ok := row["category"].(map[string]any)
+	if !ok {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	if _, exists := protectedCategory["revision"]; exists {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	protectedCategory["revision"] = json.Number(strconv.FormatInt(category.Revision, 10))
+	return row, nil
 }
 
 func protectDecisionState(ctx context.Context, turn *pii.Turn, value any) (any, error) {

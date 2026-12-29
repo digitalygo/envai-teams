@@ -373,7 +373,8 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				var content string
 				var isError bool
 				var usage map[string]any
-				if rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name) {
+				wikiToolExecuted := rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name)
+				if wikiToolExecuted {
 					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
 					content, _, isError, usage = rt.executeAgentTool(ctx, child.st.fs, ce, toolCall, member.Agent.CanWriteSkills)
@@ -406,7 +407,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
 				toolMessage := approvedToolResultMessage(originalCall, content)
-				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name))
+				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name) || (wikiToolExecuted && tc.Name == "wiki_query_category_index"))
 				history = append(history, toolMessage)
 				payload := map[string]any{
 					"call_id":  callID,

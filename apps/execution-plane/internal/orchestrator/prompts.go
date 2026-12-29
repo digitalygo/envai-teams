@@ -32,6 +32,7 @@ func DelegateTaskTool(availableTypes []string, memberDescriptions string) Tool {
 	types := strings.Join(availableTypes, ", ")
 	return Tool{
 		Name:        "delegate_task",
+		Kind:        ToolKindServer,
 		Description: replacePlaceholders(delegateTaskToolDescription, map[string]string{"{{available_types}}": types, "{{member_descriptions}}": memberDescriptions}),
 		Parameters: map[string]any{
 			"type":     "object",

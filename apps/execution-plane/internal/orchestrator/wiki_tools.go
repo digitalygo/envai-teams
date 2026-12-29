@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
@@ -20,7 +23,7 @@ func WikiTools(role string) []Tool {
 	}{
 		{"wiki_list_categories", "List current database catalog categories; no AI call.", nil, nil},
 		{"wiki_get_category_index", "Get exact deterministic catalog entries. Use type raw or artifact; omit type to include both. Use all:true or inclusive 1-based from/to, never both. Supply catalog_revision when continuing; restart on revision change. No AI call.", []string{"category_id"}, map[string]any{"category_id": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "from": map[string]any{"type": "integer", "minimum": 1}, "to": map[string]any{"type": "integer", "minimum": 1}, "all": map[string]any{"type": "boolean"}, "catalog_revision": map[string]any{"type": "integer"}}},
-		{"wiki_query_category_index", "Use Decisions to score relevance. Results are probabilistic and may be incomplete; GET remains available to inspect excluded entries.", []string{"category_id", "query"}, map[string]any{"category_id": stringSchema(), "query": stringSchema(), "type": stringSchema(), "catalog_revision": map[string]any{"type": "integer"}}},
+		{"wiki_query_category_index", "Use Decisions to score relevance. Results are probabilistic and may be incomplete; GET remains available to inspect excluded entries.", []string{"category_id", "query"}, map[string]any{"category_id": stringSchema(), "query": stringSchema(), "type": map[string]any{"type": "string", "enum": []string{"raw", "artifact"}}, "catalog_revision": map[string]any{"type": "integer"}}},
 		{"wiki_read_source", "Read complete immutable RAW after checking current lifecycle and ownership. Withdrawn sources cannot be reread by retrieval.", nil, map[string]any{"file_id": stringSchema(), "path": stringSchema()}},
 		{"wiki_create_category_with_raw", "Create category and first RAW reference atomically; inbox only. entry_description must be the assignment summary_description verbatim.", []string{"file_id", "name", "description", "entry_description"}, stringsSchema("file_id", "name", "description", "entry_description")},
 		{"wiki_upsert_raw_reference", "Add or update the assigned source's catalog reference; inbox only.", []string{"file_id", "category_id", "description"}, stringsSchema("file_id", "category_id", "description")},
@@ -113,6 +116,15 @@ func hasWikiCatalogControlFields(tool string) bool {
 	return tool == "wiki_get_category_index" || tool == "wiki_query_category_index"
 }
 
+func isWikiCatalogTypeField(tool, field string) bool {
+	return hasWikiCatalogControlFields(tool) && field == "type"
+}
+
+func validWikiCatalogType(value any) bool {
+	text, ok := value.(string)
+	return ok && (text == "raw" || text == "artifact")
+}
+
 func wikiCatalogControlMinimum(tool, field string) (int64, bool) {
 	switch field {
 	case "catalog_revision":
@@ -199,6 +211,158 @@ func protectWikiCatalogText(ctx context.Context, turn *pii.Turn, value any) (any
 	return catalog, nil
 }
 
+// Only QueryResult values produced by the local classifier reach this projection.
+// Its structural numeric metadata is not documentary data or a model-supplied argument.
+func protectWikiQueryResult(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	row, ok := value.(map[string]any)
+	if !ok || len(row) != 8 {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	out := make(map[string]any, len(row))
+	for _, key := range sortedSchemaKeys(row) {
+		v := row[key]
+		switch key {
+		case "catalog_revision", "total_candidates", "evaluated_count":
+			number, ok := v.(json.Number)
+			n, err := number.Int64()
+			if !ok || err != nil || n < 0 || n > 1<<53-1 || strconv.FormatInt(n, 10) != number.String() {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[key] = number
+		case "entries":
+			entries, ok := v.([]any)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			projected := make([]any, len(entries))
+			for i, entry := range entries {
+				fields, ok := entry.(map[string]any)
+				if !ok || len(fields) != 6 {
+					return nil, pii.ErrUnsupportedJSON
+				}
+				item := make(map[string]any, len(fields))
+				for _, field := range sortedSchemaKeys(fields) {
+					raw := fields[field]
+					switch field {
+					case "score":
+						if !validWikiProbability(raw) {
+							return nil, pii.ErrUnsupportedJSON
+						}
+						item[field] = raw
+					case "type":
+						if !validWikiCatalogType(raw) {
+							return nil, pii.ErrUnsupportedJSON
+						}
+						item[field] = raw
+					case "entry_id", "target_id", "canonical_path", "description":
+						text, ok := raw.(string)
+						if !ok {
+							return nil, pii.ErrUnsupportedJSON
+						}
+						protected, err := protectText(ctx, turn, text)
+						if err != nil {
+							return nil, err
+						}
+						item[field] = protected
+					default:
+						return nil, pii.ErrUnsupportedJSON
+					}
+				}
+				if _, exists := item["score"]; !exists {
+					return nil, pii.ErrUnsupportedJSON
+				}
+				projected[i] = item
+			}
+			out[key] = projected
+		case "policy":
+			policy, ok := v.(map[string]any)
+			if !ok || len(policy) != 4 {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			projected := make(map[string]any, len(policy))
+			for _, name := range sortedSchemaKeys(policy) {
+				raw := policy[name]
+				switch name {
+				case "threshold":
+					if !validWikiProbability(raw) {
+						return nil, pii.ErrUnsupportedJSON
+					}
+					projected[name] = raw
+				case "maximum_results":
+					if raw != nil {
+						return nil, pii.ErrUnsupportedJSON
+					}
+					projected[name] = nil
+				case "get_available":
+					flag, ok := raw.(bool)
+					if !ok {
+						return nil, pii.ErrUnsupportedJSON
+					}
+					projected[name] = flag
+				case "ranking":
+					if raw != "score_desc_entry_id_asc" {
+						return nil, pii.ErrUnsupportedJSON
+					}
+					projected[name] = raw
+				default:
+					return nil, pii.ErrUnsupportedJSON
+				}
+			}
+			out[key] = projected
+		case "score_type":
+			if v != "probability_of_relevance" {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[key] = v
+		case "is_complete":
+			flag, ok := v.(bool)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[key] = flag
+		case "errors":
+			items, ok := v.([]any)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protected := make([]any, len(items))
+			for i, item := range items {
+				text, ok := item.(string)
+				if !ok {
+					return nil, pii.ErrUnsupportedJSON
+				}
+				var err error
+				protected[i], err = protectText(ctx, turn, text)
+				if err != nil {
+					return nil, err
+				}
+			}
+			out[key] = protected
+		default:
+			return nil, pii.ErrUnsupportedJSON
+		}
+	}
+	total, _ := out["total_candidates"].(json.Number).Int64()
+	evaluated, _ := out["evaluated_count"].(json.Number).Int64()
+	if evaluated > total || int64(len(out["entries"].([]any))) > evaluated {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	return out, nil
+}
+
+func validWikiProbability(value any) bool {
+	number, ok := value.(json.Number)
+	if !ok {
+		return false
+	}
+	n, err := number.Float64()
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n > 1 {
+		return false
+	}
+	canonical, err := json.Marshal(n)
+	return err == nil && string(canonical) == number.String()
+}
+
 func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
 	args, err := ParseToolArguments(call.Arguments)
 	if err != nil {
@@ -208,9 +372,11 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	if service == nil {
 		return StructuredToolError("not_configured", "wiki is not configured"), true
 	}
+	startedAt := time.Now()
 	result, err := service.Execute(ctx, st.wikiActor(), call.Name, args)
 	if err != nil {
 		if errors.Is(err, ErrPrivacyBoundary) {
+			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "service", err, time.Since(startedAt))
 			st.failPrivacy()
 			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
 		}
@@ -223,6 +389,7 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	if st.req.PrivacyTurn != nil && (!isNativeListing(call.Name) || call.Name == "wiki_get_category_index") {
 		decoded, decodeErr := decodeJSONValue(encoded)
 		if decodeErr != nil {
+			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "decode", pii.ErrUnsupportedJSON, time.Since(startedAt))
 			st.failPrivacy()
 			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
 		}
@@ -232,15 +399,23 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 			protected, protectErr = protectWikiReadResult(ctx, st.req.PrivacyTurn, decoded)
 		} else if call.Name == "wiki_get_category_index" {
 			protected, protectErr = protectWikiCatalogText(ctx, st.req.PrivacyTurn, decoded)
+		} else if call.Name == "wiki_query_category_index" {
+			if _, ok := result.(wiki.QueryResult); !ok {
+				protectErr = pii.ErrUnsupportedJSON
+			} else {
+				protected, protectErr = protectWikiQueryResult(ctx, st.req.PrivacyTurn, decoded)
+			}
 		} else {
 			protected, protectErr = protectDataValue(ctx, st.req.PrivacyTurn, decoded)
 		}
 		if protectErr != nil {
+			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "projection", protectErr, time.Since(startedAt))
 			st.failPrivacy()
 			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
 		}
 		protectedBytes, marshalErr := json.Marshal(protected)
 		if marshalErr != nil {
+			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "encode", pii.ErrUnsupportedJSON, time.Since(startedAt))
 			st.failPrivacy()
 			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
 		}

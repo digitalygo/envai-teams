@@ -217,6 +217,18 @@ func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, toolN
 	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
 }
 
+func logWikiToolPrivacyFailure(ctx context.Context, turn *pii.Turn, toolName, boundary string, err error, duration time.Duration) {
+	if !fixedPrivacyToolAllowlist[toolName] || !strings.HasPrefix(toolName, "wiki_") {
+		toolName = "unavailable"
+	}
+	switch boundary {
+	case "service", "decode", "projection", "encode":
+	default:
+		boundary = "unknown"
+	}
+	log.Printf("pii_protection_failed stage=wiki_tool boundary=%s reason=%s outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", boundary, privacyProtectionFailureReason(err), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
+}
+
 func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, message Message) (Message, error) {
 	startedAt := time.Now()
 	protected, rejection, err := protectMessageDetailed(ctx, turn, message, nil, false)

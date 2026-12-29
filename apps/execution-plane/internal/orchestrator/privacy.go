@@ -398,8 +398,8 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			call.ID = correlation
 			call.wikiCorrelationID = correlation
 			validatedCalls[index] = call
-		} else if turn != nil && isOfferedClientTool(call.Name, offeredTools) {
-			if strings.TrimSpace(call.ID) == "" {
+		} else if turn != nil && (isOfferedClientTool(call.Name, offeredTools) || isOfferedDelegationTool(call.Name, offeredTools)) {
+			if strings.TrimSpace(call.ID) == "" || (call.Name == "delegate_task" && !delegationProviderCallIDPattern.MatchString(call.ID)) {
 				rejection.field = "tool_call_id"
 				rejection.detail = "malformed_tool_call_id"
 				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
@@ -523,6 +523,15 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 		sort.Strings(keys)
 		for _, key := range keys {
 			keyPosition := privacyNextPosition(diagnostic)
+			if isWikiCatalogTypeField(call.Name, key) {
+				valuePosition := privacyNextPosition(diagnostic)
+				if !validWikiCatalogType(object[key]) {
+					markPrivacyRejection(diagnostic, valuePosition, 1)
+					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+				}
+				protectedObject[key] = object[key]
+				continue
+			}
 			if minimum, control := wikiCatalogControlMinimum(call.Name, key); control {
 				valuePosition := privacyNextPosition(diagnostic)
 				number, ok := object[key].(json.Number)
@@ -561,7 +570,7 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 					return ToolCall{}, detail, err
 				}
 				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
-				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl)) {
+				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl || isWikiCatalogTypeField(call.Name, protectedKey))) {
 					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
 				}
 			}
@@ -1043,6 +1052,21 @@ func sortedSchemaKeys(schema map[string]any) []string {
 	return keys
 }
 
+// Delegation IDs are untrusted provider correlation metadata, not content.
+var delegationProviderCallIDPattern = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,128}\z`)
+
+func isOfferedDelegationTool(name string, tools []Tool) bool {
+	if name != "delegate_task" {
+		return false
+	}
+	for _, tool := range tools {
+		if tool.Name == name && tool.Kind == ToolKindServer {
+			return true
+		}
+	}
+	return false
+}
+
 var supportedProviderToolCallIDPattern = regexp.MustCompile(`\A(?:call|toolu)_[A-Za-z0-9]{8,64}\z`)
 
 var opaqueCorrelationTokenPattern = regexp.MustCompile(`\Actok_[A-Za-z0-9_-]{22}\z`)
@@ -1494,6 +1518,13 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 						continue
 					}
 					v := args[k]
+					if isWikiCatalogTypeField(name, k) {
+						if !validWikiCatalogType(v) {
+							return Event{}, pii.ErrUnsupportedJSON
+						}
+						out[k] = v
+						continue
+					}
 					if isNativeFilePath(name, k) {
 						if _, ok := v.(string); !ok {
 							return Event{}, pii.ErrUnsupportedJSON
@@ -1506,7 +1537,7 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 						return Event{}, err
 					}
 					_, catalogControl := wikiCatalogControlMinimum(name, protectedKey)
-					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) || catalogControl {
+					if _, exists := out[protectedKey]; exists || isNativeFilePath(name, protectedKey) || catalogControl || isWikiCatalogTypeField(name, protectedKey) {
 						return Event{}, pii.ErrUnsupportedJSON
 					}
 					protected, err := protectDataValue(ctx, turn, v)
