@@ -413,6 +413,8 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			call.ID = correlation
 			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
 			call.protectedPaging = offeredProtectedPaging(call.Name, offeredTools)
+			call.numericSchema = offeredNumericProfile(call.Name, offeredTools)
+			call.protectedLexicalNumeric = liveLexicalNumericTool(call.Name, call.numericSchema)
 			validatedCalls[index] = call
 		}
 	}
@@ -523,10 +525,15 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 		}
 	}
 	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
-	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, object)
-	if useHistoricalNumeric {
+	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, call.numericSchema, object)
+	useLiveNumeric := call.protectedLexicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && liveLexicalNumericTool(call.Name, call.numericSchema)
+	if call.protectedLexicalNumeric && (!useLiveNumeric || !historicalNumericShape(turn, call.Name, call.numericSchema, object)) {
+		return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+	}
+	if useHistoricalNumeric || useLiveNumeric {
 		var detail string
-		protected, detail, err = protectHistoricalNumericObject(ctx, turn, historicalNumericSpecs[call.Name], object, 0, diagnostic)
+		spec, _ := numericSpec(call.Name, call.numericSchema)
+		protected, detail, err = protectHistoricalNumericObject(ctx, turn, spec, object, 0, diagnostic)
 		if err != nil {
 			return ToolCall{}, detail, err
 		}

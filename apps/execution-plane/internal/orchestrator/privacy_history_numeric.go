@@ -13,6 +13,8 @@ import (
 )
 
 const historicalYearPattern = `^(?:(?:0|[1-9][0-9]{0,12})|\[(?:AMOUNT|DATE|BUILDINGNUM)_[1-9][0-9]{0,8}\])$`
+const expandedPagingPattern = `^(?:(?:0|[1-9][0-9]{0,12})|\[(?:AMOUNT|AGE)_[1-9][0-9]{0,8}\])$`
+const expandedChartVersionPattern = `^(?:1|\[(?:AMOUNT|AGE)_[1-9][0-9]{0,8}\])$`
 const historicalChartVersionPattern = `^(?:1|\[AMOUNT_[1-9][0-9]{0,8}\])$`
 const historicalChartValuePattern = `^(?:-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,30})?|\[(?:AMOUNT|AGE)_[1-9][0-9]{0,8}\])$`
 
@@ -23,7 +25,7 @@ var historicalDecimal = regexp.MustCompile(`\A-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]
 type historicalNumberPolicy struct {
 	min, max       int64
 	lexicalPattern string         // empty: the registered live field is integer-only
-	token          *regexp.Regexp // historical-only, never an invocation authorization
+	token          *regexp.Regexp // exact scoped numeric token category, never an invocation authorization
 	decimal        bool
 }
 
@@ -219,22 +221,101 @@ func (spec historicalObjectSpec) matchesSchema(schema map[string]any) bool {
 	return true
 }
 
-func offeredHistoricalNumeric(name string, tools []Tool) bool {
-	spec, known := historicalNumericSpecs[name]
-	if !known {
-		return false
+type numericSchemaProfile uint8
+
+const (
+	noNumericSchema numericSchemaProfile = iota
+	legacyNumericSchema
+	expandedNumericSchema
+)
+
+// These are exact known schema generations, not inference from arbitrary
+// field names. The expanded profiles are accepted only when the currently
+// offered client registration declares every new lexical union.
+var expandedNumericSpecs = func() map[string]historicalObjectSpec {
+	result := map[string]historicalObjectSpec{}
+	for _, name := range []string{"list_contracts", "list_company_documents", "list_company_counterparties", "get_counterparty_info", "list_movements", "check_company_financial_statements", "render_chart"} {
+		old := historicalNumericSpecs[name]
+		spec := historicalObjectSpec{required: old.required, fields: make(map[string]historicalField, len(old.fields))}
+		for key, field := range old.fields {
+			if field.number != nil {
+				policy := *field.number
+				if name == "render_chart" && key == "version" {
+					policy.lexicalPattern = expandedChartVersionPattern
+					policy.token = historicalChartToken
+				} else if policy.lexicalPattern == "" || policy.lexicalPattern == listContractsPagingPattern {
+					policy.lexicalPattern = expandedPagingPattern
+					policy.token = historicalChartToken
+				}
+				field.number = &policy
+			}
+			spec.fields[key] = field
+		}
+		result[name] = spec
 	}
-	found := false
+	return result
+}()
+
+func numericSpec(name string, profile numericSchemaProfile) (historicalObjectSpec, bool) {
+	switch profile {
+	case legacyNumericSchema:
+		spec, known := historicalNumericSpecs[name]
+		return spec, known
+	case expandedNumericSchema:
+		spec, known := expandedNumericSpecs[name]
+		return spec, known
+	default:
+		return historicalObjectSpec{}, false
+	}
+}
+
+func offeredNumericProfile(name string, tools []Tool) numericSchemaProfile {
+	legacy, known := historicalNumericSpecs[name]
+	if !known {
+		return noNumericSchema
+	}
+	profile := noNumericSchema
 	for _, tool := range tools {
 		if tool.Name != name {
 			continue
 		}
-		if found || tool.Kind != ToolKindClient || !spec.matchesSchema(tool.Parameters) {
-			return false
+		if profile != noNumericSchema || tool.Kind != ToolKindClient {
+			return noNumericSchema
 		}
-		found = true
+		if legacy.matchesSchema(tool.Parameters) {
+			profile = legacyNumericSchema
+		} else if expanded, ok := expandedNumericSpecs[name]; ok && expanded.matchesSchema(tool.Parameters) {
+			profile = expandedNumericSchema
+		} else {
+			return noNumericSchema
+		}
 	}
-	return found
+	return profile
+}
+
+func offeredHistoricalNumeric(name string, tools []Tool) bool {
+	return offeredNumericProfile(name, tools) != noNumericSchema
+}
+
+// Only current client tools whose exact offered schema accepts protected lexical
+// values at every audited numeric leaf are eligible. Integer-only controls
+// remain generic and cannot silently turn into strings at dispatch. The first
+// two list tools retain their legacy specialized paging projection only when
+// that exact legacy schema is registered.
+func liveLexicalNumericTool(name string, profile numericSchemaProfile) bool {
+	if name == "check_company_financial_statements" || name == "render_chart" {
+		_, known := numericSpec(name, profile)
+		return known
+	}
+	if profile != expandedNumericSchema {
+		return false
+	}
+	_, known := expandedNumericSpecs[name]
+	return known
+}
+
+func offeredLiveLexicalNumeric(name string, tools []Tool) bool {
+	return liveLexicalNumericTool(name, offeredNumericProfile(name, tools))
 }
 
 func (p historicalNumberPolicy) validRaw(raw string) bool {
@@ -336,8 +417,8 @@ func (spec historicalObjectSpec) valid(turn *pii.Turn, object map[string]any) bo
 	return true
 }
 
-func historicalNumericShape(turn *pii.Turn, name string, object map[string]any) bool {
-	spec, known := historicalNumericSpecs[name]
+func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaProfile, object map[string]any) bool {
+	spec, known := numericSpec(name, profile)
 	if !known || turn == nil || !spec.valid(turn, object) {
 		return false
 	}

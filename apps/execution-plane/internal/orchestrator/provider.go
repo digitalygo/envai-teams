@@ -38,14 +38,16 @@ type Message struct {
 }
 
 type ToolCall struct {
-	ID                string
-	Name              string
-	Arguments         string
-	approvedMark      *approvedToolCallMark
-	wikiCorrelationID string
-	clientCorrelation *clientToolCorrelation
-	protectedPaging   bool
-	historicalNumeric bool // Registry-matched closed historical pair, never a dispatch authorization.
+	ID                      string
+	Name                    string
+	Arguments               string
+	approvedMark            *approvedToolCallMark
+	wikiCorrelationID       string
+	clientCorrelation       *clientToolCorrelation
+	protectedPaging         bool
+	protectedLexicalNumeric bool                 // Exact offered current client schema with lexical numeric controls.
+	numericSchema           numericSchemaProfile // Scoped current/closed-pair registry evidence, never serialized.
+	historicalNumeric       bool                 // Registry-matched closed historical pair, never a dispatch authorization.
 }
 
 type approvedToolCallMark struct {
