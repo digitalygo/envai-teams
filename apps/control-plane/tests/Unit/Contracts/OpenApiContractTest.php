@@ -434,7 +434,7 @@ describe('OpenAPI contract', function (): void {
 
             expect($resolve['properties']['content']['oneOf'][3]['$ref'])->toBe('#/components/schemas/InternalAttachmentOcrPollRequest')
                 ->and($resolve['if']['properties']['content']['properties']['purpose']['const'])->toBe('ocr_text')
-                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids']])
+                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids'], ['reasoning_effort'], ['replay_only']])
                 ->and(array_column($resolve['then']['not']['anyOf'], 'required'))->toBe([
                     ['anonymize'], ['dictionary'], ['model'], ['native_tasks'], ['strict_model'], ['user_id'],
                 ])
@@ -454,6 +454,35 @@ describe('OpenAPI contract', function (): void {
                 ->and($schemas['ChatAttachmentUploadRequest']['properties']['mode']['enum'])->toBe(['native', 'protected_text'])
                 ->and($schemas['ChatAttachmentUploadRequest']['properties']['mode']['description'])->toContain('deprecated protected_text')
                 ->and($schemas['ChatAttachment']['properties']['mode']['deprecated'])->toBeTrue();
+        }
+    });
+
+    it('documents the distinct internal read-only reasoning replay endpoint and its policy', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $replay = $document['paths']['/internal/chat-attachments/replay']['post'];
+            $request = $schemas['InternalAttachmentReplayRequest']['allOf'];
+            $response = $schemas['InternalAttachmentReplayResource']['properties']['data']['allOf'];
+            $resolve = $schemas['InternalAttachmentResolveRequest'];
+
+            expect($replay['security'])->toBe([['internalServiceBearer' => []]])
+                ->and($replay['requestBody']['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/InternalAttachmentReplayRequest')
+                ->and($replay['responses'][200]['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/InternalAttachmentReplayResource')
+                ->and($replay['responses'][200]['headers']['Cache-Control']['required'])->toBeTrue()
+                ->and($replay['responses'][404]['description'])->toContain('reasoning_replay_not_accepted')
+                ->and($replay['responses'][409]['description'])->toContain('idempotency_conflict')
+                ->and($request[0]['$ref'])->toBe('#/components/schemas/InternalAttachmentResolveRequest')
+                ->and($request[1]['required'])->toBe(['message', 'idempotency_key', 'attachment_ids'])
+                ->and($request[1]['not']['required'])->toBe(['content'])
+                ->and($request[1]['properties']['replay_only']['const'])->toBeTrue()
+                ->and($resolve['dependentRequired']['reasoning_effort'])->toBe(['model'])
+                ->and($resolve['properties']['reasoning_effort']['enum'])->toBe(['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+                ->and($schemas['InternalAttachmentResolveLegacyData']['properties']['reasoning_effort']['enum'])->toBe($resolve['properties']['reasoning_effort']['enum'])
+                ->and($response[0]['$ref'])->toBe('#/components/schemas/InternalAttachmentResolveLegacyData')
+                ->and($response[1]['required'])->toContain('accepted')
+                ->and($response[1]['properties']['accepted']['const'])->toBeTrue()
+                ->and($response[1]['not']['required'])->toBe(['data_base64']);
         }
     });
 

@@ -6848,6 +6848,73 @@ paths:
                 anyOf:
                 - $ref: '#/components/schemas/Error'
                 - $ref: '#/components/schemas/InternalAttachmentResolveError'
+  /internal/chat-attachments/replay:
+    post:
+      operationId: internalChatAttachmentReplay
+      summary: Internal read-only accepted input replay
+      description: >-
+        Dedicated service-to-service lookup of an already accepted retained input with matching project, chat,
+        key, idempotency fingerprint and turn policy, including any explicit reasoning effort. This endpoint
+        always enforces replay-only behavior, even when replay_only is omitted. It never creates or repairs
+        a snapshot, performs attachment preparation, or reads or polls content. The execution plane may use
+        it to verify an admitted replay when the current model or reasoning selection cannot be validated.
+        If unavailable on an older control-plane build, callers fail closed and never use the mutable resolver
+        as a fallback. Public keys and human sessions cannot authorize this internal service operation.
+      tags:
+      - Internal services
+      security:
+      - internalServiceBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InternalAttachmentReplayRequest'
+      responses:
+        '200':
+          description: Matching already-accepted retained prepared input; no new work
+          headers:
+            Cache-Control:
+              required: true
+              description: Always includes the no-store directive.
+              schema:
+                type: string
+                pattern: '(?:^|,\s*)no-store(?:\s*,|$)'
+                example: no-store, private
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAttachmentReplayResource'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '403':
+          $ref: '#/components/responses/AccessDeniedError'
+        '404':
+          description: No already-accepted input matches the requested scope and key (reasoning_replay_not_accepted).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAttachmentResolveError'
+        '409':
+          description: Existing idempotency key has a different fingerprint (idempotency_conflict).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAttachmentResolveError'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '426':
+          description: Required protected attachment handling disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAttachmentResolveError'
+        '503':
+          description: Retention, snapshot readiness, or dependency unavailable; no snapshot repair attempted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalAttachmentResolveError'
   /internal/v1/billing/admissions/check:
     servers:
     - url: http://control-plane
@@ -10912,6 +10979,10 @@ components:
           - required: [message]
           - required: [idempotency_key]
           - required: [attachment_ids]
+          - required: [reasoning_effort]
+          - required: [replay_only]
+      dependentRequired:
+        reasoning_effort: [model]
       if:
         required: [content]
         properties:
@@ -10965,6 +11036,17 @@ components:
           items:
             type: string
             maxLength: 40
+        model:
+          type: string
+          minLength: 1
+          description: Exact model catalog identifier pinned for the prepared turn; omitted retains configured selection.
+        reasoning_effort:
+          type: string
+          enum: [default, none, minimal, low, medium, high, xhigh, max]
+          description: Optional explicit root reasoning policy, bound to the exact model and idempotency fingerprint; omitted retains configured policy.
+        replay_only:
+          type: boolean
+          description: Internal read-only lookup signal; must be true when supplied to the dedicated replay endpoint, which always enforces this policy.
         direct_text_supported:
           type: boolean
           description: Internal execution-plane signal sent only when the gateway direct-text flag and anonymize are enabled. Absence fails closed for direct-text classification and replay. Older control planes ignore this optional field.
@@ -11096,6 +11178,18 @@ components:
                 minimum: 1
                 description: Fence of the current running turn journal row
           - $ref: '#/components/schemas/InternalAttachmentOcrPollRequest'
+    InternalAttachmentReplayRequest:
+      description: The preparation-shaped input only. Content read and OCR polling payloads are not accepted.
+      allOf:
+      - $ref: '#/components/schemas/InternalAttachmentResolveRequest'
+      - type: object
+        required: [message, idempotency_key, attachment_ids]
+        not:
+          required: [content]
+        properties:
+          replay_only:
+            type: boolean
+            const: true
     InternalAttachmentOcrPollRequest:
       type: object
       description: Poll for text for the pinned original attachment and active turn claim.
@@ -11182,6 +11276,10 @@ components:
           type: boolean
         model:
           type: [string, 'null']
+        reasoning_effort:
+          type: string
+          enum: [default, none, minimal, low, medium, high, xhigh, max]
+          description: Present only with the explicit prepared reasoning policy.
         mode:
           type: string
           enum:
@@ -11194,8 +11292,7 @@ components:
             $ref: '#/components/schemas/InternalAttachmentManifest'
         accepted:
           type: boolean
-          description: True when this resolve newly accepted the turn input, false when replaying a previously
-            accepted input
+          description: True only when the input was already accepted; false for a prepared but not yet admitted input.
         attachment_id:
           type: string
           description: Attachment id `att_<ulid>` for content reads
@@ -11220,6 +11317,22 @@ components:
         data_base64:
           type: string
           description: Base64 encoded accepted snapshot bytes for content reads
+    InternalAttachmentReplayResource:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          allOf:
+          - $ref: '#/components/schemas/InternalAttachmentResolveLegacyData'
+          - type: object
+            required: [project_id, api_key_id, input_id, turn_id, message, prepared_input, manifest, accepted]
+            properties:
+              accepted:
+                type: boolean
+                const: true
+            not:
+              required: [data_base64]
     InternalAttachmentOcrPollData:
       type: object
       description: Protected OCR status bound to the input, pinned original source and turn from the request.
