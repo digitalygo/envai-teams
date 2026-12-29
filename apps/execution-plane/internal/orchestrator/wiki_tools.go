@@ -363,6 +363,95 @@ func validWikiProbability(value any) bool {
 	return err == nil && string(canonical) == number.String()
 }
 
+// Only results from the managed inventory service are eligible. Text fields
+// (including checksum and cursor) still pass through the normal analyzer.
+func protectWikiArtifactSearchResult(ctx context.Context, turn *pii.Turn, value any) (any, error) {
+	row, ok := value.(map[string]any)
+	if !ok || len(row) != 6 {
+		return nil, pii.ErrUnsupportedJSON
+	}
+	out := make(map[string]any, len(row))
+	for _, key := range sortedSchemaKeys(row) {
+		raw := row[key]
+		switch key {
+		case "inventory_revision", "examined_count", "total_count":
+			if !validWikiInventoryInteger(raw) {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[key] = raw
+		case "is_complete":
+			flag, ok := raw.(bool)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			out[key] = flag
+		case "next_cursor":
+			if raw == nil {
+				out[key] = nil
+				continue
+			}
+			text, ok := raw.(string)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			protected, err := protectText(ctx, turn, text)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = protected
+		case "entries":
+			entries, ok := raw.([]any)
+			if !ok {
+				return nil, pii.ErrUnsupportedJSON
+			}
+			items := make([]any, len(entries))
+			for i, rawEntry := range entries {
+				entry, ok := rawEntry.(map[string]any)
+				if !ok || len(entry) != 4 {
+					return nil, pii.ErrUnsupportedJSON
+				}
+				item := make(map[string]any, len(entry))
+				for _, field := range sortedSchemaKeys(entry) {
+					value := entry[field]
+					switch field {
+					case "revision":
+						if !validWikiInventoryInteger(value) {
+							return nil, pii.ErrUnsupportedJSON
+						}
+						item[field] = value
+					case "artifact_id", "path", "checksum":
+						text, ok := value.(string)
+						if !ok {
+							return nil, pii.ErrUnsupportedJSON
+						}
+						protected, err := protectText(ctx, turn, text)
+						if err != nil {
+							return nil, err
+						}
+						item[field] = protected
+					default:
+						return nil, pii.ErrUnsupportedJSON
+					}
+				}
+				items[i] = item
+			}
+			out[key] = items
+		default:
+			return nil, pii.ErrUnsupportedJSON
+		}
+	}
+	return out, nil
+}
+
+func validWikiInventoryInteger(value any) bool {
+	number, ok := value.(json.Number)
+	if !ok {
+		return false
+	}
+	n, err := number.Int64()
+	return err == nil && n >= 0 && n <= 1<<53-1 && strconv.FormatInt(n, 10) == number.String()
+}
+
 func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
 	args, err := ParseToolArguments(call.Arguments)
 	if err != nil {
@@ -404,6 +493,12 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 				protectErr = pii.ErrUnsupportedJSON
 			} else {
 				protected, protectErr = protectWikiQueryResult(ctx, st.req.PrivacyTurn, decoded)
+			}
+		} else if call.Name == "wiki_search_artifacts" {
+			if _, ok := result.(wiki.ArtifactSearchResult); !ok {
+				protectErr = pii.ErrUnsupportedJSON
+			} else {
+				protected, protectErr = protectWikiArtifactSearchResult(ctx, st.req.PrivacyTurn, decoded)
 			}
 		} else {
 			protected, protectErr = protectDataValue(ctx, st.req.PrivacyTurn, decoded)

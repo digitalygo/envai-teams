@@ -550,6 +550,7 @@ func (rt *Runtime) executeLocalDirectOperation(st *turnState, rootRef *AgentRef,
 	started := time.Now()
 	var content string
 	var isError bool
+	var preparedWikiSearch bool
 	usagePayload := map[string]any{}
 	perms, memberError := localDirectPermissions(st, op)
 	switch {
@@ -567,6 +568,7 @@ func (rt *Runtime) executeLocalDirectOperation(st *turnState, rootRef *AgentRef,
 		toolCtx := usage.AddCostObserver(st.ctx, toolCosts)
 		if wiki.Allowed("retrieval", call.Name) {
 			content, isError = rt.executeWikiTool(toolCtx, st, call)
+			preparedWikiSearch = !isError && call.Name == "wiki_search_artifacts" && st.req.PrivacyTurn != nil
 		} else {
 			content, _, isError, _ = rt.executeSubagentTool(toolCtx, st.fs, nil, call)
 		}
@@ -578,13 +580,26 @@ func (rt *Runtime) executeLocalDirectOperation(st *turnState, rootRef *AgentRef,
 		}
 	}
 	content = boundLocalOperationResult(content)
-	if err := st.emit(EventAgentToolComplete, rootRef, map[string]any{
+	payload := map[string]any{
 		"call_id":  call.ID,
 		"result":   content,
 		"is_error": isError,
 		"usage":    toolCompleteUsage(usagePayload, time.Since(started)),
-	}); err != nil {
-		return "", false, err
+	}
+	var emitErr error
+	if preparedWikiSearch {
+		event := NewEvent(EventAgentToolComplete, rootRef, payload)
+		event.preparedToolMetadata = true
+		if st.lifecycle != nil {
+			emitErr = st.lifecycle.emitRaw(event)
+		} else {
+			emitErr = st.sink.Emit(st.ctx, event)
+		}
+	} else {
+		emitErr = st.emit(EventAgentToolComplete, rootRef, payload)
+	}
+	if emitErr != nil {
+		return "", false, emitErr
 	}
 	st.lifecycle.addRootToolCall()
 	return content, false, nil

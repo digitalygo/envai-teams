@@ -528,7 +528,7 @@ func TestReadArtifactsInventoryAndProjectionPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := service.Execute(context.Background(), actor("outbox"), "wiki_search_artifacts", map[string]any{"query": "source"})
-	if err != nil || result.(map[string]any)["examined_count"] != int64(1300) {
+	if err != nil || result.(ArtifactSearchResult).ExaminedCount != int64(1300) {
 		t.Fatal(result, err)
 	}
 	fs.read = func(string) (fakesystem.Document, error) { return fakesystem.Document{Revision: 2}, nil }

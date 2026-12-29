@@ -150,6 +150,22 @@ func (s *Service) ReadArtifact(ctx context.Context, actor Actor, args map[string
 	return map[string]any{"artifact_id": artifact.ID, "document": document}, nil
 }
 
+// ArtifactSearchResult is produced only by the managed artifact inventory path.
+type ArtifactSearchEntry struct {
+	ArtifactID string `json:"artifact_id"`
+	Path       string `json:"path"`
+	Revision   int64  `json:"revision"`
+	Checksum   string `json:"checksum"`
+}
+type ArtifactSearchResult struct {
+	Entries           []ArtifactSearchEntry `json:"entries"`
+	InventoryRevision int64                 `json:"inventory_revision"`
+	ExaminedCount     int64                 `json:"examined_count"`
+	TotalCount        int64                 `json:"total_count"`
+	IsComplete        bool                  `json:"is_complete"`
+	NextCursor        *string               `json:"next_cursor"`
+}
+
 func (s *Service) SearchArtifacts(ctx context.Context, actor Actor, args map[string]any) (any, error) {
 	var categories Categories
 	if err := s.Domain.Call(ctx, actor, "list_categories", map[string]any{}, &categories); err != nil {
@@ -165,15 +181,15 @@ func (s *Service) SearchArtifacts(ctx context.Context, actor Actor, args map[str
 	if err != nil {
 		return nil, err
 	}
-	entries := []any{}
+	entries := []ArtifactSearchEntry{}
 	for _, entry := range page.Entries {
 		var artifact Artifact
 		if err := s.Domain.Call(ctx, actor, "resolve_artifact", map[string]any{"ffs_handle": entry.Handle}, &artifact); err != nil {
 			return nil, err
 		}
-		entries = append(entries, map[string]any{"artifact_id": artifact.ID, "path": entry.Path, "revision": entry.Revision, "checksum": entry.Checksum})
+		entries = append(entries, ArtifactSearchEntry{ArtifactID: artifact.ID, Path: entry.Path, Revision: entry.Revision, Checksum: entry.Checksum})
 	}
-	return map[string]any{"entries": entries, "inventory_revision": page.Revision, "examined_count": page.ExaminedCount, "total_count": page.TotalCount, "is_complete": page.IsComplete, "next_cursor": page.NextCursor}, nil
+	return ArtifactSearchResult{Entries: entries, InventoryRevision: page.Revision, ExaminedCount: page.ExaminedCount, TotalCount: page.TotalCount, IsComplete: page.IsComplete, NextCursor: page.NextCursor}, nil
 }
 
 func (s *Service) Query(ctx context.Context, actor Actor, args map[string]any) (any, error) {

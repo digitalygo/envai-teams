@@ -407,7 +407,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
 				toolMessage := approvedToolResultMessage(originalCall, content)
-				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name) || (wikiToolExecuted && tc.Name == "wiki_query_category_index"))
+				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name) || (wikiToolExecuted && (tc.Name == "wiki_query_category_index" || tc.Name == "wiki_search_artifacts")))
 				history = append(history, toolMessage)
 				payload := map[string]any{
 					"call_id":  callID,
