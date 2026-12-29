@@ -412,6 +412,7 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			}
 			call.ID = correlation
 			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
+			call.protectedPaging = offeredProtectedPaging(call.Name, offeredTools)
 			validatedCalls[index] = call
 		}
 	}
@@ -513,7 +514,8 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 			useApprovedMark = false
 		}
 	}
-	if useApprovedMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
+	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
+	if useApprovedMark || usePagingMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
 		privacyNextPosition(diagnostic)
 		protectedObject := make(map[string]any, len(object))
 		keys := make([]string, 0, len(object))
@@ -570,9 +572,27 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 					return ToolCall{}, detail, err
 				}
 				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
-				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl || isWikiCatalogTypeField(call.Name, protectedKey))) {
+				pagingControl := usePagingMark && (protectedKey == "limit" || protectedKey == "offset")
+				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl || isWikiCatalogTypeField(call.Name, protectedKey) || pagingControl)) {
 					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
 				}
+			}
+			if usePagingMark && (key == "limit" || key == "offset") {
+				position := privacyNextPosition(diagnostic)
+				if protectedKey != key {
+					markPrivacyRejection(diagnostic, position, 1)
+					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+				}
+				protectedValue, detail, protectErr := protectVerifiedPagingValue(ctx, turn, key, object[key])
+				if protectErr != nil {
+					markPrivacyRejection(diagnostic, position, 1)
+					if detail == "rejected_numeric_value" {
+						markPrivacyNumericDiagnostic(diagnostic, privacyNumericDiagnostic{kind: "rewritten_numeric"})
+					}
+					return ToolCall{}, detail, protectErr
+				}
+				protectedObject[key] = protectedValue
+				continue
 			}
 			protectedValue, detail, protectErr := protectDataValueDetailed(ctx, turn, object[key], 1, diagnostic)
 			if protectErr != nil {

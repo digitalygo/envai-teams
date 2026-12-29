@@ -239,6 +239,10 @@ A valid legacy signature proves the request came from the execution plane, while
 - Deduplicate `call_id` across SSE replays and reconnects before any side effect.
 - Persist your own receipt or output for each executed `call_id`, and reuse it instead of rerunning a non-idempotent action after a reconnect, even though the signature is still valid.
 
+### Protected contract pagination
+
+For the registered read-only `list_contracts` and `list_company_documents` client tools, Teams supports protected pagination when both `limit` and `offset` explicitly declare the recognized integer/lexical AMOUNT-placeholder schema. In an anonymized turn, Teams still analyzes each numeric operand and permits a rewritten operand only when it is a single exact AMOUNT placeholder whose scoped dictionary value matches the canonical integer. The bounds remain 1–50 for limit and 0–999999 for offset. Both the signed request and protected model history retain the placeholder, not the rewritten raw number. The recipient must verify the request, resolve the placeholder in the authenticated chat and turn scope, and validate the integer and bounds before reading. Other arguments and results remain subject to normal privacy protection; older or unmatched schemas retain the existing fail-closed numeric behavior.
+
 ## 4. Submit the tool output
 
 After verifying the signature and running your local function, send the result to `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` with `X-Envai-Contract-Version: 3`.

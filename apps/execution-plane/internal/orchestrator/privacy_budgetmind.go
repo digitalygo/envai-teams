@@ -120,7 +120,7 @@ func buildApprovedBudgetMindTools() map[string]approvedToolSpec {
 func approvedOfferedToolNames(tools []Tool) map[string]struct{} {
 	names := make(map[string]struct{})
 	for _, tool := range tools {
-		if tool.Kind != ToolKindClient {
+		if tool.Kind != ToolKindClient || offeredProtectedPaging(tool.Name, tools) {
 			continue
 		}
 		if _, ok := approvedBudgetMindTools[tool.Name]; ok {

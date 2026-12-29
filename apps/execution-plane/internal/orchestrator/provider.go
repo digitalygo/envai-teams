@@ -44,6 +44,7 @@ type ToolCall struct {
 	approvedMark      *approvedToolCallMark
 	wikiCorrelationID string
 	clientCorrelation *clientToolCorrelation
+	protectedPaging   bool
 }
 
 type approvedToolCallMark struct {
