@@ -12,18 +12,23 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
+const numericToolRefusalLimitation = "I could not complete part of the request because a numeric argument did not pass privacy validation. The refused tool request was not executed."
+const numericToolRefusalHint = "A later tool proposal failed numeric privacy validation and was not executed. You have no tools for this final response. Explain the limitation honestly in the user's language. Use only independently verified information already present in the protected history. Do not retry, omit a required filter, restate or encode the rejected value, invent missing evidence, or claim the requested operation completed."
+
 const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
 
 type turnState struct {
-	skillCatalog             []skillSummary
-	usedNumericToolReplan    bool
-	pendingNumericToolReplan bool
-	rt                       *Runtime
-	ctx                      context.Context
-	provider                 Provider
-	req                      CompletionRequest
-	team                     TeamDefinition
-	sink                     EventSink
+	skillCatalog              []skillSummary
+	usedNumericToolReplan     bool
+	pendingNumericToolReplan  bool
+	numericToolReplanVerified bool
+	pendingNumericToolRefusal bool
+	rt                        *Runtime
+	ctx                       context.Context
+	provider                  Provider
+	req                       CompletionRequest
+	team                      TeamDefinition
+	sink                      EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -124,6 +129,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			return errMaxIterations
 		}
 		st.turns++
+		refusalOnly := st.pendingNumericToolRefusal
 
 		// Token-based compaction trigger, evaluated at every turn boundary
 		// before the parent messages are built. On trigger the runtime emits
@@ -131,8 +137,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		// working history as [system(compact)] + messages from the last user
 		// message onward; the chat layer mirrors the rewrite and the
 		// persisted context when it intercepts agent.context.compacted.
-		if err := rt.maybeCompact(st); err != nil {
-			return err
+		if !refusalOnly {
+			if err := rt.maybeCompact(st); err != nil {
+				return err
+			}
 		}
 		if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 			return errTurnCancelled
@@ -179,6 +187,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 		}
 
+		if refusalOnly {
+			msgs = append(msgs, Message{Role: "system", Content: numericToolRefusalHint, piiPrepared: true})
+			tools = nil
+		}
+
 		if hasAttachmentContext(st.history) && !st.isPlanTurn() {
 			if err := rt.checkAttachmentProviderInput(st.ctx, st.model, msgs, tools); err != nil {
 				return err
@@ -202,6 +215,11 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
+				// The final refusal is emitted only after the complete response is
+				// validated, so a tool proposal cannot leak a partial answer.
+				if refusalOnly {
+					return nil
+				}
 				streamed += delta
 				return st.emitDisplayTextWithProducer(providerCtx, EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": delta})
 			})
@@ -231,6 +249,16 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		st.lastPromptTokens = res.PromptTokens
 		st.lastHistoryLen = len(st.history)
 
+		if refusalOnly {
+			content := numericToolRefusalLimitation
+			if len(res.Message.ToolCalls) == 0 && strings.TrimSpace(res.Message.Content) != "" {
+				content += "\n\n" + res.Message.Content
+			}
+			st.history = append(st.history, Message{Role: "assistant", Content: content})
+			st.finalText = content
+			return st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content})
+		}
+
 		if len(res.Message.ToolCalls) > 0 {
 			looped := false
 			for _, tc := range res.Message.ToolCalls {
@@ -254,8 +282,8 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				continue
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
-			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls)
-			if st.pendingNumericToolReplan {
+			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls, tools)
+			if st.pendingNumericToolReplan || st.pendingNumericToolRefusal {
 				continue
 			}
 			if len(results) == 0 && execErr != nil {
@@ -286,6 +314,13 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			st.appendHistory(added...)
 			if execErr != nil {
 				return execErr
+			}
+			if st.usedNumericToolReplan {
+				for _, result := range results {
+					if result.verifiedClientResult {
+						st.numericToolReplanVerified = true
+					}
+				}
 			}
 			continue
 		}

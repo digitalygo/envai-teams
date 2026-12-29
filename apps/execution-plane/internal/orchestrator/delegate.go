@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,9 +40,10 @@ func parseDelegateArgs(raw string) (delegateArgs, error) {
 }
 
 type toolResult struct {
-	content string
-	isError bool
-	fatal   bool
+	content              string
+	isError              bool
+	fatal                bool
+	verifiedClientResult bool
 }
 
 func delegationDepthGuard(depth, limit int) error {
@@ -68,7 +70,7 @@ func ForegroundLimitError() string {
 		fmt.Sprintf("foreground delegation limit reached (%d) per turn", maxForegroundDelegationsPerTurn))
 }
 
-func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolResult, error) {
+func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered ...[]Tool) ([]toolResult, error) {
 	results := make([]toolResult, len(calls))
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		for i := range results {
@@ -79,11 +81,29 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
 	if err != nil {
 		var rejected *rewrittenNumericToolArgument
-		if errors.As(err, &rejected) && !st.usedNumericToolReplan && st.turns < maxParentIterations && st.ctx.Err() == nil {
+		if errors.As(err, &rejected) && st.turns < maxParentIterations && st.ctx.Err() == nil {
 			if _, allowed := st.parentClientToolByName[rejected.toolName]; allowed && st.permitsRelayClientTool(rejected.toolName) {
-				st.usedNumericToolReplan = true
-				st.pendingNumericToolReplan = true
-				return nil, nil
+				if !st.usedNumericToolReplan {
+					st.usedNumericToolReplan = true
+					st.pendingNumericToolReplan = true
+					return nil, nil
+				}
+				// Only recover from a later rewritten-number refusal when a verified
+				// client result already survived the first replan. No part of the
+				// rejected batch has executed, and the next inference has no tools.
+				if st.numericToolReplanVerified && len(offered) == 1 &&
+					st.offeredNumericRefusalClientTool(rejected.toolName, offered[0]) &&
+					!st.hasLiveRelay() && !st.foregroundOnlyBoundTurn() &&
+					st.bg != nil && st.bg.expected() == 0 && st.reauthorizeAdmission() == nil {
+					inputs, sealed := st.deliveryInbox.SealIfEmpty()
+					if appendErr := st.appendDeliveryInputs(inputs); appendErr != nil {
+						return nil, appendErr
+					}
+					if sealed {
+						st.pendingNumericToolRefusal = true
+						return nil, nil
+					}
+				}
 			}
 		}
 		st.failPrivacy()
@@ -222,6 +242,25 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall) ([]toolRe
 // returns the tool message content the loop appends as role=tool. A nil
 // broker or a registry not configured answers a structured error; a broken
 // request emission fails the turn (the stream is unusable anyway).
+// Check the tools actually offered on this inference, not just a registry
+// entry. A shadowed or duplicate built-in name is not an eligible client tool.
+func (st *turnState) offeredNumericRefusalClientTool(name string, offered []Tool) bool {
+	if _, registered := st.parentClientToolByName[name]; !registered || !st.exposeClientTools() || !st.permitsRelayClientTool(name) {
+		return false
+	}
+	found := false
+	for _, tool := range offered {
+		if tool.Name != name {
+			continue
+		}
+		if found || tool.Kind != ToolKindClient {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clienttools.Definition) toolResult {
 	if st.clientTools == nil {
 		return toolResult{content: StructuredToolError("client_tools_error", "client tools are not configured for this chat"), isError: true}
@@ -230,7 +269,7 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 	if err != nil {
 		return toolResult{content: StructuredToolError("client_tools_error", sanitizeError(err)), isError: true}
 	}
-	return toolResult{content: output, isError: isError}
+	return toolResult{content: output, isError: isError, verifiedClientResult: !isError && strings.TrimSpace(output) != ""}
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {
