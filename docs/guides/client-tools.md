@@ -243,6 +243,8 @@ A valid legacy signature proves the request came from the execution plane, while
 
 For the registered read-only `list_contracts` and `list_company_documents` client tools, Teams supports protected pagination when both `limit` and `offset` explicitly declare the recognized integer/lexical AMOUNT-placeholder schema. In an anonymized turn, Teams still analyzes each numeric operand and permits a rewritten operand only when it is a single exact AMOUNT placeholder whose scoped dictionary value matches the canonical integer. The bounds remain 1–50 for limit and 0–999999 for offset. Both the signed request and protected model history retain the placeholder, not the rewritten raw number. The recipient must verify the request, resolve the placeholder in the authenticated chat and turn scope, and validate the integer and bounds before reading. Other arguments and results remain subject to normal privacy protection; older or unmatched schemas retain the existing fail-closed numeric behavior.
 
+In later anonymized turns, a completed and correlated historical `list_contracts`, `list_company_documents`, or `list_company_counterparties` call may need to protect a previously unchanged, bounded paging integer if the chat dictionary has since learned that value. Teams preserves its meaning with an exact verified AMOUNT placeholder in model history only. This never executes the historical call again or authorizes a live tool invocation; the current signed tool request must still satisfy its registered schema and normal privacy rules.
+
 ## 4. Submit the tool output
 
 After verifying the signature and running your local function, send the result to `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` with `X-Envai-Contract-Version: 3`.

@@ -104,6 +104,10 @@ func RekeyProtectedHistoryCorrelations(turn *pii.Turn, history []Message) ([]Mes
 				return nil, pii.ErrUnsupportedJSON
 			}
 			seen[call.ID] = true
+			// These calls belong only to a complete, matched historical batch.
+			// Do not carry a previous turn's live paging authorization into replay.
+			call.protectedPaging = false
+			call.historicalPaging = historicalPagingFields(call.Name) != nil
 			if call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && reply.clientCorrelation == call.clientCorrelation {
 				continue
 			}

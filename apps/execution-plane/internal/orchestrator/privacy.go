@@ -433,6 +433,11 @@ func displayContentRejectionDetail(value string) string {
 // prepareToolDispatch validates the whole outbound batch before any tool can
 // have side effects. The model's original proposals remain unchanged.
 func prepareToolDispatch(ctx context.Context, turn *pii.Turn, calls []ToolCall) ([]ToolCall, error) {
+	for _, call := range calls {
+		if call.historicalPaging {
+			return nil, PrivacyBoundaryError(pii.ErrUnsupportedJSON)
+		}
+	}
 	if turn == nil {
 		return calls, nil
 	}
@@ -453,6 +458,9 @@ func prepareToolDispatch(ctx context.Context, turn *pii.Turn, calls []ToolCall) 
 // protectExternalToolCall prepares the separate request dispatched across a tool
 // boundary. It never mutates the provider's original message or arguments.
 func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall) (ToolCall, error) {
+	if call.historicalPaging {
+		return ToolCall{}, PrivacyBoundaryError(pii.ErrUnsupportedJSON)
+	}
 	if turn == nil || approvedCallProvenanceValid(ctx, turn, call) {
 		return call, nil
 	}
@@ -515,7 +523,8 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 		}
 	}
 	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
-	if useApprovedMark || usePagingMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
+	useHistoricalPaging := !localDispatch && call.historicalPaging && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalPagingShape(turn, call.Name, object)
+	if useApprovedMark || usePagingMark || useHistoricalPaging || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
 		privacyNextPosition(diagnostic)
 		protectedObject := make(map[string]any, len(object))
 		keys := make([]string, 0, len(object))
@@ -572,12 +581,12 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 					return ToolCall{}, detail, err
 				}
 				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
-				pagingControl := usePagingMark && (protectedKey == "limit" || protectedKey == "offset")
+				pagingControl := (usePagingMark || useHistoricalPaging) && (protectedKey == "limit" || protectedKey == "offset")
 				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl || isWikiCatalogTypeField(call.Name, protectedKey) || pagingControl)) {
 					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
 				}
 			}
-			if usePagingMark && (key == "limit" || key == "offset") {
+			if (usePagingMark || useHistoricalPaging) && (key == "limit" || key == "offset") {
 				position := privacyNextPosition(diagnostic)
 				if protectedKey != key {
 					markPrivacyRejection(diagnostic, position, 1)
