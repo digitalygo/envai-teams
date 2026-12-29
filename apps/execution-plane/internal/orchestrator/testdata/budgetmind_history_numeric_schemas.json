@@ -1,0 +1,394 @@
+{
+  "list_contracts": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "type": "string",
+        "description": "Partial contract code filter, matched case insensitively."
+      },
+      "title": {
+        "type": "string",
+        "description": "Partial contract title filter, matched case insensitively."
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "draft",
+          "active",
+          "terminated"
+        ],
+        "description": "Exact contract status filter."
+      },
+      "counterparty_id": {
+        "type": "string",
+        "pattern": "^ctp_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact counterparty id filter from the current company."
+      },
+      "contract_type_id": {
+        "type": "string",
+        "pattern": "^cty_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact contract type id filter."
+      },
+      "include_archived": {
+        "type": "boolean",
+        "default": false,
+        "description": "Include archived contracts, following the existing archived read policy."
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Maximum number of contracts returned in this page. Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "offset": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Zero-based contract offset for stable paging. Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      }
+    }
+  },
+  "list_company_counterparties": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Optional case-insensitive partial match on business name, VAT, tax code, referent, or contact email. Omit query or pass an empty string (\"\") or a whitespace-only string for no filter."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Maximum records returned in this page (1-50); default 20."
+      },
+      "offset": {
+        "type": "integer",
+        "description": "Zero-based record offset for stable paging; default 0."
+      }
+    }
+  },
+  "list_company_documents": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Optional case-insensitive partial match on the original uploaded file name only; never searches PDF contents, extracted text, or other metadata. Omit query or pass an empty string (\"\") or a whitespace-only string for no filename filter."
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Maximum records returned in this page (1-50); default 20. Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "offset": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Zero-based record offset for stable paging; default 0. Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "counterparty_id": {
+        "type": "string",
+        "pattern": "^ctp_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact stored counterparty id. Use it alone and omit internal entirely, even internal false."
+      },
+      "internal": {
+        "type": "boolean",
+        "description": "True lists documents with no identified counterparty; false lists assigned documents. Omit it entirely whenever counterparty_id is present."
+      }
+    }
+  },
+  "check_company_financial_statements": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "statement_id": {
+        "type": "string",
+        "pattern": "^fin_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact financial statement id; it must belong to the current user company."
+      },
+      "fiscal_year": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[(?:AMOUNT|DATE|BUILDINGNUM)_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Restrict the selected statement to this fiscal year (1900-2100). A BUILDINGNUM placeholder must resolve to an exact year explicitly requested in the current protected user input (the token itself or a matching literal fiscal year later protected as the argument). Prefer one exact integer string or an existing exact AMOUNT, DATE or BUILDINGNUM placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "source_type": {
+        "type": "string",
+        "enum": [
+          "open_api",
+          "uploaded",
+          "public_registry"
+        ],
+        "description": "Restrict the selected statement to this import source."
+      },
+      "limit": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Maximum number of facts returned in this page (1-100, default 50). Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "offset": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:(?:0|[1-9][0-9]{0,12})|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Zero-based fact offset for stable paging (0-200000, default 0). Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      }
+    }
+  },
+  "get_counterparty_info": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "counterparty_id": {
+        "type": "string",
+        "pattern": "^ctp_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact stored counterparty id. Use it alone and omit name, vat_number, and tax_code entirely."
+      },
+      "name": {
+        "type": "string",
+        "description": "Exact full stored business name matched case insensitively; not a substring search, so use list_company_counterparties for partial search. Use it alone and omit the other selectors."
+      },
+      "vat_number": {
+        "type": "string",
+        "description": "Italian VAT number normalized to the stored 11-digit numeric format after removing an optional IT prefix and spaces, dots, hyphens, or slashes; there is no checksum validation or external provider lookup. Use it alone and omit the other selectors."
+      },
+      "tax_code": {
+        "type": "string",
+        "description": "Stored tax code matched case insensitively. Use it alone and omit the other selectors entirely."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Maximum disambiguation candidates returned in this page (1-50, default 10). Used only when a selector matches more than one stored counterparty."
+      },
+      "offset": {
+        "type": "integer",
+        "description": "Zero-based candidate offset for stable paging. Used only when a selector matches more than one stored counterparty."
+      },
+      "history_limit": {
+        "type": "integer",
+        "description": "Maximum contract history records returned in this page (1-50, default 10). Used only for a unique match."
+      },
+      "history_offset": {
+        "type": "integer",
+        "description": "Zero-based contract history offset for stable paging. Used only for a unique match."
+      }
+    }
+  },
+  "list_movements": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "contract_id"
+    ],
+    "properties": {
+      "contract_id": {
+        "type": "string",
+        "pattern": "^ctr_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact contract id from the current company."
+      },
+      "date_from": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "description": "Inclusive lower date bound."
+      },
+      "date_to": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+        "description": "Inclusive upper date bound."
+      },
+      "limit": {
+        "type": "integer"
+      },
+      "offset": {
+        "type": "integer"
+      }
+    }
+  },
+  "find_contract_references": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "maxLength": 255,
+        "description": "Optional counterparty search: partial business name, exact code or exact VAT number."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 25,
+        "default": 10,
+        "description": "Maximum number of counterparties returned in this page."
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100000,
+        "default": 0,
+        "description": "Zero-based counterparty offset for stable paging."
+      }
+    }
+  },
+  "get_document_contract_context": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 25
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000
+      }
+    }
+  },
+  "render_chart": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "version",
+      "type",
+      "title",
+      "labels",
+      "datasets"
+    ],
+    "properties": {
+      "version": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "string",
+            "pattern": "^(?:1|\\[AMOUNT_[1-9][0-9]{0,8}\\])$"
+          }
+        ],
+        "description": "Protocol version; must be exactly 1. Prefer one exact integer string or an existing exact AMOUNT placeholder for a protected numeric value. Never guess, split or combine placeholders."
+      },
+      "type": {
+        "type": "string",
+        "enum": [
+          "line",
+          "bar",
+          "radar"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "unit": {
+        "type": "string"
+      },
+      "labels": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "datasets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "values"
+          ],
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^(?:-?(?:0|[1-9][0-9]{0,12})(?:\\.[0-9]{1,30})?|\\[(?:AMOUNT|AGE)_[1-9][0-9]{0,8}\\])$"
+                  }
+                ],
+                "description": "One finite numeric value between -1000000000000 and 1000000000000. Prefer one exact decimal string or an existing exact AMOUNT or AGE placeholder for a protected numeric value. Never guess, split or combine placeholders."
+              }
+            },
+            "color": {
+              "type": "string",
+              "enum": [
+                "blue",
+                "teal",
+                "orange",
+                "violet"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "get_company_document": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "document_id": {
+        "type": "string",
+        "pattern": "^doc_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "Exact document id returned by list_company_documents; never invent or guess one."
+      }
+    },
+    "required": [
+      "document_id"
+    ]
+  }
+}

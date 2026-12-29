@@ -142,7 +142,7 @@ func (c *Chat) preparePrivacyTurnInternal(
 	if preflightErr == nil {
 		tracker.enter(privacyPreflightStepHistory)
 		c.emitTurnAnonymizationStarted(turnCtx, req.CompletionID)
-		protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history)
+		protectedHistory, preflightErr = protectHistory(turnCtx, privacyTurn, history, c.manager.rt)
 	}
 	if preflightErr == nil {
 		tracker.enter(privacyPreflightStepDisplayText)
@@ -498,8 +498,8 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 	return nil
 }
 
-func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.Message) ([]orchestrator.Message, error) {
-	history, err := orchestrator.RekeyProtectedHistoryCorrelations(turn, history)
+func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.Message, rt *orchestrator.Runtime) ([]orchestrator.Message, error) {
+	history, err := rt.RekeyProtectedHistory(ctx, turn, history)
 	if err != nil {
 		return nil, err
 	}

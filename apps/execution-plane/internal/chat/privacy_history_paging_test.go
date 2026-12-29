@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -131,4 +133,154 @@ func TestPagingHistorySurvivesActualPreflightAndHydration(t *testing.T) {
 			t.Fatal("historical request replayed")
 		}
 	}
+}
+
+type mixedHistoryChatAnalyzer struct{}
+
+func (mixedHistoryChatAnalyzer) Analyze(_ context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	switch text {
+	case "Fiscal year 2026 first list mix":
+		if dictionary["[BUILDINGNUM_1]"] == "2026" {
+			return "Fiscal year [BUILDINGNUM_1] first list mix", nil, nil
+		}
+		return "Fiscal year [BUILDINGNUM_1] first list mix", map[string]string{"[BUILDINGNUM_1]": "2026"}, nil
+	case "Fiscal year 2026 limit 1 chart Alfa 10 Beta 20":
+		additions := map[string]string{}
+		for token, value := range map[string]string{"[AMOUNT_1]": "1", "[AMOUNT_2]": "10", "[AMOUNT_3]": "20"} {
+			if dictionary[token] != value {
+				additions[token] = value
+			}
+		}
+		return "Fiscal year [BUILDINGNUM_1] limit [AMOUNT_1] chart Alfa [AMOUNT_2] Beta [AMOUNT_3]", additions, nil
+	}
+	for token, value := range dictionary {
+		if text == value {
+			return token, nil, nil
+		}
+	}
+	return text, nil, nil
+}
+
+func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
+	service, err := pii.NewService(mixedHistoryChatAnalyzer{}, newChatPrivacyStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../orchestrator/testdata/budgetmind_history_numeric_schemas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schemas map[string]json.RawMessage
+	if err = json.Unmarshal(raw, &schemas); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"list_contracts", "list_company_counterparties", "list_company_documents", "check_company_financial_statements", "render_chart", "get_company_document"}
+	defs := []clienttools.Definition{}
+	for _, name := range names {
+		defs = append(defs, clienttools.Definition{Name: name, Description: name, Parameters: schemas[name], Timeout: time.Second})
+	}
+	contextStore := newFakeContextStore()
+	makeManager := func(provider orchestrator.Provider) *Manager {
+		team := testTeam()
+		team.Orchestrator.ExternalToolsEnabled = nil
+		for _, name := range names {
+			team.Orchestrator.ExternalToolsEnabled = append(team.Orchestrator.ExternalToolsEnabled, orchestrator.ToolSpec{Name: name})
+		}
+		resolver := &fakeResolver{team: team, model: testModel}
+		rt := orchestrator.NewRuntime(resolver, provider, subagent.Config{SubagentDepth: 1})
+		rt.SetClientToolsRegistry(&chatFakeRegistry{defs: defs})
+		manager := NewManager(rt, resolver, Config{RequestSigner: chatTestSigner{}, ContextStore: contextStore, PIIService: service})
+		rt.SetPIIService(service)
+		rt.SetTurnAdmission(func(_ context.Context, request orchestrator.CompletionRequest) (*completions.Claim, error) {
+			return &completions.Claim{ProtocolVersion: 3, TurnID: request.CompletionID, ProjectID: request.ProjectID, APIKeyID: request.APIKeyID, Token: "claim_fixture", Fence: 1, StartedAt: time.Now().UTC()}, nil
+		})
+		t.Cleanup(manager.Close)
+		return manager
+	}
+	run := func(chat *Chat, input string, after uint64, expected map[string]string) uint64 {
+		t.Helper()
+		if err := chat.StartAnonymizedTurn(testAuthContext(), input, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, event := range chat.Replay(0) {
+				if uint64(event.Seq) <= after {
+					continue
+				}
+				after = uint64(event.Seq)
+				switch event.Type {
+				case orchestrator.EventTurnFailed:
+					t.Fatalf("mixed protected turn failed: %v", event.Payload["code"])
+				case orchestrator.EventAgentToolRequest:
+					name := event.Payload["tool_name"].(string)
+					want, ok := expected[name]
+					if !ok || seen[name] {
+						t.Fatal("historical execution or unexpected request")
+					}
+					got, _ := json.Marshal(event.Payload["args"])
+					if string(got) != want {
+						t.Fatalf("unexpected current signed args %s", name)
+					}
+					seen[name] = true
+					if err := chat.ResolveClientTool(event.Payload["call_id"].(string), `{"status":"ok"}`, false, testAPIKeyID); err != nil {
+						t.Fatal(err)
+					}
+				case orchestrator.EventTurnCompleted:
+					if len(seen) != len(expected) {
+						t.Fatal("current tool requests missing")
+					}
+					return after
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("mixed turn timed out")
+		return 0
+	}
+	batch := func(calls ...orchestrator.ToolCall) orchestrator.ProviderResponse {
+		return orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", ToolCalls: calls}, PromptTokens: 5, CompletionTokens: 3, Model: testModel}
+	}
+	call := func(id, name, args string) orchestrator.ToolCall {
+		return orchestrator.ToolCall{ID: id, Name: name, Arguments: args}
+	}
+	firstCalls := []orchestrator.ToolCall{call("call_1", names[0], `{"limit":2,"offset":1}`), call("call_2", names[1], `{"limit":2}`), call("call_3", names[2], `{"limit":2,"offset":1}`), call("call_4", names[3], `{"fiscal_year":"[BUILDINGNUM_1]","limit":1}`)}
+	firstExpected := map[string]string{}
+	for _, c := range firstCalls {
+		firstExpected[c.Name] = c.Arguments
+	}
+	chartArgs := `{"version":"1","type":"bar","title":"Comparison","labels":["Alfa","Beta"],"datasets":[{"label":"Comparison","values":["10","20"]}]}`
+	firstProvider := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{batch(firstCalls...), textResponse("first answer"), batch(call("call_5", names[3], `{"fiscal_year":"[BUILDINGNUM_1]","limit":"1"}`), call("call_6", names[4], chartArgs)), textResponse("second answer")}}
+	manager := makeManager(firstProvider)
+	current := getTestChat(t, manager)
+	seq := run(current, "Fiscal year 2026 first list mix", 0, firstExpected)
+	waitForUpsertMessages(t, contextStore, testChatID, 7)
+	run(current, "Fiscal year 2026 limit 1 chart Alfa 10 Beta 20", seq, map[string]string{names[3]: `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`, names[4]: `{"datasets":[{"label":"Comparison","values":["[AMOUNT_2]","[AMOUNT_3]"]}],"labels":["Alfa","Beta"],"title":"Comparison","type":"bar","version":"[AMOUNT_1]"}`})
+	waitForUpsertMessages(t, contextStore, testChatID, 12)
+	assertHistory := func(messages []orchestrator.Message, expected string) {
+		t.Helper()
+		found := false
+		for _, message := range messages {
+			for _, c := range message.ToolCalls {
+				if c.Name == names[3] && c.Arguments == expected {
+					found = true
+				}
+				if c.Name == names[3] && strings.Contains(c.Arguments, `"limit":1`) {
+					t.Fatal("raw fiscal history in protected provider request")
+				}
+			}
+		}
+		if !found {
+			t.Fatal("fiscal evidence missing")
+		}
+	}
+	assertHistory(firstProvider.request(2), `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`)
+	manager.Close()
+	document := `{"document_id":"doc_01abcdfghjkmnpqrstvwxyz12345"}`
+	continued := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{batch(call("call_7", names[5], document)), textResponse("third answer"), batch(call("call_8", names[0], `{"limit":"2","offset":"1"}`)), textResponse("fourth answer")}}
+	hydrated := getTestChat(t, makeManager(continued))
+	seq = run(hydrated, "Read PDF", 0, map[string]string{names[5]: document})
+	run(hydrated, "Repeat list", seq, map[string]string{names[0]: `{"limit":"2","offset":"[AMOUNT_1]"}`})
+	assertHistory(continued.request(0), `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`)
 }

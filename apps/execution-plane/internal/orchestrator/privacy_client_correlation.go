@@ -1,7 +1,9 @@
 package orchestrator
 
 import (
+	"context"
 	"crypto/sha256"
+	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
@@ -45,7 +47,7 @@ func isOfferedClientTool(name string, tools []Tool) bool {
 	return false
 }
 
-func RekeyProtectedHistoryCorrelations(turn *pii.Turn, history []Message) ([]Message, error) {
+func RekeyProtectedHistoryCorrelations(turn *pii.Turn, history []Message, registered ...Tool) ([]Message, error) {
 	if turn == nil {
 		return history, nil
 	}
@@ -107,7 +109,7 @@ func RekeyProtectedHistoryCorrelations(turn *pii.Turn, history []Message) ([]Mes
 			// These calls belong only to a complete, matched historical batch.
 			// Do not carry a previous turn's live paging authorization into replay.
 			call.protectedPaging = false
-			call.historicalPaging = historicalPagingFields(call.Name) != nil
+			call.historicalNumeric = offeredHistoricalNumeric(call.Name, registered)
 			if call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && reply.clientCorrelation == call.clientCorrelation {
 				continue
 			}
@@ -128,4 +130,45 @@ func RekeyProtectedHistoryCorrelations(turn *pii.Turn, history []Message) ([]Mes
 		index = end
 	}
 	return result, nil
+}
+
+// RekeyProtectedHistory loads schema proof only for histories containing a
+// candidate closed tool call. A missing/unavailable registry is not a new
+// preflight error: such history stays on the strict generic protection path.
+func (rt *Runtime) RekeyProtectedHistory(ctx context.Context, turn *pii.Turn, history []Message) ([]Message, error) {
+	if turn == nil {
+		return RekeyProtectedHistoryCorrelations(turn, history)
+	}
+	candidate := false
+	for _, message := range history {
+		if message.Role != "assistant" {
+			continue
+		}
+		for _, call := range message.ToolCalls {
+			if _, known := historicalNumericSpecs[call.Name]; known {
+				if _, err := validateOpaqueCorrelationToken(call.ID); err == nil {
+					candidate = true
+					break
+				}
+			}
+		}
+		if candidate {
+			break
+		}
+	}
+	var registered []Tool
+	if candidate {
+		// Use the ordinary cached registry, but never let this optional proof
+		// lookup consume the entire privacy-preflight deadline.
+		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defs, err := rt.loadClientTools(lookupCtx, turn.Scope().ProjectID)
+		cancel()
+		if err == nil {
+			registered = make([]Tool, 0, len(defs))
+			for _, def := range defs {
+				registered = append(registered, clientToolToTool(def))
+			}
+		}
+	}
+	return RekeyProtectedHistoryCorrelations(turn, history, registered...)
 }

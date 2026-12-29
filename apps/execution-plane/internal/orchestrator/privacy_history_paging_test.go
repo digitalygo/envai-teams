@@ -46,9 +46,12 @@ func historyPagingCounterpartyTool() Tool {
 	return Tool{Name: "list_company_counterparties", Kind: ToolKindClient, Parameters: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50}, "offset": map[string]any{"type": "integer", "minimum": 0, "maximum": 999999}}}}
 }
 
-func historyPagingPreflight(turn *pii.Turn, history []Message) ([]Message, error) {
+func historyPagingPreflight(turn *pii.Turn, history []Message, registered ...Tool) ([]Message, error) {
+	if len(registered) == 0 {
+		registered = []Tool{historyPagingCounterpartyTool(), testLexicalPagingTool(), testLexicalDocumentsTool()}
+	}
 	ctx := pii.WithTurn(context.Background(), turn)
-	rekeyed, err := RekeyProtectedHistoryCorrelations(turn, history)
+	rekeyed, err := RekeyProtectedHistoryCorrelations(turn, history, registered...)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +296,7 @@ func TestHistoricalPagingOnlyClosedBoundedKnownFields(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := protected[0].ToolCalls[0]
-			if !call.historicalPaging || call.protectedPaging || !call.clientCorrelation.valid(turn, call.ID) || protected[1].ToolCallID != call.ID {
+			if !call.historicalNumeric || call.protectedPaging || !call.clientCorrelation.valid(turn, call.ID) || protected[1].ToolCallID != call.ID {
 				t.Fatal("wrong historical provenance")
 			}
 			if strings.Contains(call.Arguments, `"limit":2`) || strings.Contains(call.Arguments, `"offset":2`) || strings.Contains(call.Arguments, "Din Din") {
@@ -335,7 +338,7 @@ func TestHistoricalPagingRequiresMatchedCurrentScopeAndRealMapping(t *testing.T)
 			t.Fatal("missing proof accepted", err)
 		}
 	}
-	rekeyed, err := RekeyProtectedHistoryCorrelations(current, closedPagingHistory(name, args))
+	rekeyed, err := RekeyProtectedHistoryCorrelations(current, closedPagingHistory(name, args), historyPagingCounterpartyTool())
 	if err != nil {
 		t.Fatal(err)
 	}

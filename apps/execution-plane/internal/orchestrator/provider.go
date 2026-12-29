@@ -45,7 +45,7 @@ type ToolCall struct {
 	wikiCorrelationID string
 	clientCorrelation *clientToolCorrelation
 	protectedPaging   bool
-	historicalPaging  bool // Closed historical call/result pair, never a dispatch authorization.
+	historicalNumeric bool // Registry-matched closed historical pair, never a dispatch authorization.
 }
 
 type approvedToolCallMark struct {

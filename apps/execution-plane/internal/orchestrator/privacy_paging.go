@@ -24,61 +24,6 @@ func protectedPagingFields(name string) map[string]string {
 	}
 }
 
-// Only these closed read-only BudgetMind list argument shapes can contain
-// historical top-level numeric paging controls. The counterparties tool uses
-// the integer-only schema for live requests, which is deliberately unchanged.
-func historicalPagingFields(name string) map[string]string {
-	if name == "list_company_counterparties" {
-		return map[string]string{"query": "string"}
-	}
-	return protectedPagingFields(name)
-}
-
-// A historical call is not a new invocation. Its bounded paging number may
-// become a verified dictionary token as the chat dictionary grows between
-// turns, but unknown fields, malformed values and other numeric arguments
-// retain the generic fail-closed protection path.
-func historicalPagingShape(turn *pii.Turn, name string, object map[string]any) bool {
-	fields := historicalPagingFields(name)
-	if fields == nil || turn == nil {
-		return false
-	}
-	for key, value := range object {
-		if key == "limit" || key == "offset" {
-			switch typed := value.(type) {
-			case json.Number:
-				if !validPagingInteger(key, typed.String()) {
-					return false
-				}
-			case string:
-				if listContractsAmountToken.MatchString(typed) {
-					if !validPagingInteger(key, turn.Dictionary()[typed]) {
-						return false
-					}
-				} else if !validPagingInteger(key, typed) {
-					return false
-				}
-			default:
-				return false
-			}
-			continue
-		}
-		switch fields[key] {
-		case "string":
-			if _, ok := value.(string); !ok {
-				return false
-			}
-		case "boolean":
-			if _, ok := value.(bool); !ok {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 func hasProtectedPagingSchema(tool Tool) bool {
 	fields := protectedPagingFields(tool.Name)
 	if fields == nil || tool.Kind != ToolKindClient || tool.Parameters["type"] != "object" || tool.Parameters["additionalProperties"] != false {
