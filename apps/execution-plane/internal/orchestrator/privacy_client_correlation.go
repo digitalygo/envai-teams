@@ -35,6 +35,23 @@ func (mark *clientToolCorrelation) valid(turn *pii.Turn, id string) bool {
 	return err == nil
 }
 
+// A current proposal becomes historical evidence only after the actual
+// scoped broker accepts its response. Keep its exact correlation; the live
+// dispatch authorization is consumed, not reassigned or reused.
+func closeSignedNumericCall(turn *pii.Turn, call *ToolCall, resolved bool) {
+	if !resolved || call == nil || !call.clientCorrelation.valid(turn, call.ID) || call.clientCorrelation.toolName != call.Name || call.numericSchema == noNumericSchema {
+		return
+	}
+	value, err := decodeJSONValue(call.Arguments)
+	object, ok := value.(map[string]any)
+	if err != nil || !ok || !historicalNumericShape(turn, call.Name, call.numericSchema, object, true) {
+		return
+	}
+	call.protectedPaging = false
+	call.protectedLexicalNumeric = false
+	call.historicalNumeric = true
+}
+
 func isOfferedClientTool(name string, tools []Tool) bool {
 	if reservedTool(name) {
 		return false

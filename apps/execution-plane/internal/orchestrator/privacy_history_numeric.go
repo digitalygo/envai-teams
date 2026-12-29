@@ -20,6 +20,7 @@ const historicalChartValuePattern = `^(?:-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,30
 
 var historicalYearToken = regexp.MustCompile(`\A\[(?:AMOUNT|DATE|BUILDINGNUM)_[1-9][0-9]{0,8}\]\z`)
 var historicalChartToken = regexp.MustCompile(`\A\[(?:AMOUNT|AGE)_[1-9][0-9]{0,8}\]\z`)
+var exactHistoricalToken = regexp.MustCompile(`\A\[[A-Z0-9_]+_[1-9][0-9]{0,8}\]\z`)
 var historicalDecimal = regexp.MustCompile(`\A-?(?:0|[1-9][0-9]{0,12})(?:\.[0-9]{1,30})?\z`)
 
 type historicalNumberPolicy struct {
@@ -330,20 +331,36 @@ func (p historicalNumberPolicy) validRaw(raw string) bool {
 	return ok && n.Cmp(big.NewRat(p.min, 1)) >= 0 && n.Cmp(big.NewRat(p.max, 1)) <= 0
 }
 
-func (p historicalNumberPolicy) validValue(turn *pii.Turn, value any) bool {
+// A closed server-owned history pair is evidence, not an invocation. A later
+// dictionary may classify the same canonical number in a different category.
+// Keep that exact authoritative token in history only; never reinterpret an
+// unknown token or change the registered live field's category policy.
+func (p historicalNumberPolicy) tokenOriginal(turn *pii.Turn, token string, closed bool) (string, bool) {
+	if !p.token.MatchString(token) && (!closed || !exactHistoricalToken.MatchString(token)) {
+		return "", false
+	}
+	dictionary := turn.Dictionary()
+	original, exists := dictionary[token]
+	if !exists || !p.validRaw(original) || pii.ValidateKnownPlaceholders(token, dictionary) != nil {
+		return "", false
+	}
+	return original, true
+}
+
+func (p historicalNumberPolicy) validValue(turn *pii.Turn, value any, closed bool) bool {
 	switch typed := value.(type) {
 	case json.Number:
 		return p.validRaw(typed.String())
 	case string:
-		if p.token.MatchString(typed) {
-			return p.validRaw(turn.Dictionary()[typed])
+		if _, ok := p.tokenOriginal(turn, typed, closed); ok {
+			return true
 		}
 		return p.validRaw(typed)
 	}
 	return false
 }
 
-func (p historicalNumberPolicy) protect(ctx context.Context, turn *pii.Turn, value any, diagnostic *privacyArgumentsDiagnostic, depth int) (any, string, error) {
+func (p historicalNumberPolicy) protect(ctx context.Context, turn *pii.Turn, value any, diagnostic *privacyArgumentsDiagnostic, depth int, closed bool) (any, string, error) {
 	position := privacyNextPosition(diagnostic)
 	raw := ""
 	switch typed := value.(type) {
@@ -355,7 +372,7 @@ func (p historicalNumberPolicy) protect(ctx context.Context, turn *pii.Turn, val
 		markPrivacyRejection(diagnostic, position, depth)
 		return nil, "unsupported_json", pii.ErrUnsupportedJSON
 	}
-	if !p.validValue(turn, value) {
+	if !p.validValue(turn, value, closed) {
 		markPrivacyRejection(diagnostic, position, depth)
 		return nil, "unsupported_json", pii.ErrUnsupportedJSON
 	}
@@ -367,7 +384,9 @@ func (p historicalNumberPolicy) protect(ctx context.Context, turn *pii.Turn, val
 	if checked == raw {
 		return value, "", nil
 	}
-	if p.token.MatchString(raw) || !p.token.MatchString(checked) || turn.Dictionary()[checked] != raw {
+	_, rawToken := p.tokenOriginal(turn, raw, closed)
+	original, exact := p.tokenOriginal(turn, checked, closed)
+	if rawToken || !exact || original != raw {
 		markPrivacyRejection(diagnostic, position, depth)
 		markPrivacyNumericDiagnostic(diagnostic, privacyNumericDiagnostic{kind: "rewritten_numeric", shape: privacyNumericShape(raw), bucket: privacyDigitBucket(raw)})
 		return nil, "rejected_numeric_value", pii.ErrUnsupportedJSON
@@ -380,7 +399,7 @@ func historicalChartText(value any, max int) bool {
 	return ok && utf8.ValidString(s) && strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= max
 }
 
-func (spec historicalObjectSpec) valid(turn *pii.Turn, object map[string]any) bool {
+func (spec historicalObjectSpec) valid(turn *pii.Turn, object map[string]any, closed bool) bool {
 	for _, required := range spec.required {
 		if _, ok := object[required]; !ok {
 			return false
@@ -392,7 +411,7 @@ func (spec historicalObjectSpec) valid(turn *pii.Turn, object map[string]any) bo
 			return false
 		}
 		if field.number != nil {
-			if !field.number.validValue(turn, value) {
+			if !field.number.validValue(turn, value, closed) {
 				return false
 			}
 			continue
@@ -417,9 +436,9 @@ func (spec historicalObjectSpec) valid(turn *pii.Turn, object map[string]any) bo
 	return true
 }
 
-func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaProfile, object map[string]any) bool {
+func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaProfile, object map[string]any, closed bool) bool {
 	spec, known := numericSpec(name, profile)
-	if !known || turn == nil || !spec.valid(turn, object) {
+	if !known || turn == nil || !spec.valid(turn, object, closed) {
 		return false
 	}
 	switch name {
@@ -465,7 +484,7 @@ func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaPr
 		}
 		for _, raw := range datasets {
 			ds, ok := raw.(map[string]any)
-			if !ok || !historicalChartDataset.valid(turn, ds) || !historicalChartText(ds["label"], 80) {
+			if !ok || !historicalChartDataset.valid(turn, ds, closed) || !historicalChartText(ds["label"], 80) {
 				return false
 			}
 			if color, ok := ds["color"].(string); ok && color != "blue" && color != "teal" && color != "orange" && color != "violet" {
@@ -476,7 +495,7 @@ func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaPr
 				return false
 			}
 			for _, value := range values {
-				if !historicalChartValue.number.validValue(turn, value) {
+				if !historicalChartValue.number.validValue(turn, value, closed) {
 					return false
 				}
 			}
@@ -488,7 +507,7 @@ func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaPr
 // Protect the exact validated schema recursively. Only declared numeric leaves
 // use the verified lexical policy. Keys, strings, IDs, labels and all other
 // contents still pass the ordinary PII boundary; structural key rewrites fail.
-func protectHistoricalNumericObject(ctx context.Context, turn *pii.Turn, spec historicalObjectSpec, object map[string]any, depth int, diagnostic *privacyArgumentsDiagnostic) (map[string]any, string, error) {
+func protectHistoricalNumericObject(ctx context.Context, turn *pii.Turn, spec historicalObjectSpec, object map[string]any, depth int, diagnostic *privacyArgumentsDiagnostic, closed bool) (map[string]any, string, error) {
 	privacyNextPosition(diagnostic)
 	result := make(map[string]any, len(object))
 	for _, key := range sortedSchemaKeys(object) {
@@ -506,13 +525,13 @@ func protectHistoricalNumericObject(ctx context.Context, turn *pii.Turn, spec hi
 		var protected any
 		switch {
 		case field.number != nil:
-			protected, detail, err = field.number.protect(ctx, turn, value, diagnostic, depth+1)
+			protected, detail, err = field.number.protect(ctx, turn, value, diagnostic, depth+1, closed)
 		case field.kind == "datasets":
 			privacyNextPosition(diagnostic)
 			datasets := value.([]any)
 			out := make([]any, len(datasets))
 			for i, raw := range datasets {
-				out[i], detail, err = protectHistoricalNumericObject(ctx, turn, historicalChartDataset, raw.(map[string]any), depth+2, diagnostic)
+				out[i], detail, err = protectHistoricalNumericObject(ctx, turn, historicalChartDataset, raw.(map[string]any), depth+2, diagnostic, closed)
 				if err != nil {
 					return nil, detail, err
 				}
@@ -523,7 +542,7 @@ func protectHistoricalNumericObject(ctx context.Context, turn *pii.Turn, spec hi
 			values := value.([]any)
 			out := make([]any, len(values))
 			for i, item := range values {
-				out[i], detail, err = historicalChartValue.number.protect(ctx, turn, item, diagnostic, depth+2)
+				out[i], detail, err = historicalChartValue.number.protect(ctx, turn, item, diagnostic, depth+2, closed)
 				if err != nil {
 					return nil, detail, err
 				}

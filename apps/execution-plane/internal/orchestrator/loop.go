@@ -313,6 +313,12 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if len(results) == 0 && execErr != nil {
 				return execErr
 			}
+			// Only broker-accepted scoped responses close current numeric calls.
+			// Close before protecting their already-completed evidence, since
+			// the result itself may extend the authoritative dictionary.
+			for i, result := range results {
+				closeSignedNumericCall(st.req.PrivacyTurn, &assistantCall.ToolCalls[i], result.closedSignedClientResult)
+			}
 			added := make([]Message, 0, 1+len(results))
 			added = append(added, assistantCall)
 			for i, result := range results {

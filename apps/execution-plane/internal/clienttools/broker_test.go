@@ -753,3 +753,71 @@ func TestRequestSignerSlowExceedsWindow(t *testing.T) {
 		t.Errorf("pending calls = %d, want 0 (nothing registered)", n)
 	}
 }
+
+func TestScopedResolutionDistinguishesRealErrorTimeoutAndDetached(t *testing.T) {
+	for _, test := range []struct {
+		name                                                  string
+		scoped, clientError, timeout, cancel, emitError, want bool
+	}{
+		{name: "success", scoped: true, want: true},
+		{name: "actual client error", scoped: true, clientError: true, want: true},
+		{name: "late response", scoped: true, timeout: true},
+		{name: "caller cancellation", scoped: true, cancel: true},
+		{name: "emission failure", scoped: true, emitError: true},
+		{name: "detached response", clientError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			signer := &fakeSigner{sig: brokerTestSig, kid: brokerTestKID}
+			clock := &fakeClock{t: time.Now()}
+			b := newTestBroker(signer, WithBrokerClock(clock.now))
+			if test.scoped {
+				b = NewForegroundBroker(signer, "cht_01ARZ3NDEKTSV4RRFFQ69G5FAV", "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV", WithBrokerClock(clock.now))
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			out, isError, resolved, err := b.RequestWithResolution(ctx, testDefinition("send_email", time.Second), json.RawMessage(`{}`), func(typ string, payload map[string]any) error {
+				if typ != EventToolRequest {
+					return nil
+				}
+				if test.emitError {
+					return errors.New("fixture emission failure")
+				}
+				if test.cancel {
+					cancel()
+					return nil
+				}
+				if test.timeout {
+					clock.advance(2 * time.Second)
+				}
+				resolveErr := b.Resolve(payload["call_id"].(string), `{"status":"fixture"}`, test.clientError)
+				if test.timeout {
+					if !errors.Is(resolveErr, ErrTimedOut) {
+						t.Fatal("late response accepted")
+					}
+				} else if resolveErr != nil {
+					t.Fatal(resolveErr)
+				}
+				return nil
+			})
+			if resolved != test.want {
+				t.Fatalf("actual scoped resolution=%v want %v", resolved, test.want)
+			}
+			if test.cancel || test.emitError {
+				if err == nil {
+					t.Fatal("missing request failure")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.timeout {
+				if !isError || !strings.Contains(out, "tool_timeout") {
+					t.Fatal("wrong timeout result")
+				}
+			} else if isError != test.clientError {
+				t.Fatal("client error flag changed")
+			}
+		})
+	}
+}

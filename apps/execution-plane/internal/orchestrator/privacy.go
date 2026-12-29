@@ -525,15 +525,15 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 		}
 	}
 	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
-	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, call.numericSchema, object)
+	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, call.numericSchema, object, true)
 	useLiveNumeric := call.protectedLexicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && liveLexicalNumericTool(call.Name, call.numericSchema)
-	if call.protectedLexicalNumeric && (!useLiveNumeric || !historicalNumericShape(turn, call.Name, call.numericSchema, object)) {
+	if call.protectedLexicalNumeric && (!useLiveNumeric || !historicalNumericShape(turn, call.Name, call.numericSchema, object, false)) {
 		return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
 	}
 	if useHistoricalNumeric || useLiveNumeric {
 		var detail string
 		spec, _ := numericSpec(call.Name, call.numericSchema)
-		protected, detail, err = protectHistoricalNumericObject(ctx, turn, spec, object, 0, diagnostic)
+		protected, detail, err = protectHistoricalNumericObject(ctx, turn, spec, object, 0, diagnostic, useHistoricalNumeric)
 		if err != nil {
 			return ToolCall{}, detail, err
 		}

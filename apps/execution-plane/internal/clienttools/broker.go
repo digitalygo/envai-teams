@@ -78,8 +78,9 @@ type pending struct {
 }
 
 type toolResult struct {
-	output  string
-	isError bool
+	output   string
+	isError  bool
+	resolved bool // Actual accepted client response, not a local timeout.
 }
 
 // Broker tracks the pending client tool calls of ONE chat turn: Register
@@ -210,8 +211,16 @@ func (b *Broker) Register(callID, turnID, toolName string, deadline time.Time) *
 // (isError=true). On success it returns the client output with its error
 // flag; the branch resumes with that output.
 func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessage, emit EmitFunc) (string, bool, error) {
+	output, isError, _, err := b.RequestWithResolution(ctx, def, args, emit)
+	return output, isError, err
+}
+
+// RequestWithResolution also reports whether an actual accepted response
+// closed a signed foreground request. A timeout, unsigned/detached request,
+// emission error or cancellation never attests to a completed client pair.
+func (b *Broker) RequestWithResolution(ctx context.Context, def Definition, args json.RawMessage, emit EmitFunc) (string, bool, bool, error) {
 	if b == nil || b.signer == nil {
-		return "", false, ErrSignerNotConfigured
+		return "", false, false, ErrSignerNotConfigured
 	}
 	// The deadline is fixed at entry, before any work: timeout, slow signing
 	// and cancellation share one end-to-end window.
@@ -219,11 +228,11 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 	ctx, cancel := context.WithTimeout(ctx, def.Timeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 
 	if b.scoped && (!validScopedID(b.chatID, "cht_") || !validScopedID(b.turnID, "cmpl_") || !validScopedToolName(def.Name)) {
-		return "", false, ErrScopedCoordinatesInvalid
+		return "", false, false, ErrScopedCoordinatesInvalid
 	}
 	var (
 		argsObj       map[string]any
@@ -233,16 +242,16 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 		var err error
 		canonicalArgs, argsObj, err = scopedCanonicalArgs(args)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 
 	callID := "tc_" + newULID()
 	if b.scoped && !validScopedID(callID, "tc_") {
-		return "", false, ErrScopedCoordinatesInvalid
+		return "", false, false, ErrScopedCoordinatesInvalid
 	}
 	if !b.scoped {
 		argsObj = parsedArgs(args)
@@ -258,14 +267,14 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 	canonical := callID + "\n" + def.Name + "\n" + string(canonicalArgs)
 	sig, kid, err := b.signer.Sign(ctx, []byte(canonical))
 	if err != nil {
-		return "", false, fmt.Errorf("clienttools: sign tool request %s: %w", callID, err)
+		return "", false, false, fmt.Errorf("clienttools: sign tool request %s: %w", callID, err)
 	}
 	scopedSig, scopedKid := "", ""
 	if b.scoped {
 		scopedPreimage := scopedPreimagePrefix + b.chatID + "\n" + b.turnID + "\n" + callID + "\n" + def.Name + "\n" + string(canonicalArgs)
 		scopedSig, scopedKid, err = b.signer.Sign(ctx, []byte(scopedPreimage))
 		if err != nil {
-			return "", false, fmt.Errorf("clienttools: sign scoped tool request %s: %w", callID, err)
+			return "", false, false, fmt.Errorf("clienttools: sign scoped tool request %s: %w", callID, err)
 		}
 	}
 	// Re-check the window right before the emit: if it expired while
@@ -273,7 +282,7 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 	// a pending call (no request event, so no result event may ever pair
 	// with it).
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	e := b.Register(callID, b.turnID, def.Name, deadline)
 	e.emit = emit
@@ -303,7 +312,7 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 		b.mu.Lock()
 		delete(b.pending, callID)
 		b.mu.Unlock()
-		return "", false, fmt.Errorf("clienttools: emit tool request %s: %w", callID, err)
+		return "", false, false, fmt.Errorf("clienttools: emit tool request %s: %w", callID, err)
 	}
 
 	select {
@@ -313,22 +322,22 @@ func (b *Broker) Request(ctx context.Context, def Definition, args json.RawMessa
 		// timed_out (emitting the timeout result exactly once) and the
 		// branch resumes with the timeout output.
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", false, ctx.Err()
+			return "", false, false, ctx.Err()
 		}
 		res, ok := b.expire(e)
 		if ok {
-			return res.output, res.isError, nil
+			return res.output, res.isError, b.scoped && res.resolved, nil
 		}
 		// Another path (Resolve) already transitioned the call (resolved or
 		// timed out): its result is already on the channel.
 		select {
 		case res := <-e.result:
-			return res.output, res.isError, nil
+			return res.output, res.isError, b.scoped && res.resolved, nil
 		default:
-			return "", false, ctx.Err()
+			return "", false, false, ctx.Err()
 		}
 	case res := <-e.result:
-		return res.output, res.isError, nil
+		return res.output, res.isError, b.scoped && res.resolved, nil
 	}
 }
 
@@ -361,7 +370,7 @@ func (b *Broker) Resolve(callID, output string, isError bool) error {
 		timedOut = true
 	} else {
 		e.status = statusResolved
-		res = toolResult{output: output, isError: isError}
+		res = toolResult{output: output, isError: isError, resolved: true}
 	}
 	b.mu.Unlock()
 

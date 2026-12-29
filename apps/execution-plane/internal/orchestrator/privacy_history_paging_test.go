@@ -358,7 +358,9 @@ func TestHistoricalPagingRequiresMatchedCurrentScopeAndRealMapping(t *testing.T)
 		delta        map[string]string
 		err          error
 	}{
-		{name: "wrong category", output: "[AGE_1]", delta: map[string]string{"[AGE_1]": "2"}},
+		{name: "exact different category", output: "[AGE_1]", delta: map[string]string{"[AGE_1]": "2"}},
+		{name: "unknown category", output: "[UNKNOWN_1]", delta: map[string]string{"[UNKNOWN_1]": "2"}},
+		{name: "compound token", output: "[AGE_1] [AGE_1]", delta: map[string]string{"[AGE_1]": "2"}},
 		{name: "wrong mapping", output: "[AMOUNT_1]", delta: map[string]string{"[AMOUNT_1]": "3"}},
 		{name: "rewritten literal", output: "3"},
 		{name: "analyzer failure", err: errors.New("fixture analyzer unavailable")},
@@ -371,7 +373,15 @@ func TestHistoricalPagingRequiresMatchedCurrentScopeAndRealMapping(t *testing.T)
 				return displayBoundaryAnalyzer{}.Analyze(ctx, text, dictionary)
 			})
 			turn := newProtocolTurn(t, analyzer, trustProjectA)
-			if out, err := historyPagingPreflight(turn, closedPagingHistory(name, args)); out != nil || err == nil {
+			out, err := historyPagingPreflight(turn, closedPagingHistory(name, args))
+			if test.name == "exact different category" {
+				if err != nil || !strings.Contains(out[0].ToolCalls[0].Arguments, test.output) {
+					t.Fatal("exact closed historical token rejected", err)
+				}
+				if got, err := prepareToolDispatch(ctx, turn, out[0].ToolCalls); got != nil || !errors.Is(err, ErrPrivacyBoundary) {
+					t.Fatal("historical token re-executed", err)
+				}
+			} else if out != nil || err == nil {
 				t.Fatal("unverified analyzer rewrite accepted")
 			}
 		})

@@ -40,10 +40,11 @@ func parseDelegateArgs(raw string) (delegateArgs, error) {
 }
 
 type toolResult struct {
-	content              string
-	isError              bool
-	fatal                bool
-	verifiedClientResult bool
+	content                  string
+	isError                  bool
+	fatal                    bool
+	verifiedClientResult     bool
+	closedSignedClientResult bool
 }
 
 func delegationDepthGuard(depth, limit int) error {
@@ -265,11 +266,11 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 	if st.clientTools == nil {
 		return toolResult{content: StructuredToolError("client_tools_error", "client tools are not configured for this chat"), isError: true}
 	}
-	output, isError, err := st.clientTools.Request(st.ctx, def, json.RawMessage(tc.Arguments), parentClientToolEmit(st))
+	output, isError, resolved, err := st.clientTools.RequestWithResolution(st.ctx, def, json.RawMessage(tc.Arguments), parentClientToolEmit(st))
 	if err != nil {
 		return toolResult{content: StructuredToolError("client_tools_error", sanitizeError(err)), isError: true}
 	}
-	return toolResult{content: output, isError: isError, verifiedClientResult: !isError && strings.TrimSpace(output) != ""}
+	return toolResult{content: output, isError: isError, verifiedClientResult: !isError && strings.TrimSpace(output) != "", closedSignedClientResult: resolved}
 }
 
 func (rt *Runtime) executeForegroundDelegate(ctx context.Context, st *turnState, a delegateArgs) toolResult {

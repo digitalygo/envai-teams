@@ -232,7 +232,8 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if streamed != "" && !child.st.req.Anonymize {
 			content = streamed
 		}
-		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: res.Message.ToolCalls})
+		assistantIndex := len(history)
+		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
 
 		if ups := child.drainUpdates(); len(ups) > 0 {
 			history = appendContextUpdateMessages(history, ups)
@@ -333,12 +334,13 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				// no agent.tool.start/complete pair is ever produced (DRC
 				// client tools §events on the stream).
 				if def, ok := childClientToolByName[tc.Name]; ok {
-					output, _, err := rt.executeChildClientTool(ctx, child, tc, def)
+					output, _, resolved, err := rt.executeChildClientTool(ctx, child, tc, def)
 					if err != nil {
 						return "", err
 					}
 					child.addToolCall()
 					history = append(history, approvedToolResultMessage(originalCall, output))
+					closeSignedNumericCall(child.st.req.PrivacyTurn, &history[assistantIndex].ToolCalls[i], resolved)
 					continue
 				}
 				if child.st.req.PrivacyTurn != nil && !internalResolved {
@@ -466,19 +468,19 @@ func toolCompleteUsage(extra map[string]any, elapsed time.Duration) map[string]a
 // cancelled child context is mapped to errChildCancelled like every other
 // child cancellation so the delegate handler reports the branch as
 // cancelled.
-func (rt *Runtime) executeChildClientTool(ctx context.Context, child *childTask, tc ToolCall, def clienttools.Definition) (string, bool, error) {
+func (rt *Runtime) executeChildClientTool(ctx context.Context, child *childTask, tc ToolCall, def clienttools.Definition) (string, bool, bool, error) {
 	if child.st.clientTools == nil {
-		return StructuredToolError("client_tools_error", "client tools are not configured for this chat"), true, nil
+		return StructuredToolError("client_tools_error", "client tools are not configured for this chat"), true, false, nil
 	}
 	emit := func(eventType string, payload map[string]any) error {
 		return child.st.emit(eventType, child.agent, payload)
 	}
-	output, isError, err := child.st.clientTools.Request(ctx, def, json.RawMessage(tc.Arguments), emit)
+	output, isError, resolved, err := child.st.clientTools.RequestWithResolution(ctx, def, json.RawMessage(tc.Arguments), emit)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", false, errChildCancelled
+			return "", false, false, errChildCancelled
 		}
-		return StructuredToolError("client_tools_error", sanitizeError(err)), true, nil
+		return StructuredToolError("client_tools_error", sanitizeError(err)), true, false, nil
 	}
-	return output, isError, nil
+	return output, isError, resolved, nil
 }

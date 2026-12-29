@@ -410,7 +410,7 @@ func TestHistoricalNumericAuditedManifestAndClosedShapes(t *testing.T) {
 func TestHistoricalNumericFiscalAndChartExactCategoryAndPath(t *testing.T) {
 	tools := historyNumericFixtureTools(t)
 	// Values are PII data, not controls: each goes through the analyzer and an
-	// exact same original/category check. A current user request is not used
+	// exact original check. A current user request is not used
 	// to reauthorize a completed historical invocation.
 	analyzer := pagingAnalyzerFunc(func(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
 		replacements := map[string]string{"1": "[AMOUNT_1]", "2026": "[BUILDINGNUM_1]", "10.50": "[AGE_1]", "20": "[AMOUNT_2]"}
@@ -448,7 +448,7 @@ func TestHistoricalNumericFiscalAndChartExactCategoryAndPath(t *testing.T) {
 		`{"version":1,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":[20,2]}]}`,
 		`{"version":1,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":[20],"other":2}]}`,
 		`{"version":1,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":[1000000000001]}]}`,
-		`{"version":1,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":["[BUILDINGNUM_1]"]}]}`,
+		`{"version":1,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":["[BUILDINGNUM_999]"]}]}`,
 		`{"version":2,"type":"bar","title":"A","labels":["A"],"datasets":[{"label":"A","values":[20]}]}`,
 	} {
 		if out, err := historyPagingPreflight(turn, closedPagingHistory("render_chart", invalid), tools...); out != nil || err == nil {
@@ -463,13 +463,26 @@ func TestHistoricalNumericFiscalAndChartExactCategoryAndPath(t *testing.T) {
 		t.Run(test.name+test.token, func(t *testing.T) {
 			analyzer := pagingAnalyzerFunc(func(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
 				if text == test.raw {
+					if dictionary[test.token] == test.raw {
+						return test.token, nil, nil
+					}
 					return test.token, map[string]string{test.token: test.raw}, nil
 				}
 				return text, nil, nil
 			})
 			turn := newProtocolTurn(t, analyzer, trustProjectA)
-			if out, err := historyPagingPreflight(turn, closedPagingHistory(test.name, test.args), tools...); out != nil || err == nil {
-				t.Fatal("unapproved placeholder category accepted")
+			out, err := historyPagingPreflight(turn, closedPagingHistory(test.name, test.args), tools...)
+			if err != nil || !strings.Contains(out[0].ToolCalls[0].Arguments, test.token) {
+				t.Fatal("closed evidence did not retain exact authoritative category", err)
+			}
+			// This broader category is historical evidence only. A matching
+			// current proposal still cannot dispatch it under the old schema.
+			current, _, err := validateAssistantMessageForDisplayDetailed(context.Background(), turn, nil, tools, AssistantMessage{ToolCalls: []ToolCall{{ID: "call_fixture", Name: test.name, Arguments: test.args}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := prepareToolDispatch(context.Background(), turn, current.ToolCalls); got != nil || !errors.Is(err, ErrPrivacyBoundary) {
+				t.Fatal("current schema category widened", err)
 			}
 		})
 	}
