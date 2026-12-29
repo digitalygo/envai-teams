@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,36 +10,41 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 var errMalformedMessageRequest = errors.New("malformed message request")
 var errInvalidMessageModel = errors.New("invalid message model")
+var errInvalidReasoningEffort = errors.New("invalid reasoning effort")
 var errInvalidAnonymize = errors.New("invalid anonymize")
 var errInvalidDictionary = errors.New("invalid dictionary")
 
 type messageRequest struct {
-	Message     string
-	Attachments []string
-	StrictModel bool
-	Model       string
-	ModelSet    bool
+	Message         string
+	Attachments     []string
+	StrictModel     bool
+	Model           string
+	ModelSet        bool
+	ReasoningEffort string
 }
 
 type rawMessageRequest struct {
-	Message     string          `json:"message"`
-	Attachments []string        `json:"attachment_ids"`
-	StrictModel json.RawMessage `json:"strict_model"`
-	Model       json.RawMessage `json:"model"`
+	Message         string          `json:"message"`
+	Attachments     []string        `json:"attachment_ids"`
+	StrictModel     json.RawMessage `json:"strict_model"`
+	Model           json.RawMessage `json:"model"`
+	ReasoningEffort json.RawMessage `json:"reasoning_effort"`
 }
 
 type v3MessageRequest struct {
-	Message     string
-	Attachments []string
-	StrictModel bool
-	Model       string
-	ModelSet    bool
-	Anonymize   bool
-	Dictionary  map[string]string
+	Message         string
+	Attachments     []string
+	StrictModel     bool
+	Model           string
+	ModelSet        bool
+	ReasoningEffort string
+	Anonymize       bool
+	Dictionary      map[string]string
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -64,6 +70,14 @@ func decodeMessageRequest(body io.Reader) (messageRequest, error) {
 		}
 		if err := json.Unmarshal(raw.Model, &request.Model); err != nil || request.Model == "" || strings.TrimSpace(request.Model) != request.Model {
 			return messageRequest{}, errInvalidMessageModel
+		}
+	}
+	if len(raw.ReasoningEffort) > 0 {
+		if !request.ModelSet || json.Unmarshal(raw.ReasoningEffort, &request.ReasoningEffort) != nil || request.ReasoningEffort == "" {
+			return messageRequest{}, errInvalidReasoningEffort
+		}
+		if _, err := usage.WithReasoningEffort(context.Background(), request.ReasoningEffort); err != nil {
+			return messageRequest{}, errInvalidReasoningEffort
 		}
 	}
 	return request, nil
@@ -98,6 +112,7 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 	result.StrictModel = base.StrictModel
 	result.Model = base.Model
 	result.ModelSet = base.ModelSet
+	result.ReasoningEffort = base.ReasoningEffort
 	if field, exists := fields["anonymize"]; exists {
 		if !bytes.Equal(field, []byte("true")) && !bytes.Equal(field, []byte("false")) {
 			return result, errInvalidAnonymize
@@ -140,12 +155,18 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		if err = decoder.Decode(&value); err != nil {
 			return nil
 		}
-		if key != "anonymize" && key != "dictionary" {
+		if strings.EqualFold(key, "reasoning_effort") && key != "reasoning_effort" {
+			return errInvalidReasoningEffort
+		}
+		if key != "anonymize" && key != "dictionary" && key != "reasoning_effort" {
 			continue
 		}
 		if _, exists := seen[key]; exists {
 			if key == "anonymize" {
 				return errInvalidAnonymize
+			}
+			if key == "reasoning_effort" {
+				return errInvalidReasoningEffort
 			}
 			return errInvalidDictionary
 		}

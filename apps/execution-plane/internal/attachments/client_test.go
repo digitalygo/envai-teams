@@ -327,3 +327,58 @@ func TestPrepareBindsExactModelPolicyToAcceptedResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestReasoningReplayProbeUsesDedicatedReadOnlyEndpoint(t *testing.T) {
+	model := "vendor/model"
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+		accepted         bool
+	}{
+		{"legacy_text_404", "not found", "reasoning_replay_unavailable", 404, false},
+		{"legacy_json_404", `{"error":{"code":"resource_not_found"}}`, "reasoning_replay_unavailable", 404, false},
+		{"new_absent", `{"error":{"code":"reasoning_replay_not_accepted"}}`, "reasoning_replay_not_accepted", 404, false},
+		{"new_conflict", `{"error":{"code":"idempotency_conflict"}}`, "idempotency_conflict", 409, false},
+		{"new_unaccepted", `{"data":{"accepted":false}}`, "attachment_response_invalid", 200, false},
+		{"new_accepted", "", "", 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan string, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls <- r.URL.Path
+				if r.URL.Path != "/api/v1/internal/chat-attachments/replay" {
+					t.Error("mutable resolve reached by read-only probe")
+				}
+				if r.Header.Get("Authorization") != "Bearer fixture-token" {
+					t.Error("missing service authority")
+				}
+				var req Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if !req.ReplayOnly || req.ReasoningEffort != "high" {
+					t.Error("missing exact replay policy")
+				}
+				w.WriteHeader(tc.status)
+				if tc.accepted {
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_test", InputID: "input", TurnID: "turn", Message: "Read", Input: "Read", Accepted: true, Model: model, ReasoningEffort: "high", Manifest: []Manifest{}}})
+				} else {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer server.Close()
+			client := NewClient(server.URL, "fixture-token")
+			got, err := client.Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test", WorkspaceID: "workspace", ChatID: "chat", Key: "stable", Message: "Read", Model: &model, ReasoningEffort: "high", ReplayOnly: true})
+			if tc.accepted {
+				if err != nil || !got.Accepted {
+					t.Fatalf("valid replay: %+v %v", got, err)
+				}
+			} else if err == nil || err.Error() != tc.code {
+				t.Fatalf("unexpected failure %v, want %s", err, tc.code)
+			}
+			if len(calls) != 1 || <-calls != "/api/v1/internal/chat-attachments/replay" {
+				t.Fatal("unexpected replay calls")
+			}
+		})
+	}
+}

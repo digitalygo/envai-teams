@@ -95,6 +95,7 @@ type CompletionRequest struct {
 	TurnSource      string
 	CompletionID    string
 	RequestedModel  string
+	ReasoningEffort string
 	ExactModel      bool
 	StrictModel     bool
 	InstanceID      string
@@ -147,6 +148,7 @@ type Completion struct {
 	AgentRole          string
 	Model              string
 	ReportedModel      string
+	ReasoningEffort    string
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
@@ -343,6 +345,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		ProtocolVersion:    req.ProtocolVersion,
 		ID:                 req.CompletionID,
 		Anonymize:          req.Anonymize,
+		ReasoningEffort:    req.ReasoningEffort,
 		DictionaryRevision: req.DictionaryRevision,
 		InstanceID:         req.InstanceID,
 		ProjectID:          req.ProjectID,
@@ -509,6 +512,14 @@ func (rt *Runtime) InterruptTurn(chatID, turnID string) bool {
 }
 
 func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
+	if req.ReasoningEffort != "" {
+		if _, err := usage.WithReasoningEffort(context.Background(), req.ReasoningEffort); err != nil {
+			return err
+		}
+		if !req.ExactModel || req.RequestedModel == "" {
+			return usage.ErrInvalidReasoningEffort
+		}
+	}
 	switch {
 	case req.ProtocolVersion != protocol.Current:
 		return protocol.ErrUpgradeRequired
@@ -528,6 +539,9 @@ func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
 
 func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	payload := map[string]any{"turn_id": st.turnID, "input": turnDisplayInput(st)}
+	if st.req.ReasoningEffort != "" {
+		payload["reasoning_effort"] = st.req.ReasoningEffort
+	}
 	if len(st.req.Attachments) > 0 {
 		payload["attachments"] = st.req.Attachments
 	}
@@ -613,6 +627,14 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if err != nil {
 		return rt.finish(st, &codedError{code: "model_resolution_failed", err: err})
 	}
+	if st.req.ReasoningEffort != "" {
+		if !st.req.ExactModel || st.req.ClientInference != nil || st.req.LocalOperation != nil || st.req.LocalDelegation != nil {
+			return rt.finish(st, &codedError{code: "unsupported_reasoning_effort", err: ErrReasoningEffortUnsupported})
+		}
+		if err := rt.ValidateRootReasoningEffort(st.ctx, model, st.req.ReasoningEffort); err != nil {
+			return rt.finish(st, &codedError{code: "unsupported_reasoning_effort", err: err})
+		}
+	}
 	st.model = model
 	st.compaction = rt.compactionConfig().forChat(team.ChatCompactionThreshold)
 	if st.isPlanTurn() {
@@ -647,12 +669,16 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}
 
 	rootRef := orchestratorRef(team, st.parentInstanceID)
-	admitted, err := st.lifecycle.startRoot(*rootRef, map[string]any{
+	rootPayload := map[string]any{
 		"name":      team.Orchestrator.Name,
 		"role":      "orchestrator",
 		"model":     model,
 		"parent_id": nil,
-	})
+	}
+	if st.req.ReasoningEffort != "" {
+		rootPayload["reasoning_effort"] = st.req.ReasoningEffort
+	}
+	admitted, err := st.lifecycle.startRoot(*rootRef, rootPayload)
 	if err != nil {
 		return rt.finish(st, err)
 	}

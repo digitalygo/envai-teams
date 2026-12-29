@@ -385,3 +385,179 @@ it('replays accepted input from another active project key after its key creator
     app(ApiKeyService::class)->revoke($readerKey->fresh());
     $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $content)->assertForbidden();
 });
+
+it('pins optional reasoning effort to plain and protected preparation and accepted replay', function (bool $anonymize): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $message = 'Read';
+    $base = [...resolveAttachmentBody($this, [], 'reasoning-omitted', $message), 'model' => 'vendor/default', 'anonymize' => $anonymize];
+    $old = $this->withToken('attachment-service')->postJson($url, $base)->assertOk()->assertJsonPath('data.reasoning_effort', null);
+    $legacy = $anonymize
+        ? ['hash_version' => 2, 'anonymize' => true, 'message' => $message, 'attachment_ids' => [], 'dictionary' => [], 'model' => 'vendor/default']
+        : [$message, [], ['model' => 'vendor/default']];
+    expect(DB::table('chat_message_inputs')->where('id', $old->json('data.input_id'))->value('payload_hash'))->toBe(hash('sha256', json_encode($legacy, JSON_THROW_ON_ERROR)));
+    $this->postJson($url, [...$base, 'reasoning_effort' => 'default'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+
+    $explicitBase = [...$base, 'idempotency_key' => 'reasoning-explicit'];
+    $explicit = [...$explicitBase, 'reasoning_effort' => 'high'];
+    $first = $this->postJson($url, $explicit)->assertOk()->assertJsonPath('data.reasoning_effort', 'high');
+    $inputId = $first->json('data.input_id');
+    $pinned = $anonymize ? [...$legacy, 'reasoning_effort' => 'high'] : [...$legacy, ['reasoning_effort' => 'high']];
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->value('payload_hash'))->toBe(hash('sha256', json_encode($pinned, JSON_THROW_ON_ERROR)));
+    $this->postJson($url, $explicit)->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'))->assertJsonPath('data.reasoning_effort', 'high');
+    $this->postJson($url, $explicitBase)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->postJson($url, [...$explicit, 'reasoning_effort' => 'low'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    acceptMessageInput($inputId);
+    $this->postJson($url, $explicit)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.turn_id', $first->json('data.turn_id'))->assertJsonPath('data.reasoning_effort', 'high');
+    $this->postJson($url, $explicitBase)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->postJson($url, [...$explicit, 'reasoning_effort' => 'none'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->count())->toBe(2);
+})->with([false, true]);
+
+it('rejects invalid reasoning efforts before preparing a message', function (mixed $effort): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'invalid-effort'), 'model' => 'vendor/default', 'reasoning_effort' => $effort];
+    $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable();
+    try {
+        app(MessagePreparation::class)->prepare($body);
+        $this->fail('invalid effort was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_reasoning_effort');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([null, '', 'off', 'HIGH', ' high ', 1, true, [['high']]]);
+
+it('requires a model for explicit reasoning and rejects the field on all content endpoints', function (): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'no-model'), 'reasoning_effort' => 'default'];
+    $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable();
+    try {
+        app(MessagePreparation::class)->prepare($body);
+        $this->fail('effort without a model was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_reasoning_effort');
+    }
+    $content = ['input_id' => 'input', 'attachment_id' => 'attachment', 'revision' => 1, 'sha256' => str_repeat('a', 64), 'bytes' => 10];
+    $contentBody = array_intersect_key($body, array_flip(['project_id', 'api_key_id', 'workspace_id', 'chat_id']));
+    foreach (['high', null] as $value) {
+        $this->postJson($url, [...$contentBody, 'content' => $content, 'reasoning_effort' => $value])
+            ->assertUnprocessable()->assertJsonValidationErrors('reasoning_effort', 'error.details');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+});
+
+it('prepares every explicit reasoning policy without treating default as omission', function (string $effort): void {
+    $body = [...resolveAttachmentBody($this, [], 'explicit-level'), 'model' => 'vendor/default', 'reasoning_effort' => $effort];
+    $response = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)
+        ->assertOk()->assertJsonPath('data.reasoning_effort', $effort);
+    expect(DB::table('chat_message_inputs')->where('id', $response->json('data.input_id'))->value('payload_hash'))->toBe(hash('sha256', json_encode([$body['message'], [], ['model' => $body['model']], ['reasoning_effort' => $effort]], JSON_THROW_ON_ERROR)));
+})->with(['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+it('probes accepted reasoning replay without creating or changing any preparation', function (bool $anonymize): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'reasoning-probe'), 'model' => 'vendor/default', 'reasoning_effort' => 'high', 'anonymize' => $anonymize];
+    $probe = [...$body, 'replay_only' => true];
+    $this->withToken('attachment-service')->postJson($url, $probe)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+
+    $prepared = $this->postJson($url, $body)->assertOk();
+    $inputId = $prepared->json('data.input_id');
+    $before = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($url, $probe)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    $this->postJson($url, [...$probe, 'reasoning_effort' => 'low'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($before);
+
+    acceptMessageInput($inputId);
+    $before = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($url, $probe)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.input_id', $inputId)
+        ->assertJsonPath('data.turn_id', $prepared->json('data.turn_id'))->assertJsonPath('data.reasoning_effort', 'high');
+    $this->postJson($url, [...$probe, 'reasoning_effort' => 'low'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($before);
+
+    DB::table('chat_message_inputs')->where('id', $inputId)->update(['snapshot_state' => 'pending']);
+    $before = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($url, $probe)->assertStatus(503)->assertJsonPath('error.code', 'attachment_input_preparation_pending');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($before);
+    DB::table('chat_message_inputs')->where('id', $inputId)->update(['snapshot_state' => 'ready', 'accepted_at' => now()->subDays(400)]);
+    $before = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($url, $probe)->assertStatus(503)->assertJsonPath('error.code', 'attachment_input_preparation_pending');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($before)
+        ->and(DB::table('chat_message_inputs')->count())->toBe(1);
+})->with([false, true]);
+
+it('only accepts a strict internal preparation replay flag', function (): void {
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'replay-flag'), 'model' => 'vendor/default', 'reasoning_effort' => 'high'];
+    foreach ([null, 'true', 1, []] as $value) {
+        $this->withToken('attachment-service')->postJson($url, [...$body, 'replay_only' => $value])->assertUnprocessable()
+            ->assertJsonValidationErrors('replay_only', 'error.details');
+    }
+    $content = ['input_id' => 'input', 'attachment_id' => 'attachment', 'revision' => 1, 'sha256' => str_repeat('a', 64), 'bytes' => 10];
+    $contentBody = array_intersect_key($body, array_flip(['project_id', 'api_key_id', 'workspace_id', 'chat_id']));
+    foreach ([true, false, null] as $value) {
+        $this->postJson($url, [...$contentBody, 'content' => $content, 'replay_only' => $value])->assertUnprocessable()
+            ->assertJsonValidationErrors('replay_only', 'error.details');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $this->postJson($url, [...$body, 'replay_only' => false])->assertOk()->assertJsonPath('data.accepted', false);
+});
+
+it('forces read-only replay on the dedicated endpoint without allowing content or false', function (): void {
+    $url = '/api/v1/internal/chat-attachments/replay';
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $body = [...resolveAttachmentBody($this, [], 'dedicated-replay'), 'model' => 'vendor/default', 'reasoning_effort' => 'high'];
+    $this->withToken('wrong')->postJson($url, $body)->assertForbidden();
+    $this->withToken('attachment-service')->postJson($url, $body)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    $this->postJson($url, [...$body, 'replay_only' => false])->assertUnprocessable()->assertJsonValidationErrors('replay_only', 'error.details');
+    $this->postJson($url, [...$body, 'content' => null])->assertUnprocessable()->assertJsonValidationErrors('content', 'error.details');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $prepared = $this->postJson($resolve, $body)->assertOk();
+    $inputId = $prepared->json('data.input_id');
+    $this->postJson($url, $body)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    acceptMessageInput($inputId);
+    $before = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($url, $body)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.input_id', $inputId);
+    $this->postJson($url, [...$body, 'replay_only' => true])->assertOk()->assertJsonPath('data.accepted', true);
+    $this->postJson($url, [...$body, 'reasoning_effort' => 'low'])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($before)
+        ->and(DB::table('chat_message_inputs')->count())->toBe(1);
+});
+
+it('replays a retained native attachment without repairing storage or reading the withdrawn source', function (): void {
+    $source = uploadChatAttachment($this, 'replay-native', 'Immutable original bytes');
+    $body = [...resolveAttachmentBody($this, [$source->id], 'replay-native'), 'model' => 'vendor/default', 'reasoning_effort' => 'high'];
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $replay = '/api/v1/internal/chat-attachments/replay';
+    $prepared = $this->withToken('attachment-service')->postJson($resolve, $body)->assertOk();
+    $inputId = $prepared->json('data.input_id');
+    acceptMessageInput($inputId);
+    $source->update(['withdrawn_at' => now()]);
+    Storage::disk('attachment-test')->delete($source->storage_key);
+    $disk = Storage::disk('attachment-test');
+    $filesBefore = collect($disk->allFiles())->mapWithKeys(fn (string $path): array => [$path => hash('sha256', $disk->get($path))])->all();
+    expect($filesBefore)->not->toBeEmpty();
+    $rowBefore = DB::table('chat_message_inputs')->where('id', $inputId)->first();
+    $this->postJson($replay, $body)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.input_id', $inputId)
+        ->assertJsonPath('data.manifest', $prepared->json('data.manifest'));
+    $filesAfter = collect($disk->allFiles())->mapWithKeys(fn (string $path): array => [$path => hash('sha256', $disk->get($path))])->all();
+    expect($filesAfter)->toBe($filesBefore)
+        ->and(DB::table('chat_message_inputs')->where('id', $inputId)->first())->toEqual($rowBefore);
+    $this->postJson($resolve, acceptedAttachmentContentBody($this, $inputId, $prepared->json('data.manifest.0')))
+        ->assertOk()->assertJsonPath('data.data_base64', base64_encode('Immutable original bytes'));
+});
+
+it('retains the legacy sealed result invocation and checks retention before decrypting', function (): void {
+    $body = [...resolveAttachmentBody($this, [], 'legacy-result'), 'anonymize' => true];
+    $prepared = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertOk();
+    $inputId = $prepared->json('data.input_id');
+    $method = new ReflectionMethod(MessagePreparation::class, 'result');
+    $row = DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail();
+    expect($method->invoke(app(MessagePreparation::class), $row, $row->payload_hash, false, false, null, true)['reasoning_effort'])->toBeNull();
+    DB::table('chat_message_inputs')->where('id', $inputId)->update(['accepted_at' => now()->subDays(400), 'protected_payload' => 'tampered']);
+    $expired = DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail();
+    try {
+        $method->invoke(app(MessagePreparation::class), $expired, $expired->payload_hash, false, false, null, true);
+        $this->fail('Expired sealed input was returned');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('attachment_input_preparation_pending')->and($exception->status)->toBe(503);
+    }
+});

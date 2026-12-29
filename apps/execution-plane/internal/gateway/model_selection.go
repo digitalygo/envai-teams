@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 type modelCatalogValidator interface {
@@ -31,5 +32,16 @@ func writeModelSelectionError(w http.ResponseWriter, err error) {
 		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "model_catalog_unavailable", "model catalog unavailable")
 	default:
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+	}
+}
+
+func writeReasoningSelectionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, usage.ErrInvalidReasoningEffort):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
+	case errors.Is(err, orchestrator.ErrReasoningEffortUnsupported):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "unsupported_reasoning_effort", "reasoning_effort is unsupported by the selected model route")
+	default:
+		writeModelSelectionError(w, err)
 	}
 }

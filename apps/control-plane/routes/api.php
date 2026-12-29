@@ -386,3 +386,4 @@ Route::post('/v1/internal/wiki/dispatch', DispatchWikiAction::class);
 Route::post('/v1/wiki/providers/elevenlabs/callback', ReceiveElevenLabsCallbackAction::class);
 
 Route::post('/v1/internal/chat-attachments/resolve', ResolveChatAttachmentAction::class);
+Route::post('/v1/internal/chat-attachments/replay', ResolveChatAttachmentAction::class)->name('internal.chat-attachments.replay');

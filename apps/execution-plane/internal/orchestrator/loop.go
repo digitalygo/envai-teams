@@ -194,7 +194,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
 		}
 		if !st.isPlanTurn() {
-			providerCtx, err = agentReasoningContext(providerCtx, st.team.Orchestrator)
+			providerCtx, err = parentReasoningContext(providerCtx, st.team.Orchestrator, st.req.ReasoningEffort)
 			if err != nil {
 				finishCost(providerCostObservation(ProviderResponse{}, err))
 				return err

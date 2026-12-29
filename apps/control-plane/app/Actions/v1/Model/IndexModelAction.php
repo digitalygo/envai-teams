@@ -15,6 +15,7 @@ use App\Services\ModelCatalog\ModelCacheReadStatistics;
 use App\Services\ModelCatalog\ModelServingProviders;
 use App\Services\ModelCatalog\ModelTeamAvailabilityStatistics;
 use App\Services\ModelCatalog\ModelTeamPerformanceStatistics;
+use App\Services\ModelCatalog\ReasoningEfforts;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -86,6 +87,7 @@ final class IndexModelAction
                 'supported_parameters' => $model->supported_parameters,
                 'default_parameters' => $model->default_parameters,
                 'reasoning' => $model->reasoning,
+                'reasoning_efforts' => ReasoningEfforts::supported($model->getRawOriginal('supported_parameters'), $model->getRawOriginal('reasoning')),
                 'knowledge_cutoff' => $model->knowledge_cutoff?->toDateString(),
                 'upstream_expiration_date' => $model->upstream_expiration_date?->toDateString(),
                 'alias_target' => $model->alias_target,

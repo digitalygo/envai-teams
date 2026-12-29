@@ -39,7 +39,12 @@ final class ResolveChatAttachmentAction
 
     public function asController(ResolveChatAttachmentRequest $request): JsonResponse
     {
-        return response()->json(['data' => $this->handle(collect($request->validated()))], 200, ['Cache-Control' => 'no-store']);
+        $data = collect($request->validated());
+        if ($request->routeIs('internal.chat-attachments.replay')) {
+            $data->put('replay_only', true);
+        }
+
+        return response()->json(['data' => $this->handle($data)], 200, ['Cache-Control' => 'no-store']);
     }
 
     private function pollProtectedOcr(array $scope, #[\SensitiveParameter] array $content): array

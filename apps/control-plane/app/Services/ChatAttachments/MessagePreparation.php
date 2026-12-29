@@ -74,6 +74,15 @@ final class MessagePreparation
         if ($modelPresent && (! is_string($model) || $model === '' || trim($model) !== $model)) {
             throw new WikiException('invalid_model', 422);
         }
+        $reasoningEffortPresent = array_key_exists('reasoning_effort', $data);
+        $reasoningEffort = $reasoningEffortPresent ? $data['reasoning_effort'] : null;
+        if ($reasoningEffortPresent && (! $modelPresent || ! is_string($reasoningEffort) || ! in_array($reasoningEffort, ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], true))) {
+            throw new WikiException('invalid_reasoning_effort', 422);
+        }
+        if (array_key_exists('replay_only', $data) && ! is_bool($data['replay_only'])) {
+            throw new WikiException('invalid_replay_only', 422);
+        }
+        $replayOnly = ($data['replay_only'] ?? false) === true;
         $anonymize = $this->anonymize($data);
         $directSupported = ($data['direct_text_supported'] ?? false) === true;
         $directText = $anonymize && $directSupported && config('chat_attachments.direct_text_enabled') === true;
@@ -85,10 +94,17 @@ final class MessagePreparation
             throw new WikiException('attachment_anonymization_unsupported', 422);
         }
         $dictionary = $this->dictionary($anonymize, array_key_exists('dictionary', $data) ? $data['dictionary'] : []);
-        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary);
+        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
+        if ($replayOnly) {
+            if ($existing === null) {
+                throw new WikiException('reasoning_replay_not_accepted', 404);
+            }
+
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, replayOnly: true);
+        }
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort);
         }
 
         $manifest = [];
@@ -335,11 +351,11 @@ final class MessagePreparation
             return $id;
         });
         if (is_object($inputId)) {
-            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported);
+            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort);
         }
         app(AcceptedInputStore::class)->snapshot($inputId);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort);
     }
 
     private function sealPayload(string $projectId, string $workspaceId, string $chatId, string $inputId, string $message, string $input): string
@@ -372,9 +388,20 @@ final class MessagePreparation
         return [$payload['message'], $payload['prepared_input']];
     }
 
-    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, bool $directSupported): array
+    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, bool $directSupported, ?string $reasoningEffort, bool $replayOnly = false): array
     {
         $this->assertExistingProject($row, $projectId);
+        if ($replayOnly) {
+            if (! hash_equals($row->payload_hash, $hash)) {
+                throw new WikiException('idempotency_conflict');
+            }
+            if (($row->accepted_at ?? null) === null) {
+                throw new WikiException('reasoning_replay_not_accepted', 404);
+            }
+            if (($row->snapshot_state ?? null) !== 'ready') {
+                throw new WikiException('attachment_input_preparation_pending', 503);
+            }
+        }
         $manifest = $this->replayManifest($row);
         $hasProtected = $this->hasMode($manifest, 'protected_text');
         $hasProtectedOcr = $this->hasMode($manifest, self::PROTECTED_OCR_MODE);
@@ -401,12 +428,16 @@ final class MessagePreparation
         if (($hasProtectedOcr || $hasDirectText) && ! $sealed) {
             throw new WikiException('attachment_checksum_mismatch', 503);
         }
-        if ($anonymize || $hasProtected || $hasProtectedOcr || $hasDirectText || $sealed) {
+        if ($replayOnly || $anonymize || $hasProtected || $hasProtectedOcr || $hasDirectText || $sealed) {
             $this->assertRetained($row, $this->databaseNow());
+        }
+        if ($replayOnly) {
+            // Admission probes must never create or repair snapshots.
+            return $this->result($row, $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort);
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort);
     }
 
     private function replayManifest(object $row): array
@@ -586,6 +617,7 @@ final class MessagePreparation
         ?string $model,
         bool $anonymize,
         array $dictionary,
+        ?string $reasoningEffort,
     ): string {
         if (! $anonymize) {
             $payload = [$message, $ids];
@@ -597,6 +629,9 @@ final class MessagePreparation
             }
             if ($modelPresent) {
                 $payload[] = ['model' => $model];
+            }
+            if ($reasoningEffort !== null) {
+                $payload[] = ['reasoning_effort' => $reasoningEffort];
             }
 
             return hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
@@ -617,6 +652,9 @@ final class MessagePreparation
         }
         if ($modelPresent) {
             $protected['model'] = $model;
+        }
+        if ($reasoningEffort !== null) {
+            $protected['reasoning_effort'] = $reasoningEffort;
         }
 
         return hash('sha256', json_encode($protected, JSON_THROW_ON_ERROR));
@@ -639,7 +677,7 @@ final class MessagePreparation
         }
     }
 
-    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize): array
+    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, ?string $reasoningEffort = null): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
@@ -683,6 +721,6 @@ final class MessagePreparation
             }
         }
 
-        return ['anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $messageValue, 'prepared_input' => $inputValue, 'manifest' => $manifest, 'accepted' => $row->accepted_at !== null];
+        return ['anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'reasoning_effort' => $reasoningEffort, 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $messageValue, 'prepared_input' => $inputValue, 'manifest' => $manifest, 'accepted' => $row->accepted_at !== null];
     }
 }

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 var ErrPrivacyBoundary = pii.ErrPrivacyBoundary
@@ -1517,6 +1518,17 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 				result.Payload[key] = out
 				continue
 			}
+		}
+		// Reasoning effort is validated server-owned turn policy, not provider text.
+		if (key == "reasoning_effort" && (event.Type == EventTurnStarted || event.Type == EventAgentStarted || event.Type == EventTurnCompleted || event.Type == EventTurnFailed || event.Type == EventTurnCancelled)) || (key == "requested_reasoning_effort" && event.Type == EventAgentDone) {
+			effort, ok := value.(string)
+			if !ok || effort == "" {
+				return Event{}, pii.ErrUnsupportedJSON
+			}
+			if _, err := usage.WithReasoningEffort(ctx, effort); err != nil {
+				return Event{}, pii.ErrUnsupportedJSON
+			}
+			continue
 		}
 		if key == "turn_id" || key == "dictionary_revision" || key == "anonymize" || key == "usage" || key == "cost" || key == "chat_usage" || key == "chat_cost" || key == "finish_reason" || key == "status" || key == "code" || key == "reason" || key == "call_id" || key == "tool_name" || key == "kind" || key == "is_error" || key == "duration_ms" || key == "context_tokens" || key == "threshold_tokens" || key == "window_tokens" || key == "threshold" || key == "size" || key == "parent_id" || key == "instance_id" || key == "child_instance_id" {
 			result.Payload[key] = value

@@ -427,6 +427,9 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		if parent.ReportedModel != "" {
 			donePayload["model"] = parent.ReportedModel
 		}
+		if parent.ReasoningEffort != "" {
+			donePayload["requested_reasoning_effort"] = parent.ReasoningEffort
+		}
 		f.emitOutputLocked(EventAgentDone, &rootRef, donePayload, out.status == StatusSucceeded)
 	}
 	f.refreshPrivacyRevision(&parent)
@@ -442,6 +445,9 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 func (f *turnLifecycle) emitTerminalLocked(p *Completion, out turnOutcome) {
 	eventType := EventTurnCompleted
 	payload := map[string]any{"turn_id": f.turnID, "usage": usageMap(p, p.Usage), "cost": legacyCost(p), "finish_reason": out.reason}
+	if p.ReasoningEffort != "" {
+		payload["reasoning_effort"] = p.ReasoningEffort
+	}
 	switch out.status {
 	case StatusCanceled:
 		eventType = EventTurnCancelled

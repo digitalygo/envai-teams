@@ -54,24 +54,27 @@ type NativeFile struct {
 }
 
 type Prepared struct {
-	NativeTasks bool       `json:"native_tasks"`
-	StrictModel bool       `json:"strict_model"`
-	Model       string     `json:"model,omitempty"`
-	ProjectID   string     `json:"project_id"`
-	APIKeyID    string     `json:"api_key_id"`
-	InputID     string     `json:"input_id"`
-	TurnID      string     `json:"turn_id"`
-	Message     string     `json:"message"`
-	Input       string     `json:"prepared_input"`
-	Manifest    []Manifest `json:"manifest"`
-	Accepted    bool       `json:"accepted"`
-	Anonymize   bool       `json:"anonymize"`
+	NativeTasks     bool       `json:"native_tasks"`
+	StrictModel     bool       `json:"strict_model"`
+	Model           string     `json:"model,omitempty"`
+	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
+	ProjectID       string     `json:"project_id"`
+	APIKeyID        string     `json:"api_key_id"`
+	InputID         string     `json:"input_id"`
+	TurnID          string     `json:"turn_id"`
+	Message         string     `json:"message"`
+	Input           string     `json:"prepared_input"`
+	Manifest        []Manifest `json:"manifest"`
+	Accepted        bool       `json:"accepted"`
+	Anonymize       bool       `json:"anonymize"`
 }
 
 type Request struct {
 	NativeTasks         bool              `json:"native_tasks,omitempty"`
 	StrictModel         bool              `json:"strict_model,omitempty"`
 	Model               *string           `json:"model,omitempty"`
+	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	ReplayOnly          bool              `json:"replay_only,omitempty"`
 	ProjectID           string            `json:"project_id"`
 	APIKeyID            string            `json:"api_key_id"`
 	WorkspaceID         string            `json:"workspace_id"`
@@ -177,15 +180,17 @@ type Error struct {
 func (e *Error) Error() string { return e.Code }
 
 type Client struct {
-	Endpoint string
-	Token    string
-	HTTP     *http.Client
+	Endpoint       string
+	ReplayEndpoint string
+	Token          string
+	HTTP           *http.Client
 }
 
 func NewClient(base, token string) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &Client{Endpoint: strings.TrimRight(base, "/") + "/api/v1/internal/chat-attachments/resolve", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	root := strings.TrimRight(base, "/") + "/api/v1/internal/chat-attachments/"
+	return &Client{Endpoint: root + "resolve", ReplayEndpoint: root + "replay", Token: token, HTTP: &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func NativeFiles(projectID, originAPIKeyID, workspaceID, chatID, inputID string, manifest []Manifest) []NativeFile {
@@ -211,7 +216,16 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if err != nil {
 		return result, err
 	}
-	data, status, err := c.post(ctx, body, maxPrepareResponseBytes)
+	endpoint := c.Endpoint
+	if request.ReplayOnly {
+		// Old control planes do not have this endpoint. Never fall back to
+		// mutable resolve even if an old build ignores the body policy.
+		endpoint = c.ReplayEndpoint
+		if endpoint == "" {
+			return result, &Error{Status: 503, Code: "reasoning_replay_unavailable"}
+		}
+	}
+	data, status, err := c.postTo(ctx, endpoint, body, maxPrepareResponseBytes)
 	if err != nil {
 		return result, err
 	}
@@ -223,7 +237,13 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		} `json:"error"`
 	}
 	if json.Unmarshal(data, &envelope) != nil {
+		if request.ReplayOnly && status == http.StatusNotFound {
+			return result, &Error{Status: 503, Code: "reasoning_replay_unavailable"}
+		}
 		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
+	if request.ReplayOnly && status == http.StatusNotFound && envelope.Error.Code != "reasoning_replay_not_accepted" {
+		return result, &Error{Status: 503, Code: "reasoning_replay_unavailable"}
 	}
 	if status != http.StatusOK {
 		return result, responseError(status, envelope.Error.Code, envelope.Error.Type)
@@ -239,13 +259,16 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 		return result, &Error{Status: 503, Code: "attachment_response_invalid"}
 	}
 	result = envelope.Data
+	if request.ReplayOnly && !result.Accepted {
+		return Prepared{}, &Error{Status: 503, Code: "attachment_response_invalid"}
+	}
 	if result.NativeTasks != request.NativeTasks {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_execution_policy_mismatch"}
 	}
 	if result.StrictModel != request.StrictModel {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
-	if result.Model != request.model() {
+	if result.Model != request.model() || result.ReasoningEffort != request.ReasoningEffort {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
 	if result.Anonymize != request.Anonymize {
@@ -442,7 +465,11 @@ func (c *Client) Resolve(ctx context.Context, file NativeFile) ([]byte, error) {
 }
 
 func (c *Client) post(ctx context.Context, payload []byte, limit int64) ([]byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(payload))
+	return c.postTo(ctx, c.Endpoint, payload, limit)
+}
+
+func (c *Client) postTo(ctx context.Context, endpoint string, payload []byte, limit int64) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, err
 	}

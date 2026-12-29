@@ -268,3 +268,27 @@ func (rt *Runtime) SetApprovedBudgetMindProjectID(projectID string) error {
 	rt.approvedBudgetMindProjectID = parsed
 	return nil
 }
+
+func TestProtectedReasoningPolicyEventIsStrictServerMetadata(t *testing.T) {
+	turn := newTrustTurn(t, trustProjectA)
+	for _, tt := range []struct {
+		typ string
+		key string
+	}{
+		{EventTurnStarted, "reasoning_effort"},
+		{EventAgentStarted, "reasoning_effort"},
+		{EventAgentDone, "requested_reasoning_effort"},
+		{EventTurnCompleted, "reasoning_effort"},
+	} {
+		for _, effort := range []string{"none", "high", "default"} {
+			got, err := ProtectEvent(context.Background(), turn, Event{Type: tt.typ, Payload: map[string]any{tt.key: effort}})
+			if err != nil || got.Payload[tt.key] != effort {
+				t.Fatalf("%s %s: %v %v", tt.typ, effort, err, got.Payload)
+			}
+		}
+		_, err := ProtectEvent(context.Background(), turn, Event{Type: tt.typ, Payload: map[string]any{tt.key: "alice@example.test"}})
+		if !errors.Is(err, pii.ErrUnsupportedJSON) {
+			t.Fatalf("unvalidated metadata accepted: %v", err)
+		}
+	}
+}

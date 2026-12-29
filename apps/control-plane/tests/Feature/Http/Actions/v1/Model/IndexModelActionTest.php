@@ -66,6 +66,31 @@ describe('Index Model endpoint', function (): void {
             ->assertDontSee('openai/gpt-4o');
     });
 
+    it('exposes only authoritative concrete reasoning efforts supported by the model route', function (): void {
+        $user = User::factory()->create();
+        $fixtures = [
+            'vendor/01-optional' => [['tools', 'reasoning'], ['supported_efforts' => ['max', 'high', 'none'], 'mandatory' => false], ['max', 'high', 'none']],
+            'vendor/02-required' => [['tools', 'reasoning'], ['supported_efforts' => ['none', 'low', 'max'], 'mandatory' => true], ['low', 'max']],
+            'vendor/03-route-no-reasoning' => [['tools'], ['supported_efforts' => ['high']], []],
+            'vendor/04-unknown' => [['tools', 'reasoning'], null, []],
+            'vendor/05-invalid' => [['tools', 'reasoning'], ['supported_efforts' => ['high', 'invented']], []],
+            'vendor/06-default' => [['tools', 'reasoning'], ['supported_efforts' => ['default', 'high']], []],
+            'vendor/07-duplicate' => [['tools', 'reasoning'], ['supported_efforts' => ['high', 'high']], []],
+            'vendor/08-bad-mandatory' => [['tools', 'reasoning'], ['supported_efforts' => ['high'], 'mandatory' => 'true'], []],
+            'vendor/09-bad-type' => [['tools', 'reasoning'], ['supported_efforts' => ['high', null]], []],
+            'vendor/10-missing-mandatory' => [['tools', 'reasoning'], ['supported_efforts' => ['minimal', 'medium', 'xhigh']], ['minimal', 'medium', 'xhigh']],
+            'vendor/11-object-efforts' => [['tools', 'reasoning'], ['supported_efforts' => (object) [0 => 'high']], []],
+            'vendor/12-object-parameters' => [(object) ['tools', 'reasoning'], ['supported_efforts' => ['high']], []],
+        ];
+        foreach ($fixtures as $id => [$parameters, $reasoning]) {
+            LlmModel::factory()->create(['id' => $id, 'supported_parameters' => $parameters, 'reasoning' => $reasoning]);
+        }
+        $response = $this->actingAs($user)->getJson('/api/v1/models')->assertOk();
+        foreach (array_values($fixtures) as $index => [, , $expected]) {
+            $response->assertJsonPath('data.'.$index.'.reasoning_efforts', $expected);
+        }
+    });
+
     it('exposes euro model estimates and the selected reasoning partition to a project key', function (): void {
         config()->set('cache.default', 'array');
         Cache::flush();

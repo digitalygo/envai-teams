@@ -173,3 +173,35 @@ func TestDecodeMessageRequestDistinguishesModelShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeV3ReasoningEffortExactAndOptional(t *testing.T) {
+	for _, effort := range []string{"default", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		t.Run(effort, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"message": "go", "model": "vendor/exact", "anonymize": true, "reasoning_effort": effort})
+			got, err := decodeV3MessageRequest(body)
+			if err != nil || got.ReasoningEffort != effort || !got.Anonymize {
+				t.Fatalf("got %+v err=%v", got, err)
+			}
+		})
+	}
+	for _, body := range []string{
+		`{"message":"go","reasoning_effort":"high"}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":null}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":true}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":1}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":""}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":"off"}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":" HIGH "}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":"High"}`,
+		`{"message":"go","model":"vendor/exact","reasoning_effort":"low","reasoning_effort":"high"}`,
+		`{"message":"go","model":"vendor/exact","Reasoning_Effort":"high"}`,
+	} {
+		if _, err := decodeV3MessageRequest([]byte(body)); !errors.Is(err, errInvalidReasoningEffort) {
+			t.Fatalf("body %s: %v", body, err)
+		}
+	}
+	got, err := decodeV3MessageRequest([]byte(`{"message":"legacy","model":"vendor/exact"}`))
+	if err != nil || got.ReasoningEffort != "" {
+		t.Fatalf("legacy %+v err=%v", got, err)
+	}
+}

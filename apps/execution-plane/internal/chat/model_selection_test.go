@@ -160,3 +160,46 @@ func TestCronInjectionKeepsPinnedModelAndNextTurnUsesDefault(t *testing.T) {
 		t.Fatalf("provider models = %v", models)
 	}
 }
+
+type reasoningChatResolver struct{ *fakeResolver }
+
+func (*reasoningChatResolver) ValidateReasoningEffort(context.Context, string, string) error {
+	return nil
+}
+
+func TestPreparedReasoningSelectionPinsActiveReplay(t *testing.T) {
+	provider := &pinnedModelProvider{fakeProvider: newBlockingProvider()}
+	resolver := &reasoningChatResolver{&fakeResolver{team: testTeam(), model: testModel}}
+	runtime := orchestrator.NewRuntime(resolver, orchestrator.NewOpenRouterModelRouter(provider), subagent.Config{SubagentDepth: 1})
+	manager := NewManager(runtime, resolver, Config{})
+	t.Cleanup(manager.Close)
+	c := getTestChat(t, manager)
+	input := attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Model: "vendor/pinned", ReasoningEffort: "high", Input: "prepared request", TurnID: "cmpl_reasoning_pinned"}
+	defer func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
+	}()
+	if err := c.StartPreparedTurnWithModelAndReasoningSelection(testAuthContext(), input, false, true, "vendor/pinned", "none"); !errors.Is(err, ErrModelPolicyConflict) {
+		t.Fatalf("mismatched preparation echo=%v", err)
+	}
+	if err := c.StartPreparedTurnWithModelAndReasoningSelection(testAuthContext(), input, false, true, "vendor/pinned", "high"); err != nil {
+		t.Fatal(err)
+	}
+	waitForCall(t, provider.fakeProvider, 1)
+	if err := c.StartPreparedTurnWithModelAndReasoningSelection(testAuthContext(), input, false, true, "vendor/pinned", "high"); err != nil {
+		t.Fatalf("same replay=%v", err)
+	}
+	changed := input
+	changed.ReasoningEffort = "none"
+	if err := c.StartPreparedTurnWithModelAndReasoningSelection(testAuthContext(), changed, false, true, "vendor/pinned", "none"); !errors.Is(err, ErrModelPolicyConflict) {
+		t.Fatalf("changed replay=%v", err)
+	}
+	if provider.CallCount() != 1 {
+		t.Fatalf("replayed provider work: %d", provider.CallCount())
+	}
+	close(provider.release)
+	waitForNthTerminal(t, c, 1)
+}

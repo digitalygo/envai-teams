@@ -472,7 +472,7 @@ gateway, and `task.started`, `task.event`, `task.completed`,
 `chat.delivery.delivered` when native detached tasks are enabled. `families`
 contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `cron`, and
+`background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
 `local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_inference_relay` when enabled); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
@@ -896,7 +896,7 @@ Three rules keep the protocol evolvable.
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The base response lists the current turn,
 agent, chat, cron, billing, and artifact events, and features `replay`, `fork`,
-`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `cron`,
+`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `cron`,
 and `agent_artifacts`. Opt-in PII anonymization adds `turn.anonymization.started`,
 `turn.anonymization.finished`, `turn.dictionary.delta`, and `pii_anonymization`
 (SDK consumers should check capabilities optionally and ignore additive event
@@ -1241,6 +1241,46 @@ only, never permission, and clients choose their own list. Internally, the gatew
 separates the logical model ID, the adapter provider key and the upstream requested ID
 (for example logical `vendor/model`, provider `openrouter`, upstream `vendor/model`).
 No API field selects a provider, and native provider adapters are future work.
+
+### Per-message root reasoning effort
+
+ATP v3 advertises `turn_reasoning_effort_override`. Both message routes accept
+optional `reasoning_effort` only with an explicit exact `model` on managed
+OpenRouter. Omission retains configured root effort; `default` explicitly
+selects upstream defaults (omits the reasoning parameter). Concrete values
+`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` require
+membership in the model's `reasoning_efforts` array from `GET /api/v1/models`.
+An empty list indicates unknown or unsupported concrete levels; a mandatory
+reasoning model excludes `none`. The catalog reflects authoritative upstream
+model-level effort metadata and curated route parameter support, not unpublished
+endpoint-specific effort enums. Explicit levels require upstream parameter
+support; no silent substitution or provider-parameter downgrade is allowed.
+
+Invalid types, values, missing model, or unsupported selections return 422
+(`invalid_reasoning_effort` or `unsupported_reasoning_effort`) before
+admission. The selected effort is pinned for all ordinary root calls within the
+turn, including tool continuations; children keep their own configuration.
+A later turn may choose another level, or omit it. No change is made to agent
+or chat defaults. Client inference and native local-operation/delegation routes
+do not accept this override. Model availability and catalog errors keep their
+existing behavior; route/catalog changes after admission fail rather than
+silently replacing the requested effort.
+
+When explicit, `202 Accepted`, `turn.started`, root `agent.started` and
+the terminal turn event echo `reasoning_effort`; root `agent.done` echoes
+`requested_reasoning_effort`. These fields describe the requested policy,
+not measured provider reasoning. Existing unmodified requests omit these
+fields. Idempotency keys distinguish each explicit value from omission,
+including `default`; changed values conflict (409), matching replays preserve
+the original admitted policy even when attachment preparation or anonymization
+is used. Explicit selections are validated before fresh durable input preparation.
+If current catalog/route validation fails, a matching already-accepted retained
+input can be read via a dedicated internal replay-only endpoint; it never creates
+or repairs input snapshots, and no mutable resolver fallback is attempted.
+Existing fingerprints are unchanged when omitted. Clients must negotiate the
+capability against a homogeneous gateway/control-plane deployment; old gateways
+may ignore an unknown request field and old control planes cannot verify replay.
+
 
 ### Native task extension negotiation
 

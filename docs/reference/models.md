@@ -121,7 +121,7 @@ curl --fail-with-body --silent --show-error \
 
 ### OpenRouter reasoning effort
 
-A managed OpenRouter agent may set config.reasoning_effort to default, none, minimal, low, medium, high, xhigh or max. Omit the field for upstream default behavior. A child uses its own configuration, not its parent's effort. Explicit levels are forwarded only on managed server-side requests and require support from the selected OpenRouter route. Client-inference plans keep their own settings. The public ATP message body does not accept a per-message reasoning override.
+A managed OpenRouter agent may set config.reasoning_effort to default, none, minimal, low, medium, high, xhigh or max. Omit the field for upstream default behavior. A child uses its own configuration, not its parent's effort. Explicit levels are forwarded only on managed server-side requests and require support from the selected OpenRouter route. Client-inference plans keep their own settings. ATP v3 messages with an explicit exact model may supply `reasoning_effort`: omission preserves agent configuration, whereas `default` explicitly requests upstream default. The model catalog exposes `reasoning_efforts`, supported concrete levels based on upstream model metadata and curated route parameter support. An empty list means no verifiable concrete support; mandatory reasoning excludes `none`. Endpoint-specific level lists are not published, so the upstream route must still accept the selected parameter (no provider-parameter downgrade).
 
 ### Prohibited `max_tokens` agent configuration
 
@@ -133,7 +133,7 @@ An agent definition's `model` field is nullable. At turn execution time, the Go 
 
 ### Orchestrator cascade
 
-1. Per-turn requested model override (internal runtime field; public `POST /api/v1/atp/v3/chats/{chat_id}/messages` accepts only `message` and does not expose a per-message model override).
+1. Per-turn requested exact model override (`model` in ATP v3 messages).
 2. The orchestrator `agent_definition.model`.
 3. The platform default for role `"orchestrator"` (`defaults.orchestrator` in `GET /api/v1/models`).
 

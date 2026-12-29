@@ -20,7 +20,8 @@ final class ResolveChatAttachmentRequest extends FormRequest
 
     public function rules(): array
     {
-        $content = $this->has('content');
+        $replay = $this->routeIs('internal.chat-attachments.replay');
+        $content = ! $replay && $this->has('content');
         $ocr = $this->input('content.purpose') === 'ocr_text';
         $protectedPreparation = $this->input('anonymize') === true && (config('chat_attachments.protected_ocr_enabled') || config('chat_attachments.direct_text_enabled'));
         $messageField = $ocr ? ['missing'] : ['prohibited'];
@@ -29,6 +30,8 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'native_tasks' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
             'strict_model' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
             'model' => $content ? $messageField : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
+            'reasoning_effort' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'in:default,none,minimal,low,medium,high,xhigh,max'],
+            'replay_only' => $content ? ['missing'] : ['sometimes', 'required', 'boolean:strict', ...($replay ? ['accepted'] : [])],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
             'workspace_id' => ['required', 'string', 'max:40'],
@@ -42,7 +45,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'direct_text_supported' => $content ? ['prohibited'] : ['sometimes', 'boolean:strict'],
             'dictionary' => $content ? $messageField : ['sometimes', 'array', 'max:'.max(1, (int) config('pii.dictionary.max_entries', 10000))],
             'dictionary.*' => $content ? ['prohibited'] : ['required', 'string', 'max:'.max(1, (int) config('pii.dictionary.max_value_length', 4096))],
-            'content' => ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
+            'content' => $replay ? ['missing'] : ['sometimes', 'array:input_id,attachment_id,revision,sha256,bytes,purpose,turn_id,claim_token,fence'],
             'content.input_id' => ['required_with:content', 'string', 'max:40'],
             'content.attachment_id' => ['required_with:content', 'string', 'max:40'],
             'content.revision' => ['required_with:content', 'integer', 'min:1'],
@@ -61,6 +64,9 @@ final class ResolveChatAttachmentRequest extends FormRequest
             function (Validator $validator): void {
                 if ($this->has('content')) {
                     return;
+                }
+                if (array_key_exists('reasoning_effort', $this->all()) && ! $this->filled('model')) {
+                    $validator->errors()->add('model', 'A model is required with reasoning effort.');
                 }
                 $dictionary = $this->input('dictionary');
                 if (! is_array($dictionary)) {

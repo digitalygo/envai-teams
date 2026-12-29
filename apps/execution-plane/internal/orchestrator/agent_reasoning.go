@@ -17,3 +17,11 @@ func agentReasoningContext(ctx context.Context, agent AgentDefinition) (context.
 	}
 	return usage.WithReasoningEffort(ctx, effort)
 }
+
+// An explicit per-turn override is parent-only; omission preserves the agent configuration.
+func parentReasoningContext(ctx context.Context, agent AgentDefinition, effort string) (context.Context, error) {
+	if effort != "" {
+		return usage.WithReasoningEffort(ctx, effort)
+	}
+	return agentReasoningContext(ctx, agent)
+}

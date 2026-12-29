@@ -33,30 +33,31 @@ const subscriberBuffer = 256
 // ?after=<seq> returns the full chat tail regardless of how many turns have
 // passed. All methods are safe for concurrent use.
 type Chat struct {
-	jobs            map[string]*delegatedJob
-	jobAdmissions   map[string]jobAdmission
-	turnJobs        map[string]*delegatedJob
-	deliveryMu      sync.Mutex
-	deliveries      map[string]*deliveryRecord
-	deliveryQueue   []string
-	deliveryRunning bool
-	tasks           map[string]*taskRecord
-	delegations     map[string]delegationRecord
-	knownTurns      map[string]bool
-	strictTurns     map[string]bool
-	turnModels      map[string]string
-	nativeTurns     map[string]bool
-	chatCostUnknown bool
-	manager         *Manager
-	cfg             Config
-	lifecycleCtx    context.Context
-	cancelLifecycle context.CancelFunc
-	invalidated     bool
-	chatID          string
-	projectID       string
-	workspaceID     string
-	teamID          string
-	model           string
+	jobs                 map[string]*delegatedJob
+	jobAdmissions        map[string]jobAdmission
+	turnJobs             map[string]*delegatedJob
+	deliveryMu           sync.Mutex
+	deliveries           map[string]*deliveryRecord
+	deliveryQueue        []string
+	deliveryRunning      bool
+	tasks                map[string]*taskRecord
+	delegations          map[string]delegationRecord
+	knownTurns           map[string]bool
+	strictTurns          map[string]bool
+	turnModels           map[string]string
+	turnReasoningEfforts map[string]string
+	nativeTurns          map[string]bool
+	chatCostUnknown      bool
+	manager              *Manager
+	cfg                  Config
+	lifecycleCtx         context.Context
+	cancelLifecycle      context.CancelFunc
+	invalidated          bool
+	chatID               string
+	projectID            string
+	workspaceID          string
+	teamID               string
+	model                string
 	// fs is the workspace-scoped fake filesystem adapter of this chat,
 	// created by Manager.GetOrCreate and handed to every CompletionRequest.
 	fs fakesystem.Filesystem
@@ -281,6 +282,10 @@ func (c *Chat) StartAnonymizedTurn(ctx context.Context, message string, dictiona
 }
 
 func (c *Chat) StartAnonymizedTurnWithModelSelection(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model string) error {
+	return c.StartAnonymizedTurnWithModelAndReasoningSelection(ctx, message, dictionary, prepared, strictModel, nativeTasks, model, "")
+}
+
+func (c *Chat) StartAnonymizedTurnWithModelAndReasoningSelection(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model, effort string) error {
 	if prepared != nil {
 		copyPrepared := clonePrepared(*prepared)
 		prepared = &copyPrepared
@@ -292,6 +297,7 @@ func (c *Chat) StartAnonymizedTurnWithModelSelection(ctx context.Context, messag
 		strictModel:      strictModel,
 		legacyBackground: !nativeTasks,
 		requestedModel:   model,
+		reasoningEffort:  effort,
 		anonymize:        true,
 		dictionary:       cloneStringMap(dictionary),
 	})
@@ -353,7 +359,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: unsupported client inference source", ErrClientInferenceUnavailable)
 		}
 	}
-	if options.prepared != nil && options.prepared.Model != options.requestedModel && !isPlanBinding(options.clientInference) {
+	if options.prepared != nil && (options.prepared.Model != options.requestedModel || options.prepared.ReasoningEffort != options.reasoningEffort) && !isPlanBinding(options.clientInference) {
 		return ErrModelPolicyConflict
 	}
 
@@ -383,7 +389,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
 			}
-			if c.turnModels[c.currentTurnID] != options.requestedModel || c.turnModels[c.currentTurnID] != options.prepared.Model {
+			if c.turnModels[c.currentTurnID] != options.requestedModel || c.turnModels[c.currentTurnID] != options.prepared.Model || c.turnReasoningEfforts[c.currentTurnID] != options.reasoningEffort || c.turnReasoningEfforts[c.currentTurnID] != options.prepared.ReasoningEffort {
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
 			}
@@ -426,6 +432,16 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return err
 		}
 		model = defaultModel
+	}
+	if options.reasoningEffort != "" {
+		if !exactModel || options.clientInference != nil || options.localOperation != nil || options.localDelegation != nil {
+			c.mu.Unlock()
+			return orchestrator.ErrReasoningEffortUnsupported
+		}
+		if err := c.manager.rt.ValidateRootReasoningEffort(ctx, model, options.reasoningEffort); err != nil {
+			c.mu.Unlock()
+			return err
+		}
 	}
 	turnID := options.turnID
 	if turnID == "" {
@@ -561,7 +577,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return err
 		}
 	}
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot, Anonymize: options.anonymize})
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot, Anonymize: options.anonymize, RequestedModel: options.requestedModel, ExactModel: options.requestedModel != "", ReasoningEffort: options.reasoningEffort})
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -586,6 +602,12 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		c.turnModels = make(map[string]string)
 	}
 	c.turnModels[turnID] = options.requestedModel
+	if options.reasoningEffort != "" {
+		if c.turnReasoningEfforts == nil {
+			c.turnReasoningEfforts = make(map[string]string)
+		}
+		c.turnReasoningEfforts[turnID] = options.reasoningEffort
+	}
 	if c.nativeTurns == nil {
 		c.nativeTurns = make(map[string]bool)
 	}
@@ -689,6 +711,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		CompletionID:    turnID,
 		InstanceID:      turnInstanceID,
 		RequestedModel:  model,
+		ReasoningEffort: options.reasoningEffort,
 		ExactModel:      exactModel,
 		StrictModel:     options.strictModel,
 		Filesystem:      c.fs,

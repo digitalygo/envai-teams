@@ -188,7 +188,7 @@ describe('protected OCR worker polling over the existing service route', functio
             $this->withToken('attachment-service')->postJson(protectedOcrPollUrl(), [...protectedOcrPollBody($this), 'content' => $content])->assertUnprocessable();
         }
 
-        foreach (['message' => '', 'anonymize' => true, 'attachment_ids' => [], 'idempotency_key' => null, 'dictionary' => [], 'model' => 'model', 'native_tasks' => false, 'strict_model' => false, 'user_id' => null] as $field => $value) {
+        foreach (['message' => '', 'anonymize' => true, 'attachment_ids' => [], 'idempotency_key' => null, 'dictionary' => [], 'model' => 'model', 'reasoning_effort' => 'high', 'native_tasks' => false, 'strict_model' => false, 'user_id' => null] as $field => $value) {
             $this->withToken('attachment-service')->postJson(protectedOcrPollUrl(), [...protectedOcrPollBody($this), $field => $value])
                 ->assertUnprocessable()
                 ->assertJsonValidationErrors($field, 'error.details');

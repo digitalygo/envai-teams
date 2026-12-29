@@ -18,6 +18,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/protocol"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -178,12 +179,15 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return a.loadChat(w, r, target, false)
 }
 
-func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool) {
+func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs}
 	if anonymize {
 		response["anonymize"] = true
+	}
+	if reasoningEffort != "" {
+		response["reasoning_effort"] = reasoningEffort
 	}
 	_ = json.NewEncoder(w).Encode(response)
 }
@@ -238,6 +242,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			switch {
 			case errors.Is(err, errInvalidMessageModel):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+			case errors.Is(err, errInvalidReasoningEffort):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 			case errors.Is(err, errInvalidAnonymize):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_anonymize", "anonymize must be a boolean")
 			case errors.Is(err, errInvalidDictionary):
@@ -248,11 +254,12 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			return
 		}
 		req = messageRequest{
-			Message:     decoded.Message,
-			Attachments: decoded.Attachments,
-			StrictModel: decoded.StrictModel,
-			Model:       decoded.Model,
-			ModelSet:    decoded.ModelSet,
+			Message:         decoded.Message,
+			Attachments:     decoded.Attachments,
+			StrictModel:     decoded.StrictModel,
+			Model:           decoded.Model,
+			ModelSet:        decoded.ModelSet,
+			ReasoningEffort: decoded.ReasoningEffort,
 		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
@@ -275,6 +282,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
 				return
 			}
+			if errors.Is(err, errInvalidReasoningEffort) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
+				return
+			}
 			writeErrorCode(w, http.StatusBadRequest, "invalid_request", "invalid_request", "invalid request")
 			return
 		}
@@ -290,6 +301,21 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
 		return
 	}
+	// Validate explicit new reasoning policies before preparing any attachment or
+	// durable idempotency draft. A catalog failure may still be a matching accepted
+	// replay: in that case the internal resolver must perform a read-only lookup.
+	var reasoningErr error
+	if req.ReasoningEffort != "" {
+		reasoningErr = a.validateModelSelection(r.Context(), req.Model)
+		if reasoningErr == nil {
+			reasoningErr = c.ValidateReasoningSelection(r.Context(), req.Model, req.ReasoningEffort)
+		}
+	}
+	replayOnly := reasoningErr != nil
+	if replayOnly && r.Header.Get("Idempotency-Key") == "" {
+		writeReasoningSelectionError(w, reasoningErr)
+		return
+	}
 	var prepared *attachments.Prepared
 	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
 		resolver := a.attachments
@@ -297,6 +323,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			resolver = a.messageInputs
 		}
 		if resolver == nil {
+			if replayOnly {
+				writeReasoningSelectionError(w, reasoningErr)
+				return
+			}
 			if len(req.Attachments) > 0 {
 				writeErrorCode(w, 426, "invalid_request", "chat_attachments_unavailable", "chat attachments are unavailable")
 			} else {
@@ -316,6 +346,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			NativeTasks:         nativeTasks,
 			StrictModel:         req.StrictModel,
 			Model:               exactModel,
+			ReasoningEffort:     req.ReasoningEffort,
+			ReplayOnly:          replayOnly,
 			ProjectID:           identity.ProjectID,
 			APIKeyID:            identity.KeyID,
 			WorkspaceID:         target.WorkspaceID,
@@ -331,6 +363,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			var failure *attachments.Error
 			if errors.As(err, &failure) {
 				code := failure.Code
+				if replayOnly && code == "reasoning_replay_not_accepted" {
+					writeReasoningSelectionError(w, reasoningErr)
+					return
+				}
 				if code == "attachment_native_anonymize_unsupported" {
 					code = "attachment_anonymization_unsupported"
 				}
@@ -338,6 +374,12 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			} else {
 				writeErrorCode(w, 503, "server_error", "attachment_preparation_failed", "attachment preparation failed")
 			}
+			return
+		}
+		if replayOnly && !value.Accepted {
+			// A resolver that does not honor the read-only contract cannot
+			// authorize this previously rejected reasoning selection.
+			writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "attachment_preparation_failed", "reasoning replay verification failed")
 			return
 		}
 		if anonymize && !value.Anonymize {
@@ -356,8 +398,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
 			return
 		}
-		if value.Model != req.Model {
-			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model differs from the prepared input policy")
+		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model or reasoning_effort differs from the prepared input policy")
 			return
 		}
 		if attachments.HasOCRText(value.Manifest) {
@@ -413,10 +455,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 	}
 	if prepared != nil && prepared.Accepted {
-		writeMessageAccepted(w, prepared.TurnID, req.Attachments, anonymize)
+		writeMessageAccepted(w, prepared.TurnID, req.Attachments, anonymize, req.ReasoningEffort)
 		return
 	}
-	if req.ModelSet {
+	if req.ModelSet && req.ReasoningEffort == "" {
 		if err := a.validateModelSelection(r.Context(), req.Model); err != nil {
 			writeModelSelectionError(w, err)
 			return
@@ -424,11 +466,11 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	}
 	var startErr error
 	if anonymize {
-		startErr = c.StartAnonymizedTurnWithModelSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model)
+		startErr = c.StartAnonymizedTurnWithModelAndReasoningSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
 	} else if prepared != nil {
-		startErr = c.StartPreparedTurnWithModelSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model)
+		startErr = c.StartPreparedTurnWithModelAndReasoningSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
 	} else {
-		startErr = c.StartTurnWithModelSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model)
+		startErr = c.StartTurnWithModelAndReasoningSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
 	}
 	if err := startErr; err != nil {
 		switch {
@@ -436,9 +478,13 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
 		case errors.Is(err, chat.ErrModelPolicyConflict):
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model policy differs from the admitted turn policy")
+		case errors.Is(err, usage.ErrInvalidReasoningEffort):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
+		case errors.Is(err, orchestrator.ErrReasoningEffortUnsupported):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "unsupported_reasoning_effort", "reasoning_effort is unsupported by the selected model route")
 		case errors.Is(err, orchestrator.ErrStrictModelUnavailable):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "strict_model_unavailable", "configured model is unavailable for strict execution")
-		case errors.Is(err, orchestrator.ErrModelCatalogUnavailable), errors.Is(err, orchestrator.ErrModelIncompatible):
+		case errors.Is(err, orchestrator.ErrModelCatalogUnavailable), errors.Is(err, orchestrator.ErrModelIncompatible), errors.Is(err, orchestrator.ErrUnknownModel), errors.Is(err, orchestrator.ErrModelUnavailable):
 			writeModelSelectionError(w, err)
 		case errors.Is(err, chat.ErrInvalidMessage):
 			writeError(w, http.StatusUnprocessableEntity, "validation_error", "message is required")
@@ -494,7 +540,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	writeMessageAccepted(w, turnID, req.Attachments, anonymize)
+	writeMessageAccepted(w, turnID, req.Attachments, anonymize, req.ReasoningEffort)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
