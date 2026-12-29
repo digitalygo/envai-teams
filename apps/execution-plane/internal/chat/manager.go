@@ -614,6 +614,12 @@ func (m *Manager) Fork(ctx context.Context, projectID, workspaceID, sourceChatID
 		defer src.mu.Unlock()
 	}
 
+	if err := src.guardLegacyContextMutation(ctx); err != nil {
+		return ErrInvalidForkDestination
+	}
+	if err := dst.guardLegacyContextMutation(ctx); err != nil {
+		return ErrInvalidForkDestination
+	}
 	if src.invalidated || dst.invalidated {
 		return ErrChatNotFound
 	}

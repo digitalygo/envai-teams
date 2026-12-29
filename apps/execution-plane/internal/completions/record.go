@@ -55,6 +55,8 @@ type Record struct {
 	Status             string
 	FinishReason       string
 	ContentHash        *string
-	Anonymize          bool  `json:"anonymize,omitempty"`
-	DictionaryRevision int64 `json:"dictionary_revision,omitempty"`
+	Anonymize          bool   `json:"anonymize,omitempty"`
+	DictionaryRevision int64  `json:"dictionary_revision,omitempty"`
+	ContextSummary     bool   `json:"context_summary,omitempty"`
+	ContextDigest      string `json:"-"`
 }

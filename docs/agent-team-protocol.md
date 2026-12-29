@@ -472,9 +472,9 @@ gateway, and `task.started`, `task.event`, `task.completed`,
 `chat.delivery.delivered` when native detached tasks are enabled. `families`
 contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
-`background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `cron`, and
+`background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `turn_max_output_tokens_override`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
-`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_inference_relay` when enabled); `steer` and `approval`
+`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_context_import_v1` and `client_context_summary_v1` when signed client-tool scope and durable admission are configured, and `client_inference_relay` when enabled); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and
@@ -896,7 +896,7 @@ Three rules keep the protocol evolvable.
 `GET /api/v1/atp/v3/capabilities` tells a client which families and features a server
 emits, so it adapts without guessing. The base response lists the current turn,
 agent, chat, cron, billing, and artifact events, and features `replay`, `fork`,
-`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `cron`,
+`restore`, `ping`, `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `turn_max_output_tokens_override`, `cron`,
 and `agent_artifacts`. Opt-in PII anonymization adds `turn.anonymization.started`,
 `turn.anonymization.finished`, `turn.dictionary.delta`, and `pii_anonymization`
 (SDK consumers should check capabilities optionally and ignore additive event
@@ -904,7 +904,7 @@ types they do not recognize; ATP v2 is unchanged). Native task opt-in adds the
 task and delivery events and
 features listed below. When the corresponding pipelines are enabled it also lists
 `chat_attachments`, `chat_attachment_originals`, `wiki_original_sources`, and
-`client_tool_scope_signature_v1`; ATP v3 can also advertise `local_first_operations`, `local_first_delegations`, and (when enabled) `client_inference_relay`; declaration-only types in `events.json` are
+`client_tool_scope_signature_v1`; ATP v3 can also advertise `local_first_operations`, `local_first_delegations`, `client_context_import_v1`, `client_context_summary_v1` (when signed client-tool scope and durable admission are configured), and (when enabled) `client_inference_relay`; declaration-only types in `events.json` are
 valid but not advertised.
 
 ## 17. Sequence examples
@@ -1281,6 +1281,119 @@ Existing fingerprints are unchanged when omitted. Clients must negotiate the
 capability against a homogeneous gateway/control-plane deployment; old gateways
 may ignore an unknown request field and old control planes cannot verify replay.
 
+
+### Exact per-turn maximum output
+
+`turn_max_output_tokens_override` advertises optional `max_output_tokens` on
+both ordinary ATP v3 message routes. It must be a positive JSON integer and
+requires an exact `model`. The selected managed OpenRouter route must support
+the literal `max_tokens` request parameter and have a known positive catalog
+`max_completion_tokens` limit at least as large as the requested cap. Unknown
+support, limit or route must not be guessed. Invalid input returns 422
+`invalid_max_output_tokens`; an unsupported cap returns 422
+`unsupported_max_output_tokens`. Omission preserves existing behavior.
+
+The explicit cap is pinned to each ordinary root provider request in the
+admitted turn and its tool continuations. It does not change children or
+later turns, and is not a promised output length. `202 Accepted`, `turn.started`,
+root `agent.started`, and terminal turn events echo `max_output_tokens` when
+explicit; root `agent.done` reports `requested_max_output_tokens`. A provider
+length stop or incomplete response under the explicit cap fails the turn with
+`max_output_tokens_incomplete`; clients must not accept a partial result as a
+successful response. Idempotency distinguishes each explicit cap from omission
+and prevents subsequent policy changes. A matching accepted retained replay
+returns the admitted policy without a fresh provider request.
+
+### Client-owned context import
+
+Clients that own their local conversation (for example Pi) negotiate
+`client_context_import_v1`. To resume a client-selected local context in a
+fresh server chat, use a dedicated single-orchestrator plain client-tool team
+with signed client-tool scope. Server-side tools and delegation permissions
+are not imported or enabled by history. Send:
+
+```http
+POST /api/v1/atp/v3/chats/{chat_id}/context-import
+Authorization: Bearer <project-key>
+Content-Type: application/json
+```
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "Inspect this example."},
+    {"role": "assistant", "content": "The example has two items."}
+  ]
+}
+```
+
+The only permitted roles are `user`, `assistant`, and `tool`. History begins
+with nonblank user text. Assistant entries carry text and may include a nonempty
+`tool_calls` array, with `{id, name, arguments}` objects and JCS-compatible JSON
+argument objects. Historical call IDs are unique printable ASCII (1–128 bytes),
+and tool names are stable client aliases matching `pi_[a-f0-9]{40}`. Each tool
+entry has string `content` and exactly one `tool_call_id` matching an outstanding
+call; all pending calls must be resolved by following tool entries before the
+next user or assistant entry. Duplicate, unknown, null or incorrectly cased
+fields, system messages, missing content, unsupported PII placeholder references,
+and incomplete tool history are rejected. Tool history is inert: no historical
+tool runs, server permission, signed scope, billing or completion is created
+by this import. The complete JSON body is limited to 8 MiB, at most 4096
+entries, 64 tool calls per assistant entry and 128 KiB per tool result (UTF-8
+bytes). No attachments, dictionary, anonymization or other context authority
+may be imported.
+
+The `200` response has `Cache-Control: no-store` and
+`{"status":"imported","chat_id":"cht_…","context_digest":"<64 lowercase hex characters>"}`.
+The digest is SHA-256 of RFC 8785 JCS-canonicalized **messages array** (not
+the wrapping object). Store it only as a receipt. Import is allowed solely in a
+fresh unused chat, before any turn or other context. Exact same-key and digest
+may replay read-only while still pending; different key/digest, consumed
+receipt or non-fresh chat produces `409 context_import_conflict`. Malformed
+history produces `422 invalid_context_import`; ineligible team/policy returns
+`422 context_import_policy`; unavailable durable infrastructure returns
+`503 context_import_unavailable`. Unsupported clients must not silently fall
+back to a mutable legacy restore.
+
+Consume the import once via the first ordinary exact-model message on either
+ATP v3 message route, with the same project key, the returned `context_digest`
+and `Idempotency-Key`. No attachments or anonymization; the imported chat stays
+plain. The receipt is atomically consumed at admission. Matching accepted
+replay preserves the exact original turn; a different or omitted receipt on
+that first request conflicts. Later ordinary turns omit the receipt except
+when explicitly replaying the original accepted turn. `202 Accepted` echoes
+the digest only when explicitly supplied. Importing does not itself run inference.
+
+### Standalone client context summary
+
+`client_context_summary_v1` is a distinct option for clients that need a native
+summary of a larger local context rather than importing its history. Create a
+fresh dedicated single-orchestrator chat with **all** tools disabled, including
+client tools, and send an ordinary exact-model ATP v3 message with
+`context_summary: true` and `Idempotency-Key`. This is strictly opt-in: false,
+null and strings are rejected, and absence is ordinary behavior. The request
+is plain, without attachments, context digest, anonymization or dictionary.
+One standalone summary is allowed for the fresh chat. No tool execution,
+delegation, or server-side compaction is enabled by the marker.
+
+The full request has an 8 MiB hard byte cap. Admission estimates provider input
+and output against the exact model's catalog context window, including the
+server system prompt; a larger-than-estimated window is never assumed. Use
+an explicit supported `max_output_tokens` when a smaller output reserve is
+appropriate. `202 Accepted` echoes `context_summary: true` only when explicitly
+admitted. The marker is part of the idempotency fingerprint, and an exact
+accepted replay does not run inference again. A new summary cannot reuse a
+consumed chat even after execution journal retention expires.
+
+Deploy these capabilities with a homogeneous updated gateway, execution and
+control plane, running the database migrator **before** the execution plane.
+The existing `chat_contexts` table receives four nullable internal columns:
+`client_import_digest`, `client_import_api_key_id`, `client_import_consumed_at`,
+and `client_summary_consumed_at`; existing contexts have nulls and no public
+chat schema or new database grant is introduced. Exact internal preparation
+and read-only replay carry the digest, summary marker and output cap only
+when present. Older planes cannot safely negotiate these policies; clients
+must not treat unknown fields as proof of support.
 
 ### Native task extension negotiation
 

@@ -96,6 +96,9 @@ type CompletionRequest struct {
 	CompletionID    string
 	RequestedModel  string
 	ReasoningEffort string
+	ContextSummary  bool
+	ContextDigest   string
+	MaxOutputTokens int
 	ExactModel      bool
 	StrictModel     bool
 	InstanceID      string
@@ -149,6 +152,8 @@ type Completion struct {
 	Model              string
 	ReportedModel      string
 	ReasoningEffort    string
+	MaxOutputTokens    int
+	ContextSummary     bool
 	// SubagentModels collects the effective model of every finished subagent
 	// of the turn (foreground and background), deduplicated, for the
 	// completions.models_subagents column.
@@ -346,6 +351,8 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		ID:                 req.CompletionID,
 		Anonymize:          req.Anonymize,
 		ReasoningEffort:    req.ReasoningEffort,
+		MaxOutputTokens:    req.MaxOutputTokens,
+		ContextSummary:     req.ContextSummary,
 		DictionaryRevision: req.DictionaryRevision,
 		InstanceID:         req.InstanceID,
 		ProjectID:          req.ProjectID,
@@ -512,6 +519,9 @@ func (rt *Runtime) InterruptTurn(chatID, turnID string) bool {
 }
 
 func (rt *Runtime) validateTurn(req CompletionRequest, sink EventSink) error {
+	if req.MaxOutputTokens < 0 || (req.MaxOutputTokens > 0 && (!req.ExactModel || req.RequestedModel == "")) {
+		return ErrInvalidMaxOutputTokens
+	}
 	if req.ReasoningEffort != "" {
 		if _, err := usage.WithReasoningEffort(context.Background(), req.ReasoningEffort); err != nil {
 			return err
@@ -541,6 +551,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	payload := map[string]any{"turn_id": st.turnID, "input": turnDisplayInput(st)}
 	if st.req.ReasoningEffort != "" {
 		payload["reasoning_effort"] = st.req.ReasoningEffort
+	}
+	if st.req.MaxOutputTokens > 0 {
+		payload["max_output_tokens"] = st.req.MaxOutputTokens
 	}
 	if len(st.req.Attachments) > 0 {
 		payload["attachments"] = st.req.Attachments
@@ -579,6 +592,12 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
+	if st.req.ContextSummary && (!st.req.ExactModel || st.req.LocalOperation != nil || st.req.LocalDelegation != nil || st.req.ClientInference != nil || st.req.Anonymize || len(st.req.Attachments) > 0) {
+		return rt.finish(st, &codedError{code: "context_import_policy", err: errors.New("invalid client summary policy")})
+	}
+	if st.req.ContextDigest != "" && (!SupportsClientContextImport(team) || st.req.Anonymize || len(st.req.Attachments) > 0) {
+		return rt.finish(st, &codedError{code: "context_import_policy", err: errors.New("client context import policy unavailable")})
+	}
 	if st.req.TeamID != "" && team.ID != st.req.TeamID {
 		return rt.finish(st, &codedError{code: "team_mismatch", err: errors.New("resolved team does not match the chat team")})
 	}
@@ -635,9 +654,22 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 			return rt.finish(st, &codedError{code: "unsupported_reasoning_effort", err: err})
 		}
 	}
+	if st.req.MaxOutputTokens != 0 {
+		if !st.req.ExactModel || st.req.ClientInference != nil || st.req.LocalOperation != nil || st.req.LocalDelegation != nil {
+			return rt.finish(st, &codedError{code: "unsupported_max_output_tokens", err: ErrMaxOutputTokensUnsupported})
+		}
+		if err := rt.ValidateRootMaxOutputTokens(st.ctx, model, st.req.MaxOutputTokens); err != nil {
+			return rt.finish(st, &codedError{code: "unsupported_max_output_tokens", err: err})
+		}
+	}
 	st.model = model
 	st.compaction = rt.compactionConfig().forChat(team.ChatCompactionThreshold)
-	if st.isPlanTurn() {
+	if st.req.ContextSummary {
+		if err := rt.ValidateContextSummary(st.ctx, team, model, st.req.Messages, st.req.MaxOutputTokens); err != nil || !st.req.ExactModel || st.req.Anonymize || len(st.req.Attachments) > 0 {
+			return rt.finish(st, &codedError{code: "context_import_policy", err: errors.New("invalid client summary policy")})
+		}
+	}
+	if st.isPlanTurn() || st.req.ContextSummary {
 		st.compaction = CompactionConfig{}
 	} else if st.compaction.Enabled() {
 		window, err := rt.attachmentWindow(st.ctx, model)
@@ -677,6 +709,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	}
 	if st.req.ReasoningEffort != "" {
 		rootPayload["reasoning_effort"] = st.req.ReasoningEffort
+	}
+	if st.req.MaxOutputTokens > 0 {
+		rootPayload["max_output_tokens"] = st.req.MaxOutputTokens
 	}
 	admitted, err := st.lifecycle.startRoot(*rootRef, rootPayload)
 	if err != nil {

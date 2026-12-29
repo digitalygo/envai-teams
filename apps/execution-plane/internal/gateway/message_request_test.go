@@ -205,3 +205,33 @@ func TestDecodeV3ReasoningEffortExactAndOptional(t *testing.T) {
 		t.Fatalf("legacy %+v err=%v", got, err)
 	}
 }
+
+func TestDecodeV3MaxOutputTokensStrictAndOptional(t *testing.T) {
+	for _, test := range []struct {
+		body string
+		cap  int
+		err  error
+	}{
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":512}`, 512, nil},
+		{`{"message":"go","model":"vendor/exact","anonymize":true,"max_output_tokens":512}`, 512, nil},
+		{`{"message":"go","model":"vendor/exact"}`, 0, nil},
+		{`{"message":"go","max_output_tokens":512}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":0}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":-1}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":1.5}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":1e3}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":true}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":null}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":"512"}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":9223372036854775808}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","max_output_tokens":512,"max_output_tokens":1024}`, 0, errInvalidMaxOutputTokens},
+		{`{"message":"go","model":"vendor/exact","Max_Output_Tokens":512}`, 0, errInvalidMaxOutputTokens},
+	} {
+		t.Run(test.body, func(t *testing.T) {
+			got, err := decodeV3MessageRequest([]byte(test.body))
+			if !errors.Is(err, test.err) || (err == nil && got.MaxOutputTokens != test.cap) {
+				t.Fatalf("got %+v err=%v want %v", got, err, test.err)
+			}
+		})
+	}
+}

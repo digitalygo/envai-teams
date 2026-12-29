@@ -203,3 +203,48 @@ func TestPreparedReasoningSelectionPinsActiveReplay(t *testing.T) {
 	close(provider.release)
 	waitForNthTerminal(t, c, 1)
 }
+
+type outputChatResolver struct{ *fakeResolver }
+
+func (*outputChatResolver) ValidateMaxOutputTokens(context.Context, string, int) error { return nil }
+
+func TestPreparedOutputCapPinsActiveReplayWithoutReasoning(t *testing.T) {
+	provider := &pinnedModelProvider{fakeProvider: newBlockingProvider()}
+	resolver := &outputChatResolver{&fakeResolver{team: testTeam(), model: testModel}}
+	runtime := orchestrator.NewRuntime(resolver, orchestrator.NewOpenRouterModelRouter(provider), subagent.Config{SubagentDepth: 1})
+	manager := NewManager(runtime, resolver, Config{})
+	t.Cleanup(manager.Close)
+	c := getTestChat(t, manager)
+	input := attachments.Prepared{ProjectID: testProjectID, APIKeyID: testAPIKeyID, Model: "vendor/pinned", MaxOutputTokens: 128, Input: "prepared request", TurnID: "cmpl_output_pinned"}
+	defer func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
+	}()
+	if err := c.StartPreparedTurnWithModelReasoningAndOutputSelection(testAuthContext(), input, false, true, "vendor/pinned", "", 256); !errors.Is(err, ErrModelPolicyConflict) {
+		t.Fatalf("mismatched preparation echo=%v", err)
+	}
+	if err := c.StartPreparedTurnWithModelReasoningAndOutputSelection(testAuthContext(), input, false, true, "vendor/pinned", "", 128); err != nil {
+		t.Fatal(err)
+	}
+	waitForCall(t, provider.fakeProvider, 1)
+	if err := c.StartPreparedTurnWithModelReasoningAndOutputSelection(testAuthContext(), input, false, true, "vendor/pinned", "", 128); err != nil {
+		t.Fatalf("same replay=%v", err)
+	}
+	changed := input
+	changed.MaxOutputTokens = 256
+	if err := c.StartPreparedTurnWithModelReasoningAndOutputSelection(testAuthContext(), changed, false, true, "vendor/pinned", "", 256); !errors.Is(err, ErrModelPolicyConflict) {
+		t.Fatalf("changed replay=%v", err)
+	}
+	changed.MaxOutputTokens = 0
+	if err := c.StartPreparedTurnWithModelReasoningAndOutputSelection(testAuthContext(), changed, false, true, "vendor/pinned", "", 0); !errors.Is(err, ErrModelPolicyConflict) {
+		t.Fatalf("omitted replay=%v", err)
+	}
+	if provider.CallCount() != 1 {
+		t.Fatalf("replayed provider work: %d", provider.CallCount())
+	}
+	close(provider.release)
+	waitForNthTerminal(t, c, 1)
+}

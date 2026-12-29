@@ -92,6 +92,10 @@ func (c *Chat) RestoreWithContext(ctx context.Context, entries []RestoreEntry) e
 		}
 	}
 	c.mu.Lock()
+	if err := c.guardLegacyContextMutation(ctx); err != nil {
+		c.mu.Unlock()
+		return ErrInvalidRestoreContext
+	}
 	if c.invalidated {
 		c.mu.Unlock()
 		return ErrChatNotFound

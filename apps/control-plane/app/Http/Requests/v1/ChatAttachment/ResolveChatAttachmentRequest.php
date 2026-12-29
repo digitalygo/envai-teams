@@ -31,6 +31,9 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'strict_model' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
             'model' => $content ? $messageField : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
             'reasoning_effort' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'in:default,none,minimal,low,medium,high,xhigh,max'],
+            'context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'context_summary' => $content ? ['missing'] : ['sometimes', 'required', 'boolean:strict', 'accepted'],
+            'max_output_tokens' => $content ? ['missing'] : ['sometimes', 'required', 'integer:strict', 'min:1'],
             'replay_only' => $content ? ['missing'] : ['sometimes', 'required', 'boolean:strict', ...($replay ? ['accepted'] : [])],
             'project_id' => ['required', 'string', 'max:30'],
             'api_key_id' => ['required', 'string', 'max:30'],
@@ -67,6 +70,18 @@ final class ResolveChatAttachmentRequest extends FormRequest
                 }
                 if (array_key_exists('reasoning_effort', $this->all()) && ! $this->filled('model')) {
                     $validator->errors()->add('model', 'A model is required with reasoning effort.');
+                }
+                if ((array_key_exists('context_digest', $this->all()) || array_key_exists('max_output_tokens', $this->all())) && ! $this->filled('model')) {
+                    $validator->errors()->add('model', 'A model is required with context digest or maximum output tokens.');
+                }
+                if ($this->input('context_summary') === true) {
+                    if (! $this->filled('model') || array_key_exists('context_digest', $this->all()) || $this->input('attachment_ids') !== [] || $this->input('anonymize') === true || $this->input('dictionary', []) !== []) {
+                        $validator->errors()->add('context_summary', 'A context summary requires an explicit model and no attachments, digest or anonymization.');
+                    }
+                    $message = $this->input('message');
+                    if (is_string($message) && strlen($message) > 8 * 1024 * 1024) {
+                        $validator->errors()->add('message', 'A context summary cannot exceed 8 MiB.');
+                    }
                 }
                 $dictionary = $this->input('dictionary');
                 if (! is_array($dictionary)) {

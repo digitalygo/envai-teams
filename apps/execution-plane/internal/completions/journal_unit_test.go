@@ -52,6 +52,7 @@ func expectJournalAccept(db pgxmock.PgxPoolIface, record Record) {
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT k.id FROM api_keys k JOIN projects p ON p.id=k.project_id JOIN companies co ON co.id=p.company_id WHERE k.id=$1 AND k.project_id=$2 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp()) AND p.deleted_at IS NULL AND co.deleted_at IS NULL`)).
 		WithArgs(record.APIKeyID, record.ProjectID).
 		WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(record.APIKeyID))
+	db.ExpectQuery(regexp.QuoteMeta(pendingContextImport)).WithArgs(record.ChatID, record.ProjectID, record.WorkspaceID).WillReturnRows(pgxmock.NewRows([]string{"digest", "key", "pending", "context", "summary_consumed"}).AddRow("", "", false, nil, false))
 	db.ExpectExec(regexp.QuoteMeta(`INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`)).
 		WithArgs(record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID, record.TeamID, pgxmock.AnyArg(), record.StartedAt, pgxmock.AnyArg(), "turn").
 		WillReturnResult(pgconn.NewCommandTag("INSERT 0 1"))
@@ -92,6 +93,9 @@ func expectJournalInputScope(db pgxmock.PgxPoolIface, record Record, inputID str
 	db.ExpectQuery(regexp.QuoteMeta(`SELECT accepted_at,manifest,retention_days FROM chat_message_inputs WHERE id=$1 AND turn_id=$2 AND chat_id=$3 AND project_id=$4 AND api_key_id=$5 AND workspace_id=$6 AND snapshot_state='ready' FOR UPDATE`)).
 		WithArgs(inputID, record.ID, record.ChatID, record.ProjectID, record.APIKeyID, record.WorkspaceID).
 		WillReturnRows(pgxmock.NewRows([]string{"accepted_at", "manifest", "retention_days"}).AddRow(accepted, manifest, 14))
+	if accepted == nil {
+		db.ExpectQuery(regexp.QuoteMeta(pendingContextImport)).WithArgs(record.ChatID, record.ProjectID, record.WorkspaceID).WillReturnRows(pgxmock.NewRows([]string{"digest", "key", "pending", "context", "summary_consumed"}).AddRow("", "", false, nil, false))
+	}
 }
 
 func TestJournalAcceptInputKeepsPersistedProjectKey(t *testing.T) {

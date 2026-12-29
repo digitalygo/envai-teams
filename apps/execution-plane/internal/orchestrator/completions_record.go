@@ -19,6 +19,7 @@ func RecordFromCompletion(c Completion) completions.Record {
 	}
 	return completions.Record{
 		ProtocolVersion:   c.ProtocolVersion,
+		ContextSummary:    c.ContextSummary,
 		ID:                c.ID,
 		ProjectID:         c.ProjectID,
 		APIKeyID:          c.APIKeyID,

@@ -56,7 +56,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->api(append: [PreserveWikiRawDescriptionWhitespace::class]);
 
         $middleware->trimStrings(except: [
-            static fn (Request $request): bool => $request->is('api/v1/internal/chat-attachments/resolve'),
+            static fn (Request $request): bool => $request->is('api/v1/internal/chat-attachments/resolve', 'api/v1/internal/chat-attachments/replay'),
         ]);
 
         $middleware->alias([

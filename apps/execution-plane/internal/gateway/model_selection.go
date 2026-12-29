@@ -37,6 +37,10 @@ func writeModelSelectionError(w http.ResponseWriter, err error) {
 
 func writeReasoningSelectionError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, orchestrator.ErrInvalidMaxOutputTokens):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_max_output_tokens", "max_output_tokens must be a positive integer and requires an exact model")
+	case errors.Is(err, orchestrator.ErrMaxOutputTokensUnsupported):
+		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "unsupported_max_output_tokens", "max_output_tokens is unsupported by the selected model route or exceeds its known limit")
 	case errors.Is(err, usage.ErrInvalidReasoningEffort):
 		writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 	case errors.Is(err, orchestrator.ErrReasoningEffortUnsupported):

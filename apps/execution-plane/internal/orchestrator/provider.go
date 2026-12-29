@@ -84,10 +84,12 @@ type Tool struct {
 // ProviderResponse is the parsed non-streaming chat completion result. Model
 // is the model reported by the provider.
 type ProviderResponse struct {
-	Message          AssistantMessage
-	PromptTokens     int
-	CompletionTokens int
-	Model            string
+	outputCapIncomplete  bool
+	providerFinishReason string
+	Message              AssistantMessage
+	PromptTokens         int
+	CompletionTokens     int
+	Model                string
 
 	CostUSD                   float64
 	CostPresent               bool

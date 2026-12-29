@@ -119,6 +119,10 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		}
 
 		c.mu.Lock()
+		if c.currentContextSummary {
+			c.mu.Unlock()
+			return "", false, ErrContextImportConflict
+		}
 		if c.turnInProgress && c.turnHasLiveRelay {
 			c.mu.Unlock()
 			return "", false, fmt.Errorf("%w: synthetic delivery is not allowed on a bound client inference turn", ErrClientInferenceUnavailable)

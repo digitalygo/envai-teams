@@ -65,7 +65,7 @@ func CapabilitiesWithExtensions(version int, nativeTasks bool) CapabilitiesRespo
 	response := Capabilities()
 	if version == 3 {
 		response.EventTypes = append(response.EventTypes, orchestrator.EventAgentArtifact, orchestrator.EventAgentArtifactMutation)
-		response.Features = append(response.Features, "agent_artifacts", "turn_model_override", "agent_set_chat_title_permission", "turn_reasoning_effort_override")
+		response.Features = append(response.Features, "agent_artifacts", "turn_model_override", "agent_set_chat_title_permission", "turn_reasoning_effort_override", "turn_max_output_tokens_override")
 		if nativeTasks {
 			response.EventTypes = append(response.EventTypes, "task.started", "task.event", "task.completed", "task.failed", "task.cancelled", "chat.delivery.queued", "chat.delivery.delivered")
 			response.Families = append(response.Families, "task")

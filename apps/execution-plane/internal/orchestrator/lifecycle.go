@@ -430,6 +430,9 @@ func (f *turnLifecycle) finalizeOnce(out turnOutcome, rootSummary string) (Compl
 		if parent.ReasoningEffort != "" {
 			donePayload["requested_reasoning_effort"] = parent.ReasoningEffort
 		}
+		if parent.MaxOutputTokens > 0 {
+			donePayload["requested_max_output_tokens"] = parent.MaxOutputTokens
+		}
 		f.emitOutputLocked(EventAgentDone, &rootRef, donePayload, out.status == StatusSucceeded)
 	}
 	f.refreshPrivacyRevision(&parent)
@@ -447,6 +450,9 @@ func (f *turnLifecycle) emitTerminalLocked(p *Completion, out turnOutcome) {
 	payload := map[string]any{"turn_id": f.turnID, "usage": usageMap(p, p.Usage), "cost": legacyCost(p), "finish_reason": out.reason}
 	if p.ReasoningEffort != "" {
 		payload["reasoning_effort"] = p.ReasoningEffort
+	}
+	if p.MaxOutputTokens > 0 {
+		payload["max_output_tokens"] = p.MaxOutputTokens
 	}
 	switch out.status {
 	case StatusCanceled:

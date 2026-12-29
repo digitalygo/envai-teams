@@ -55,6 +55,9 @@ type turnOptions struct {
 	strictModel          bool
 	requestedModel       string
 	reasoningEffort      string
+	contextSummary       bool
+	contextDigest        string
+	maxOutputTokens      int
 	job                  *delegatedJob
 	role                 string
 	turnID               string
@@ -111,6 +114,10 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 	if c.invalidated {
 		c.mu.Unlock()
 		return DeliveryReceipt{}, ErrChatNotFound
+	}
+	if c.currentContextSummary {
+		c.mu.Unlock()
+		return DeliveryReceipt{}, ErrContextImportConflict
 	}
 	if c.turnInProgress && c.turnHasLiveRelay {
 		c.mu.Unlock()

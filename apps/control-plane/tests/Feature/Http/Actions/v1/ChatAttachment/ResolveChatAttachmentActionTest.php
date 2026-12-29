@@ -561,3 +561,189 @@ it('retains the legacy sealed result invocation and checks retention before decr
         expect($exception->errorCode)->toBe('attachment_input_preparation_pending')->and($exception->status)->toBe(503);
     }
 });
+
+it('pins optional context digest and output cap to both plain and protected input policy', function (bool $anonymize): void {
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $replay = '/api/v1/internal/chat-attachments/replay';
+    $message = 'Pinned import';
+    $digest = str_repeat('a', 64);
+    $base = [...resolveAttachmentBody($this, [], 'import-policy', $message), 'model' => 'vendor/default', 'anonymize' => $anonymize, 'reasoning_effort' => 'high'];
+    $body = [...$base, 'context_digest' => $digest, 'max_output_tokens' => 512];
+    $this->withToken('attachment-service')->postJson($replay, $body)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $first = $this->postJson($resolve, $body)->assertOk()->assertJsonPath('data.context_digest', $digest)->assertJsonPath('data.max_output_tokens', 512);
+    $id = $first->json('data.input_id');
+    $hashPayload = $anonymize
+        ? ['hash_version' => 2, 'anonymize' => true, 'message' => $message, 'attachment_ids' => [], 'dictionary' => [], 'model' => 'vendor/default', 'reasoning_effort' => 'high', 'context_digest' => $digest, 'max_output_tokens' => 512]
+        : [$message, [], ['model' => 'vendor/default'], ['reasoning_effort' => 'high'], ['context_digest' => $digest], ['max_output_tokens' => 512]];
+    expect(DB::table('chat_message_inputs')->where('id', $id)->value('payload_hash'))->toBe(hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, $body)->assertOk()->assertJsonPath('data.input_id', $id)->assertJsonPath('data.max_output_tokens', 512);
+    $this->postJson($replay, $body)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    foreach ([$resolve, $replay] as $url) {
+        foreach ([['context_digest' => str_repeat('b', 64)], ['max_output_tokens' => 513]] as $change) {
+            $this->postJson($url, [...$body, ...$change])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+        }
+        foreach (['context_digest', 'max_output_tokens'] as $field) {
+            $missing = $body;
+            unset($missing[$field]);
+            $this->postJson($url, $missing)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+        }
+    }
+    acceptMessageInput($id);
+    $before = DB::table('chat_message_inputs')->where('id', $id)->first();
+    $this->postJson($replay, $body)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.context_digest', $digest)->assertJsonPath('data.max_output_tokens', 512);
+    $this->postJson($replay, [...$body, 'max_output_tokens' => 513])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->where('id', $id)->first())->toEqual($before);
+
+    $legacy = [...$base, 'idempotency_key' => 'legacy-import-policy'];
+    $old = $this->postJson($resolve, $legacy)->assertOk()->assertJsonMissingPath('data.context_digest')->assertJsonMissingPath('data.max_output_tokens');
+    $oldHashPayload = $hashPayload;
+    if ($anonymize) {
+        unset($oldHashPayload['context_digest'], $oldHashPayload['max_output_tokens']);
+    } else {
+        $oldHashPayload = array_slice($oldHashPayload, 0, -2);
+    }
+    expect(DB::table('chat_message_inputs')->where('id', $old->json('data.input_id'))->value('payload_hash'))->toBe(hash('sha256', json_encode($oldHashPayload, JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, [...$legacy, 'max_output_tokens' => 512])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->count())->toBe(2);
+})->with([false, true]);
+
+it('accepts each optional import policy independently with an explicit model', function (string $field, mixed $value): void {
+    $body = [...resolveAttachmentBody($this, [], 'independent-policy'), 'model' => 'vendor/default', $field => $value];
+    $other = $field === 'context_digest' ? 'max_output_tokens' : 'context_digest';
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertOk()
+        ->assertJsonPath('data.'.$field, $value)->assertJsonMissingPath('data.'.$other);
+})->with([['context_digest', str_repeat('a', 64)], ['max_output_tokens', 1]]);
+
+it('rejects malformed or coerced context import policy at the preparation and replay boundaries', function (string $field, mixed $value): void {
+    $body = [...resolveAttachmentBody($this, [], 'invalid-import'), 'model' => 'vendor/default', $field => $value];
+    foreach (['/api/v1/internal/chat-attachments/resolve', '/api/v1/internal/chat-attachments/replay'] as $url) {
+        $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable()->assertJsonValidationErrors($field, 'error.details');
+    }
+    $expected = $field === 'context_digest' ? 'invalid_context_digest' : 'invalid_max_output_tokens';
+    try {
+        app(MessagePreparation::class)->prepare($body);
+        $this->fail('Invalid import policy was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe($expected);
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([
+    ['context_digest', null], ['context_digest', ''], ['context_digest', str_repeat('a', 63)], ['context_digest', str_repeat('A', 64)], ['context_digest', ' '.str_repeat('a', 64)], ['context_digest', str_repeat('a', 64)."\n"], ['context_digest', 1], ['context_digest', []],
+    ['max_output_tokens', null], ['max_output_tokens', 0], ['max_output_tokens', -1], ['max_output_tokens', '512'], ['max_output_tokens', 1.5], ['max_output_tokens', true], ['max_output_tokens', []],
+]);
+
+it('requires an explicit model with either import policy and rejects both on every content request', function (string $field, mixed $value): void {
+    $base = [...resolveAttachmentBody($this, [], 'missing-import-model'), $field => $value];
+    foreach (['/api/v1/internal/chat-attachments/resolve', '/api/v1/internal/chat-attachments/replay'] as $url) {
+        $this->withToken('attachment-service')->postJson($url, $base)->assertUnprocessable()->assertJsonValidationErrors('model', 'error.details');
+    }
+    $scope = array_intersect_key($base, array_flip(['project_id', 'api_key_id', 'workspace_id', 'chat_id']));
+    $content = ['input_id' => 'input', 'attachment_id' => 'attachment', 'revision' => 1, 'sha256' => str_repeat('a', 64), 'bytes' => 10];
+    foreach ([[], ['purpose' => 'ocr_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1], ['purpose' => 'protected_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1], ['purpose' => 'direct_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1]] as $purpose) {
+        $this->postJson('/api/v1/internal/chat-attachments/resolve', [...$scope, 'content' => [...$content, ...$purpose], $field => $value])
+            ->assertUnprocessable()->assertJsonValidationErrors($field, 'error.details');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([['context_digest', str_repeat('a', 64)], ['max_output_tokens', 512]]);
+
+it('pins an explicit context summary to the immutable plain preparation and accepted replay', function (): void {
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $replay = '/api/v1/internal/chat-attachments/replay';
+    $message = 'Summarize this context';
+    $base = [...resolveAttachmentBody($this, [], 'summary-policy', $message), 'model' => 'vendor/default', 'max_output_tokens' => 512];
+    $summary = [...$base, 'context_summary' => true];
+    $this->withToken('attachment-service')->postJson($replay, $summary)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $prepared = $this->postJson($resolve, $summary)->assertOk()->assertJsonPath('data.context_summary', true)->assertJsonMissingPath('data.context_digest');
+    $id = $prepared->json('data.input_id');
+    $hashPayload = [$message, [], ['model' => 'vendor/default'], ['max_output_tokens' => 512], ['context_summary' => true]];
+    expect(DB::table('chat_message_inputs')->where('id', $id)->value('payload_hash'))->toBe(hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, $summary)->assertOk()->assertJsonPath('data.input_id', $id)->assertJsonPath('data.context_summary', true);
+    $this->postJson($replay, $summary)->assertNotFound()->assertJsonPath('error.code', 'reasoning_replay_not_accepted');
+    foreach ([$resolve, $replay] as $url) {
+        $this->postJson($url, $base)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    }
+    acceptMessageInput($id);
+    $before = DB::table('chat_message_inputs')->where('id', $id)->first();
+    $this->postJson($replay, $summary)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.context_summary', true);
+    $this->postJson($replay, $base)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->where('id', $id)->first())->toEqual($before);
+
+    $legacy = [...$base, 'idempotency_key' => 'legacy-summary-policy'];
+    $old = $this->postJson($resolve, $legacy)->assertOk()->assertJsonMissingPath('data.context_summary');
+    expect(DB::table('chat_message_inputs')->where('id', $old->json('data.input_id'))->value('payload_hash'))->toBe(hash('sha256', json_encode(array_slice($hashPayload, 0, -1), JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, [...$legacy, 'context_summary' => true])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    expect(DB::table('chat_message_inputs')->count())->toBe(2);
+});
+
+it('rejects every non-true context summary marker without preparing input', function (mixed $summary): void {
+    $body = [...resolveAttachmentBody($this, [], 'invalid-summary'), 'model' => 'vendor/default', 'context_summary' => $summary];
+    foreach (['/api/v1/internal/chat-attachments/resolve', '/api/v1/internal/chat-attachments/replay'] as $url) {
+        $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable()->assertJsonValidationErrors('context_summary', 'error.details');
+    }
+    try {
+        app(MessagePreparation::class)->prepare($body);
+        $this->fail('Invalid summary marker was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_context_summary');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([[false], [null], ['true'], ['1'], [1], [[]], ['']]);
+
+it('rejects a context summary with non-standalone preparation fields', function (array $additional): void {
+    $body = [...resolveAttachmentBody($this, [], 'invalid-summary-fields'), 'context_summary' => true, ...$additional];
+    foreach (['/api/v1/internal/chat-attachments/resolve', '/api/v1/internal/chat-attachments/replay'] as $url) {
+        $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable()->assertJsonValidationErrors('context_summary', 'error.details');
+    }
+    expect(fn () => app(MessagePreparation::class)->prepare($body))->toThrow(WikiException::class);
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([
+    [[]],
+    [['model' => 'vendor/default', 'context_digest' => str_repeat('a', 64)]],
+    [['model' => 'vendor/default', 'attachment_ids' => ['attachment']]],
+    [['model' => 'vendor/default', 'anonymize' => true]],
+    [['model' => 'vendor/default', 'dictionary' => ['placeholder' => 'synthetic']]],
+]);
+
+it('rejects the context summary marker on attachment and protected OCR content requests', function (): void {
+    $base = resolveAttachmentBody($this, []);
+    $scope = array_intersect_key($base, array_flip(['project_id', 'api_key_id', 'workspace_id', 'chat_id']));
+    $content = ['input_id' => 'input', 'attachment_id' => 'attachment', 'revision' => 1, 'sha256' => str_repeat('a', 64), 'bytes' => 10];
+    foreach ([[], ['purpose' => 'ocr_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1], ['purpose' => 'protected_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1], ['purpose' => 'direct_text', 'turn_id' => 'turn', 'claim_token' => 'claim', 'fence' => 1]] as $purpose) {
+        $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', [...$scope, 'content' => [...$content, ...$purpose], 'context_summary' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('context_summary', 'error.details');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+});
+
+it('bounds context summary input by raw bytes before trimming', function (): void {
+    $base = [...resolveAttachmentBody($this, [], 'summary-size'), 'model' => 'vendor/default', 'context_summary' => true];
+    $limit = 8 * 1024 * 1024;
+    $oversized = [...$base, 'message' => str_repeat(' ', $limit).'x'];
+    $response = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $oversized);
+    // CI's CLI PHP may reject the complete encoded HTTP body at its lower
+    // post_max_size before the application-level byte limit is reached.
+    expect($response->status())->toBeIn([413, 422]);
+    if ($response->status() === 422) {
+        $response->assertJsonValidationErrors('message', 'error.details');
+    }
+    try {
+        app(MessagePreparation::class)->prepare($oversized);
+        $this->fail('Oversized summary was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_context_summary');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $accepted = app(MessagePreparation::class)->prepare([...$base, 'message' => str_repeat('x', $limit)]);
+    expect(strlen($accepted['prepared_input']))->toBe($limit)->and($accepted['context_summary'])->toBeTrue();
+});
+
+it('keeps the existing context size cap for all requests without the summary marker', function (): void {
+    config(['chat_attachments.max_context_bytes' => 16]);
+    $body = [...resolveAttachmentBody($this, [], 'ordinary-context-limit', str_repeat('x', 17)), 'model' => 'vendor/default'];
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $this->withToken('attachment-service')->postJson($url, $body)->assertUnprocessable()->assertJsonPath('error.code', 'attachment_context_limit_exceeded');
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+    $this->postJson($url, [...$body, 'context_summary' => true])->assertOk()->assertJsonPath('data.prepared_input', $body['message']);
+});

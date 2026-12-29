@@ -187,6 +187,15 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 		}
 
+		if st.req.ContextSummary {
+			if len(tools) > 0 || st.turns != 1 {
+				return &codedError{code: "context_import_policy", err: fmt.Errorf("client summary cannot execute tools or continue")}
+			}
+			if err := rt.checkSummaryBudget(st.ctx, st.model, msgs, st.req.MaxOutputTokens); err != nil {
+				return err
+			}
+		}
+
 		if refusalOnly {
 			msgs = append(msgs, Message{Role: "system", Content: numericToolRefusalHint, piiPrepared: true})
 			tools = nil
@@ -212,6 +221,15 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				finishCost(providerCostObservation(ProviderResponse{}, err))
 				return err
 			}
+		}
+		if st.req.MaxOutputTokens > 0 {
+			// A continuation may encounter a newly refreshed catalogue. Never
+			// silently exceed a newly lowered limit or drop the pinned cap.
+			if err := rt.ValidateRootMaxOutputTokens(providerCtx, st.model, st.req.MaxOutputTokens); err != nil {
+				finishCost(providerCostObservation(ProviderResponse{}, err))
+				return &codedError{code: "unsupported_max_output_tokens", err: err}
+			}
+			providerCtx = withMaxOutputTokens(providerCtx, st.req.MaxOutputTokens)
 		}
 		if sp, ok := provider.(StreamingProvider); ok {
 			res, err = sp.ChatStream(providerCtx, st.model, msgs, tools, func(delta string) error {
@@ -243,6 +261,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err := st.emitBillingSettlement(res.SettlementNotices); err != nil {
 			return err
 		}
+		if st.req.MaxOutputTokens > 0 && res.outputCapIncomplete {
+			return &codedError{code: "max_output_tokens_incomplete", err: ErrMaxOutputTokensIncomplete}
+		}
 		if st.ctx.Err() != nil {
 			return errTurnCancelled
 		}
@@ -260,6 +281,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		}
 
 		if len(res.Message.ToolCalls) > 0 {
+			if st.req.ContextSummary {
+				return &codedError{code: "context_import_policy", err: fmt.Errorf("client summary cannot execute tool calls")}
+			}
 			looped := false
 			for _, tc := range res.Message.ToolCalls {
 				if tc.Name != "delegate_task" {

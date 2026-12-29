@@ -166,6 +166,9 @@ func (st *turnState) drainDeliveryInputs() (int, error) {
 }
 
 func (st *turnState) appendDeliveryInputs(inputs []SyntheticInput) error {
+	if st.req.ContextSummary && len(inputs) > 0 {
+		return errors.New("client summary cannot accept additional input")
+	}
 	for _, input := range inputs {
 		content := input.Content
 		if st.req.PrivacyTurn != nil {

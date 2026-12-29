@@ -14,6 +14,7 @@ import (
 )
 
 var ErrTurnClaim = errors.New("completions: turn claim unavailable")
+var ErrContextImportConflict = errors.New("completions: client context import conflict")
 var ErrTurnPending = errors.New("completions: authoritative terminal commit pending")
 
 type Claim struct {
@@ -91,6 +92,9 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 		if accepted != nil {
 			return Claim{TurnID: r.ID, Replayed: true}, nil
 		}
+		if err := validateContextImportAdmission(ctx, tx, r, inputID, snapshot, kind, skipContext); err != nil {
+			return Claim{}, err
+		}
 		var files []struct {
 			ID       string `json:"attachment_id"`
 			Revision int64  `json:"revision"`
@@ -120,6 +124,17 @@ func (j *Journal) accept(ctx context.Context, r Record, inputID string, snapshot
 			if _, err = tx.Exec(ctx, `INSERT INTO chat_contexts(project_id,workspace_id,chat_id,context,updated_at) VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT(chat_id) DO UPDATE SET context=EXCLUDED.context,updated_at=EXCLUDED.updated_at WHERE chat_contexts.project_id=EXCLUDED.project_id AND chat_contexts.workspace_id=EXCLUDED.workspace_id`, r.ProjectID, r.WorkspaceID, r.ChatID, snapshot); err != nil {
 				return Claim{}, err
 			}
+		}
+		if r.ContextSummary {
+			tag, err := tx.Exec(ctx, `UPDATE chat_contexts SET client_summary_consumed_at=clock_timestamp() WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3 AND client_import_digest IS NULL AND client_summary_consumed_at IS NULL`, r.ChatID, r.ProjectID, r.WorkspaceID)
+			if err != nil || tag.RowsAffected() != 1 {
+				return Claim{}, ErrContextImportConflict
+			}
+		}
+	}
+	if inputID == "" {
+		if err := validateContextImportAdmission(ctx, tx, r, inputID, snapshot, kind, skipContext); err != nil {
+			return Claim{}, err
 		}
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO execution_turn_journal(turn_id,chat_id,project_id,api_key_id,workspace_id,team_id,claim_token,fence,lease_expires_at,status,started_at,completion_payload,execution_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,1,clock_timestamp()+interval '90 seconds','running',$8,$9,$10,clock_timestamp(),clock_timestamp())`, r.ID, r.ChatID, r.ProjectID, r.APIKeyID, r.WorkspaceID, r.TeamID, claim.Token, r.StartedAt, mustJSON(r), kind)

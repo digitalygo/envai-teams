@@ -38,7 +38,7 @@ func (rt *Runtime) AcceptTurn(ctx context.Context, req CompletionRequest) (*comp
 		}
 		return nil, nil
 	}
-	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true, Anonymize: req.Anonymize}
+	record := completions.Record{ProtocolVersion: req.ProtocolVersion, ID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, WorkspaceID: req.WorkspaceID, ChatID: req.ChatID, TeamID: req.TeamID, StartedAt: time.Now().UTC(), Status: StatusRunning, CostUnknown: true, Anonymize: req.Anonymize, ContextDigest: req.ContextDigest, ContextSummary: req.ContextSummary}
 	var claim completions.Claim
 	var err error
 	if req.InputID != "" {

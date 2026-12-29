@@ -434,7 +434,7 @@ describe('OpenAPI contract', function (): void {
 
             expect($resolve['properties']['content']['oneOf'][3]['$ref'])->toBe('#/components/schemas/InternalAttachmentOcrPollRequest')
                 ->and($resolve['if']['properties']['content']['properties']['purpose']['const'])->toBe('ocr_text')
-                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids'], ['reasoning_effort'], ['replay_only']])
+                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids'], ['reasoning_effort'], ['context_digest'], ['context_summary'], ['max_output_tokens'], ['replay_only']])
                 ->and(array_column($resolve['then']['not']['anyOf'], 'required'))->toBe([
                     ['anonymize'], ['dictionary'], ['model'], ['native_tasks'], ['strict_model'], ['user_id'],
                 ])
@@ -483,6 +483,63 @@ describe('OpenAPI contract', function (): void {
                 ->and($response[1]['required'])->toContain('accepted')
                 ->and($response[1]['properties']['accepted']['const'])->toBeTrue()
                 ->and($response[1]['not']['required'])->toBe(['data_base64']);
+        }
+    });
+
+    it('documents exact imported client context, standalone summaries and output caps in both contracts', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $document = openApiDocument($copy);
+            $schemas = $document['components']['schemas'];
+            $route = $document['paths']['/atp/v3/chats/{chat_id}/context-import']['post'];
+            $request = $schemas['ClientContextImportRequest'];
+            $receipt = $schemas['ClientContextImportReceipt'];
+            $assistant = $schemas['ClientContextImportAssistant'];
+            $tool = $schemas['ClientContextImportTool'];
+            $public = $schemas['ChatMessageRequest'];
+            $internal = $schemas['InternalAttachmentResolveRequest'];
+            $ack = $schemas['ChatMessageAccepted'];
+            $prepared = $schemas['InternalAttachmentResolveLegacyData'];
+            $digestPattern = '^[a-f0-9]{64}$';
+
+            expect($route['security'])->toBe([['bearerAuth' => []]])
+                ->and($route['requestBody']['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/ClientContextImportRequest')
+                ->and($route['responses'][200]['content']['application/json']['schema']['$ref'])->toBe('#/components/schemas/ClientContextImportReceipt')
+                ->and($route['responses'][200]['headers']['Cache-Control']['schema']['const'])->toBe('no-store')
+                ->and($route['responses'][409]['description'])->toContain('context_import_conflict')
+                ->and($route['description'])->toContain('8 MiB')->toContain('128 KiB')->toContain('JCS')->toContain('never executes historical tool calls')
+                ->and($request['additionalProperties'])->toBeFalse()
+                ->and($request['required'])->toBe(['messages'])
+                ->and($request['properties']['messages']['maxItems'])->toBe(4096)
+                ->and(array_column($request['properties']['messages']['items']['oneOf'], '$ref'))->toBe(['#/components/schemas/ClientContextImportUser', '#/components/schemas/ClientContextImportAssistant', '#/components/schemas/ClientContextImportTool'])
+                ->and($assistant['properties']['tool_calls']['maxItems'])->toBe(64)
+                ->and($assistant['properties']['tool_calls']['items']['properties']['name']['pattern'])->toBe('^pi_[a-f0-9]{40}$')
+                ->and($assistant['properties']['tool_calls']['items']['properties']['arguments']['type'])->toBe('object')
+                ->and($tool['required'])->toBe(['role', 'content', 'tool_call_id'])
+                ->and($receipt['required'])->toBe(['status', 'chat_id', 'context_digest'])
+                ->and($receipt['properties']['status']['const'])->toBe('imported')
+                ->and($receipt['properties']['context_digest']['pattern'])->toBe($digestPattern);
+            foreach ([$public, $internal] as $schema) {
+                foreach (['context_digest', 'context_summary', 'max_output_tokens'] as $field) {
+                    expect($schema['dependentRequired'][$field])->toBe(['model']);
+                }
+                expect($schema['properties']['context_digest']['pattern'])->toBe($digestPattern)
+                    ->and($schema['properties']['context_summary']['const'])->toBeTrue()
+                    ->and($schema['properties']['max_output_tokens']['type'])->toBe('integer')
+                    ->and($schema['properties']['max_output_tokens']['minimum'])->toBe(1);
+            }
+            foreach ([$ack, $prepared] as $schema) {
+                expect($schema['properties']['context_digest']['pattern'])->toBe($digestPattern)
+                    ->and($schema['properties']['context_summary']['const'])->toBeTrue()
+                    ->and($schema['properties']['max_output_tokens']['minimum'])->toBe(1);
+            }
+            expect($public['allOf'][0]['then']['properties']['attachment_ids']['maxItems'])->toBe(0)
+                ->and($public['allOf'][0]['then']['properties']['anonymize']['const'])->toBeFalse()
+                ->and($public['allOf'][0]['then']['properties']['dictionary']['maxProperties'])->toBe(0)
+                ->and($public['allOf'][1]['not']['required'])->toBe(['context_digest', 'context_summary'])
+                ->and($internal['allOf'][0]['then']['not']['required'])->toBe(['context_digest'])
+                ->and($internal['allOf'][0]['then']['properties']['attachment_ids']['maxItems'])->toBe(0)
+                ->and($schemas['Capabilities']['properties']['features']['description'])->toContain('client_context_import_v1')->toContain('client_context_summary_v1')->toContain('turn_max_output_tokens_override');
+            expect($schemas['CapabilitiesLegacy']['properties']['features']['items']['enum'])->not->toContain('client_context_import_v1')->not->toContain('client_context_summary_v1')->not->toContain('turn_max_output_tokens_override');
         }
     });
 

@@ -9,12 +9,16 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
 
 var errMalformedMessageRequest = errors.New("malformed message request")
 var errInvalidMessageModel = errors.New("invalid message model")
+var errInvalidContextSummary = errors.New("invalid summary context")
+var errInvalidContextDigest = errors.New("invalid context digest")
+var errInvalidMaxOutputTokens = errors.New("invalid max_output_tokens")
 var errInvalidReasoningEffort = errors.New("invalid reasoning effort")
 var errInvalidAnonymize = errors.New("invalid anonymize")
 var errInvalidDictionary = errors.New("invalid dictionary")
@@ -26,6 +30,9 @@ type messageRequest struct {
 	Model           string
 	ModelSet        bool
 	ReasoningEffort string
+	ContextSummary  bool
+	ContextDigest   string
+	MaxOutputTokens int
 }
 
 type rawMessageRequest struct {
@@ -34,6 +41,9 @@ type rawMessageRequest struct {
 	StrictModel     json.RawMessage `json:"strict_model"`
 	Model           json.RawMessage `json:"model"`
 	ReasoningEffort json.RawMessage `json:"reasoning_effort"`
+	ContextSummary  json.RawMessage `json:"context_summary"`
+	ContextDigest   json.RawMessage `json:"context_digest"`
+	MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
 }
 
 type v3MessageRequest struct {
@@ -43,6 +53,9 @@ type v3MessageRequest struct {
 	Model           string
 	ModelSet        bool
 	ReasoningEffort string
+	ContextSummary  bool
+	ContextDigest   string
+	MaxOutputTokens int
 	Anonymize       bool
 	Dictionary      map[string]string
 }
@@ -80,6 +93,22 @@ func decodeMessageRequest(body io.Reader) (messageRequest, error) {
 			return messageRequest{}, errInvalidReasoningEffort
 		}
 	}
+	if len(raw.ContextSummary) > 0 {
+		if !request.ModelSet || string(raw.ContextSummary) != "true" {
+			return messageRequest{}, errInvalidContextSummary
+		}
+		request.ContextSummary = true
+	}
+	if len(raw.ContextDigest) > 0 {
+		if !request.ModelSet || json.Unmarshal(raw.ContextDigest, &request.ContextDigest) != nil || !chat.ValidContextDigest(request.ContextDigest) {
+			return messageRequest{}, errInvalidContextDigest
+		}
+	}
+	if len(raw.MaxOutputTokens) > 0 {
+		if !request.ModelSet || json.Unmarshal(raw.MaxOutputTokens, &request.MaxOutputTokens) != nil || request.MaxOutputTokens <= 0 {
+			return messageRequest{}, errInvalidMaxOutputTokens
+		}
+	}
 	return request, nil
 }
 
@@ -113,6 +142,9 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 	result.Model = base.Model
 	result.ModelSet = base.ModelSet
 	result.ReasoningEffort = base.ReasoningEffort
+	result.ContextSummary = base.ContextSummary
+	result.ContextDigest = base.ContextDigest
+	result.MaxOutputTokens = base.MaxOutputTokens
 	if field, exists := fields["anonymize"]; exists {
 		if !bytes.Equal(field, []byte("true")) && !bytes.Equal(field, []byte("false")) {
 			return result, errInvalidAnonymize
@@ -128,6 +160,9 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 			return result, errInvalidDictionary
 		}
 		result.Dictionary = mapping
+	}
+	if result.ContextSummary && (result.Anonymize || len(result.Attachments) > 0 || len(result.Dictionary) > 0 || result.ContextDigest != "") {
+		return result, errInvalidContextSummary
 	}
 	if !result.Anonymize && len(result.Dictionary) > 0 {
 		return result, errInvalidDictionary
@@ -158,7 +193,16 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		if strings.EqualFold(key, "reasoning_effort") && key != "reasoning_effort" {
 			return errInvalidReasoningEffort
 		}
-		if key != "anonymize" && key != "dictionary" && key != "reasoning_effort" {
+		if strings.EqualFold(key, "context_summary") && key != "context_summary" {
+			return errInvalidContextSummary
+		}
+		if strings.EqualFold(key, "context_digest") && key != "context_digest" {
+			return errInvalidContextDigest
+		}
+		if strings.EqualFold(key, "max_output_tokens") && key != "max_output_tokens" && key != "context_digest" {
+			return errInvalidMaxOutputTokens
+		}
+		if key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
 			continue
 		}
 		if _, exists := seen[key]; exists {
@@ -167,6 +211,15 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 			}
 			if key == "reasoning_effort" {
 				return errInvalidReasoningEffort
+			}
+			if key == "context_summary" {
+				return errInvalidContextSummary
+			}
+			if key == "context_digest" {
+				return errInvalidContextDigest
+			}
+			if key == "max_output_tokens" {
+				return errInvalidMaxOutputTokens
 			}
 			return errInvalidDictionary
 		}

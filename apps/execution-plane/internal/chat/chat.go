@@ -46,6 +46,7 @@ type Chat struct {
 	strictTurns          map[string]bool
 	turnModels           map[string]string
 	turnReasoningEfforts map[string]string
+	turnMaxOutputTokens  map[string]int
 	nativeTurns          map[string]bool
 	chatCostUnknown      bool
 	manager              *Manager
@@ -69,6 +70,8 @@ type Chat struct {
 	subscribers                         map[chan orchestrator.Event]struct{}
 	history                             []orchestrator.Message
 	currentTurnID                       string
+	currentContextSummary               bool
+	currentContextDigest                string
 	turnStart                           time.Time
 	turnCancel                          context.CancelFunc
 	turnCtx                             context.Context
@@ -286,6 +289,10 @@ func (c *Chat) StartAnonymizedTurnWithModelSelection(ctx context.Context, messag
 }
 
 func (c *Chat) StartAnonymizedTurnWithModelAndReasoningSelection(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model, effort string) error {
+	return c.StartAnonymizedTurnWithModelReasoningAndOutputSelection(ctx, message, dictionary, prepared, strictModel, nativeTasks, model, effort, 0)
+}
+
+func (c *Chat) StartAnonymizedTurnWithModelReasoningAndOutputSelection(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model, effort string, maxOutputTokens int) error {
 	if prepared != nil {
 		copyPrepared := clonePrepared(*prepared)
 		prepared = &copyPrepared
@@ -298,6 +305,7 @@ func (c *Chat) StartAnonymizedTurnWithModelAndReasoningSelection(ctx context.Con
 		legacyBackground: !nativeTasks,
 		requestedModel:   model,
 		reasoningEffort:  effort,
+		maxOutputTokens:  maxOutputTokens,
 		anonymize:        true,
 		dictionary:       cloneStringMap(dictionary),
 	})
@@ -313,6 +321,10 @@ func (c *Chat) startUserTurnOptions(ctx context.Context, message string, prepare
 		return ErrInvalidMessage
 	}
 	options.prepared = prepared
+	if prepared != nil {
+		options.contextDigest = prepared.ContextDigest
+		options.contextSummary = prepared.ContextSummary
+	}
 	if !c.deliveryMu.TryLock() {
 		c.mu.Lock()
 		busy := c.turnInProgress
@@ -359,7 +371,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return fmt.Errorf("%w: unsupported client inference source", ErrClientInferenceUnavailable)
 		}
 	}
-	if options.prepared != nil && (options.prepared.Model != options.requestedModel || options.prepared.ReasoningEffort != options.reasoningEffort) && !isPlanBinding(options.clientInference) {
+	if options.prepared != nil && (options.prepared.Model != options.requestedModel || options.prepared.ReasoningEffort != options.reasoningEffort || options.prepared.MaxOutputTokens != options.maxOutputTokens) && !isPlanBinding(options.clientInference) {
 		return ErrModelPolicyConflict
 	}
 
@@ -389,7 +401,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
 			}
-			if c.turnModels[c.currentTurnID] != options.requestedModel || c.turnModels[c.currentTurnID] != options.prepared.Model || c.turnReasoningEfforts[c.currentTurnID] != options.reasoningEffort || c.turnReasoningEfforts[c.currentTurnID] != options.prepared.ReasoningEffort {
+			if c.currentContextSummary != options.contextSummary || c.currentContextDigest != options.contextDigest || c.turnModels[c.currentTurnID] != options.requestedModel || c.turnModels[c.currentTurnID] != options.prepared.Model || c.turnReasoningEfforts[c.currentTurnID] != options.reasoningEffort || c.turnReasoningEfforts[c.currentTurnID] != options.prepared.ReasoningEffort || c.turnMaxOutputTokens[c.currentTurnID] != options.maxOutputTokens || c.turnMaxOutputTokens[c.currentTurnID] != options.prepared.MaxOutputTokens {
 				c.mu.Unlock()
 				return ErrModelPolicyConflict
 			}
@@ -398,6 +410,20 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		}
 		c.mu.Unlock()
 		return ErrTurnInProgress
+	}
+	if options.contextDigest != "" && (options.prepared == nil || options.requestedModel == "") {
+		c.mu.Unlock()
+		return ErrContextImportConflict
+	}
+	if options.contextSummary && (options.prepared == nil || options.requestedModel == "" || options.anonymize || len(options.prepared.Manifest) > 0 || options.contextDigest != "" || options.localDelegation != nil || options.localOperation != nil || options.clientInference != nil || options.source != "" || options.job != nil) {
+		c.mu.Unlock()
+		return ErrContextImportPolicy
+	}
+	identityForImport, _ := auth.IdentityFromContext(ctx)
+	if err := c.reloadImportedContextLocked(ctx, options.contextDigest, identityForImport.KeyID, options.anonymize,
+		(options.prepared != nil && len(options.prepared.Manifest) > 0) || options.localDelegation != nil || options.localOperation != nil || options.clientInference != nil || options.source != "" || options.job != nil); err != nil {
+		c.mu.Unlock()
+		return err
 	}
 	if !options.admitted && c.manager.isDraining() {
 		c.mu.Unlock()
@@ -439,6 +465,16 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return orchestrator.ErrReasoningEffortUnsupported
 		}
 		if err := c.manager.rt.ValidateRootReasoningEffort(ctx, model, options.reasoningEffort); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
+	if options.maxOutputTokens != 0 {
+		if !exactModel || options.clientInference != nil || options.localOperation != nil || options.localDelegation != nil {
+			c.mu.Unlock()
+			return orchestrator.ErrMaxOutputTokensUnsupported
+		}
+		if err := c.manager.rt.ValidateRootMaxOutputTokens(ctx, model, options.maxOutputTokens); err != nil {
 			c.mu.Unlock()
 			return err
 		}
@@ -577,7 +613,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			return err
 		}
 	}
-	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot, Anonymize: options.anonymize, RequestedModel: options.requestedModel, ExactModel: options.requestedModel != "", ReasoningEffort: options.reasoningEffort})
+	claim, err := c.manager.rt.AcceptTurn(ctx, orchestrator.CompletionRequest{ProtocolVersion: 3, ProjectID: c.projectID, APIKeyID: identity.KeyID, WorkspaceID: c.workspaceID, ChatID: c.chatID, TeamID: c.teamID, CompletionID: turnID, InputID: inputID, ContextSnapshot: snapshot, Anonymize: options.anonymize, RequestedModel: options.requestedModel, ExactModel: options.requestedModel != "", ReasoningEffort: options.reasoningEffort, MaxOutputTokens: options.maxOutputTokens, ContextDigest: options.contextDigest, ContextSummary: options.contextSummary})
 	if err != nil {
 		c.mu.Unlock()
 		return err
@@ -590,6 +626,8 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	c.terminalDone = false
 	c.turnStarted = false
 	c.currentTurnID = turnID
+	c.currentContextDigest = options.contextDigest
+	c.currentContextSummary = options.contextSummary
 	if c.knownTurns == nil {
 		c.knownTurns = make(map[string]bool)
 	}
@@ -607,6 +645,12 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 			c.turnReasoningEfforts = make(map[string]string)
 		}
 		c.turnReasoningEfforts[turnID] = options.reasoningEffort
+	}
+	if options.maxOutputTokens != 0 {
+		if c.turnMaxOutputTokens == nil {
+			c.turnMaxOutputTokens = make(map[string]int)
+		}
+		c.turnMaxOutputTokens[turnID] = options.maxOutputTokens
 	}
 	if c.nativeTurns == nil {
 		c.nativeTurns = make(map[string]bool)
@@ -712,6 +756,9 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		InstanceID:      turnInstanceID,
 		RequestedModel:  model,
 		ReasoningEffort: options.reasoningEffort,
+		ContextDigest:   options.contextDigest,
+		ContextSummary:  options.contextSummary,
+		MaxOutputTokens: options.maxOutputTokens,
 		ExactModel:      exactModel,
 		StrictModel:     options.strictModel,
 		Filesystem:      c.fs,
@@ -1302,6 +1349,10 @@ func (c *Chat) SteerTurn(text, targetAgentID, actorAPIKeyID string) error {
 	if !c.turnInProgress || c.terminalDone {
 		c.mu.Unlock()
 		return ErrNoTurnInProgress
+	}
+	if c.currentContextSummary {
+		c.mu.Unlock()
+		return ErrContextImportConflict
 	}
 	if c.turnHasLiveRelay {
 		c.mu.Unlock()

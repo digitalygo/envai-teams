@@ -15,6 +15,10 @@ func (c *Chat) ValidateReasoningSelection(ctx context.Context, model, effort str
 	return c.manager.rt.ValidateRootReasoningEffort(ctx, model, effort)
 }
 
+func (c *Chat) ValidateMaxOutputSelection(ctx context.Context, model string, maxTokens int) error {
+	return c.manager.rt.ValidateRootMaxOutputTokens(ctx, model, maxTokens)
+}
+
 func (c *Chat) StartTurnWithExecutionPolicy(ctx context.Context, message string, strictModel, nativeTasks bool) error {
 	return c.startUserTurnOptions(ctx, message, nil, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks})
 }
@@ -29,7 +33,11 @@ func (c *Chat) StartTurnWithModelSelection(ctx context.Context, message string, 
 }
 
 func (c *Chat) StartTurnWithModelAndReasoningSelection(ctx context.Context, message string, strictModel, nativeTasks bool, model, effort string) error {
-	return c.startUserTurnOptions(ctx, message, nil, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model, reasoningEffort: effort})
+	return c.StartTurnWithModelReasoningAndOutputSelection(ctx, message, strictModel, nativeTasks, model, effort, 0)
+}
+
+func (c *Chat) StartTurnWithModelReasoningAndOutputSelection(ctx context.Context, message string, strictModel, nativeTasks bool, model, effort string, maxOutputTokens int) error {
+	return c.startUserTurnOptions(ctx, message, nil, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model, reasoningEffort: effort, maxOutputTokens: maxOutputTokens})
 }
 
 func (c *Chat) StartPreparedTurnWithModelSelection(ctx context.Context, input attachments.Prepared, strictModel, nativeTasks bool, model string) error {
@@ -37,6 +45,10 @@ func (c *Chat) StartPreparedTurnWithModelSelection(ctx context.Context, input at
 }
 
 func (c *Chat) StartPreparedTurnWithModelAndReasoningSelection(ctx context.Context, input attachments.Prepared, strictModel, nativeTasks bool, model, effort string) error {
+	return c.StartPreparedTurnWithModelReasoningAndOutputSelection(ctx, input, strictModel, nativeTasks, model, effort, 0)
+}
+
+func (c *Chat) StartPreparedTurnWithModelReasoningAndOutputSelection(ctx context.Context, input attachments.Prepared, strictModel, nativeTasks bool, model, effort string, maxOutputTokens int) error {
 	input = clonePrepared(input)
-	return c.startUserTurnOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model, reasoningEffort: effort})
+	return c.startUserTurnOptions(ctx, input.Input, &input, turnOptions{strictModel: strictModel, legacyBackground: !nativeTasks, requestedModel: model, reasoningEffort: effort, maxOutputTokens: maxOutputTokens})
 }

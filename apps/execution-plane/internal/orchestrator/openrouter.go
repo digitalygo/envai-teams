@@ -130,7 +130,11 @@ func (c *OpenRouterClient) Chat(ctx context.Context, model string, messages []Me
 	if len(respBody) > maxSuccessBodyBytes {
 		return ProviderResponse{}, errors.New("provider: response body exceeds 4 MiB cap")
 	}
-	return parseWireChatResponse(respBody)
+	out, err = parseWireChatResponse(respBody)
+	if err == nil && wire.MaxTokens > 0 {
+		out.outputCapIncomplete = explicitOutputCapIncomplete(out, wire.MaxTokens, true)
+	}
+	return out, err
 }
 
 // ChatStream implements StreamingProvider: one streaming chat completion over
@@ -203,6 +207,7 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	toolCalls := make(map[int]*ToolCall)
 	var usage wireUsage
 	var complete bool
+	var finishConflict bool
 	var servingProvider string
 	var providerConflict bool
 	scanner := bufio.NewScanner(httpResp.Body)
@@ -254,6 +259,10 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 		}
 		applyWireUsage(&out, chunk.Usage)
 		if len(chunk.Choices) > 0 {
+			if reason := chunk.Choices[0].FinishReason; reason != "" {
+				finishConflict = finishConflict || (out.providerFinishReason != "" && out.providerFinishReason != reason)
+				out.providerFinishReason = reason
+			}
 			delta := chunk.Choices[0].Delta
 			if delta.Content != nil && *delta.Content != "" {
 				content += *delta.Content
@@ -321,6 +330,9 @@ func (c *OpenRouterClient) ChatStream(ctx context.Context, model string, message
 	}
 	if usage.Cost != nil {
 		out.CostUSD = *usage.Cost
+	}
+	if wire.MaxTokens > 0 {
+		out.outputCapIncomplete = explicitOutputCapIncomplete(out, wire.MaxTokens, complete && !finishConflict && !providerConflict)
 	}
 	return out, nil
 }
@@ -536,6 +548,7 @@ type wireChatRequest struct {
 	StreamOptions map[string]any              `json:"stream_options,omitempty"`
 	Provider      *openrouter.ProviderRouting `json:"provider"`
 	Reasoning     *wireReasoning              `json:"reasoning,omitempty"`
+	MaxTokens     int                         `json:"max_tokens,omitempty"`
 	Plugins       []wirePlugin                `json:"plugins,omitempty"`
 }
 
@@ -576,6 +589,11 @@ func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileRe
 		required := true
 		policy.RequireParameters = &required
 		w.Reasoning = &wireReasoning{Effort: effort}
+	}
+	if maxTokens := maxOutputTokensFromContext(ctx); maxTokens > 0 {
+		required := true
+		policy.RequireParameters = &required
+		w.MaxTokens = maxTokens
 	}
 	w.Provider = &policy
 	if stream {
@@ -728,7 +746,8 @@ type wireStreamChunk struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Delta wireStreamDelta `json:"delta"`
+		Delta        wireStreamDelta `json:"delta"`
+		FinishReason string          `json:"finish_reason"`
 	} `json:"choices"`
 	RoutingMetadata json.RawMessage `json:"openrouter_metadata"`
 	Usage           wireUsage       `json:"usage"`
@@ -744,7 +763,8 @@ type wireResponseMessage struct {
 }
 
 type wireChoice struct {
-	Message wireResponseMessage `json:"message"`
+	Message      wireResponseMessage `json:"message"`
+	FinishReason string              `json:"finish_reason"`
 }
 
 type wireUsage struct {
@@ -774,6 +794,7 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 	out.RequestID = w.ID
 	applyWireUsage(&out, w.Usage)
 	if len(w.Choices) > 0 {
+		out.providerFinishReason = w.Choices[0].FinishReason
 		out.servingProvider = selectedServingProvider(w.RoutingMetadata)
 		m := w.Choices[0].Message
 		out.Message.Role = m.Role
@@ -805,4 +826,14 @@ func parseWireChatResponse(body []byte) (ProviderResponse, error) {
 		out.CostUSD = *w.Usage.Cost
 	}
 	return out, nil
+}
+
+// The provider invocation already happened and remains billable. Mark only
+// the parent turn incomplete rather than mislabeling a known successful HTTP
+// invocation as an unknown outcome in the recorder or retrying partial work.
+func explicitOutputCapIncomplete(out ProviderResponse, cap int, complete bool) bool {
+	if !complete || (out.providerFinishReason != "stop" && out.providerFinishReason != "tool_calls") {
+		return true
+	}
+	return out.OutputTokensObserved != nil && *out.OutputTokensObserved > cap
 }

@@ -84,6 +84,7 @@ func TestCronReservationWithoutAcceptedTurnFailsClosedOnRetry(t *testing.T) {
 				pool.ExpectBegin()
 				pool.ExpectQuery("SELECT id FROM chats").WithArgs(cronGWOriginChat, cronGWProjectID, cronGWWorkspaceID, cronGWTeamID).WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(cronGWOriginChat))
 				pool.ExpectQuery("SELECT k.id FROM api_keys").WithArgs(cronGWOriginAPIKeyID, cronGWProjectID).WillReturnRows(pgxmock.NewRows([]string{"id"}).AddRow(cronGWOriginAPIKeyID))
+				pool.ExpectQuery("SELECT COALESCE").WithArgs(cronGWOriginChat, cronGWProjectID, cronGWWorkspaceID).WillReturnRows(pgxmock.NewRows([]string{"digest", "key", "pending", "context", "summary_consumed"}).AddRow("", "", false, nil, false))
 				for _, table := range []struct {
 					name string
 					args int

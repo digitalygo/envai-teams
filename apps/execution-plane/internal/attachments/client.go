@@ -58,6 +58,9 @@ type Prepared struct {
 	StrictModel     bool       `json:"strict_model"`
 	Model           string     `json:"model,omitempty"`
 	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
+	ContextSummary  bool       `json:"context_summary,omitempty"`
+	ContextDigest   string     `json:"context_digest,omitempty"`
+	MaxOutputTokens int        `json:"max_output_tokens,omitempty"`
 	ProjectID       string     `json:"project_id"`
 	APIKeyID        string     `json:"api_key_id"`
 	InputID         string     `json:"input_id"`
@@ -74,6 +77,9 @@ type Request struct {
 	StrictModel         bool              `json:"strict_model,omitempty"`
 	Model               *string           `json:"model,omitempty"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
+	ContextSummary      bool              `json:"context_summary,omitempty"`
+	ContextDigest       string            `json:"context_digest,omitempty"`
+	MaxOutputTokens     int               `json:"max_output_tokens,omitempty"`
 	ReplayOnly          bool              `json:"replay_only,omitempty"`
 	ProjectID           string            `json:"project_id"`
 	APIKeyID            string            `json:"api_key_id"`
@@ -268,7 +274,7 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if result.StrictModel != request.StrictModel {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
-	if result.Model != request.model() || result.ReasoningEffort != request.ReasoningEffort {
+	if result.Model != request.model() || result.ReasoningEffort != request.ReasoningEffort || result.ContextSummary != request.ContextSummary || result.ContextDigest != request.ContextDigest || result.MaxOutputTokens != request.MaxOutputTokens {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
 	if result.Anonymize != request.Anonymize {

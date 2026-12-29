@@ -77,6 +77,7 @@ LEFT JOIN chat_contexts cc ON cc.chat_id = c.id`
 		compact_at_seq = EXCLUDED.compact_at_seq,
 		updated_at = now()
 	WHERE chat_contexts.project_id = EXCLUDED.project_id AND chat_contexts.workspace_id = EXCLUDED.workspace_id
+	  AND (chat_contexts.client_import_digest IS NULL OR chat_contexts.client_import_consumed_at IS NOT NULL)
 	RETURNING chat_id
 )
 SELECT EXISTS (SELECT 1 FROM upserted)`

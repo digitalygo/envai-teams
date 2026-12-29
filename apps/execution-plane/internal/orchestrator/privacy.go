@@ -1592,6 +1592,14 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 				continue
 			}
 		}
+		// Output cap is numeric server-owned policy, not provider text.
+		if (key == "max_output_tokens" && (event.Type == EventTurnStarted || event.Type == EventAgentStarted || event.Type == EventTurnCompleted || event.Type == EventTurnFailed || event.Type == EventTurnCancelled)) || (key == "requested_max_output_tokens" && event.Type == EventAgentDone) {
+			limit, ok := value.(int)
+			if !ok || limit <= 0 {
+				return Event{}, pii.ErrUnsupportedJSON
+			}
+			continue
+		}
 		// Reasoning effort is validated server-owned turn policy, not provider text.
 		if (key == "reasoning_effort" && (event.Type == EventTurnStarted || event.Type == EventAgentStarted || event.Type == EventTurnCompleted || event.Type == EventTurnFailed || event.Type == EventTurnCancelled)) || (key == "requested_reasoning_effort" && event.Type == EventAgentDone) {
 			effort, ok := value.(string)

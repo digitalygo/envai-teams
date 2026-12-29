@@ -607,8 +607,16 @@ paths:
         Existing `Idempotency-Key` lookup and policy comparison happen before fresh catalog or model checks. The exact
         `model`, `strict_model` and native-task policy participate in idempotency; a different or omitted model returns 409.
         New admissions check catalog health, then known id, availability and compatibility. 422 validation errors use
-        `invalid_model`, `unknown_model`, `model_unavailable`, `model_incompatible`, `invalid_reasoning_effort` and `unsupported_reasoning_effort`; an unreadable Teams catalog returns
+        `invalid_model`, `unknown_model`, `model_unavailable`, `model_incompatible`, `invalid_reasoning_effort`, `unsupported_reasoning_effort`, `invalid_max_output_tokens` and `unsupported_max_output_tokens`; an unreadable Teams catalog returns
         503 `server_error`/`model_catalog_unavailable`. There is no `model_not_selectable` error and no client-list gate.
+
+        Explicit `max_output_tokens` is a positive integer bound to an exact model and its managed OpenRouter route. It
+        must support literal `max_tokens` and its known `max_completion_tokens` limit. Omission retains existing behavior.
+        A provider length stop is terminal `max_output_tokens_incomplete`, not a successful partial result.
+        An imported first message must include the exact returned `context_digest` and Idempotency-Key; standalone
+        `context_summary: true` also requires a fresh dedicated tool-free chat and Idempotency-Key. Both are plain,
+        without attachments or anonymization, and incompatible with each other. These policy fields are idempotency-bound.
+        The summary body has an 8 MiB hard limit, with catalog context-budget estimation before admission.
 
         '
       tags:
@@ -625,7 +633,7 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids; reuse on deliberate retry to recover the same accepted turn. The exact model, strict_model and native-task policy are bound to the durable admission and replay before fresh catalog selection.
+        description: Required with attachment_ids, context_digest or context_summary. Reuse on deliberate retry to recover the exact accepted turn. Explicit turn policy is bound to the durable fingerprint.
       requestBody:
         required: true
         content:
@@ -677,7 +685,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: A turn is already in progress for this chat
+          description: Turn in progress, changed idempotency policy, or fresh/imported context conflict.
           content:
             application/json:
               schema:
@@ -746,6 +754,76 @@ paths:
                       message: model catalog unavailable
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
+  /atp/v3/chats/{chat_id}/context-import:
+    post:
+      operationId: importClientContext
+      summary: Import inert client-owned history into a fresh chat
+      description: >-
+        Advertised by client_context_import_v1. A single-orchestrator dedicated plain client-tool team, signed
+        client tool capability, enabled durable message admission and an unused chat are required. The server
+        imports only inert text history; it never executes historical tool calls or accepts system instructions,
+        attachments, authorization scopes, PII placeholders or pending tool calls. Exact same-key unconsumed receipt
+        may replay read-only; a different key or digest, a consumed receipt or non-fresh chat conflicts (409).
+        The lowercase context_digest is SHA-256 of the JCS-canonicalized messages array (not the enclosing object).
+        First admission must include that digest, an exact model and Idempotency-Key; no attachments or anonymization.
+        An imported chat remains plain. Request body at most 8 MiB, 4096 entries, 64 tool calls per assistant entry,
+        and 128 KiB UTF-8 bytes per tool result. No turn is started by importing history.
+      tags:
+      - Chat execution
+      security:
+      - bearerAuth: []
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientContextImportRequest'
+      responses:
+        '200':
+          description: Immutable imported context receipt (or exact pending replay)
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientContextImportReceipt'
+        '400':
+          description: Unsupported contract selector or malformed request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Receipt or fresh chat conflicts (context_import_conflict)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Invalid history (invalid_context_import) or unavailable policy (context_import_policy)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Durable import unavailable (context_import_unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /atp/v3/chats/{chat_id}/messages-with-model:
     post:
       operationId: sendChatMessageWithModel
@@ -769,7 +847,7 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids; reuse on deliberate retry to recover the same accepted turn.
+        description: Required with attachment_ids, context_digest or context_summary; reuse on deliberate retry to recover the exact accepted turn.
       requestBody:
         required: true
         content:
@@ -785,6 +863,16 @@ paths:
                 $ref: '#/components/schemas/ChatMessageAccepted'
         '400':
           description: Malformed JSON body or unsupported contract selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Turn in progress, changed idempotency policy, or fresh/imported context conflict.
           content:
             application/json:
               schema:
@@ -6854,7 +6942,7 @@ paths:
       summary: Internal read-only accepted input replay
       description: >-
         Dedicated service-to-service lookup of an already accepted retained input with matching project, chat,
-        key, idempotency fingerprint and turn policy, including any explicit reasoning effort. This endpoint
+        key, idempotency fingerprint and turn policy, including explicit reasoning effort, context receipt, summary marker and output cap. This endpoint
         always enforces replay-only behavior, even when replay_only is omitted. It never creates or repairs
         a snapshot, performs attachment preparation, or reads or polls content. The execution plane may use
         it to verify an admitted replay when the current model or reasoning selection cannot be validated.
@@ -10980,9 +11068,28 @@ components:
           - required: [idempotency_key]
           - required: [attachment_ids]
           - required: [reasoning_effort]
+          - required: [context_digest]
+          - required: [context_summary]
+          - required: [max_output_tokens]
           - required: [replay_only]
       dependentRequired:
         reasoning_effort: [model]
+        context_digest: [model]
+        context_summary: [model]
+        max_output_tokens: [model]
+      allOf:
+      - if:
+          required: [context_summary]
+        then:
+          not:
+            required: [context_digest]
+          properties:
+            attachment_ids:
+              maxItems: 0
+            anonymize:
+              const: false
+            dictionary:
+              maxProperties: 0
       if:
         required: [content]
         properties:
@@ -11044,6 +11151,18 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Optional explicit root reasoning policy, bound to the exact model and idempotency fingerprint; omitted retains configured policy.
+        context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Explicit immutable imported-history receipt, exact model required; bound into the preparation fingerprint.
+        context_summary:
+          type: boolean
+          const: true
+          description: Explicit standalone plain context-summary preparation; exact model, empty attachments and no digest/anonymization required. 8 MiB raw UTF-8 byte limit. Bound into the fingerprint.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          description: Explicit positive provider output cap; exact model required, bound into the preparation fingerprint.
         replay_only:
           type: boolean
           description: Internal read-only lookup signal; must be true when supplied to the dedicated replay endpoint, which always enforces this policy.
@@ -11280,6 +11399,18 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Present only with the explicit prepared reasoning policy.
+        context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Present only with the explicit prepared imported-context receipt.
+        context_summary:
+          type: boolean
+          const: true
+          description: Present only with the explicit standalone summary policy.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          description: Present only with the explicit prepared output cap.
         mode:
           type: string
           enum:
@@ -12298,6 +12429,91 @@ components:
           default: native
           description: Optional upload handling mode. Omitting it or using native stores the original unchanged and reports conversion status not_required. The deprecated protected_text mode accepts digital PDFs only (at most 5 MiB and 200 pages, every page must carry extractable text and no raster image may be detected) and marks the attachment so it is never projected into turn input as native content. The mode participates in upload idempotency; a protected upload cannot be replayed as native nor the reverse. Successful protected responses add mode protected_text and report conversion status completed reserved for bounded local PDF validation, never OCR or analysis; native responses omit mode and remain not_required.
       additionalProperties: false
+    ClientContextImportRequest:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 4096
+          description: Inert complete history, starting with user. Tool calls require exactly one following matching tool result before the next user/assistant entry; no unresolved or repeated call IDs. PII placeholders and system roles are forbidden. JCS canonicalization of this array defines the digest.
+          items:
+            oneOf:
+            - $ref: '#/components/schemas/ClientContextImportUser'
+            - $ref: '#/components/schemas/ClientContextImportAssistant'
+            - $ref: '#/components/schemas/ClientContextImportTool'
+    ClientContextImportUser:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          const: user
+        content:
+          type: string
+          minLength: 1
+          description: Nonblank user text.
+    ClientContextImportAssistant:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          const: assistant
+        content:
+          type: string
+          description: Assistant text; may be empty only when a nonempty tool_calls list is provided.
+        tool_calls:
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, arguments]
+            properties:
+              id:
+                type: string
+                pattern: ^[!-~]{1,128}$
+                description: Unique printable historical tool call ID.
+              name:
+                type: string
+                pattern: ^pi_[a-f0-9]{40}$
+                description: Client tool alias; grants no execution authority.
+              arguments:
+                type: object
+                description: JCS-compatible historical tool argument object.
+                additionalProperties: true
+    ClientContextImportTool:
+      type: object
+      additionalProperties: false
+      required: [role, content, tool_call_id]
+      properties:
+        role:
+          const: tool
+        content:
+          type: string
+          description: Historical tool result, at most 128 KiB UTF-8 bytes.
+        tool_call_id:
+          type: string
+          pattern: ^[!-~]{1,128}$
+          description: Matches one pending historical tool call.
+    ClientContextImportReceipt:
+      type: object
+      additionalProperties: false
+      required: [status, chat_id, context_digest]
+      properties:
+        status:
+          type: string
+          const: imported
+        chat_id:
+          type: string
+        context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Lowercase SHA-256 of the JCS-canonicalized messages array.
     ChatMessageRequest:
       type: object
       description: User text and IDs of ready native original attachments from this chat, scoped by project. Requires
@@ -12309,6 +12525,24 @@ components:
         absent or false. Optional `model` is an exact catalog id and never a provider selector.
       dependentRequired:
         reasoning_effort: [model]
+        context_digest: [model]
+        context_summary: [model]
+        max_output_tokens: [model]
+      allOf:
+      - if:
+          anyOf:
+          - required: [context_digest]
+          - required: [context_summary]
+        then:
+          properties:
+            attachment_ids:
+              maxItems: 0
+            anonymize:
+              const: false
+            dictionary:
+              maxProperties: 0
+      - not:
+          required: [context_digest, context_summary]
       required:
       - message
       properties:
@@ -12335,6 +12569,18 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Optional root-only per-message effort for exact model on managed OpenRouter. Omitted preserves agent configuration; default explicitly selects upstream default. Concrete levels must appear in reasoning_efforts. Unsupported selections return 422 before admission.
+        context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Required on the first exact-model turn consuming an imported context receipt, with Idempotency-Key. Omitted on subsequent turns except matching accepted replay. Never combined with context_summary or anonymization/attachments.
+        context_summary:
+          type: boolean
+          const: true
+          description: Explicit standalone fresh-chat summary, exact model, Idempotency-Key and tool-free dedicated team required. 8 MiB hard request limit and catalog context estimate; no attachments, digest or anonymization. Omit for all ordinary turns.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          description: Optional positive explicit root output limit, exact model and literal max_tokens support on the managed OpenRouter route required; may not exceed known max_completion_tokens. Omission retains existing behavior, unsupported choices return 422.
         strict_model:
           type: boolean
           default: false
@@ -12387,6 +12633,18 @@ components:
           type: string
           enum: [default, none, minimal, low, medium, high, xhigh, max]
           description: Echo of explicit requested override, including matching replays. Omitted when not requested.
+        context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Echo of explicitly admitted imported context receipt, including matching replay.
+        context_summary:
+          type: boolean
+          const: true
+          description: Echo of explicit standalone summary admission, including matching replay.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          description: Echo of explicit requested root output cap, including matching replay.
         attachment_ids:
           description: Ordered attachment IDs. The acceptance acknowledgment returns these IDs in the same order.
           type: array
@@ -12729,7 +12987,7 @@ components:
         features:
           type: array
           description: >-
-            Optional protocol features implemented by the server. `turn_reasoning_effort_override` advertises exact-model per-message root effort selection. `agent_set_chat_title_permission` advertises
+            Optional protocol features implemented by the server. `turn_reasoning_effort_override` advertises exact-model per-message root effort selection. `turn_max_output_tokens_override` advertises exact-model root output limits. `client_context_import_v1` and `client_context_summary_v1` advertise plain durable context import and a tool-free fresh-chat summary when signed client-tool scope and durable admission are configured. `agent_set_chat_title_permission` advertises
             the ATP v3 primary-agent opt-out of automatic title inference and runtime title mutation, along with initial chat title support
             in the control-plane create request.
             Require `delegated_job_lifecycle` before enabling

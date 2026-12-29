@@ -14,6 +14,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chat"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/cron"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
@@ -179,7 +180,11 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return a.loadChat(w, r, target, false)
 }
 
-func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort string) {
+func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort string, maxOutputTokens ...int) {
+	writeMessageAcceptedPolicy(w, turnID, attachmentIDs, anonymize, reasoningEffort, "", false, maxOutputTokens...)
+}
+
+func writeMessageAcceptedPolicy(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort, contextDigest string, contextSummary bool, maxOutputTokens ...int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs}
@@ -188,6 +193,15 @@ func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []
 	}
 	if reasoningEffort != "" {
 		response["reasoning_effort"] = reasoningEffort
+	}
+	if contextSummary {
+		response["context_summary"] = true
+	}
+	if contextDigest != "" {
+		response["context_digest"] = contextDigest
+	}
+	if len(maxOutputTokens) > 0 && maxOutputTokens[0] > 0 {
+		response["max_output_tokens"] = maxOutputTokens[0]
 	}
 	_ = json.NewEncoder(w).Encode(response)
 }
@@ -242,6 +256,12 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			switch {
 			case errors.Is(err, errInvalidMessageModel):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+			case errors.Is(err, errInvalidContextSummary):
+				writeErrorCode(w, 422, "validation_error", "invalid_context_summary", "context_summary requires one plain exact-model message")
+			case errors.Is(err, errInvalidContextDigest):
+				writeErrorCode(w, 422, "validation_error", "invalid_context_digest", "context_digest must be a SHA-256 digest and requires an exact model")
+			case errors.Is(err, errInvalidMaxOutputTokens):
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_max_output_tokens", "max_output_tokens must be a positive integer and requires an exact model")
 			case errors.Is(err, errInvalidReasoningEffort):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 			case errors.Is(err, errInvalidAnonymize):
@@ -260,6 +280,9 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			Model:           decoded.Model,
 			ModelSet:        decoded.ModelSet,
 			ReasoningEffort: decoded.ReasoningEffort,
+			ContextDigest:   decoded.ContextDigest,
+			ContextSummary:  decoded.ContextSummary,
+			MaxOutputTokens: decoded.MaxOutputTokens,
 		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
@@ -267,7 +290,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		if limit <= 0 {
 			limit = auth.DefaultCompletionBodyLimit
 		}
-		if anonymize {
+		if decoded.ContextSummary {
+			limit = chat.MaxContextImportBytes
+		}
+		if anonymize && !requireModel {
 			limit = pii.MaxRequestBytes
 		}
 		if int64(len(raw)) > limit {
@@ -280,6 +306,14 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		if err != nil {
 			if errors.Is(err, errInvalidMessageModel) {
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
+				return
+			}
+			if errors.Is(err, errInvalidContextDigest) {
+				writeErrorCode(w, 422, "validation_error", "invalid_context_digest", "context_digest must be a SHA-256 digest and requires an exact model")
+				return
+			}
+			if errors.Is(err, errInvalidMaxOutputTokens) {
+				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_max_output_tokens", "max_output_tokens must be a positive integer and requires an exact model")
 				return
 			}
 			if errors.Is(err, errInvalidReasoningEffort) {
@@ -301,19 +335,41 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
 		return
 	}
-	// Validate explicit new reasoning policies before preparing any attachment or
+	// Validate explicit new model policies before preparing any attachment or
 	// durable idempotency draft. A catalog failure may still be a matching accepted
 	// replay: in that case the internal resolver must perform a read-only lookup.
 	var reasoningErr error
-	if req.ReasoningEffort != "" {
+	if req.ContextSummary && (r.Header.Get("Idempotency-Key") == "" || !strings.HasPrefix(r.URL.Path, protocol.V3Prefix) || !a.clientToolSignerConfigured) {
+		writeErrorCode(w, 422, "validation_error", "invalid_context_summary", "context_summary requires ATP v3, signed capability and Idempotency-Key")
+		return
+	}
+	if req.ContextDigest != "" && (r.Header.Get("Idempotency-Key") == "" || !strings.HasPrefix(r.URL.Path, protocol.V3Prefix)) {
+		writeErrorCode(w, 422, "validation_error", "invalid_context_digest", "context_digest requires ATP v3 and Idempotency-Key")
+		return
+	}
+	contextErr := c.ValidateClientContext(r.Context(), req.ContextDigest, identity.KeyID, anonymize, len(req.Attachments) > 0)
+	if req.ContextSummary && contextErr == nil {
+		contextErr = c.ValidateClientContextSummary(r.Context(), req.Model, req.Message, req.MaxOutputTokens)
+	}
+	if req.ReasoningEffort != "" || req.MaxOutputTokens > 0 || req.ContextSummary {
 		reasoningErr = a.validateModelSelection(r.Context(), req.Model)
-		if reasoningErr == nil {
+		if reasoningErr == nil && req.ReasoningEffort != "" {
 			reasoningErr = c.ValidateReasoningSelection(r.Context(), req.Model, req.ReasoningEffort)
 		}
+		if reasoningErr == nil && req.MaxOutputTokens > 0 {
+			reasoningErr = c.ValidateMaxOutputSelection(r.Context(), req.Model, req.MaxOutputTokens)
+		}
 	}
-	replayOnly := reasoningErr != nil
-	if replayOnly && r.Header.Get("Idempotency-Key") == "" {
+	replayOnly := reasoningErr != nil || contextErr != nil
+	writePolicyError := func() {
+		if contextErr != nil {
+			writeContextImportError(w, contextErr)
+			return
+		}
 		writeReasoningSelectionError(w, reasoningErr)
+	}
+	if replayOnly && r.Header.Get("Idempotency-Key") == "" {
+		writePolicyError()
 		return
 	}
 	var prepared *attachments.Prepared
@@ -324,7 +380,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 		if resolver == nil {
 			if replayOnly {
-				writeReasoningSelectionError(w, reasoningErr)
+				writePolicyError()
 				return
 			}
 			if len(req.Attachments) > 0 {
@@ -347,6 +403,9 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			StrictModel:         req.StrictModel,
 			Model:               exactModel,
 			ReasoningEffort:     req.ReasoningEffort,
+			ContextDigest:       req.ContextDigest,
+			ContextSummary:      req.ContextSummary,
+			MaxOutputTokens:     req.MaxOutputTokens,
 			ReplayOnly:          replayOnly,
 			ProjectID:           identity.ProjectID,
 			APIKeyID:            identity.KeyID,
@@ -364,7 +423,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			if errors.As(err, &failure) {
 				code := failure.Code
 				if replayOnly && code == "reasoning_replay_not_accepted" {
-					writeReasoningSelectionError(w, reasoningErr)
+					writePolicyError()
 					return
 				}
 				if code == "attachment_native_anonymize_unsupported" {
@@ -398,8 +457,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
 			return
 		}
-		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort {
-			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model or reasoning_effort differs from the prepared input policy")
+		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort || value.MaxOutputTokens != req.MaxOutputTokens || value.ContextDigest != req.ContextDigest || value.ContextSummary != req.ContextSummary {
+			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model, context_digest, context_summary, reasoning_effort, or max_output_tokens differs from the prepared input policy")
 			return
 		}
 		if attachments.HasOCRText(value.Manifest) {
@@ -455,10 +514,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 	}
 	if prepared != nil && prepared.Accepted {
-		writeMessageAccepted(w, prepared.TurnID, req.Attachments, anonymize, req.ReasoningEffort)
+		writeMessageAcceptedPolicy(w, prepared.TurnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.MaxOutputTokens)
 		return
 	}
-	if req.ModelSet && req.ReasoningEffort == "" {
+	if req.ModelSet && req.ReasoningEffort == "" && req.MaxOutputTokens == 0 {
 		if err := a.validateModelSelection(r.Context(), req.Model); err != nil {
 			writeModelSelectionError(w, err)
 			return
@@ -466,18 +525,24 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	}
 	var startErr error
 	if anonymize {
-		startErr = c.StartAnonymizedTurnWithModelAndReasoningSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
+		startErr = c.StartAnonymizedTurnWithModelReasoningAndOutputSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens)
 	} else if prepared != nil {
-		startErr = c.StartPreparedTurnWithModelAndReasoningSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
+		startErr = c.StartPreparedTurnWithModelReasoningAndOutputSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens)
 	} else {
-		startErr = c.StartTurnWithModelAndReasoningSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort)
+		startErr = c.StartTurnWithModelReasoningAndOutputSelection(r.Context(), req.Message, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens)
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrContextImportConflict), errors.Is(err, chat.ErrContextImportPolicy), errors.Is(err, chat.ErrContextImportUnavailable), errors.Is(err, completions.ErrContextImportConflict):
+			writeContextImportError(w, err)
 		case errors.Is(err, chat.ErrExecutionPolicyConflict):
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "native task mode differs from the admitted turn policy")
 		case errors.Is(err, chat.ErrModelPolicyConflict):
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model policy differs from the admitted turn policy")
+		case errors.Is(err, orchestrator.ErrInvalidMaxOutputTokens):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_max_output_tokens", "max_output_tokens must be a positive integer and requires an exact model")
+		case errors.Is(err, orchestrator.ErrMaxOutputTokensUnsupported):
+			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "unsupported_max_output_tokens", "max_output_tokens is unsupported by the selected model route or exceeds its known limit")
 		case errors.Is(err, usage.ErrInvalidReasoningEffort):
 			writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 		case errors.Is(err, orchestrator.ErrReasoningEffortUnsupported):
@@ -540,7 +605,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	writeMessageAccepted(w, turnID, req.Attachments, anonymize, req.ReasoningEffort)
+	writeMessageAcceptedPolicy(w, turnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.MaxOutputTokens)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
@@ -897,6 +962,9 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if version == 3 && a.messageInputs != nil {
 		capabilities.Features = append(capabilities.Features, "message_idempotency")
+		if a.mgr != nil && a.mgr.ContextImportAvailable() && a.clientToolSignerConfigured {
+			capabilities.Features = append(capabilities.Features, "client_context_import_v1", "client_context_summary_v1")
+		}
 	}
 	if version == 3 && protectedTextUsable(a) {
 		capabilities.Features = append(capabilities.Features, "chat_attachment_protected_text")
