@@ -180,10 +180,6 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return a.loadChat(w, r, target, false)
 }
 
-func writeMessageAccepted(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort string, maxOutputTokens ...int) {
-	writeMessageAcceptedPolicy(w, turnID, attachmentIDs, anonymize, reasoningEffort, "", false, maxOutputTokens...)
-}
-
 func writeMessageAcceptedPolicy(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort, contextDigest string, contextSummary bool, maxOutputTokens ...int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)

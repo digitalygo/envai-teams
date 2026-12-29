@@ -132,7 +132,7 @@ VALUES($1,$2,$3,$4,$5,$6,repeat('c',64),$7,'new','new','[]','ready',14,now(),now
 	}
 	close(admit)
 	first, second := <-admissions, <-admissions
-	if !((first == nil && errors.Is(second, ErrContextImportConflict)) || (second == nil && errors.Is(first, ErrContextImportConflict))) {
+	if (first != nil || !errors.Is(second, ErrContextImportConflict)) && (second != nil || !errors.Is(first, ErrContextImportConflict)) {
 		t.Fatalf("dual admission outcomes: %v %v", first, second)
 	}
 	var journalCount, acceptedCount int
