@@ -53,9 +53,11 @@ source of truth.
 - `GET /api/v1/atp/v3/chats/{chat_id}/events` returns `text/event-stream` with one `data:`
   line per event, JSON-encoded.
 - A client may attach or reattach with `?after=<seq>` and receive retained events
-  strictly after that sequence number. Clients must detect sequence gaps because
-  an implementation may bound replay retention or drop live fan-out under
-  backpressure.
+  strictly after that sequence number. The current resident gateway catches up
+  from its bounded replay buffer when live notifications coalesce under
+  backpressure; if the next sequence is no longer retained, the live stream
+  closes before sending a noncontiguous event. Clients must still detect
+  sequence gaps and reconnect using their last received positive sequence.
 - A `ping` event is emitted periodically to keep proxies and load balancers
   from closing idle streams.
 
