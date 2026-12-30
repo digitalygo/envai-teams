@@ -15256,7 +15256,8 @@ components:
           - null
     ModelDefaults:
       type: object
-      description: 'Platform default model id per role, used at runtime when no model is configured.
+      description: 'Platform default model id per role, used at runtime when no model is configured. Both roles are always
+        present; a role without a configured or eligible default is null.
 
         '
       required:
@@ -15264,12 +15265,16 @@ components:
       - subagent
       properties:
         orchestrator:
-          type: string
-          description: Default model id for the orchestrator role
+          type:
+          - string
+          - 'null'
+          description: Default model id for the orchestrator role, or null if unset or filtered from the eligible defaults
           example: anthropic/claude-sonnet-4-5
         subagent:
-          type: string
-          description: Default model id for the subagent role
+          type:
+          - string
+          - 'null'
+          description: Default model id for the subagent role, or null if unset or filtered from the eligible defaults
           example: openai/gpt-5-mini
     TestImageGenerateRequest:
       type: object

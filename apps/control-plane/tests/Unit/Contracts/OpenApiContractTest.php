@@ -125,6 +125,26 @@ describe('OpenAPI contract', function (): void {
         }
     });
 
+    it('requires both platform model defaults and permits explicit null in both copies', function (): void {
+        foreach (['docs', 'contracts'] as $copy) {
+            $schemas = openApiDocument($copy)['components']['schemas'];
+            $defaults = $schemas['ModelDefaults'];
+
+            expect($schemas['ModelList']['required'])->toContain('defaults')
+                ->and($schemas['ModelList']['properties']['defaults']['$ref'])->toBe('#/components/schemas/ModelDefaults')
+                ->and($defaults['type'])->toBe('object')
+                ->and($defaults['required'])->toBe(['orchestrator', 'subagent'])
+                ->and(array_keys($defaults['properties']))->toBe(['orchestrator', 'subagent']);
+
+            foreach (['orchestrator', 'subagent'] as $role) {
+                expect($defaults['properties'][$role]['type'])->toBe(['string', 'null']);
+            }
+        }
+
+        expect(file_get_contents(OpenApiContractPath::resolve('docs')))
+            ->toBe(file_get_contents(OpenApiContractPath::resolve('contracts')));
+    });
+
     it('documents the openrouter model metadata on the combined llm entry', function (): void {
         $document = openApiDocument('contracts');
         $properties = $document['components']['schemas']['LlmModelEntry']['properties'];
