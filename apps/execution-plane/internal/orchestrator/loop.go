@@ -17,9 +17,13 @@ const numericToolRefusalHint = "A later tool proposal failed numeric privacy val
 
 const numericToolReplanHint = "Your previous tool proposal could not be sent because a numeric argument did not pass privacy validation. It was not executed. Use an approach without that number only if it preserves what the user asked for. Do not silently drop a necessary filter, broaden the request, approximate the result, or re-encode or restate the rejected value. If no equivalent safe approach is available, tell the user you could not apply the requested numeric argument."
 
+const liveShapeToolReplanHint = "Your previous proposed tool arguments did not match the authorized tool schema and were not executed. Build a fresh request from the offered schema and the user inputs and verified evidence already available. Preserve every necessary filter and identifier exactly; do not broaden the request, guess, approximate, reconstruct or re-encode rejected values. If an equivalent schema-valid request is not available, explain the limitation."
+
 type turnState struct {
 	skillCatalog              []skillSummary
 	usedNumericToolReplan     bool
+	usedShapeToolReplan       bool
+	pendingShapeToolReplan    bool
 	pendingNumericToolReplan  bool
 	numericToolReplanVerified bool
 	pendingNumericToolRefusal bool
@@ -154,6 +158,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 			msgs = append(msgs, Message{Role: "system", Content: hint, piiPrepared: true})
 			st.pendingNumericToolReplan = false
+		}
+		if st.pendingShapeToolReplan {
+			msgs = append(msgs, Message{Role: "system", Content: liveShapeToolReplanHint, piiPrepared: true})
+			st.pendingShapeToolReplan = false
 		}
 		tools := make([]Tool, 0, 2)
 		if names := invocableNames(st.team); len(names) > 0 {
@@ -307,7 +315,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			}
 			assistantCall := Message{Role: "assistant", Content: "", ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
 			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls, tools)
-			if st.pendingNumericToolReplan || st.pendingNumericToolRefusal {
+			if st.pendingNumericToolReplan || st.pendingShapeToolReplan || st.pendingNumericToolRefusal {
 				continue
 			}
 			if len(results) == 0 && execErr != nil {

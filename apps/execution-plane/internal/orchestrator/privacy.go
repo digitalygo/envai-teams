@@ -31,6 +31,14 @@ type rewrittenNumericToolArgument struct {
 func (e *rewrittenNumericToolArgument) Error() string { return e.cause.Error() }
 func (e *rewrittenNumericToolArgument) Unwrap() error { return e.cause }
 
+// A fresh, provenance-verified, exact offered lexical schema rejected the
+// proposal before any argument traversal or tool execution. Keep this distinct
+// from generic unsupported JSON, real PII failures and historical validation.
+type rejectedLiveNumericShape struct{ toolName string }
+
+func (e *rejectedLiveNumericShape) Error() string { return pii.ErrUnsupportedJSON.Error() }
+func (e *rejectedLiveNumericShape) Unwrap() error { return pii.ErrUnsupportedJSON }
+
 func (st *turnState) failPrivacy() {
 	st.lifecycle.latchIntent(turnOutcome{status: StatusFailed, reason: FinishError, code: "pii_protection_failed", message: "privacy protection failed"})
 	st.cancel()
@@ -527,8 +535,16 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
 	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, call.numericSchema, object, true)
 	useLiveNumeric := call.protectedLexicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && liveLexicalNumericTool(call.Name, call.numericSchema)
-	if call.protectedLexicalNumeric && (!useLiveNumeric || !historicalNumericShape(turn, call.Name, call.numericSchema, object, false)) {
-		return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+	if call.protectedLexicalNumeric {
+		if !useLiveNumeric {
+			return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+		}
+		if !historicalNumericShape(turn, call.Name, call.numericSchema, object, false) {
+			if localDispatch && liveShapeReplanSafe(object, turn.Dictionary()) {
+				return ToolCall{}, "unsupported_json", &rejectedLiveNumericShape{toolName: call.Name}
+			}
+			return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+		}
 	}
 	if useHistoricalNumeric || useLiveNumeric {
 		var detail string
@@ -639,6 +655,36 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 		call.approvedMark = newApprovedToolCallMark(approvedBinding.projectID, call.approvedMark.turnID, call.approvedMark.correlationID, call.Name, call.Arguments)
 	}
 	return call, "", nil
+}
+
+// A rejected proposal is discarded, never repaired or emitted. Avoid even a
+// schema replan when the invalid object carries a structurally unsafe string
+// or an unrecognized placeholder. All valid future proposals still undergo
+// the existing complete privacy boundary.
+func liveShapeReplanSafe(value any, dictionary map[string]string) bool {
+	switch typed := value.(type) {
+	case string:
+		return validateAssistantDisplayText(typed) == nil && pii.ValidateKnownPlaceholders(typed, dictionary) == nil
+	case json.Number:
+		return !longDigitSequence(typed.String())
+	case map[string]any:
+		for key, item := range typed {
+			if !liveShapeReplanSafe(key, dictionary) || !liveShapeReplanSafe(item, dictionary) {
+				return false
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if !liveShapeReplanSafe(item, dictionary) {
+				return false
+			}
+		}
+	case bool, nil:
+		return true
+	default:
+		return false
+	}
+	return true
 }
 
 func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error) {

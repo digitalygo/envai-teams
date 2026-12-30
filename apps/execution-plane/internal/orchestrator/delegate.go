@@ -81,8 +81,16 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered .
 	}
 	outbound, err := prepareToolDispatch(st.foregroundDisplayProducerContext(), st.req.PrivacyTurn, calls)
 	if err != nil {
+		var invalidShape *rejectedLiveNumericShape
+		if errors.As(err, &invalidShape) && !st.usedNumericToolReplan && !st.usedShapeToolReplan && st.turns < maxParentIterations && st.ctx.Err() == nil {
+			if _, allowed := st.parentClientToolByName[invalidShape.toolName]; allowed && st.permitsRelayClientTool(invalidShape.toolName) && st.reauthorizeAdmission() == nil {
+				st.usedShapeToolReplan = true
+				st.pendingShapeToolReplan = true
+				return nil, nil
+			}
+		}
 		var rejected *rewrittenNumericToolArgument
-		if errors.As(err, &rejected) && st.turns < maxParentIterations && st.ctx.Err() == nil {
+		if errors.As(err, &rejected) && !st.usedShapeToolReplan && st.turns < maxParentIterations && st.ctx.Err() == nil {
 			if _, allowed := st.parentClientToolByName[rejected.toolName]; allowed && st.permitsRelayClientTool(rejected.toolName) {
 				if !st.usedNumericToolReplan {
 					st.usedNumericToolReplan = true

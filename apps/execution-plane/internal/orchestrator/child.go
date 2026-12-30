@@ -145,6 +145,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	iter := 0
 	usedNumericToolReplan := false
 	pendingNumericToolReplan := false
+	pendingShapeToolReplan := false
 	var toolFPs []string
 	var loopWarnings int
 	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
@@ -185,6 +186,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			// As for the parent, only a fixed system-owned hint crosses the boundary.
 			providerHistory = append(append([]Message(nil), history...), Message{Role: "system", Content: numericToolReplanHint, piiPrepared: true})
 			pendingNumericToolReplan = false
+		}
+		if pendingShapeToolReplan {
+			providerHistory = append(append([]Message(nil), history...), Message{Role: "system", Content: liveShapeToolReplanHint, piiPrepared: true})
+			pendingShapeToolReplan = false
 		}
 		if hasAttachments && child.clientProvider == nil {
 			if err := rt.checkAttachmentProviderInput(ctx, c.Model, providerHistory, tools); err != nil {
@@ -243,6 +248,15 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		if len(res.Message.ToolCalls) > 0 {
 			outboundCalls, protectErr := prepareToolDispatch(ctx, child.st.req.PrivacyTurn, res.Message.ToolCalls)
 			if protectErr != nil {
+				var invalidShape *rejectedLiveNumericShape
+				if errors.As(protectErr, &invalidShape) && !usedNumericToolReplan && iter < maxChildIterations && ctx.Err() == nil {
+					if _, offered := childClientToolByName[invalidShape.toolName]; offered && allowedTools[invalidShape.toolName] && child.st.permitsRelayClientTool(invalidShape.toolName) && child.st.reauthorizeAdmission() == nil {
+						history = history[:len(history)-1]
+						usedNumericToolReplan = true
+						pendingShapeToolReplan = true
+						continue
+					}
+				}
 				var rejected *rewrittenNumericToolArgument
 				if errors.As(protectErr, &rejected) && !usedNumericToolReplan && iter < maxChildIterations && ctx.Err() == nil {
 					if _, offered := childClientToolByName[rejected.toolName]; offered && allowedTools[rejected.toolName] && child.st.permitsRelayClientTool(rejected.toolName) {
