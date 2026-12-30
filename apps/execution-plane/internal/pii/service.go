@@ -35,6 +35,7 @@ type Turn struct {
 	turnRevision int64
 	pinRequired  bool
 	observer     Observer
+	eventNames   eventNameCache // Protected by textMu, never shared across turns.
 }
 
 type turnContextKey struct{}
@@ -175,6 +176,65 @@ func (s *Service) Fork(ctx context.Context, source, destination Scope) (Snapshot
 func (t *Turn) Text(ctx context.Context, text string) (string, error) {
 	t.textMu.Lock()
 	defer t.textMu.Unlock()
+	return t.textLocked(ctx, text)
+}
+
+// eventNameCache is only for repeated agent display names in the event stream;
+// it must never be used for provider messages, tool arguments or tool results.
+type eventNameCache struct {
+	revision, turnRevision int64
+	pinRequired            bool
+	values                 map[string]string
+}
+
+func (t *Turn) eventNameRevision() eventNameCache {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return eventNameCache{revision: t.revision, turnRevision: t.turnRevision, pinRequired: t.pinRequired}
+}
+
+func (t *Turn) synchronizeEventNameCache() {
+	current := t.eventNameRevision()
+	if current.revision != t.eventNames.revision || current.turnRevision != t.eventNames.turnRevision || current.pinRequired != t.eventNames.pinRequired {
+		t.eventNames = current
+	}
+}
+
+// TextForEventAgentName reuses a successfully protected exact display name only
+// within the same turn and dictionary revision. A new revision always requires
+// fresh analysis. Keep the cache small and never cache errors or cancellation.
+func (t *Turn) TextForEventAgentName(ctx context.Context, name string) (string, error) {
+	const maxNames, maxNameBytes = 64, 4096
+	t.textMu.Lock()
+	defer t.textMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	t.synchronizeEventNameCache()
+	if t.eventNames.pinRequired && !t.service.analyzerPinned() {
+		return "", ErrPinnedTransportRequired
+	}
+	if value, found := t.eventNames.values[name]; found {
+		return value, nil
+	}
+	value, err := t.textLocked(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if err = ctx.Err(); err != nil {
+		return "", err
+	}
+	t.synchronizeEventNameCache()
+	if len(name) <= maxNameBytes && len(value) <= maxNameBytes && len(t.eventNames.values) < maxNames {
+		if t.eventNames.values == nil {
+			t.eventNames.values = make(map[string]string)
+		}
+		t.eventNames.values[name] = value
+	}
+	return value, nil
+}
+
+func (t *Turn) textLocked(ctx context.Context, text string) (string, error) {
 	if !utf8.ValidString(text) || !hasNonSpace(text) {
 		return "", ErrInvalidText
 	}

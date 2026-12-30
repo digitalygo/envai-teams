@@ -765,6 +765,10 @@ func protectText(ctx context.Context, turn *pii.Turn, value string) (string, err
 }
 
 func protectTextDetailed(ctx context.Context, turn *pii.Turn, value string) (string, string, error) {
+	return protectTextForPurpose(ctx, turn, value, false)
+}
+
+func protectTextForPurpose(ctx context.Context, turn *pii.Turn, value string, eventAgentName bool) (string, string, error) {
 	if !utf8.ValidString(value) {
 		return "", "", pii.ErrInvalidText
 	}
@@ -779,6 +783,10 @@ func protectTextDetailed(ctx context.Context, turn *pii.Turn, value string) (str
 	}
 	if len(value) >= 128 && isBase64Value(value) {
 		return "", "base64_like_text", pii.ErrUnsupportedJSON
+	}
+	if eventAgentName {
+		protected, err := turn.TextForEventAgentName(ctx, value)
+		return protected, "", err
 	}
 	protected, err := turn.Text(ctx, value)
 	return protected, "", err
@@ -1640,7 +1648,7 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 		result.Payload[key] = protected
 	}
 	if result.Agent != nil {
-		name, err := protectText(ctx, turn, result.Agent.Name)
+		name, _, err := protectTextForPurpose(ctx, turn, result.Agent.Name, true)
 		if err != nil {
 			return Event{}, err
 		}
