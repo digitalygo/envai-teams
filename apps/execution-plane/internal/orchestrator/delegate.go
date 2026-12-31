@@ -391,7 +391,7 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	child.localDelegation = localDelegation
 	childCtx, cancel := context.WithCancel(st.ctx)
 	if st.req.PrivacyTurn != nil {
-		childCtx = withDisplayPrivacyBinding(childCtx, st.req.ProjectID, rt.approvedBudgetMindProject())
+		childCtx = withScopedDisplayPrivacy(childCtx, st.req.ProjectID)
 	}
 	child.ctx, child.cancel = childCtx, cancel
 	if !rt.registerChild(child) {

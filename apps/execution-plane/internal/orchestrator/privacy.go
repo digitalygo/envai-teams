@@ -240,6 +240,13 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 		rejection.detail = detail
 		return Message{}, rejection, err
 	}
+	if message.Role == "tool" && (strings.HasPrefix(message.ToolCallID, "ctok_") || message.clientCorrelation != nil || message.wikiCorrelationID != "") {
+		if !message.clientCorrelation.valid(turn, message.ToolCallID) && !(message.wikiCorrelationID != "" && message.ToolCallID == message.wikiCorrelationID) && !approvedResultProvenanceValid(ctx, turn, message) {
+			rejection.field = "tool_call_id"
+			rejection.detail = "invalid_policy_provenance"
+			return Message{}, rejection, pii.ErrUnsupportedJSON
+		}
+	}
 	if (message.Role == "tool" && message.wikiCorrelationID != "" && message.ToolCallID == message.wikiCorrelationID) || approvedResultProvenanceValid(ctx, turn, message) {
 		if detail, err = validateOpaqueCorrelationToken(message.ToolCallID); err != nil {
 			rejection.field = "tool_call_id"
@@ -266,6 +273,13 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 				return Message{}, rejection, pii.ErrUnsupportedJSON
 			}
 			seenCallIDs[call.ID] = struct{}{}
+		}
+		if strings.HasPrefix(call.ID, "ctok_") || call.clientCorrelation != nil || call.wikiCorrelationID != "" {
+			if !(call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name) && !(call.wikiCorrelationID != "" && call.ID == call.wikiCorrelationID && isReadOnlyWikiTool(call.Name)) && !approvedCallProvenanceValid(ctx, turn, call) {
+				rejection.field = "tool_call_id"
+				rejection.detail = "invalid_policy_provenance"
+				return Message{}, rejection, pii.ErrUnsupportedJSON
+			}
 		}
 		if (call.wikiCorrelationID != "" && call.ID == call.wikiCorrelationID && isReadOnlyWikiTool(call.Name)) || approvedCallProvenanceValid(ctx, turn, call) {
 			if detail, err = validateOpaqueCorrelationToken(call.ID); err != nil {
@@ -338,16 +352,19 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
 		seenCallIDs[call.ID] = struct{}{}
-		if _, err := validateToolPolicyCorrelation(call.ID); err != nil {
+		if detail, err := validateToolPolicyCorrelation(call.ID); err != nil {
+			rejection.detail = detail
 			rejection.field = "tool_call_id"
 			return AssistantMessage{}, rejection, err
 		}
-		if _, err := validateToolPolicyName(call.Name); err != nil {
+		if detail, err := validateToolPolicyName(call.Name); err != nil {
+			rejection.detail = detail
 			rejection.field = "tool_call_name"
 			return AssistantMessage{}, rejection, err
 		}
 		value, err := decodeJSONValue(call.Arguments)
 		if _, ok := value.(map[string]any); err != nil || !ok || len(call.Arguments) > pii.MaxRequestBytes {
+			rejection.detail = "json_decode_or_validation_failed"
 			rejection.field = "tool_call_arguments"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
@@ -388,12 +405,11 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 				return AssistantMessage{}, rejection, err
 			}
 			call.ID = correlation
-			if client || isOfferedDelegationTool(call.Name, offeredTools) {
-				call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
-			}
+			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
 			if client && len(policy.Input) != 0 {
 				binding := call.piiBinding
 				binding.dispatch = original
+				binding.correlation = newClientToolCorrelation(turn, call.ID, call.Name)
 				binding.projectID = turn.Scope().ProjectID
 				binding.turnID = turn.Claim().TurnID
 				binding.callID = call.ID

@@ -35,6 +35,7 @@ type toolPIIBinding struct {
 	dispatch                            string
 	client                              bool
 	projectID, turnID, callID, toolName string
+	correlation                         *clientToolCorrelation
 	digest                              [32]byte
 }
 
@@ -145,7 +146,7 @@ func (c ToolCall) authorizedClientPIIDispatch(turn *pii.Turn) (ToolCall, error) 
 	if binding == nil || !binding.client || binding.dispatch == "" {
 		return c, nil
 	}
-	if turn == nil || binding.projectID != turn.Scope().ProjectID || binding.turnID != turn.Claim().TurnID || binding.callID != c.ID || binding.toolName != c.Name || binding.digest != approvedArgumentsDigest(c.Arguments) {
+	if turn == nil || !binding.correlation.valid(turn, c.ID) || binding.correlation.toolName != c.Name || binding.projectID != turn.Scope().ProjectID || binding.turnID != turn.Claim().TurnID || binding.callID != c.ID || binding.toolName != c.Name || binding.digest != approvedArgumentsDigest(c.Arguments) {
 		return ToolCall{}, pii.ErrUnsupportedJSON
 	}
 	raw, err := binding.policy.Input.Apply(binding.dispatch, binding.selected.Input, turn.ResolveLocal)
