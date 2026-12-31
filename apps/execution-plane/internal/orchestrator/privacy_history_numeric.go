@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"context"
 	"encoding/json"
 	"math/big"
 	"regexp"
@@ -294,31 +293,6 @@ func offeredNumericProfile(name string, tools []Tool) numericSchemaProfile {
 	return profile
 }
 
-func offeredHistoricalNumeric(name string, tools []Tool) bool {
-	return offeredNumericProfile(name, tools) != noNumericSchema
-}
-
-// Only current client tools whose exact offered schema accepts protected lexical
-// values at every audited numeric leaf are eligible. Integer-only controls
-// remain generic and cannot silently turn into strings at dispatch. The first
-// two list tools retain their legacy specialized paging projection only when
-// that exact legacy schema is registered.
-func liveLexicalNumericTool(name string, profile numericSchemaProfile) bool {
-	if name == "check_company_financial_statements" || name == "render_chart" {
-		_, known := numericSpec(name, profile)
-		return known
-	}
-	if profile != expandedNumericSchema {
-		return false
-	}
-	_, known := expandedNumericSpecs[name]
-	return known
-}
-
-func offeredLiveLexicalNumeric(name string, tools []Tool) bool {
-	return liveLexicalNumericTool(name, offeredNumericProfile(name, tools))
-}
-
 func (p historicalNumberPolicy) validRaw(raw string) bool {
 	if !p.decimal {
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -358,40 +332,6 @@ func (p historicalNumberPolicy) validValue(turn *pii.Turn, value any, closed boo
 		return p.validRaw(typed)
 	}
 	return false
-}
-
-func (p historicalNumberPolicy) protect(ctx context.Context, turn *pii.Turn, value any, diagnostic *privacyArgumentsDiagnostic, depth int, closed bool) (any, string, error) {
-	position := privacyNextPosition(diagnostic)
-	raw := ""
-	switch typed := value.(type) {
-	case json.Number:
-		raw = typed.String()
-	case string:
-		raw = typed
-	default:
-		markPrivacyRejection(diagnostic, position, depth)
-		return nil, "unsupported_json", pii.ErrUnsupportedJSON
-	}
-	if !p.validValue(turn, value, closed) {
-		markPrivacyRejection(diagnostic, position, depth)
-		return nil, "unsupported_json", pii.ErrUnsupportedJSON
-	}
-	checked, detail, err := protectTextDetailed(ctx, turn, raw)
-	if err != nil {
-		markPrivacyRejection(diagnostic, position, depth)
-		return nil, detail, err
-	}
-	if checked == raw {
-		return value, "", nil
-	}
-	_, rawToken := p.tokenOriginal(turn, raw, closed)
-	original, exact := p.tokenOriginal(turn, checked, closed)
-	if rawToken || !exact || original != raw {
-		markPrivacyRejection(diagnostic, position, depth)
-		markPrivacyNumericDiagnostic(diagnostic, privacyNumericDiagnostic{kind: "rewritten_numeric", shape: privacyNumericShape(raw), bucket: privacyDigitBucket(raw)})
-		return nil, "rejected_numeric_value", pii.ErrUnsupportedJSON
-	}
-	return checked, "", nil
 }
 
 func historicalChartText(value any, max int) bool {
@@ -502,59 +442,4 @@ func historicalNumericShape(turn *pii.Turn, name string, profile numericSchemaPr
 		}
 	}
 	return true
-}
-
-// Protect the exact validated schema recursively. Only declared numeric leaves
-// use the verified lexical policy. Keys, strings, IDs, labels and all other
-// contents still pass the ordinary PII boundary; structural key rewrites fail.
-func protectHistoricalNumericObject(ctx context.Context, turn *pii.Turn, spec historicalObjectSpec, object map[string]any, depth int, diagnostic *privacyArgumentsDiagnostic, closed bool) (map[string]any, string, error) {
-	privacyNextPosition(diagnostic)
-	result := make(map[string]any, len(object))
-	for _, key := range sortedSchemaKeys(object) {
-		position := privacyNextPosition(diagnostic)
-		checked, detail, err := protectTextDetailed(ctx, turn, key)
-		if err != nil || checked != key {
-			markPrivacyRejection(diagnostic, position, depth+1)
-			if err != nil {
-				return nil, detail, err
-			}
-			return nil, "normalized_key_collision", pii.ErrUnsupportedJSON
-		}
-		field := spec.fields[key]
-		value := object[key]
-		var protected any
-		switch {
-		case field.number != nil:
-			protected, detail, err = field.number.protect(ctx, turn, value, diagnostic, depth+1, closed)
-		case field.kind == "datasets":
-			privacyNextPosition(diagnostic)
-			datasets := value.([]any)
-			out := make([]any, len(datasets))
-			for i, raw := range datasets {
-				out[i], detail, err = protectHistoricalNumericObject(ctx, turn, historicalChartDataset, raw.(map[string]any), depth+2, diagnostic, closed)
-				if err != nil {
-					return nil, detail, err
-				}
-			}
-			protected = out
-		case field.kind == "values":
-			privacyNextPosition(diagnostic)
-			values := value.([]any)
-			out := make([]any, len(values))
-			for i, item := range values {
-				out[i], detail, err = historicalChartValue.number.protect(ctx, turn, item, diagnostic, depth+2, closed)
-				if err != nil {
-					return nil, detail, err
-				}
-			}
-			protected = out
-		default:
-			protected, detail, err = protectDataValueDetailed(ctx, turn, value, depth+1, diagnostic)
-		}
-		if err != nil {
-			return nil, detail, err
-		}
-		result[key] = protected
-	}
-	return result, "", nil
 }

@@ -261,12 +261,3 @@ func validateApprovedField(turn *pii.Turn, field approvedToolField, value any) e
 func approvedShapeIsValid(name string, object map[string]any) bool {
 	return validateApprovedToolObject(nil, name, object) == nil
 }
-
-func isApprovedPagingField(name string, key string) bool {
-	spec, ok := approvedBudgetMindTools[name]
-	if !ok {
-		return false
-	}
-	field, known := spec.fields[key]
-	return known && field.kind == approvedFieldInteger
-}

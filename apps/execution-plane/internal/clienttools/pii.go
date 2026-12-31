@@ -143,7 +143,7 @@ func (f PIIFields) Apply(raw string, selected []string, protect func(string) (st
 	}
 	sort.Strings(paths)
 	for _, path := range paths {
-		if f[path] != PIIRequired && !(f[path] == PIIOptional && opt[path]) {
+		if f[path] != PIIRequired && (f[path] != PIIOptional || !opt[path]) {
 			continue
 		}
 		parts, _ := pointerParts(path)
@@ -152,7 +152,7 @@ func (f PIIFields) Apply(raw string, selected []string, protect func(string) (st
 		}
 	}
 	for _, path := range paths {
-		if f[path] != PIIRequired && !(f[path] == PIIOptional && opt[path]) {
+		if f[path] != PIIRequired && (f[path] != PIIOptional || !opt[path]) {
 			continue
 		}
 		parts, _ := pointerParts(path)

@@ -35,7 +35,6 @@ func (st *turnState) addWikiLookup() {
 	})
 }
 
-func wikiLookupTools() []Tool { return wikiLookupToolsForAgent(AgentDefinition{}) }
 func wikiLookupToolsForAgent(agent AgentDefinition) []Tool {
 	var out []Tool
 	for _, tool := range WikiToolsForAgent("retrieval", agent) {

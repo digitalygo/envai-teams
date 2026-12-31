@@ -1345,7 +1345,6 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 	}
 	relayActive := c.turnHasLiveRelay && !c.turnClientInferenceTools && c.turnInProgress && !c.terminalDone
 	turn := c.privacyTurn
-	turnContext := c.turnCtx
 	privacyEnabled := c.privacyEnabled
 	c.mu.Unlock()
 	if relayActive {
@@ -1356,9 +1355,6 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 	if privacyEnabled {
 		if turn == nil {
 			return pii.ErrClaim
-		}
-		if turnContext == nil {
-			turnContext = context.Background()
 		}
 		protect = func(ctx context.Context, value string) (string, error) { return protectText(ctx, turn, value) }
 		validate = func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }

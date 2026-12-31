@@ -1,12 +1,7 @@
 package orchestrator
 
 import (
-	"context"
-	"encoding/json"
 	"regexp"
-	"strconv"
-
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
 const listContractsPagingPattern = `^(?:(?:0|[1-9][0-9]{0,12})|\[AMOUNT_[1-9][0-9]{0,8}\])$`
@@ -75,57 +70,4 @@ func offeredProtectedPaging(name string, tools []Tool) bool {
 		found = true
 	}
 	return found
-}
-
-func validPagingInteger(field, raw string) bool {
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || strconv.FormatInt(n, 10) != raw {
-		return false
-	}
-	switch field {
-	case "limit":
-		return n >= 1 && n <= 50
-	case "offset":
-		return n >= 0 && n <= 999999
-	}
-	return false
-}
-
-func protectVerifiedPagingValue(ctx context.Context, turn *pii.Turn, field string, value any) (any, string, error) {
-	raw := ""
-	switch typed := value.(type) {
-	case json.Number:
-		raw = typed.String()
-	case string:
-		raw = typed
-	default:
-		return nil, "unsupported_json", pii.ErrUnsupportedJSON
-	}
-	if listContractsAmountToken.MatchString(raw) {
-		if !validPagingInteger(field, turn.Dictionary()[raw]) {
-			return nil, "unsupported_json", pii.ErrUnsupportedJSON
-		}
-		checked, detail, err := protectTextDetailed(ctx, turn, raw)
-		if err != nil {
-			return nil, detail, err
-		}
-		if checked != raw {
-			return nil, "unsupported_json", pii.ErrUnsupportedJSON
-		}
-		return raw, "", nil
-	}
-	if !validPagingInteger(field, raw) {
-		return nil, "unsupported_json", pii.ErrUnsupportedJSON
-	}
-	checked, detail, err := protectTextDetailed(ctx, turn, raw)
-	if err != nil {
-		return nil, detail, err
-	}
-	if checked == raw {
-		return value, "", nil
-	}
-	if !listContractsAmountToken.MatchString(checked) || turn.Dictionary()[checked] != raw {
-		return nil, "rejected_numeric_value", pii.ErrUnsupportedJSON
-	}
-	return checked, "", nil
 }

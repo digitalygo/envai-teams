@@ -642,6 +642,6 @@ func (s *PostgresStore) CheckContextFreshness(ctx context.Context, scope Scope, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	return checkContextFreshness(ctx, tx, scope, expectedTurn)
 }

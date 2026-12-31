@@ -155,13 +155,6 @@ func (st *turnState) wikiActor() wiki.Actor {
 	}
 	return actor
 }
-func isNativeListing(name string) bool {
-	switch name {
-	case "list", "wiki_list_categories", "wiki_get_category_index":
-		return true
-	}
-	return false
-}
 
 func isReadOnlyWikiTool(name string) bool {
 	switch name {
@@ -170,18 +163,6 @@ func isReadOnlyWikiTool(name string) bool {
 	default:
 		return false
 	}
-}
-
-func isOfferedReadOnlyWikiTool(name string, tools []Tool) bool {
-	if !isReadOnlyWikiTool(name) {
-		return false
-	}
-	for _, tool := range tools {
-		if tool.Name == name && tool.Kind == ToolKindKnowledge {
-			return true
-		}
-	}
-	return false
 }
 
 func hasWikiCatalogControlFields(tool string) bool {
@@ -206,10 +187,6 @@ func wikiCatalogControlMinimum(tool, field string) (int64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func isWikiRead(name string) bool {
-	return canonicalWikiTool(name) == "wiki_read_source" || canonicalWikiTool(name) == "wiki_read_artifact"
 }
 
 func protectWikiReadResult(ctx context.Context, turn *pii.Turn, value any) (any, error) {

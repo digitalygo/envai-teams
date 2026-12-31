@@ -252,7 +252,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 		return Message{}, rejection, err
 	}
 	if message.Role == "tool" && (strings.HasPrefix(message.ToolCallID, "ctok_") || message.clientCorrelation != nil || message.wikiCorrelationID != "") {
-		if !message.clientCorrelation.valid(turn, message.ToolCallID) && !(message.wikiCorrelationID != "" && message.ToolCallID == message.wikiCorrelationID) && !approvedResultProvenanceValid(ctx, turn, message) {
+		if !message.clientCorrelation.valid(turn, message.ToolCallID) && (message.wikiCorrelationID == "" || message.ToolCallID != message.wikiCorrelationID) && !approvedResultProvenanceValid(ctx, turn, message) {
 			rejection.field = "tool_call_id"
 			rejection.detail = "invalid_policy_provenance"
 			return Message{}, rejection, pii.ErrUnsupportedJSON
@@ -286,7 +286,7 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			seenCallIDs[call.ID] = struct{}{}
 		}
 		if strings.HasPrefix(call.ID, "ctok_") || call.clientCorrelation != nil || call.wikiCorrelationID != "" {
-			if !(call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name) && !(call.wikiCorrelationID != "" && call.ID == call.wikiCorrelationID && isReadOnlyWikiTool(call.Name)) && !approvedCallProvenanceValid(ctx, turn, call) {
+			if (!call.clientCorrelation.valid(turn, call.ID) || call.clientCorrelation.toolName != call.Name) && (call.wikiCorrelationID == "" || call.ID != call.wikiCorrelationID || !isReadOnlyWikiTool(call.Name)) && !approvedCallProvenanceValid(ctx, turn, call) {
 				rejection.field = "tool_call_id"
 				rejection.detail = "invalid_policy_provenance"
 				return Message{}, rejection, pii.ErrUnsupportedJSON
@@ -562,36 +562,6 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 	}
 	return call, "", nil
 
-}
-
-// A rejected proposal is discarded, never repaired or emitted. Avoid even a
-// schema replan when the invalid object carries a structurally unsafe string
-// or an unrecognized placeholder. All valid future proposals still undergo
-// the existing complete privacy boundary.
-func liveShapeReplanSafe(value any, dictionary map[string]string) bool {
-	switch typed := value.(type) {
-	case string:
-		return validateAssistantDisplayText(typed) == nil && pii.ValidateKnownPlaceholders(typed, dictionary) == nil
-	case json.Number:
-		return !longDigitSequence(typed.String())
-	case map[string]any:
-		for key, item := range typed {
-			if !liveShapeReplanSafe(key, dictionary) || !liveShapeReplanSafe(item, dictionary) {
-				return false
-			}
-		}
-	case []any:
-		for _, item := range typed {
-			if !liveShapeReplanSafe(item, dictionary) {
-				return false
-			}
-		}
-	case bool, nil:
-		return true
-	default:
-		return false
-	}
-	return true
 }
 
 func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error) {
@@ -1059,18 +1029,6 @@ func sortedSchemaKeys(schema map[string]any) []string {
 
 // Delegation IDs are untrusted provider correlation metadata, not content.
 var delegationProviderCallIDPattern = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,128}\z`)
-
-func isOfferedDelegationTool(name string, tools []Tool) bool {
-	if name != "delegate_task" {
-		return false
-	}
-	for _, tool := range tools {
-		if tool.Name == name && tool.Kind == ToolKindServer {
-			return true
-		}
-	}
-	return false
-}
 
 var supportedProviderToolCallIDPattern = regexp.MustCompile(`\A(?:call|toolu)_[A-Za-z0-9]{8,64}\z`)
 
