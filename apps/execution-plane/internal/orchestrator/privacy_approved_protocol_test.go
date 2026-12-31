@@ -599,3 +599,28 @@ func TestBoundClientDispatchDiagnosticContainsNoArguments(t *testing.T) {
 	logBoundToolPrivacyFailure(ctx, turn, "PRIVATE_TOOL_SENTINEL", "PRIVATE_BOUNDARY_SENTINEL", errors.New("PRIVATE_ERROR_SENTINEL"), time.Millisecond)
 	assertAssistantDiagnosticContains(t, buffer, []string{"PRIVATE_TOOL_SENTINEL", "PRIVATE_BOUNDARY_SENTINEL", "PRIVATE_ERROR_SENTINEL"}, "stage=bound_tool_dispatch", "boundary=unknown", "reason=unknown", "tool_name=unavailable")
 }
+
+// The parent dispatch already refuses malformed or unbound placeholders in
+// delegated provider text. Validate that same boundary before any tool from
+// the response's batch is allowed to execute.
+func TestProtectedDelegateProposalRejectsMalformedPlaceholderBeforeDispatch(t *testing.T) {
+	analyzer := &protocolRewritingAnalyzer{}
+	turn := newProtocolTurn(t, analyzer, trustProjectA)
+	ctx := pii.WithTurn(context.Background(), turn)
+	tool := Tool{Name: "delegate_task", Kind: ToolKindServer}
+	for _, tc := range []struct{ name, description, prompt string }{
+		{"description", "PRIVATE_DESCRIPTION_SENTINEL [ORG]", "valid prompt"},
+		{"prompt", "valid description", "PRIVATE_PROMPT_SENTINEL [DATE_0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := delegateCall("call_probe", tc.description, tc.prompt, "researcher", "", false)
+			provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{call}}}}
+			buffer := captureAssistantDiagnosticLog(t)
+			resp, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, []Tool{tool})
+			if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) || len(resp.Message.ToolCalls) != 0 {
+				t.Fatalf("malformed delegation reached dispatch: %v", err)
+			}
+			assertAssistantDiagnosticContains(t, buffer, []string{"PRIVATE_DESCRIPTION_SENTINEL", "PRIVATE_PROMPT_SENTINEL", "[ORG]", "[DATE_0]"}, "stage=assistant_response", "reason=placeholder_conflict", "rejected_field=tool_call_arguments", "detail=delegate_"+tc.name)
+		})
+	}
+}

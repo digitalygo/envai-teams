@@ -401,6 +401,22 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 				return AssistantMessage{}, rejection, err
 			}
 		}
+		// Delegated provider text has an existing stricter validation at
+		// dispatch. Check it now, while validating the complete proposal
+		// batch, so a preceding write cannot execute before a malformed
+		// delegation is rejected. This does not call the PII analyzer.
+		if turn != nil && call.Name == "delegate_task" {
+			object, _ := value.(map[string]any)
+			for _, field := range []string{"description", "prompt"} {
+				if text, ok := object[field].(string); ok {
+					if err := ValidateProviderText(turn, text); err != nil {
+						rejection.field = "tool_call_arguments"
+						rejection.detail = "delegate_" + field
+						return AssistantMessage{}, rejection, err
+					}
+				}
+			}
+		}
 		var policy clienttools.PIIPolicy
 		var client bool
 		for _, tool := range offeredTools {
