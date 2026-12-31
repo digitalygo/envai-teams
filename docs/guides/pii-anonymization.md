@@ -40,6 +40,8 @@ Use JSON Pointer paths; an array wildcard `*` selects elements. Declare input an
 
 With `optional` instead of `required`, the trusted client may specify `pii_fields: ["/response"]` on `POST /api/v1/atp/v3/chats/{chat_id}/tool-output` for that pending call. On message admission `tool_pii_fields` can select declared optional paths by tool and direction for that turn. Neither selection persists to a later message. A selection cannot disable required fields or authorize a different tool. The ability to execute tools and resolve known placeholders for authorized local execution is independent of the field policy.
 
+The existing Wiki tools and the internal Wiki workflow retain their original unprotected behavior. Agents that need protected retrieval can explicitly enable the dedicated read-only variants wiki_read_source_pii and wiki_read_artifact_pii, instead of their plain equivalents. They use the same authorized retrieval handlers and protect only the actual document content (raw source /content or artifact /document/content). IDs, paths, revisions and technical metadata remain none. These variants require a protected turn and must not silently return an unprotected body. Enabling them does not grant write or extra workspace permissions.
+
 The tool author must classify every sensitive field, including nested results and error payloads. Omitting a path is an explicit no-anonymization decision. Protecting selected fields is not a universal data loss prevention system, and no analyzer quality guarantee is implied by workflow or schema tests.
 
 ## Boundaries, fail-closed checks, and non-goals
