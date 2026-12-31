@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/chatcontext"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/subagent"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/usage"
 )
@@ -47,6 +50,44 @@ func (p *protectedPolicyProvider) Chat(_ context.Context, _ string, messages []o
 func TestProtectedContextRetainedToolPIIProjectionAcrossCompletePurge(t *testing.T) {
 	fixture := newPipelineFixture(t)
 	ctx := context.Background()
+	// Exercise the real HTTP client as well as the real dictionary store.
+	// The loopback analyzer is deterministic and sees synthetic records only.
+	type analysisPayload struct {
+		Text       string            `json:"text"`
+		Dictionary map[string]string `json:"dictionary"`
+	}
+	var captureMu sync.Mutex
+	var capture []analysisPayload
+	analyzerHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input analysisPayload
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/analyses" || r.Header.Get("Authorization") != "Bearer synthetic-test-token" || json.NewDecoder(r.Body).Decode(&input) != nil {
+			http.Error(w, "invalid synthetic request", http.StatusBadRequest)
+			return
+		}
+		captureMu.Lock()
+		capture = append(capture, input)
+		captureMu.Unlock()
+		anonymized, delta, err := fixture.analyzer.Analyze(r.Context(), input.Text, input.Dictionary)
+		if err != nil {
+			http.Error(w, "synthetic analyzer error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"input_id": "text", "anonymized_text": anonymized}}, "dictionary_delta": delta})
+	}))
+	defer analyzerHTTP.Close()
+	analyzerClient, err := pii.NewClient(pii.ClientConfig{BaseURL: analyzerHTTP.URL, Token: "synthetic-test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := pii.NewPostgresStore(fixture.pool, pipelineKeyring(t), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.service, err = pii.NewService(analyzerClient, store)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const tool = "pii_projection_fixture"
 	const params = `{"type":"object","properties":{"name":{"type":"string"},"limit":{"type":"integer"}},"required":["name","limit"],"additionalProperties":false}`
 	const policy = `{"input":{"/name":"required","/limit":"none"},"output":{"/response":"required","/maybe":"optional","/id":"none","/count":"none"}}`
@@ -131,6 +172,9 @@ func TestProtectedContextRetainedToolPIIProjectionAcrossCompletePurge(t *testing
 	fixture.analyzer.mu.Lock()
 	fixture.analyzer.texts = nil
 	fixture.analyzer.mu.Unlock()
+	captureMu.Lock()
+	capture = nil
+	captureMu.Unlock()
 	inputID, turnID := usage.ID("cmi_"), usage.ID("cmpl_")
 	msg := "NEW_USER_SENTINEL Bob Builder"
 	if _, err = fixture.pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$1,repeat('b',64),$6,$7,$7,'[]'::jsonb,14,clock_timestamp(),clock_timestamp())`, inputID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, turnID, msg); err != nil {
@@ -162,6 +206,20 @@ func TestProtectedContextRetainedToolPIIProjectionAcrossCompletePurge(t *testing
 	fixture.analyzer.mu.Lock()
 	analyzed := append([]string(nil), fixture.analyzer.texts...)
 	fixture.analyzer.mu.Unlock()
+	captureMu.Lock()
+	seenOldDictionary := false
+	for _, request := range capture {
+		if request.Dictionary["[FULLNAME_1]"] == "Alice Researcher" {
+			seenOldDictionary = true
+		}
+		if strings.Contains(request.Text, "OLD_USER_SENTINEL") || strings.Contains(request.Text, "FIRST_") || strings.Contains(request.Text, "SECOND_OPTIONAL") || strings.Contains(request.Text, "SECOND_NONE") {
+			t.Fatal("wire sent historical or unselected tool text to analyzer")
+		}
+	}
+	captureMu.Unlock()
+	if !seenOldDictionary {
+		t.Fatal("private analyzer failed to receive the prior chat dictionary as separate metadata")
+	}
 	for _, text := range analyzed {
 		if strings.Contains(text, "OLD_USER_SENTINEL") || strings.Contains(text, "FIRST_") || strings.Contains(text, "SECOND_OPTIONAL") || strings.Contains(text, "SECOND_NONE") {
 			t.Fatal("analyzer reprocessed old or unselected tool content")
