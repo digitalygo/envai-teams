@@ -266,14 +266,14 @@ use for deduplication. See [opt-in PII anonymization](guides/pii-anonymization.m
 After a successful protected turn, fetch
 `GET /api/v1/atp/v3/chats/{chat_id}/protected-context?turn_id=<turn_id>`.
 The private, no-store response contains `{turn_id, messages, dictionary_revision,
-receipt, dictionary}`. Store the entire certified context atomically on the trusted
+receipt, dictionary, source_seq}`. Store the entire certified context atomically on the trusted
 client. Submit it unchanged as `protected_context` on a subsequent
 `anonymize: true` message with an idempotency key. A top-level `dictionary` is an
 optional append-only seed overlay; do not rebind signed entries. The old protected
 context is retained as model history and is not sent to PII again. The receipt is
 scope-bound and permits recovery after Teams retention expires while its signing
 key remains accepted. It is not the plain `context-import` or context-summary receipt.
-A failed or cancelled partial tool chain is not a certified successful context.
+A failed or cancelled partial tool chain is not a certified successful context. Submit resume_after_seq when needed to preserve the client-observed high-water cursor including later failed-turn events across eviction; new events advance from that cursor, without re-executing prior turns.
 
 For the field policy of registered/native tools, see the
 [PII guide](guides/pii-anonymization.md#tool-field-policy). Missing policy and

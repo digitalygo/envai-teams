@@ -53,7 +53,7 @@ class TestContractNegotiation(unittest.TestCase):
         self.assertEqual(get["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"], "no-store")
         self.assertEqual(get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
                          "#/components/schemas/ProtectedContextResponse")
-        required = {"turn_id", "messages", "dictionary_revision", "receipt", "dictionary"}
+        required = {"turn_id", "messages", "dictionary_revision", "receipt", "dictionary", "source_seq"}
         for name in ("ProtectedContextInput", "ProtectedContextResponse"):
             self.assertEqual(set(schemas[name]["required"]), required)
             self.assertFalse(schemas[name]["additionalProperties"])
@@ -86,6 +86,7 @@ class TestContractNegotiation(unittest.TestCase):
         self.assertEqual(set(snapshot), required)
         self.assertEqual(message["protected_context"], snapshot)
         self.assertTrue(message["anonymize"])
+        self.assertEqual(message["resume_after_seq"], snapshot["source_seq"])
         self.assertNotIn("Alice Researcher", json.dumps(snapshot["messages"]))
         pending = snapshot["messages"][1]["tool_calls"][0]
         self.assertEqual(pending["id"], snapshot["messages"][2]["tool_call_id"])

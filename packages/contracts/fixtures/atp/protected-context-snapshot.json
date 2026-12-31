@@ -30,5 +30,6 @@
   "receipt": "fixture-only-not-a-valid-runtime-receipt",
   "dictionary": {
     "[FULLNAME_1]": "Alice Researcher"
-  }
+  },
+  "source_seq": 42
 }

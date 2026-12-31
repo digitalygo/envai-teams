@@ -12614,11 +12614,16 @@ components:
     ProtectedContextInput:
       type: object
       additionalProperties: false
-      required: [turn_id, messages, dictionary_revision, receipt, dictionary]
+      required: [turn_id, messages, dictionary_revision, receipt, dictionary, source_seq]
       properties:
         turn_id:
           type: string
           pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        source_seq:
+          type: integer
+          minimum: 1
+          maximum: 4503599627370495
+          description: Certified sequence of the terminal event associated with this snapshot.
         messages:
           type: array
           minItems: 1
@@ -12639,11 +12644,16 @@ components:
     ProtectedContextResponse:
       type: object
       additionalProperties: false
-      required: [turn_id, messages, dictionary_revision, receipt, dictionary]
+      required: [turn_id, messages, dictionary_revision, receipt, dictionary, source_seq]
       properties:
         turn_id:
           type: string
           pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        source_seq:
+          type: integer
+          minimum: 1
+          maximum: 4503599627370495
+          description: Certified sequence of the terminal event associated with this snapshot.
         messages:
           type: array
           minItems: 1
@@ -12742,6 +12752,13 @@ components:
             anyOf:
             - required: [context_digest]
             - required: [context_summary]
+      - if:
+          required: [resume_after_seq]
+        then:
+          required: [anonymize]
+          properties:
+            anonymize:
+              const: true
       required:
       - message
       properties:
@@ -12792,6 +12809,11 @@ components:
           type: boolean
           default: false
           description: Strict opt-in. Non-boolean values are rejected with 422 invalid_anonymize.
+        resume_after_seq:
+          type: integer
+          minimum: 0
+          maximum: 4503599627370495
+          description: Protected-turn client cursor, including any subsequently observed failed-turn events. Cannot precede the certified source_seq. Bound to idempotency; new admitted events advance monotonically from it without replaying prior turns.
         protected_context:
           $ref: '#/components/schemas/ProtectedContextInput'
           description: Previously certified context, including its exact complete dictionary, forwarded unchanged on a protected turn. Requires Idempotency-Key. Only new material is analyzed.
