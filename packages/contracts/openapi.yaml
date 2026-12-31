@@ -12682,6 +12682,7 @@ components:
       maxProperties: 256
       propertyNames:
         maxLength: 512
+        pattern: "^/(?:[^/~]|~[01])+(?:/(?:[^/~]|~[01])+)*$"
       additionalProperties:
         $ref: '#/components/schemas/ToolPIIFieldMode'
     ToolPIIPolicy:
@@ -12704,6 +12705,7 @@ components:
           items:
             type: string
             maxLength: 512
+            pattern: "^/(?:[^/~]|~[01])+(?:/(?:[^/~]|~[01])+)*$"
         output:
           type: array
           uniqueItems: true
@@ -12711,6 +12713,7 @@ components:
           items:
             type: string
             maxLength: 512
+            pattern: "^/(?:[^/~]|~[01])+(?:/(?:[^/~]|~[01])+)*$"
       description: Select declared optional fields for the current turn only; required cannot be disabled.
     ChatMessageRequest:
       type: object
@@ -12754,6 +12757,13 @@ components:
             - required: [context_summary]
       - if:
           required: [resume_after_seq]
+        then:
+          required: [anonymize]
+          properties:
+            anonymize:
+              const: true
+      - if:
+          required: [tool_pii_fields]
         then:
           required: [anonymize]
           properties:
@@ -12819,6 +12829,7 @@ components:
           description: Previously certified context, including its exact complete dictionary, forwarded unchanged on a protected turn. Requires Idempotency-Key. Only new material is analyzed.
         tool_pii_fields:
           type: object
+          maxProperties: 256
           description: Optional per-tool selection of declared optional fields for this turn only.
           additionalProperties:
             $ref: '#/components/schemas/ToolPIISelection'
@@ -12972,6 +12983,7 @@ components:
           items:
             type: string
             maxLength: 512
+            pattern: "^/(?:[^/~]|~[01])+(?:/(?:[^/~]|~[01])+)*$"
           description: Select optional output paths for this pending call only. Does not disable required paths and is not retained for later calls.
         is_error:
           type: boolean
