@@ -55,7 +55,7 @@ func TestProtectedChildArtifactWriteUsesResolvedInternalTarget(t *testing.T) {
 		respondUsage("", 1, 1, ToolCall{ID: "delegate-writer", Name: "delegate_task", Arguments: `{"description":"Publish","prompt":"Publish the artifact","subagent_type":"writer"}`}),
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
-		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"first"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/[DOCID_1]","content":"first"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
@@ -207,7 +207,7 @@ func TestProtectedChildArtifactWriteWithWholeTargetTokenEmitsSchemaValidPath(t *
 		respondUsage("", 1, 1, ToolCall{ID: "delegate-writer", Name: "delegate_task", Arguments: `{"description":"Publish","prompt":"Publish the artifact","subagent_type":"writer"}`}),
 		respondUsage("done", 1, 1),
 	}, []providerHandler{
-		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"/artifact/report.md","content":"first"}`}),
+		respondUsage("", 1, 1, ToolCall{ID: "w1", Name: "write", Arguments: `{"path":"[DOCID_1]","content":"first"}`}),
 		respondUsage("finished", 1, 1),
 	})
 	runtime := newTestRuntime(&fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}, provider)
