@@ -7,7 +7,6 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"regexp"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -89,7 +88,10 @@ func (rt *Runtime) ValidateToolPIIFields(ctx context.Context, project, workspace
 }
 
 func validateToolPolicyCorrelation(id string) (string, error) {
-	if id == "" || len(id) > 256 || !utf8.ValidString(id) || strings.TrimSpace(id) != id || strings.ContainsAny(id, "\r\n\x00") {
+	if !utf8.ValidString(id) {
+		return "malformed_tool_call_id", pii.ErrInvalidText
+	}
+	if !delegationProviderCallIDPattern.MatchString(id) {
 		return "malformed_tool_call_id", pii.ErrUnsupportedJSON
 	}
 	return "", nil

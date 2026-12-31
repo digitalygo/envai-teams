@@ -259,7 +259,9 @@ func TestParentLoopApprovedToolDurableHistoryProtectsSeparateCopy(t *testing.T) 
 	if err := runtime.SetApprovedBudgetMindProjectID(trustProjectA); err != nil {
 		t.Fatal(err)
 	}
-	runtime.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("get_counterparty_info", time.Hour)}})
+	def := clientToolDef("get_counterparty_info", time.Hour)
+	def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}, Output: clienttools.PIIFields{"/found": clienttools.PIIRequired}}
+	runtime.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{def}})
 	signer := &privacySigningCapture{}
 	broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
 

@@ -388,7 +388,9 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 				return AssistantMessage{}, rejection, err
 			}
 			call.ID = correlation
-			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
+			if client || isOfferedDelegationTool(call.Name, offeredTools) {
+				call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
+			}
 			if client && len(policy.Input) != 0 {
 				binding := call.piiBinding
 				binding.dispatch = original
