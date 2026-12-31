@@ -136,6 +136,11 @@ func (p *privacyStreamingProvider) ChatStream(ctx context.Context, model string,
 	rejection.durationMS = time.Since(protectionStart).Milliseconds()
 	result.Message = protectedMessage
 	if err == nil && filter != nil {
+		// Validate the full stream before emitting fragments, including split
+		// unknown/malformed placeholders. Never send provider text to PII.
+		if filter.validationErr == nil {
+			filter.validationErr = ValidateProviderText(p.turn, filter.joined())
+		}
 		if flushErr := filter.flush(); flushErr != nil {
 			if filter.validationErr != nil {
 				flushRejection := newPrivacyRejection(len(result.Message.ToolCalls))
@@ -219,6 +224,12 @@ func protectMessageContent(ctx context.Context, turn *pii.Turn, message Message)
 			if err := pii.ValidatePlaceholderReferences(message.Content, turn.Dictionary()); err != nil {
 				return "", "placeholder_conflict", err
 			}
+		}
+		return message.Content, "", nil
+	}
+	if message.providerText {
+		if err := ValidateProviderText(turn, message.Content); err != nil {
+			return "", displayContentRejectionDetail(message.Content), err
 		}
 		return message.Content, "", nil
 	}
@@ -347,7 +358,7 @@ func (p *privacyProvider) finishAssistantMessageDetailed(ctx context.Context, of
 
 func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.Turn, offeredApproved map[string]struct{}, offeredTools []Tool, message AssistantMessage) (AssistantMessage, privacyRejection, error) {
 	rejection := newPrivacyRejection(len(message.ToolCalls))
-	if err := validateAssistantDisplayText(message.Content); err != nil {
+	if err := ValidateProviderText(turn, message.Content); err != nil {
 		rejection.field = "content"
 		rejection.detail = displayContentRejectionDetail(message.Content)
 		return AssistantMessage{}, rejection, err
@@ -682,6 +693,19 @@ func decodeJSONToken(decoder *json.Decoder) (any, error) {
 	default:
 		return nil, pii.ErrUnsupportedJSON
 	}
+}
+
+// ValidateProviderText checks the response boundary without invoking the PII
+// analyzer or mutating the dictionary. It is not a substitute for protecting
+// new user input, raw tool fields, or extracted document contents.
+func ValidateProviderText(turn *pii.Turn, value string) error {
+	if err := validateAssistantDisplayText(value); err != nil {
+		return err
+	}
+	if turn != nil {
+		return pii.ValidateKnownPlaceholders(value, turn.Dictionary())
+	}
+	return nil
 }
 
 func protectText(ctx context.Context, turn *pii.Turn, value string) (string, error) {
@@ -1551,6 +1575,7 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 		providerField := textField || (event.Type == EventChatTitleUpdated && key == "title") ||
 			(event.Type == EventAgentDone && key == "summary") ||
 			(event.Type == EventAgentContextCompacted && key == "new_context") ||
+			(event.Type == EventAgentDelegated && (key == "title" || key == "task")) ||
 			(event.Type == EventAgentToolComplete && key == "result")
 		if (event.providerOutput && providerField) ||
 			(event.displayTextProvenance && foregroundPrivacyApproval(ctx, turn) && textField) {
@@ -1558,7 +1583,15 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 			if !ok {
 				return Event{}, pii.ErrUnsupportedJSON
 			}
-			if err := validateDisplayFragment(text); err != nil {
+			var err error
+			if event.Type == EventAgentTextDelta {
+				// The stream wrapper validates joined text and known references
+				// before releasing fragments; an individual fragment can split a token.
+				err = validateDisplayFragment(text)
+			} else {
+				err = ValidateProviderText(turn, text)
+			}
+			if err != nil {
 				return Event{}, err
 			}
 			result.Payload[key] = text

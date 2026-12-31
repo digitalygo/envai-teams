@@ -79,33 +79,34 @@ var (
 type TurnAdmissionFunc func(context.Context, CompletionRequest) (*completions.Claim, error)
 
 type CompletionRequest struct {
-	DetachedTasks   *DetachedHooks
-	ProtocolVersion int
-	InputID         string
-	ContextSnapshot []byte
-	DisplayInput    string
-	Attachments     []attachments.Manifest
-	PrepareTerminal func(Event) Event
-	Claim           *completions.Claim
-	ProjectID       string
-	APIKeyID        string
-	WorkspaceID     string
-	ChatID          string
-	TeamID          string
-	TurnSource      string
-	CompletionID    string
-	RequestedModel  string
-	ReasoningEffort string
-	ContextSummary  bool
-	ContextDigest   string
-	MaxOutputTokens int
-	ExactModel      bool
-	StrictModel     bool
-	InstanceID      string
-	Filesystem      fakesystem.Filesystem
-	Messages        []Message
-	HistoryAppend   func([]Message)
-	ContextChanged  func([]Message)
+	DetachedTasks         *DetachedHooks
+	ProtocolVersion       int
+	InputID               string
+	ContextSnapshot       []byte
+	DisplayInput          string
+	displayInputProtected bool // set only after protected preflight
+	Attachments           []attachments.Manifest
+	PrepareTerminal       func(Event) Event
+	Claim                 *completions.Claim
+	ProjectID             string
+	APIKeyID              string
+	WorkspaceID           string
+	ChatID                string
+	TeamID                string
+	TurnSource            string
+	CompletionID          string
+	RequestedModel        string
+	ReasoningEffort       string
+	ContextSummary        bool
+	ContextDigest         string
+	MaxOutputTokens       int
+	ExactModel            bool
+	StrictModel           bool
+	InstanceID            string
+	Filesystem            fakesystem.Filesystem
+	Messages              []Message
+	HistoryAppend         func([]Message)
+	ContextChanged        func([]Message)
 	// PromptTokensHint is the provider-reported prompt tokens of the last
 	// parent completion of the previous turn (0 for a fresh chat): the
 	// baseline of the compaction token estimate before this turn calls the
@@ -770,16 +771,18 @@ func (rt *Runtime) waitForTurnInput(st *turnState) error {
 		case w := <-st.inject:
 			st.bg.consume()
 			if st.req.PrivacyTurn != nil {
-				protected, err := protectText(st.ctx, st.req.PrivacyTurn, w)
-				if err != nil {
+				// Private inject channel receives only runtime-produced child
+				// outcomes (not external delivery requests).
+				if err := ValidateProviderText(st.req.PrivacyTurn, w); err != nil {
 					st.failPrivacy()
 					return PrivacyBoundaryError(err)
 				}
-				w = protected
 			}
 			st.appendHistory(Message{
-				Role:    "user",
-				Content: w + "\n\n" + BackgroundProcessDirective,
+				Role:             "user",
+				Content:          w + "\n\n" + BackgroundProcessDirective,
+				providerText:     true,
+				protectedHistory: st.req.PrivacyTurn != nil,
 			})
 			st.syncHistory()
 			return nil

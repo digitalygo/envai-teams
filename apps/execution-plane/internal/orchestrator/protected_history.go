@@ -6,3 +6,8 @@ func MarkProtectedHistory(messages []Message) {
 	}
 }
 func IsProtectedHistory(message Message) bool { return message.protectedHistory }
+
+// MarkProtectedDisplayInput records trusted chat preflight provenance.
+func MarkProtectedDisplayInput(req *CompletionRequest) {
+	req.displayInputProtected = true
+}

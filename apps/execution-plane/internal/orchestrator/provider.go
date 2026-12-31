@@ -31,6 +31,7 @@ type Message struct {
 	PIIPreparedTail       int  `json:"-"`
 	PIIPreparedToolResult bool `json:"-"` // Runtime-owned native metadata or an already-protected wiki read.
 	piiPrepared           bool
+	providerText          bool // Trusted runtime-produced model text; never serialized.
 	protectedHistory      bool
 	// Compact marks a system message that carries a compaction summary: it
 	// is persisted into chat_contexts as {role:"system", compact:true} and

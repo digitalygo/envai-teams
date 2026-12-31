@@ -880,7 +880,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				}
 				prepCtx = verified
 			}
-			if !c.preparePrivacyTurn(prepCtx, prepReq, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model) {
+			if !c.preparePrivacyTurn(prepCtx, prepReq, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model, options.providerDelivery) {
 				return pii.ErrClaim
 			}
 			return nil
@@ -927,11 +927,12 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 							if privacyTurn == nil {
 								return pii.ErrClaim
 							}
-							protected, err := orchestrator.ProtectMessage(turnCtx, privacyTurn, orchestrator.Message{Role: "assistant", Content: text})
-							if err != nil {
+							// Runtime provider events are already validated, and other
+							// event paths have passed through protectPrivacyEvent above.
+							// Do not analyze response text again for persisted history.
+							if err := orchestrator.ValidateProviderText(privacyTurn, text); err != nil {
 								return err
 							}
-							historyFinalText = protected.Content
 						}
 					}
 				}
@@ -1649,6 +1650,9 @@ func (c *Chat) applyCompacted(e orchestrator.Event, turnID string) {
 	if !c.runtimeContextSynced {
 		idx := lastUserMessageIndexLocked(c.history)
 		newHistory := []orchestrator.Message{{Role: "system", Content: compact, Compact: true}}
+		if c.privacyEnabled {
+			orchestrator.MarkProtectedHistory(newHistory)
+		}
 		if idx > 0 && idx < len(c.history) {
 			newHistory = append(newHistory, cloneMessages(c.history[idx:])...)
 		}

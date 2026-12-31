@@ -15,12 +15,13 @@ import (
 )
 
 type delegateArgs struct {
-	Description  string `json:"description"`
-	Prompt       string `json:"prompt"`
-	SubagentType string `json:"subagent_type"`
-	TaskID       string `json:"task_id"`
-	Background   bool   `json:"background"`
-	Scheduling   string `json:"scheduling,omitempty"`
+	Description    string `json:"description"`
+	Prompt         string `json:"prompt"`
+	SubagentType   string `json:"subagent_type"`
+	TaskID         string `json:"task_id"`
+	Background     bool   `json:"background"`
+	Scheduling     string `json:"scheduling,omitempty"`
+	providerPrompt bool
 }
 
 func parseDelegateArgs(raw string) (delegateArgs, error) {
@@ -134,7 +135,18 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered .
 				results[i] = toolResult{content: StructuredToolError("invalid_args", ErrInvalidArgsMessage), isError: true}
 				continue
 			}
-			if st.req.PrivacyTurn != nil {
+			if turn := st.req.PrivacyTurn; turn != nil {
+				a.providerPrompt = tc.piiArgumentsPrepared && tc.clientCorrelation.valid(turn, tc.ID)
+				if a.providerPrompt {
+					if err := ValidateProviderText(turn, a.Description); err != nil {
+						st.failPrivacy()
+						return nil, PrivacyBoundaryError(err)
+					}
+					if err := ValidateProviderText(turn, a.Prompt); err != nil {
+						st.failPrivacy()
+						return nil, PrivacyBoundaryError(err)
+					}
+				}
 				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
 				if err != nil {
 					st.failPrivacy()
@@ -146,7 +158,7 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered .
 					results[i] = foregroundOnlyDelegationResult()
 					continue
 				}
-				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt); ok {
+				if ok, text := st.updateActiveTask(a.TaskID, a.Prompt, a.providerPrompt); ok {
 					results[i] = toolResult{content: text, isError: false}
 					continue
 				}
@@ -401,7 +413,13 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	defer rt.unregisterChild(child.id)
 	defer cancel()
 
-	if err := st.emit(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+	emitDelegated := st.emit
+	if a.providerPrompt {
+		emitDelegated = func(t string, agent *AgentRef, payload map[string]any) error {
+			return st.emitDisplayTextWithProducer(st.ctx, t, agent, payload)
+		}
+	}
+	if err := emitDelegated(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"child_instance_id": childInstanceID(child),
 		"child_name":        member.Agent.Name,
 		"mode":              "foreground",
@@ -428,9 +446,8 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	if localDelegation {
 		out, taskErr = rt.executeLocalDelegationChild(childCtx, st, child, member, a)
 		if taskErr == nil && st.req.PrivacyTurn != nil && strings.TrimSpace(out) != "" {
-			out, taskErr = protectText(childCtx, st.req.PrivacyTurn, out)
-			if taskErr != nil {
-				taskErr = PrivacyBoundaryError(taskErr)
+			if err := ValidateProviderText(st.req.PrivacyTurn, out); err != nil {
+				taskErr = PrivacyBoundaryError(err)
 			}
 		}
 	} else {
@@ -504,7 +521,13 @@ func (rt *Runtime) startBackgroundDelegate(st *turnState, a delegateArgs) toolRe
 		return toolResult{content: StructuredToolError("task_rejected", "turn is no longer active"), isError: true}
 	}
 
-	if err := st.emit(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
+	emitDelegated := st.emit
+	if a.providerPrompt {
+		emitDelegated = func(t string, agent *AgentRef, payload map[string]any) error {
+			return st.emitDisplayTextWithProducer(st.ctx, t, agent, payload)
+		}
+	}
+	if err := emitDelegated(EventAgentDelegated, orchestratorRef(st.team, st.parentInstanceID), map[string]any{
 		"child_instance_id": childInstanceID(child),
 		"child_name":        member.Agent.Name,
 		"mode":              "background",
@@ -562,6 +585,7 @@ type childTask struct {
 	member          Member
 	derived         subagent.PermissionSet
 	prompt          string
+	providerPrompt  bool
 	st              *turnState
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -666,15 +690,16 @@ func (rt *Runtime) newChildTask(st *turnState, member Member, derived subagent.P
 		StartedAt:          time.Now().UTC(),
 	}
 	return &childTask{
-		id:          c.ID,
-		description: a.Description,
-		role:        role,
-		agent:       &AgentRef{InstanceID: c.InstanceID, Name: member.Agent.Name, Role: role, ParentID: st.parentInstanceID},
-		completion:  c,
-		member:      member,
-		derived:     derived,
-		prompt:      a.Prompt,
-		st:          st,
+		id:             c.ID,
+		description:    a.Description,
+		role:           role,
+		agent:          &AgentRef{InstanceID: c.InstanceID, Name: member.Agent.Name, Role: role, ParentID: st.parentInstanceID},
+		completion:     c,
+		member:         member,
+		derived:        derived,
+		prompt:         a.Prompt,
+		providerPrompt: a.providerPrompt,
+		st:             st,
 	}
 }
 
@@ -752,7 +777,7 @@ func (st *turnState) derivePermissions(member Member) subagent.PermissionSet {
 	return derived
 }
 
-func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
+func (st *turnState) updateActiveTask(taskID, prompt string, providerOrigin ...bool) (bool, string) {
 	if !ValidCompletionID(taskID) {
 		return false, ""
 	}
@@ -762,6 +787,17 @@ func (st *turnState) updateActiveTask(taskID, prompt string) (bool, string) {
 	}
 	if !ok || (child.st != st && (child.detached == nil || child.st.req.ProjectID != st.req.ProjectID || child.st.req.WorkspaceID != st.req.WorkspaceID || child.st.req.ChatID != st.req.ChatID)) {
 		return false, ""
+	}
+	if turn := child.st.req.PrivacyTurn; turn != nil {
+		var err error
+		if len(providerOrigin) > 0 && providerOrigin[0] {
+			err = ValidateProviderText(turn, prompt)
+		} else {
+			prompt, err = protectText(child.ctx, turn, prompt)
+		}
+		if err != nil {
+			return true, StructuredToolError("pii_protection_failed", "privacy protection failed")
+		}
 	}
 	if err := child.deliverUpdate(prompt); err != nil {
 		if errors.Is(err, errUpdateBufferFull) {

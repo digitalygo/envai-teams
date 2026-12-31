@@ -47,6 +47,7 @@ type deliveryRecord struct {
 
 type turnOptions struct {
 	clientOwnedContext   bool
+	providerDelivery     bool // internal task-backed provider output only
 	resumeAfterSeq       int64
 	prepared             *attachments.Prepared
 	initialEvent         *orchestrator.Event

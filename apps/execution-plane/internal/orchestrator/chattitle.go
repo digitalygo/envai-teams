@@ -290,7 +290,28 @@ func (rt *Runtime) ensureChatTitle(st *turnState) error {
 }
 
 func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, error) {
-	input := boundedChatTitleInput(turnDisplayInput(st))
+	fullInput := turnDisplayInput(st)
+	input := boundedChatTitleInput(fullInput)
+	protectedInput := st.req.displayInputProtected
+	if !protectedInput {
+		for i := len(st.req.Messages) - 1; i >= 0; i-- {
+			if st.req.Messages[i].Role == "user" {
+				protectedInput = st.req.Messages[i].protectedHistory && st.req.Messages[i].Content == fullInput
+				break
+			}
+		}
+	}
+	if protectedInput && st.req.PrivacyTurn != nil {
+		// Truncation must never split an existing placeholder token.
+		if len(input) < len(fullInput) {
+			if index := strings.LastIndex(input, "["); index > strings.LastIndex(input, "]") {
+				input = input[:index]
+			}
+		}
+		if err := ValidateProviderText(st.req.PrivacyTurn, input); err != nil {
+			return "", ProviderResponse{}, PrivacyBoundaryError(err)
+		}
+	}
 	if strings.TrimSpace(input) == "" {
 		return "", ProviderResponse{}, nil
 	}
@@ -303,7 +324,7 @@ func (rt *Runtime) generateChatTitle(st *turnState) (string, ProviderResponse, e
 	finishCost := usage.BeginCost(st.ctx)
 	res, err := st.provider.Chat(usage.WithPurpose(withoutForegroundPrivacyApproval(ctx), "title", st.team.Orchestrator.ID), st.model, []Message{
 		{Role: "system", Content: chatTitleSystemPrompt, piiPrepared: true},
-		{Role: "user", Content: input},
+		{Role: "user", Content: input, piiPrepared: protectedInput},
 	}, nil)
 	finishCost(providerCostObservation(res, err))
 	if err != nil {

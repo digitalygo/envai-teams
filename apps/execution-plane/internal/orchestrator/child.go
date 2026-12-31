@@ -91,6 +91,20 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		// keeps working with one-shot ephemeral Sprites, so a session-open
 		// failure never blocks the task.
 	}
+	// A parsed parent model proposal is already protected context. Direct
+	// internal/external callers have no provenance and still pass through PII.
+	if turn := child.st.req.PrivacyTurn; turn != nil {
+		var err error
+		if child.providerPrompt {
+			err = ValidateProviderText(turn, prompt)
+		} else {
+			prompt, err = protectText(ctx, turn, prompt)
+		}
+		if err != nil {
+			child.st.failPrivacy()
+			return "", PrivacyBoundaryError(err)
+		}
+	}
 	hasAttachments := false
 	childFiles := make([]Message, 0)
 	for _, message := range child.st.req.Messages {
@@ -99,7 +113,16 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 		if message.Attachment && len(message.Files) == 0 {
 			hasAttachments = true
-			prompt += "\n\nAttached source context:\n" + message.Content
+			attachment := message
+			if turn := child.st.req.PrivacyTurn; turn != nil {
+				var err error
+				attachment, err = ProtectMessage(ctx, turn, message)
+				if err != nil {
+					child.st.failPrivacy()
+					return "", PrivacyBoundaryError(err)
+				}
+			}
+			prompt += "\n\nAttached source context:\n" + attachment.Content
 		}
 		if len(message.Files) > 0 {
 			hasAttachments = true
@@ -124,7 +147,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 	history := []Message{
 		{Role: "system", Content: SubagentPrompt(member.Agent, member.Role, derived) + skillCatalogPrompt(derived.Allowed("read"), child.st.skillCatalog)},
-		{Role: "user", Content: prompt, Files: nativeFiles(childFiles)},
+		{Role: "user", Content: prompt, Files: nativeFiles(childFiles), providerText: child.st.req.PrivacyTurn != nil},
 	}
 
 	var childClientTools []clienttools.Definition
@@ -238,7 +261,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			content = streamed
 		}
 		assistantIndex := len(history)
-		history = append(history, Message{Role: "assistant", Content: content, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
+		history = append(history, Message{Role: "assistant", Content: content, providerText: true, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
 
 		if ups := child.drainUpdates(); len(ups) > 0 {
 			history = appendContextUpdateMessages(history, ups)
@@ -460,12 +483,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				return "", err
 			}
 			if child.st.req.PrivacyTurn != nil {
-				protected, err := protectText(ctx, child.st.req.PrivacyTurn, content)
-				if err != nil {
+				if err := ValidateProviderText(child.st.req.PrivacyTurn, content); err != nil {
 					child.st.failPrivacy()
 					return "", PrivacyBoundaryError(err)
 				}
-				content = protected
 			}
 			return content, nil
 		}
@@ -474,7 +495,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 
 func appendContextUpdateMessages(history []Message, ups []string) []Message {
 	for _, u := range ups {
-		history = append(history, Message{Role: "user", Content: ContextUpdateData(u)})
+		history = append(history, Message{Role: "user", Content: ContextUpdateData(u), providerText: true})
 	}
 	return history
 }

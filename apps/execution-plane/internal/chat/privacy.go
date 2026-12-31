@@ -39,10 +39,11 @@ func (c *Chat) preparePrivacyTurn(
 	strict bool,
 	exactModel bool,
 	model string,
+	providerDelivery ...bool,
 ) bool {
 	start := time.Now()
 	tracker := &privacyPreflightTracker{}
-	result := c.preparePrivacyTurnInternal(tracker, turnCtx, req, history, displayInput, manifest, dictionary, identity, claim, strict, exactModel, model)
+	result := c.preparePrivacyTurnInternal(tracker, turnCtx, req, history, displayInput, manifest, dictionary, identity, claim, strict, exactModel, model, len(providerDelivery) > 0 && providerDelivery[0])
 	c.logPrivacyPreflightDiagnostic(start, turnCtx, req, result, tracker.current())
 	return result
 }
@@ -93,6 +94,7 @@ func (c *Chat) preparePrivacyTurnInternal(
 	strict bool,
 	exactModel bool,
 	model string,
+	providerDelivery bool,
 ) bool {
 	service := c.manager.cfg.PIIService
 	var privacyTurn *pii.Turn
@@ -126,6 +128,17 @@ func (c *Chat) preparePrivacyTurnInternal(
 	if preflightErr == nil {
 		tracker.enter(privacyPreflightStepInitialReferences)
 		preflightErr = validateInitialPrivacyReferences(privacyTurn, history, displayInput, manifest)
+	}
+	if preflightErr == nil && providerDelivery {
+		// This flag is set only by trusted task-backed internal delivery.
+		// Never infer provider provenance from a user-controlled role/source.
+		if len(history) == 0 || len(manifest) != 0 || history[len(history)-1].Role != "user" || history[len(history)-1].Attachment || history[len(history)-1].Content != displayInput {
+			preflightErr = pii.ErrUnsupportedJSON
+		} else if err := orchestrator.ValidateProviderText(privacyTurn, displayInput); err != nil {
+			preflightErr = err
+		} else {
+			orchestrator.MarkProtectedHistory(history[len(history)-1:])
+		}
 	}
 	isOCR := attachments.HasOCRText(manifest)
 	hasDirect := attachments.HasDirectText(manifest)
@@ -266,6 +279,7 @@ func (c *Chat) preparePrivacyTurnInternal(
 	}
 	req.Messages = protectedHistory
 	req.DisplayInput = protectedDisplay
+	orchestrator.MarkProtectedDisplayInput(req)
 	req.Attachments = protectedManifest
 	req.ContextSnapshot = snapshot
 	return true

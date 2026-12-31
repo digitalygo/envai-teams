@@ -100,13 +100,11 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 	}
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
 	if st.req.PrivacyTurn != nil {
-		protected, err := ProtectMessage(st.ctx, st.req.PrivacyTurn, compactMsg)
-		if err != nil {
+		if err := ValidateProviderText(st.req.PrivacyTurn, compact); err != nil {
 			return PrivacyBoundaryError(err)
 		}
-		compactMsg = protected
 		compactMsg.protectedHistory = true
-		compact = compactMsg.Content
+		compactMsg.providerText = true
 	}
 	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
 	st.syncHistory()

@@ -17,8 +17,15 @@ var (
 )
 
 type SyntheticInput struct {
-	Content string
-	Event   *Event
+	Content   string
+	Event     *Event
+	protected bool
+}
+
+// MarkProtectedSyntheticInput is for authenticated internal callers after
+// ingress protection or provider-result validation. Never set from wire fields.
+func MarkProtectedSyntheticInput(input *SyntheticInput) {
+	input.protected = true
 }
 
 type DeliveryInbox struct {
@@ -172,14 +179,18 @@ func (st *turnState) appendDeliveryInputs(inputs []SyntheticInput) error {
 	for _, input := range inputs {
 		content := input.Content
 		if st.req.PrivacyTurn != nil {
-			protected, err := protectText(st.ctx, st.req.PrivacyTurn, content)
+			var err error
+			if input.protected {
+				err = ValidateProviderText(st.req.PrivacyTurn, content)
+			} else {
+				content, err = protectText(st.ctx, st.req.PrivacyTurn, content)
+			}
 			if err != nil {
 				st.failPrivacy()
 				return PrivacyBoundaryError(err)
 			}
-			content = protected
 		}
-		st.history = append(st.history, Message{Role: "user", Content: content})
+		st.history = append(st.history, Message{Role: "user", Content: content, protectedHistory: st.req.PrivacyTurn != nil})
 	}
 	if len(inputs) > 0 {
 		st.syncHistory()
