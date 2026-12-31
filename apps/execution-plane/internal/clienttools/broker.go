@@ -79,6 +79,8 @@ type pending struct {
 	policy   PIIPolicy
 	selected PIISelection
 	ctx      context.Context
+	protect  func(context.Context, string) (string, error)
+	validate func(string) error
 }
 
 type toolResult struct {
@@ -293,6 +295,8 @@ func (b *Broker) RequestWithResolution(ctx context.Context, def Definition, args
 	e.policy = def.PII
 	e.selected = def.PIISelected
 	e.ctx = ctx
+	e.protect = def.PIIProtect
+	e.validate = def.PIIValidate
 
 	signature := map[string]any{
 		"alg": "EdDSA",
@@ -358,7 +362,7 @@ func (b *Broker) Resolve(callID, output string, isError bool) error {
 	return b.ResolveWithPII(callID, output, isError, nil, nil)
 }
 
-func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []string, protect func(context.Context, string) (string, error)) error {
+func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []string, protect func(context.Context, string) (string, error), validate ...func(string) error) error {
 	b.mu.Lock()
 	e, ok := b.pending[callID]
 	if !ok {
@@ -383,6 +387,12 @@ func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []st
 		b.mu.Unlock()
 		return err
 	}
+	if e.protect != nil {
+		protect = e.protect
+	}
+	if e.validate != nil {
+		validate = []func(string) error{e.validate}
+	}
 	if protect == nil && len(fields) != 0 {
 		b.mu.Unlock()
 		return ErrInvalidPIIPolicy
@@ -406,7 +416,10 @@ func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []st
 	b.mu.Unlock()
 
 	var err error
-	if protect != nil {
+	if len(validate) > 0 && validate[0] != nil {
+		err = ValidatePIIReferences(output, validate[0])
+	}
+	if err == nil && protect != nil {
 		output, err = policy.Apply(output, selected, func(value string) (string, error) { return protect(ctx, value) })
 	}
 

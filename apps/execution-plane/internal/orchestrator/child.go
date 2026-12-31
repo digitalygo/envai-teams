@@ -503,7 +503,7 @@ func (rt *Runtime) executeChildClientTool(ctx context.Context, child *childTask,
 	emit := func(eventType string, payload map[string]any) error {
 		return child.st.emit(eventType, child.agent, payload)
 	}
-	def.PIISelected = tc.piiSelection()
+	def = bindClientToolPIIPolicy(def, tc, child.st.req.PrivacyTurn)
 	output, isError, resolved, err := child.st.clientTools.RequestWithResolution(ctx, def, json.RawMessage(tc.Arguments), emit)
 	if err != nil {
 		if ctx.Err() != nil {

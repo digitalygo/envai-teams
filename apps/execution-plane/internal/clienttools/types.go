@@ -1,6 +1,7 @@
 package clienttools
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -14,6 +15,8 @@ type Definition struct {
 	Timeout     time.Duration
 	PII         PIIPolicy
 	PIISelected PIISelection
+	PIIProtect  func(context.Context, string) (string, error)
+	PIIValidate func(string) error
 }
 
 // AuthorizedTool is the minimal input of Resolve: the tool name an agent is

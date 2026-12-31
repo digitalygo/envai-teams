@@ -153,3 +153,12 @@ func (c ToolCall) authorizedClientPIIDispatch(turn *pii.Turn) (ToolCall, error) 
 	c.Arguments = raw
 	return c, nil
 }
+
+func bindClientToolPIIPolicy(def clienttools.Definition, call ToolCall, turn *pii.Turn) clienttools.Definition {
+	def.PIISelected = call.piiSelection()
+	if turn != nil {
+		def.PIIProtect = func(ctx context.Context, value string) (string, error) { return protectText(ctx, turn, value) }
+		def.PIIValidate = func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }
+	}
+	return def
+}

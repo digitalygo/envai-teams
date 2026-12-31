@@ -274,7 +274,7 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 	if st.clientTools == nil {
 		return toolResult{content: StructuredToolError("client_tools_error", "client tools are not configured for this chat"), isError: true}
 	}
-	def.PIISelected = tc.piiSelection()
+	def = bindClientToolPIIPolicy(def, tc, st.req.PrivacyTurn)
 	output, isError, resolved, err := st.clientTools.RequestWithResolution(st.ctx, def, json.RawMessage(tc.Arguments), parentClientToolEmit(st))
 	if err != nil {
 		return toolResult{content: StructuredToolError("client_tools_error", sanitizeError(err)), isError: true}
