@@ -498,3 +498,40 @@ func TestIdleSyntheticDeliveryKeepsCertifiedChatProtected(t *testing.T) {
 		t.Fatal("idle public ingress escaped protected context")
 	}
 }
+
+func TestIdleSyntheticDeliveryCertifiedChatFailsClosedWhenPIIUnavailable(t *testing.T) {
+	analyzer := &toggleAnalyzer{}
+	manager, c, _, _ := newDetachedPrivacyChat(t, analyzer)
+	manager.rt.SetPIIService(manager.cfg.PIIService)
+	manager.rt.SetTurnAdmission(func(_ context.Context, req orchestrator.CompletionRequest) (*completions.Claim, error) {
+		return &completions.Claim{ProtocolVersion: 3, TurnID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, Token: "claim_idle_failure", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	c.mu.Lock()
+	c.turnInProgress = false
+	c.terminalDone = true
+	c.lastCertifiedTurn = "turn_origin"
+	c.resetPrivacyLocked()
+	c.mu.Unlock()
+	analyzer.setFail(true)
+	_, injected, err := c.DeliverSynthetic(ctx, "idle raw alice@example.test", DeliveryOptions{Source: "cron"})
+	if err != nil || injected {
+		t.Fatalf("idle delivery injected=%v err=%v", injected, err)
+	}
+	terminal := waitForEventType(t, c, orchestrator.EventTurnFailed)
+	if terminal.Payload["code"] != "pii_preflight_failed" {
+		t.Fatalf("unexpected failure code: %v", terminal.Payload["code"])
+	}
+	for _, event := range c.Replay(0) {
+		if event.Type == orchestrator.EventAgentStarted || event.Type == orchestrator.EventTurnCompleted {
+			t.Fatal("provider started despite unavailable required PII")
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, msg := range c.history {
+		if strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatal("raw idle input persisted on PII failure")
+		}
+	}
+}
