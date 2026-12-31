@@ -8,8 +8,8 @@ use App\Http\Requests\v1\ProjectTool\UpdateProjectToolRequest;
 use App\Http\Resources\v1\ProjectTool\ProjectToolResource;
 use App\Models\ProjectTool;
 use App\Services\ProjectToolPIIPolicy;
-use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 use Lorisleiva\Actions\Concerns\AsAction;
 
 final class UpdateProjectToolAction

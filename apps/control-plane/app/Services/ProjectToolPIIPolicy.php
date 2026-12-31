@@ -29,6 +29,7 @@ final class ProjectToolPIIPolicy
 
         return true;
     }
+
     public static function matchesInputSchema(array $policy, array $parameters): bool
     {
         foreach (array_keys($policy['input'] ?? []) as $path) {
