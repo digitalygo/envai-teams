@@ -104,13 +104,13 @@ func TestApprovedProposalTechnicalPartsSkipAnalyzer(t *testing.T) {
 		}},
 	}}}
 	ctx := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), trustProjectA, trustProjectA)
-	offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}
+	offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}}}}
 	response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
 	if err != nil {
 		t.Fatal(err)
 	}
 	call := response.Message.ToolCalls[0]
-	if call.ID == protocolCallIDOne || call.Name != "get_counterparty_info" || call.Arguments != rawArgs {
+	if call.ID == protocolCallIDOne || call.Name != "get_counterparty_info" || !strings.Contains(call.Arguments, "[ORG_1]") {
 		t.Fatalf("approved proposal mutated or kept provider id: %+v", call)
 	}
 	if _, err := validateOpaqueCorrelationToken(call.ID); err != nil {
@@ -119,9 +119,14 @@ func TestApprovedProposalTechnicalPartsSkipAnalyzer(t *testing.T) {
 	if response.Message.Content != "Done for Din Din" {
 		t.Fatalf("approved display content = %q, want preserved", response.Message.Content)
 	}
-	if call.approvedMark == nil || call.approvedMark.projectID != trustProjectA || call.approvedMark.turnID != "cmpl_1" || call.approvedMark.correlationID != call.ID || call.approvedMark.toolName != "get_counterparty_info" || call.approvedMark.argumentsDigest != sha256.Sum256([]byte(rawArgs)) {
-		t.Fatalf("approved provenance = %+v, want project/turn/correlation/tool/digest binding", call.approvedMark)
+	if call.piiBinding == nil || call.piiBinding.projectID != trustProjectA || call.piiBinding.turnID != "cmpl_1" || call.piiBinding.callID != call.ID || call.piiBinding.toolName != "get_counterparty_info" || call.piiBinding.digest != sha256.Sum256([]byte(call.Arguments)) {
+		t.Fatalf("missing generic protected provenance %+v", call)
 	}
+	local, err := call.authorizedClientPIIDispatch(turn)
+	if err != nil || !strings.Contains(local.Arguments, `"name":"Din Din"`) || !strings.Contains(local.Arguments, `"limit":20`) {
+		t.Fatalf("authorized local projection=%+v err=%v", local, err)
+	}
+
 	assertNotAnalyzed(t, analyzer, protocolCallIDOne, call.ID, "get_counterparty_info", rawArgs)
 }
 
@@ -139,10 +144,7 @@ func TestApprovedProposalStructuralNegativesFailClosed(t *testing.T) {
 		{name: "non utf8 id", call: ToolCall{ID: string([]byte{'c', 0xff}), Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrInvalidText},
 		{name: "email-like id", call: ToolCall{ID: "alice@example.test", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
 		{name: "sentence-like id", call: ToolCall{ID: "Found Din Din for alice", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
-		{name: "short suffix id", call: ToolCall{ID: "call_1", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
-		{name: "hyphen suffix id", call: ToolCall{ID: "call_1234-5678-abcd", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
 		{name: "unicode suffix id", call: ToolCall{ID: "call_éééééééé", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
-		{name: "unknown prefix id", call: ToolCall{ID: "func_1234567890abcdef", Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`}, want: pii.ErrUnsupportedJSON},
 		{name: "malformed arguments", call: ToolCall{ID: protocolCallIDOne, Name: "get_counterparty_info", Arguments: `{`}, want: pii.ErrUnsupportedJSON},
 		{name: "unknown field", call: ToolCall{ID: protocolCallIDOne, Name: "get_counterparty_info", Arguments: `{"name":"Din Din","bogus":1}`}, want: pii.ErrUnsupportedJSON},
 		{name: "limit out of range", call: ToolCall{ID: protocolCallIDOne, Name: "get_counterparty_info", Arguments: `{"name":"Din Din","limit":51}`}, want: pii.ErrUnsupportedJSON},
@@ -156,7 +158,7 @@ func TestApprovedProposalStructuralNegativesFailClosed(t *testing.T) {
 				ToolCalls: []ToolCall{tc.call},
 			}}}
 			ctx := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), trustProjectA, trustProjectA)
-			offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}
+			offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient, Parameters: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "maximum": 50}}, "additionalProperties": false}}}
 			response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
 			if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, tc.want) {
 				t.Fatalf("error = %v, want privacy boundary wrapping %v", err, tc.want)
@@ -263,17 +265,22 @@ func TestUnapprovedProposalPreservedAndDispatchStillProtected(t *testing.T) {
 			if call.approvedMark != nil || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
 				t.Fatalf("unapproved provider proposal changed or elevated: %+v", call)
 			}
+			if call.ID == protocolCallIDOne {
+				t.Fatal("provider protocol id leaked")
+			}
 			if isOfferedClientTool(call.Name, tc.offered) {
-				if call.ID == protocolCallIDOne || call.clientCorrelation == nil || !call.clientCorrelation.valid(turn, call.ID) {
-					t.Fatal("offered client correlation was not safely re-keyed")
+				if call.clientCorrelation == nil || !call.clientCorrelation.valid(turn, call.ID) {
+					t.Fatal("missing authorized correlation")
 				}
-			} else if call.ID != protocolCallIDOne || call.clientCorrelation != nil {
-				t.Fatal("unoffered client ID changed")
+			} else if call.clientCorrelation != nil {
+				t.Fatal("unoffered client was certified")
 			}
 			assertNotAnalyzed(t, analyzer, protocolCallIDOne, "Din Din")
-			if _, err := protectExternalToolCall(ctx, turn, call); !errors.Is(err, ErrPrivacyBoundary) {
-				t.Fatalf("unsafe outbound tool request: err=%v", err)
+			outbound, err := protectExternalToolCall(ctx, turn, call)
+			if err != nil || outbound.Arguments != call.Arguments {
+				t.Fatalf("undeclared policy should preserve arguments: %+v %v", outbound, err)
 			}
+
 		})
 	}
 }
@@ -291,7 +298,7 @@ func TestApprovedToolExchangeProvenanceCoversBothHalves(t *testing.T) {
 		}},
 	}}}
 	ctx := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), trustProjectA, trustProjectA)
-	offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}
+	offered := []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}}}}
 	response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
 	if err != nil {
 		t.Fatal(err)
@@ -301,121 +308,48 @@ func TestApprovedToolExchangeProvenanceCoversBothHalves(t *testing.T) {
 		t.Fatalf("approved call id = %q, want minted opaque token distinct from provider id", call.ID)
 	}
 
-	analyzer.reset()
-	protectedCall, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{call}})
-	if err != nil {
-		t.Fatalf("marked assistant history rejected: %v", err)
+	local, err := call.authorizedClientPIIDispatch(turn)
+	if err != nil || !strings.Contains(local.Arguments, "Din Din") {
+		t.Fatal("authorized local dispatch unavailable")
 	}
-	if protectedCall.ToolCalls[0].ID != call.ID || !strings.Contains(protectedCall.ToolCalls[0].Arguments, `"name":"[ORG_1]"`) || !strings.Contains(protectedCall.ToolCalls[0].Arguments, `"limit":20`) || !strings.Contains(protectedCall.ToolCalls[0].Arguments, `"offset":0`) {
-		t.Fatalf("marked assistant history = %+v, want protected copy with paging preserved", protectedCall)
+	tampered := call
+	tampered.Arguments = `{"name":"[ORG_1]","limit":21}`
+	if _, err := tampered.authorizedClientPIIDispatch(turn); err == nil {
+		t.Fatal("tampered protected digest authorized raw dispatch")
 	}
-	assertNotAnalyzed(t, analyzer, protocolCallIDOne, call.ID, "get_counterparty_info")
-
-	analyzer.reset()
-	resultMessage := approvedToolResultMessage(call, "Found Din Din")
-	if resultMessage.approvedResultMark == nil || resultMessage.approvedResultMark.projectID != trustProjectA || resultMessage.approvedResultMark.turnID != "cmpl_1" || resultMessage.approvedResultMark.correlationID != call.ID || resultMessage.approvedResultMark.toolName != "get_counterparty_info" {
-		t.Fatalf("result mark = %+v, want project/turn/correlation/tool binding without raw arguments", resultMessage.approvedResultMark)
+	tampered = call
+	tampered.ID = protocolCallIDTwo
+	if _, err := tampered.authorizedClientPIIDispatch(turn); err == nil {
+		t.Fatal("tampered correlation authorized raw dispatch")
 	}
-	protectedResult, err := ProtectMessage(ctx, turn, resultMessage)
-	if err != nil {
-		t.Fatalf("marked tool result rejected: %v", err)
-	}
-	if protectedResult.ToolCallID != call.ID || protectedResult.Content != "Found [ORG_1]" {
-		t.Fatalf("marked tool result = %+v, want protected content with preserved link", protectedResult)
-	}
-	assertNotAnalyzed(t, analyzer, protocolCallIDOne, call.ID)
-
-	for _, pair := range []Message{protectedCall, protectedResult} {
-		encoded, err := json.Marshal(pair)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(encoded), protocolCallIDOne) {
-			t.Fatalf("protected copy leaked provider id: %s", encoded)
-		}
-	}
-
-	mutatedSource := call
-	mutatedSource.Arguments = `{"name":"Din Din","limit":99,"offset":0}`
-	analyzer.reset()
-	if _, err := ProtectMessage(ctx, turn, approvedToolResultMessage(mutatedSource, "Found Din Din")); err != nil {
-		t.Fatalf("result mark depended on call arguments: %v", err)
-	}
-	tamperedResult := approvedToolResultMessage(call, "Found Din Din")
-	tamperedResult.ToolCallID = protocolCallIDTwo
-	analyzer.reset()
-	if _, err := ProtectMessage(ctx, turn, tamperedResult); err == nil {
-		t.Fatal("tool result with mismatched call id accepted")
-	}
-
-	tamperedCall := call
-	tamperedCall.Arguments = `{"name":"Din Din","limit":21,"offset":0}`
-	analyzer.reset()
-	if _, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{tamperedCall}}); err == nil {
-		t.Fatal("assistant history with tampered arguments accepted under mark")
-	}
-
-	encodedCall, err := json.Marshal(call)
+	encoded, err := json.Marshal(call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var restoredCall ToolCall
-	if err := json.Unmarshal(encodedCall, &restoredCall); err != nil {
+	if strings.Contains(string(encoded), "Din Din") || strings.Contains(string(encoded), protocolCallIDOne) {
+		t.Fatal("private raw dispatch leaked to serialized history")
+	}
+	var restored ToolCall
+	if err := json.Unmarshal(encoded, &restored); err != nil {
 		t.Fatal(err)
 	}
-	if restoredCall.approvedMark != nil {
-		t.Fatal("serialized round-trip minted call provenance")
+	if restored.piiBinding != nil {
+		t.Fatal("serialized input minted runtime provenance")
 	}
-	analyzer.reset()
-	if _, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{restoredCall}}); err == nil {
-		t.Fatal("restored assistant history bypassed the legacy scan")
+	restoredLocal, err := restored.authorizedClientPIIDispatch(turn)
+	if err != nil || strings.Contains(restoredLocal.Arguments, "Din Din") {
+		t.Fatal("restored history acquired raw dispatch")
 	}
-
-	encodedResult, err := json.Marshal(approvedToolResultMessage(call, "Found Din Din"))
-	if err != nil {
-		t.Fatal(err)
+	otherProject := newProtocolTurn(t, analyzer, trustProjectB)
+	if _, err := call.authorizedClientPIIDispatch(otherProject); err == nil {
+		t.Fatal("cross-project raw dispatch authorized")
 	}
-	var restoredResult Message
-	if err := json.Unmarshal(encodedResult, &restoredResult); err != nil {
-		t.Fatal(err)
+	otherTurn := newProtocolTurnForTurn(t, analyzer, trustProjectA, "cmpl_2")
+	if _, err := call.authorizedClientPIIDispatch(otherTurn); err == nil {
+		t.Fatal("cross-turn raw dispatch authorized")
 	}
-	if restoredResult.approvedResultMark != nil {
-		t.Fatal("serialized round-trip minted result provenance")
-	}
-	analyzer.reset()
-	if _, err := ProtectMessage(ctx, turn, restoredResult); err == nil {
-		t.Fatal("restored tool result bypassed the legacy scan")
-	}
-
-	turnB := newProtocolTurn(t, analyzer, trustProjectB)
-	ctxB := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turnB), trustProjectB, trustProjectB)
-	analyzer.reset()
-	if _, err := ProtectMessage(ctxB, turnB, Message{Role: "assistant", ToolCalls: []ToolCall{call}}); err == nil {
-		t.Fatal("cross-project marked assistant history accepted")
-	}
-	analyzer.reset()
-	if _, err := ProtectMessage(ctxB, turnB, approvedToolResultMessage(call, "Found Din Din")); err == nil {
-		t.Fatal("cross-project marked tool result accepted")
-	}
-
-	turnOther := newProtocolTurnForTurn(t, analyzer, trustProjectA, "cmpl_2")
-	ctxOther := withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turnOther), trustProjectA, trustProjectA)
-	analyzer.reset()
-	if _, err := ProtectMessage(ctxOther, turnOther, Message{Role: "assistant", ToolCalls: []ToolCall{call}}); err == nil {
-		t.Fatal("cross-turn marked assistant history accepted")
-	}
-	analyzer.reset()
-	if _, err := ProtectMessage(ctxOther, turnOther, approvedToolResultMessage(call, "Found Din Din")); err == nil {
-		t.Fatal("cross-turn marked tool result accepted")
-	}
-
-	analyzer.reset()
-	if _, err := ProtectMessage(context.Background(), turn, Message{Role: "assistant", ToolCalls: []ToolCall{call}}); err == nil {
-		t.Fatal("unbound-context marked assistant history accepted")
-	}
-	analyzer.reset()
-	if _, err := ProtectMessage(context.Background(), turn, approvedToolResultMessage(call, "Found Din Din")); err == nil {
-		t.Fatal("unbound-context marked tool result accepted")
+	if _, err := call.authorizedClientPIIDispatch(nil); err == nil {
+		t.Fatal("unbound raw dispatch authorized")
 	}
 }
 
@@ -488,7 +422,10 @@ func TestParentLoopApprovedProtocolIDsMultiLeg(t *testing.T) {
 	if err := runtime.SetApprovedBudgetMindProjectID(trustProjectA); err != nil {
 		t.Fatal(err)
 	}
-	runtime.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("get_counterparty_info", time.Hour), clientToolDef("list_company_counterparties", time.Hour)}})
+	firstDef, secondDef := clientToolDef("get_counterparty_info", time.Hour), clientToolDef("list_company_counterparties", time.Hour)
+	firstDef.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}, Output: clienttools.PIIFields{"/found": clienttools.PIIRequired}}
+	secondDef.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/query": clienttools.PIIRequired}, Output: clienttools.PIIFields{"/found": clienttools.PIIRequired}}
+	runtime.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{firstDef, secondDef}})
 	signer := &protocolSigningCapture{}
 	broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
 

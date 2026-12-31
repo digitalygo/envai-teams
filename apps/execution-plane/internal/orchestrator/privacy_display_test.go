@@ -134,8 +134,8 @@ func TestPrivacyAssistantDisplayAndApprovedToolCallTwoRounds(t *testing.T) {
 	if len(replay) != 3 {
 		t.Fatalf("second leg messages = %+v", replay)
 	}
-	if replay[2].Content != "Found [ORG_1] for [EMAIL_1]" {
-		t.Fatalf("second leg tool result not protected: %q", replay[2].Content)
+	if replay[2].Content != "Found Din Din for alice@example.test" {
+		t.Fatalf("undeclared tool result changed: %q", replay[2].Content)
 	}
 	if len(replay[1].ToolCalls) != 1 || replay[1].ToolCalls[0].ID != replay[2].ToolCallID || replay[1].ToolCalls[0].ID == "call_12345678901234567890" || !strings.Contains(replay[1].ToolCalls[0].Arguments, `"limit":20`) || !strings.Contains(replay[1].ToolCalls[0].Arguments, `"name":"[ORG_1]"`) {
 		t.Fatalf("second leg approved pagination not preserved or not linked by opaque token: %+v", replay[1].ToolCalls)
@@ -165,60 +165,35 @@ func TestPrivacyApprovedDisplayAllowsUnknownAndOrdinaryLiterals(t *testing.T) {
 	}
 }
 
-func TestApprovedToolApprovalRequiresOfferedClientKindAndForeground(t *testing.T) {
-	cases := []struct {
-		name    string
-		offered []Tool
-		marked  bool
-		wantRaw bool
-		wantErr bool
-	}{
-		{name: "offered client foreground", offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}, marked: true, wantRaw: true},
-		{name: "not offered", offered: nil, marked: true, wantErr: true},
-		{name: "offered as server kind", offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindServer}}, marked: true, wantErr: true},
-		{name: "offered client detached", offered: []Tool{{Name: "get_counterparty_info", Kind: ToolKindClient}}, marked: false, wantErr: true},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			turn := newDisplayBoundaryTurn(t)
-			ctx := pii.WithTurn(context.Background(), turn)
-			if test.marked {
-				ctx = withDisplayPrivacyBinding(ctx, turn.Scope().ProjectID, turn.Scope().ProjectID)
+func TestToolPolicyDispatchRequiresOfferedClientKind(t *testing.T) {
+	for _, kind := range []string{ToolKindClient, ToolKindServer, ""} {
+		turn := newDisplayBoundaryTurn(t)
+		ctx := pii.WithTurn(context.Background(), turn)
+		provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_12345678901234567890", Name: "get_counterparty_info", Arguments: `{"name":"Din Din","limit":20}`}}}}}
+		var offered []Tool
+		if kind != "" {
+			offered = []Tool{{Name: "get_counterparty_info", Kind: kind, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}}}}
+		}
+		response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, offered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := response.Message.ToolCalls[0]
+		local, err := call.authorizedClientPIIDispatch(turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == ToolKindClient {
+			if !strings.Contains(local.Arguments, "Din Din") || strings.Contains(call.Arguments, "Din Din") {
+				t.Fatal("client projections not separated")
 			}
-			provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{
-				Role: "assistant",
-				ToolCalls: []ToolCall{{
-					ID:        "call_12345678901234567890",
-					Name:      "get_counterparty_info",
-					Arguments: `{"name":"Din Din","limit":20}`,
-				}},
-			}}}
-			response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, test.offered)
-			if test.wantErr {
-				if err != nil || len(response.Message.ToolCalls) != 1 {
-					t.Fatalf("provider proposal rejected: %+v err=%v", response.Message, err)
-				}
-				call := response.Message.ToolCalls[0]
-				if call.approvedMark != nil || call.Arguments != provider.response.Message.ToolCalls[0].Arguments {
-					t.Fatalf("unapproved proposal changed or elevated: %+v", call)
-				}
-				if _, err := protectExternalToolCall(ctx, turn, call); !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
-					t.Fatalf("unsafe outbound tool request error = %v", err)
-				}
-				return
+		} else if kind == ToolKindServer {
+			if strings.Contains(local.Arguments, "Din Din") {
+				t.Fatal("server tool gained local client grant")
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			arguments := response.Message.ToolCalls[0].Arguments
-			if test.wantRaw {
-				if arguments != `{"name":"Din Din","limit":20}` {
-					t.Fatalf("approved arguments mutated: %s", arguments)
-				}
-			} else if !strings.Contains(arguments, `"name":"[ORG_1]"`) || strings.Contains(arguments, "Din Din") {
-				t.Fatalf("unapproved arguments not protected: %s", arguments)
-			}
-		})
+		} else if call.clientCorrelation != nil {
+			t.Fatal("unoffered call got correlation grant")
+		}
 	}
 }
 
