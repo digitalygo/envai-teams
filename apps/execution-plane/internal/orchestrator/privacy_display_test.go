@@ -142,14 +142,14 @@ func TestPrivacyAssistantDisplayAndApprovedToolCallTwoRounds(t *testing.T) {
 	}
 }
 
-func TestPrivacyApprovedDisplayAllowsUnknownAndOrdinaryLiterals(t *testing.T) {
+func TestPrivacyApprovedDisplayRejectsUnknownAndPreservesOrdinaryLiterals(t *testing.T) {
 	analyzer := &recordingDisplayAnalyzer{}
 	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	if _, err := turn.Text(context.Background(), "alice@example.test"); err != nil {
 		t.Fatal(err)
 	}
 	ctx := displayBoundaryContext(turn)
-	content := "Header [wide_header_1] for [EMAIL_999] known [EMAIL_1] tail [EMAIL_1 and [note]"
+	content := "Header [wide_header] known [EMAIL_1] and [note]"
 	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: content}}}
 	response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil)
 	if err != nil {
@@ -158,8 +158,15 @@ func TestPrivacyApprovedDisplayAllowsUnknownAndOrdinaryLiterals(t *testing.T) {
 	if response.Message.Content != content {
 		t.Fatalf("display content = %q, want unchanged literals with known placeholder kept masked", response.Message.Content)
 	}
+	for _, invalid := range []string{"unknown [EMAIL_999]", "malformed [EMAIL_1", "unknown category [FOO_2]", "unknown numeric bracket [wide_header_1]"} {
+		provider.response.Message.Content = invalid
+		res, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil)
+		if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) || res.Message.Content != "" {
+			t.Fatalf("invalid placeholder display not rejected: %v", err)
+		}
+	}
 	for _, analyzed := range analyzer.analyzedTexts() {
-		if strings.Contains(analyzed, "[wide_header_1]") || strings.Contains(analyzed, "[EMAIL_999]") {
+		if strings.Contains(analyzed, "[wide_header]") || strings.Contains(analyzed, "[EMAIL_999]") || strings.Contains(analyzed, "malformed [EMAIL_1") || strings.Contains(analyzed, "[FOO_2]") {
 			t.Fatalf("analyzer called on display text %q, want no new analyzer calls on display", analyzed)
 		}
 	}
@@ -477,7 +484,7 @@ func (p *displayFragmentProvider) ChatStream(_ context.Context, _ string, _ []Me
 	return p.response, nil
 }
 
-func TestPrivacyStreamingWrapperPublishesFragmentedUnknownPlaceholder(t *testing.T) {
+func TestPrivacyStreamingWrapperRejectsFragmentedUnknownPlaceholder(t *testing.T) {
 	turn := newDisplayBoundaryTurn(t)
 	ctx := displayBoundaryContext(turn)
 	provider := &displayFragmentProvider{
@@ -489,14 +496,21 @@ func TestPrivacyStreamingWrapperPublishesFragmentedUnknownPlaceholder(t *testing
 		emitted = append(emitted, delta)
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("error = %v, want nil", err)
+	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("error = %v, want placeholder rejection", err)
 	}
-	if strings.Join(emitted, "") != "Contact [EMAIL_9] end" {
-		t.Fatalf("emitted = %q, want unchanged literal published after complete validation", emitted)
+	if len(emitted) != 0 {
+		t.Fatal("unknown fragmented token was published")
 	}
-	if response.Message.Content != "Contact [EMAIL_9] end" || response.PromptTokens != 3 || response.CompletionTokens != 2 || !response.CostPresent {
-		t.Fatalf("response = %+v, want unchanged message with usage retained", response)
+	if response.Message.Content != "" || response.PromptTokens != 3 || response.CompletionTokens != 2 || !response.CostPresent {
+		t.Fatalf("response = %+v, want rejected message with usage retained", response)
+	}
+	// The stream is independently checked even if the final response differs.
+	emitted = nil
+	provider.response.Message.Content = "safe final"
+	response, err = wrapPrivacyProvider(provider, turn).(StreamingProvider).ChatStream(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil, func(delta string) error { emitted = append(emitted, delta); return nil })
+	if !errors.Is(err, pii.ErrPlaceholder) || len(emitted) != 0 || response.Message.Content != "" {
+		t.Fatal("stream with invalid token escaped despite safe final")
 	}
 }
 
@@ -528,21 +542,13 @@ func TestProtectEventAssistantTextDisplayValidation(t *testing.T) {
 	}
 	unknown := NewEvent(EventAgentTextDone, nil, map[string]any{"text": "Contact [EMAIL_9]"})
 	unknown.displayTextProvenance = true
-	unknownProtected, err := ProtectEvent(ctx, turn, unknown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unknownProtected.Payload["text"] != "Contact [EMAIL_9]" {
-		t.Fatalf("unknown placeholder event text = %+v, want unchanged literal", unknownProtected.Payload)
+	if _, err := ProtectEvent(ctx, turn, unknown); !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("unknown placeholder event was not rejected: %v", err)
 	}
 	broken := NewEvent(EventAgentTextDone, nil, map[string]any{"text": "tail [EMAIL_1"})
 	broken.displayTextProvenance = true
-	brokenProtected, err := ProtectEvent(ctx, turn, broken)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if brokenProtected.Payload["text"] != "tail [EMAIL_1" {
-		t.Fatalf("broken placeholder event text = %+v, want unchanged literal", brokenProtected.Payload)
+	if _, err := ProtectEvent(ctx, turn, broken); !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("broken placeholder event was not rejected: %v", err)
 	}
 	wideHeader := NewEvent(EventAgentTextDelta, nil, map[string]any{"delta": "title [wide_header_1]"})
 	wideHeader.displayTextProvenance = true

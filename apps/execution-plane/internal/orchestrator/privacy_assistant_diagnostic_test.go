@@ -262,14 +262,14 @@ func TestAssistantResponseProtectionDiagnosticWrapper(t *testing.T) {
 	provider.response = usageResponse(AssistantMessage{Role: "assistant", Content: "contact [EMAIL_2]"})
 	callsBefore := provider.calls
 	response, err = protected.Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, nil)
-	if err != nil || response.Message.Content != "contact [EMAIL_2]" {
-		t.Fatalf("provider display = %q, err=%v; want unchanged placeholder literal", response.Message.Content, err)
+	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) || response.Message.Content != "" {
+		t.Fatalf("provider display = %q, err=%v; want unknown placeholder rejected", response.Message.Content, err)
 	}
 	if provider.calls != callsBefore+1 {
 		t.Fatalf("provider calls = %d, want %d", provider.calls, callsBefore+1)
 	}
 	assertUsageRetained(response)
-	assertNoAssistantDiagnostic(t, buffer)
+	assertAssistantDiagnostic(t, buffer, "placeholder_conflict", "contact [EMAIL_2]")
 	buffer.Reset()
 
 	provider.response = usageResponse(AssistantMessage{Role: "assistant", Content: string([]byte{0xff, 0xfe})})

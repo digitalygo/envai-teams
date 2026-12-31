@@ -206,7 +206,7 @@ func newPrivacyRuntimeTurn(t *testing.T, analyzer pii.Analyzer, chatID, turnID s
 	return service, turn
 }
 
-func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
+func TestAnonymizedStreamingHistoryUsesUnchangedProviderResponse(t *testing.T) {
 	analyzer := &privacyRecordingAnalyzer{}
 	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	provider := &privacyStreamingHistoryProvider{}
@@ -238,7 +238,7 @@ func TestAnonymizedStreamingHistoryUsesProtectedFinalResponse(t *testing.T) {
 			parentToolOutput = message.Content
 		}
 	}
-	if parentToolOutput == "" || strings.Contains(parentToolOutput, "alice@example.test") || !strings.Contains(parentToolOutput, "[EMAIL_1]") || analyzer.rawEmailInputs != 1 {
+	if parentToolOutput == "" || !strings.Contains(parentToolOutput, "Contact alice@example.test") || analyzer.rawEmailInputs != 0 {
 		t.Fatalf("parent continuation history=%q raw analyzer inputs=%d", parentToolOutput, analyzer.rawEmailInputs)
 	}
 }
@@ -351,10 +351,10 @@ func TestPrivacyStreamingProviderFailsClosedOnInputAndOutputErrors(t *testing.T)
 	inner.err = nil
 	inner.response = ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "[EMAIL_9]"}, PromptTokens: 11, CompletionTokens: 7, CostUSD: 0.42, CostPresent: true, RequestID: "request_1", InvocationID: "invocation_1"}
 	response, err := provider.ChatStream(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "user", Content: "safe"}}, nil, func(string) error { return nil })
-	if err != nil {
-		t.Fatalf("literal response placeholder error=%v", err)
+	if !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("unknown response placeholder error=%v", err)
 	}
-	if response.PromptTokens != 11 || response.CompletionTokens != 7 || response.CostUSD != 0.42 || !response.CostPresent || response.RequestID != "request_1" || response.InvocationID != "invocation_1" || response.Message.Content != "[EMAIL_9]" {
+	if response.PromptTokens != 11 || response.CompletionTokens != 7 || response.CostUSD != 0.42 || !response.CostPresent || response.RequestID != "request_1" || response.InvocationID != "invocation_1" || response.Message.Content != "" {
 		t.Fatalf("privacy failure discarded metadata or retained unprotected content: %+v", response)
 	}
 }

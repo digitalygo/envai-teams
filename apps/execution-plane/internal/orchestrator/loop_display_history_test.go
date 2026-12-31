@@ -43,10 +43,11 @@ func admitDuringProvider(t *testing.T, inbox *DeliveryInbox, content string, res
 	}
 }
 
-func TestParentLoopHistoryProtectedOnlyOnProviderSend(t *testing.T) {
+func TestParentLoopHistoryRetainsProviderResponseAndProtectsNewDelivery(t *testing.T) {
 	t.Parallel()
 
-	_, turn := newPrivacyRuntimeTurn(t, &recordingDisplayAnalyzer{}, "cht_1", "cmpl_1")
+	analyzer := &recordingDisplayAnalyzer{}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	inbox := NewDeliveryInbox(1)
 	provider := newFakeProvider([]providerHandler{
 		admitDuringProvider(t, inbox, "follow up alice@example.test", ProviderResponse{
@@ -116,17 +117,40 @@ func TestParentLoopHistoryProtectedOnlyOnProviderSend(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("parent calls = %d, want 2", len(calls))
 	}
+	var sawResponse, sawDelivery bool
 	for _, msg := range calls[1].messages {
-		if strings.Contains(msg.Content, "alice@example.test") || strings.Contains(msg.Content, "Din Din") {
-			t.Fatalf("second provider leg leaked display text: %+v", calls[1].messages)
+		if msg.Role == "assistant" && msg.Content == "Contact alice@example.test about Din Din" {
+			sawResponse = true
 		}
+		if msg.Role == "user" && msg.Content == "follow up [EMAIL_1]" {
+			sawDelivery = true
+		}
+		if msg.Role == "user" && strings.Contains(msg.Content, "alice@example.test") {
+			t.Fatal("raw external delivery reached provider")
+		}
+	}
+	if !sawResponse || !sawDelivery {
+		t.Fatal("provider response or new protected delivery missing")
+	}
+	ingressCalls := 0
+	for _, text := range analyzer.analyzedTexts() {
+		if strings.Contains(text, "Contact alice@example.test about Din Din") || strings.Contains(text, "Second answer for Din Din") {
+			t.Fatal("provider output sent to analyzer")
+		}
+		if text == "follow up alice@example.test" {
+			ingressCalls++
+		}
+	}
+	if ingressCalls != 1 {
+		t.Fatalf("external delivery analyzed %d times", ingressCalls)
 	}
 }
 
-func TestParentLoopBlocksResendWhenAnalyzerUnavailable(t *testing.T) {
+func TestParentLoopNeverAnalyzesProviderTextWhenAnalyzerWouldFail(t *testing.T) {
 	t.Parallel()
 
-	_, turn := newPrivacyRuntimeTurn(t, &recordingDisplayAnalyzer{failMarker: "boom@example.test"}, "cht_1", "cmpl_1")
+	analyzer := &recordingDisplayAnalyzer{failMarker: "boom@example.test"}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
 	inbox := NewDeliveryInbox(1)
 	provider := newFakeProvider([]providerHandler{
 		admitDuringProvider(t, inbox, "follow up", ProviderResponse{
@@ -153,7 +177,7 @@ func TestParentLoopBlocksResendWhenAnalyzerUnavailable(t *testing.T) {
 	}
 	var events EventBuffer
 	completion, err := runtime.ExecuteTurn(context.Background(), request, &events)
-	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
+	if err != nil || completion.Status != StatusSucceeded {
 		t.Fatalf("completion=%+v error=%v", completion, err)
 	}
 	if len(snapshots) == 0 {
@@ -170,10 +194,15 @@ func TestParentLoopBlocksResendWhenAnalyzerUnavailable(t *testing.T) {
 		}
 	}
 	if !foundDisplay {
-		t.Fatalf("display deltas = %+v, want valid display preserved despite history omission", eventsOfType(events.Events(), EventAgentTextDelta))
+		t.Fatalf("display deltas = %+v, want valid display unchanged", eventsOfType(events.Events(), EventAgentTextDelta))
 	}
-	if len(provider.ParentCalls()) != 1 {
-		t.Fatalf("unsafe history made it to the provider: %d calls", len(provider.ParentCalls()))
+	if len(provider.ParentCalls()) != 2 {
+		t.Fatal("provider output caused continuation failure")
+	}
+	for _, text := range analyzer.analyzedTexts() {
+		if strings.Contains(text, "boom@example.test") {
+			t.Fatal("provider output sent to analyzer")
+		}
 	}
 }
 
@@ -211,24 +240,16 @@ func TestParentLoopBlocksResendWithUnknownPlaceholder(t *testing.T) {
 	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
 		t.Fatalf("completion=%+v error=%v", completion, err)
 	}
-	if len(snapshots) == 0 {
-		t.Fatal("ContextChanged never synced the delivery-arrival history")
+	if len(snapshots) != 0 {
+		t.Fatal("invalid provider text reached durable history")
 	}
-	last := snapshots[len(snapshots)-1]
-	if len(last) < 2 || last[len(last)-2].Role != "assistant" || last[len(last)-2].Content != displayContent {
-		t.Fatalf("local history lost the provider output: %+v", last)
-	}
-	foundDisplay := false
 	for _, delta := range eventsOfType(events.Events(), EventAgentTextDelta) {
 		if delta.Payload["delta"] == displayContent {
-			foundDisplay = true
+			t.Fatal("invalid provider text was displayed")
 		}
 	}
-	if !foundDisplay {
-		t.Fatalf("display deltas = %+v, want display literals preserved for authorized audience", eventsOfType(events.Events(), EventAgentTextDelta))
-	}
 	if len(provider.ParentCalls()) != 1 {
-		t.Fatalf("unsafe history made it to the provider: %d calls", len(provider.ParentCalls()))
+		t.Fatal("invalid provider response continued")
 	}
 }
 

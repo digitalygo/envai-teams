@@ -432,7 +432,7 @@ func TestRuntimeAcceptTurnSelectsProtectedInputAdmission(t *testing.T) {
 	}
 }
 
-func TestSubagentProviderReceivesOnlyProtectedMessages(t *testing.T) {
+func TestSubagentProviderReceivesProtectedIngressAndUnchangedModelOutput(t *testing.T) {
 	server := privacyHTTPServer(t)
 	defer server.Close()
 	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
@@ -454,7 +454,7 @@ func TestSubagentProviderReceivesOnlyProtectedMessages(t *testing.T) {
 	resolver := &fakeResolver{team: testTeam(PermissionSet{"read": true}, member("researcher", PermissionSet{"read": true})), defaults: map[string]string{RoleOrchestrator: "model", RoleSubagent: "model"}}
 	runtime := newTestRuntime(resolver, provider)
 	runtime.SetPIIService(service)
-	request := testRequest("cht_1", testUser("check"))
+	request := testRequest("cht_1", testUser("check alice@example.test"))
 	request.CompletionID = "cmpl_1"
 	request.Anonymize = true
 	request.PrivacyTurn = turn
@@ -463,15 +463,23 @@ func TestSubagentProviderReceivesOnlyProtectedMessages(t *testing.T) {
 	if err != nil || completion.Status != StatusSucceeded {
 		t.Fatalf("completion=%+v error=%v", completion, err)
 	}
-	for index, call := range provider.Calls() {
-		for _, message := range call.messages {
-			if strings.Contains(message.Content, "alice@example.test") {
-				t.Fatalf("provider call %d received raw text: %+v", index, message)
-			}
+	if len(provider.ParentCalls()) != 2 || len(provider.ChildCalls()) != 1 {
+		t.Fatal("provider call count changed")
+	}
+	if strings.Contains(provider.ParentCalls()[0].messages[1].Content, "alice@example.test") || !strings.Contains(provider.ParentCalls()[0].messages[1].Content, "[EMAIL_1]") {
+		t.Fatal("raw user input crossed provider boundary")
+	}
+	if provider.ChildCalls()[0].messages[1].Content != "Look up alice@example.test" {
+		t.Fatal("model-authored child prompt changed")
+	}
+	found := false
+	for _, message := range provider.ParentCalls()[1].messages {
+		if message.Role == "tool" && strings.Contains(message.Content, "Found alice@example.test") {
+			found = true
 		}
 	}
-	if len(provider.ChildCalls()) != 1 || !strings.Contains(provider.ChildCalls()[0].messages[1].Content, "[EMAIL_1]") {
-		t.Fatalf("child provider calls=%+v", provider.ChildCalls())
+	if !found {
+		t.Fatal("model-authored child output changed")
 	}
 }
 
@@ -530,8 +538,11 @@ func TestDelegateResolvesOnlyMaskedSubagentTypeLocally(t *testing.T) {
 	}
 	for _, call := range provider.ChildCalls() {
 		for _, message := range call.messages {
-			if strings.Contains(message.Content, "Alice Researcher") {
-				t.Fatalf("child provider received raw member text: %+v", message)
+			if message.Role == "user" && message.Content != "Check Alice Researcher" {
+				t.Fatal("model-authored prompt was reanalyzed")
+			}
+			if message.Role == "system" && strings.Contains(message.Content, "Alice Researcher") {
+				t.Fatal("unprotected system input")
 			}
 		}
 	}

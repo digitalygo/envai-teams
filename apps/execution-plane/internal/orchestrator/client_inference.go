@@ -111,6 +111,9 @@ func (st *turnState) planChildProvider() StreamingProvider {
 
 func (st *turnState) rootProvider() Provider {
 	if st.isPlanTurn() {
+		if st.req.PrivacyTurn != nil {
+			return wrapPrivacyProvider(st.req.ClientInference.Provider, st.req.PrivacyTurn)
+		}
 		return st.req.ClientInference.Provider
 	}
 	return st.provider

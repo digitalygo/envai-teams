@@ -195,7 +195,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		history = dedupToolHistory(history, maxDedupToolResults)
 		history = purgeOldToolErrors(history, minErrorPurgeFollow)
 		if ups := child.drainUpdates(); len(ups) > 0 {
-			history = appendContextUpdateMessages(history, ups)
+			history = appendContextUpdateMessages(history, ups, child.st.req.PrivacyTurn != nil)
 		}
 
 		if iter >= maxChildIterations {
@@ -225,6 +225,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		provider := child.st.provider
 		if child.clientProvider != nil {
 			provider = child.clientProvider
+			if child.st.req.PrivacyTurn != nil {
+				provider = wrapPrivacyProvider(provider, child.st.req.PrivacyTurn)
+			}
 		}
 		finishCost := usage.BeginCost(ctx)
 		if sp, ok := provider.(StreamingProvider); ok {
@@ -261,10 +264,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			content = streamed
 		}
 		assistantIndex := len(history)
-		history = append(history, Message{Role: "assistant", Content: content, providerText: true, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
+		history = append(history, Message{Role: "assistant", Content: content, providerText: child.st.req.PrivacyTurn != nil, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)})
 
 		if ups := child.drainUpdates(); len(ups) > 0 {
-			history = appendContextUpdateMessages(history, ups)
+			history = appendContextUpdateMessages(history, ups, child.st.req.PrivacyTurn != nil)
 			continue
 		}
 
@@ -493,9 +496,9 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 }
 
-func appendContextUpdateMessages(history []Message, ups []string) []Message {
+func appendContextUpdateMessages(history []Message, ups []string, protected ...bool) []Message {
 	for _, u := range ups {
-		history = append(history, Message{Role: "user", Content: ContextUpdateData(u), providerText: true})
+		history = append(history, Message{Role: "user", Content: ContextUpdateData(u), providerText: len(protected) > 0 && protected[0]})
 	}
 	return history
 }

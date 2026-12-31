@@ -781,7 +781,7 @@ func (rt *Runtime) waitForTurnInput(st *turnState) error {
 			st.appendHistory(Message{
 				Role:             "user",
 				Content:          w + "\n\n" + BackgroundProcessDirective,
-				providerText:     true,
+				providerText:     st.req.PrivacyTurn != nil,
 				protectedHistory: st.req.PrivacyTurn != nil,
 			})
 			st.syncHistory()

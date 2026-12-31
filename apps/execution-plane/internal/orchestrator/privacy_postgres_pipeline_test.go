@@ -828,7 +828,7 @@ func (s *protectedSnapshotWriteFixture) Upsert(ctx context.Context, project, wor
 func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *testing.T) {
 	fixture := newPipelineFixture(t)
 	ctx := context.Background()
-	provider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "Reply for Alice Researcher"}, PromptTokens: 5, CompletionTokens: 3, Model: "model_test"}}
+	provider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "MODEL_REPLY_SENTINEL Reply for Alice Researcher"}, PromptTokens: 5, CompletionTokens: 3, Model: "model_test"}}
 	store := &protectedSnapshotWriteFixture{ContextStore: chatcontext.NewStore(fixture.pool), blocked: true}
 	create := func() *chat.Manager {
 		runtime := orchestrator.NewRuntime(fixture.resolver, provider, subagent.Config{SubagentDepth: 1})
@@ -862,6 +862,17 @@ func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *tes
 	}
 	if len(snapshot.Messages) < 2 || len(snapshot.Dictionary) == 0 || snapshot.SourceSeq != terminal.Seq {
 		t.Fatal("incomplete protected context")
+	}
+	fixture.analyzer.mu.Lock()
+	initialAnalyzed := append([]string(nil), fixture.analyzer.texts...)
+	fixture.analyzer.mu.Unlock()
+	for _, text := range initialAnalyzed {
+		if strings.Contains(text, "MODEL_REPLY_SENTINEL") {
+			t.Fatal("provider response analyzed during first turn")
+		}
+	}
+	if snapshot.Messages[len(snapshot.Messages)-1].Content != "MODEL_REPLY_SENTINEL Reply for Alice Researcher" {
+		t.Fatal("provider response changed before certification")
 	}
 	raw, err := json.Marshal(snapshot)
 	if err != nil || strings.Contains(string(raw), "OLD_SENTINEL Alice Researcher") {
@@ -922,11 +933,11 @@ func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *tes
 	analyzed := append([]string(nil), fixture.analyzer.texts...)
 	fixture.analyzer.mu.Unlock()
 	for _, text := range analyzed {
-		if strings.Contains(text, "OLD_SENTINEL") {
+		if strings.Contains(text, "OLD_SENTINEL") || strings.Contains(text, "MODEL_REPLY_SENTINEL") {
 			t.Fatalf("reanalyzed certified history")
 		}
 	}
-	if !pipelineCapturedContains(provider.captured(), "OLD_SENTINEL [FULLNAME_1]") || !pipelineCapturedContains(provider.captured(), "NEW_SENTINEL [FULLNAME_2]") {
+	if !pipelineCapturedContains(provider.captured(), "OLD_SENTINEL [FULLNAME_1]") || !pipelineCapturedContains(provider.captured(), "NEW_SENTINEL [FULLNAME_2]") || !pipelineCapturedContains(provider.captured(), "MODEL_REPLY_SENTINEL Reply for Alice Researcher") {
 		t.Fatal("provider did not receive complete protected context")
 	}
 	next, err := current.ProtectedContextSnapshot(ctx, turnID)

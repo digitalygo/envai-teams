@@ -320,3 +320,38 @@ func testCtx(t *testing.T) context.Context {
 func buf0() *EventBuffer {
 	return &EventBuffer{}
 }
+
+// A generated compaction summary is model output, not fresh user data. The
+// analyzer would fail if either prior provider text or the summary were sent.
+func TestProtectedCompactionNeverAnalyzesProviderText(t *testing.T) {
+	analyzer := &recordingDisplayAnalyzer{failMarker: "MODEL_"}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
+	old := "MODEL_OLD provider response alice@example.test " + strings.Repeat("x ", 60)
+	summary := "MODEL_SUMMARY alice@example.test"
+	rt, provider, events := newCompactRuntime(t, 180, 0.1, respondUsage(summary, 2, 1))
+	req := testRequest("cht_1", Message{Role: "user", Content: "Prior user alice@example.test " + strings.Repeat("y ", 60)}, Message{Role: "assistant", Content: old, providerText: true}, Message{Role: "user", Content: "Continue"})
+	req.ProjectID, req.CompletionID, req.Anonymize, req.PrivacyTurn = trustProjectA, "cmpl_1", true, turn
+	var synced []Message
+	req.ContextChanged = func(history []Message) { synced = cloneMessages(history) }
+	result, err := rt.ExecuteTurn(testCtx(t), req, events)
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("compaction failed: %v / %s", err, result.Status)
+	}
+	compacted := eventsOfType(events.Events(), EventAgentContextCompacted)
+	if len(compacted) != 1 || compacted[0].Payload["new_context"] != summary || len(synced) < 1 || synced[0].Content != summary || !synced[0].protectedHistory {
+		t.Fatal("model summary changed or missing protected provenance")
+	}
+	calls := provider.ParentCalls()
+	if len(calls) != 1 || len(calls[0].messages) != 3 || calls[0].messages[1].Content != summary {
+		t.Fatal("model summary changed before next inference")
+	}
+	compactCalls := provider.ChildCalls()
+	if len(compactCalls) != 1 || !strings.Contains(compactCalls[0].messages[1].Content, old) || !strings.Contains(compactCalls[0].messages[1].Content, "Prior user [EMAIL_1]") {
+		t.Fatal("compaction failed to preserve prior model output and anonymize old raw ingress")
+	}
+	for _, text := range analyzer.analyzedTexts() {
+		if strings.Contains(text, "MODEL_") {
+			t.Fatal("provider text analyzed")
+		}
+	}
+}

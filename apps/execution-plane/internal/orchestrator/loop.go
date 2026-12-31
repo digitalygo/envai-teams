@@ -283,7 +283,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if len(res.Message.ToolCalls) == 0 && strings.TrimSpace(res.Message.Content) != "" {
 				content += "\n\n" + res.Message.Content
 			}
-			st.history = append(st.history, Message{Role: "assistant", Content: content, providerText: true, protectedHistory: st.req.PrivacyTurn != nil})
+			st.history = append(st.history, Message{Role: "assistant", Content: content, providerText: st.req.PrivacyTurn != nil, protectedHistory: st.req.PrivacyTurn != nil})
 			st.finalText = content
 			return st.emitDisplayTextWithProducer(st.foregroundDisplayProducerContext(), EventAgentTextDelta, orchestratorRef(st.team, st.parentInstanceID), map[string]any{"delta": content})
 		}
@@ -313,7 +313,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			if looped {
 				continue
 			}
-			assistantCall := Message{Role: "assistant", Content: "", providerText: true, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
+			assistantCall := Message{Role: "assistant", Content: "", providerText: st.req.PrivacyTurn != nil, ToolCalls: append([]ToolCall(nil), res.Message.ToolCalls...)}
 			results, execErr := rt.executeParentTools(st, res.Message.ToolCalls, tools)
 			if st.pendingNumericToolReplan || st.pendingShapeToolReplan || st.pendingNumericToolRefusal {
 				continue
@@ -367,7 +367,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if streamed != "" && !st.req.Anonymize {
 			content = streamed
 		}
-		st.history = append(st.history, Message{Role: "assistant", Content: content, providerText: true, protectedHistory: st.req.PrivacyTurn != nil})
+		st.history = append(st.history, Message{Role: "assistant", Content: content, providerText: st.req.PrivacyTurn != nil, protectedHistory: st.req.PrivacyTurn != nil})
 		if content == "" {
 			continue
 		}
