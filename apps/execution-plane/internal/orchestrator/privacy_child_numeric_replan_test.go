@@ -2,7 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,29 +15,45 @@ import (
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
-func TestProtectedChildNumericReplan(t *testing.T) {
+type childNumericFailureAnalyzer struct{ displayBoundaryAnalyzer }
+
+func (a childNumericFailureAnalyzer) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	if text == "20" {
+		return "", nil, errors.New("fixture PII failure")
+	}
+	return a.displayBoundaryAnalyzer.Analyze(ctx, text, dictionary)
+}
+
+// A none field is never analyzed, whereas required numeric and textual
+// fields are projected exactly once. Failure of a required analyzer field
+// rejects the entire proposal before the safe sibling can execute.
+func TestProtectedChildNumericPolicy(t *testing.T) {
 	const name = "list_company_counterparties"
-	for _, retryWithNumber := range []bool{false, true} {
-		caseName := "safe_replan"
-		if retryWithNumber {
-			caseName = "second_rejection_fails_closed"
-		}
-		t.Run(caseName, func(t *testing.T) {
-			turn := newProtocolTurn(t, displayBoundaryAnalyzer{}, trustProjectA)
+	for _, tc := range []struct {
+		name, args, expectedJSON string
+		mode                     clienttools.PIIMode
+		wantFailure              bool
+	}{
+		{"none_typed_integer", `{"limit":20}`, `{"limit":20}`, clienttools.PIINone, false},
+		{"required_typed_integer", `{"limit":20}`, `{"limit":20}`, clienttools.PIIRequired, false},
+		{"required_analyzer_failure", `{"limit":20}`, "", clienttools.PIIRequired, true},
+		{"required_text_number", `{"limit":"20"}`, `{"limit":"20"}`, clienttools.PIIRequired, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var analyzer pii.Analyzer = displayBoundaryAnalyzer{}
+			if tc.wantFailure {
+				analyzer = childNumericFailureAnalyzer{}
+			}
+			turn := newProtocolTurn(t, analyzer, trustProjectA)
 			ctx := pii.WithTurn(context.Background(), turn)
 			researcher := member("researcher", nil)
 			researcher.Agent.ExternalToolsEnabled = []ToolSpec{{Name: name}}
 			team := testTeam(nil, researcher)
-			goodArgs := `{}`
-			if retryWithNumber {
-				goodArgs = `{"limit":20}`
-			}
 			provider := newFakeProvider([]providerHandler{
 				respond("", delegateCall("delegate_qa", "Check documents", "Read only", "researcher", "", false)),
 				respond("Safe continuation"),
 			}, []providerHandler{
-				respond("", clientToolCall("call_safe_sibling", name, `{}`), clientToolCall("call_bad", name, `{"limit":20}`)),
-				respond("", clientToolCall("call_replan", name, goodArgs)),
+				respond("", clientToolCall("call_safe_sibling", name, `{}`), clientToolCall("call_candidate", name, tc.args)),
 				respond("No matching counterparties"),
 			})
 			rt := newTestRuntime(&fakeResolver{team: team}, provider)
@@ -41,9 +61,14 @@ func TestProtectedChildNumericReplan(t *testing.T) {
 				t.Fatal(err)
 			}
 			def := clientToolDef(name, time.Second)
-			def.Parameters = json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer"}},"additionalProperties":false}`)
+			def.Parameters = json.RawMessage(`{"type":"object","properties":{"limit":{"type":["integer","string"]}},"additionalProperties":false}`)
+			def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/limit": tc.mode}}
 			rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{def}})
-			broker := clienttools.NewForegroundBroker(&privacySigningCapture{}, "cht_1", "cmpl_1")
+			publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			broker := clienttools.NewForegroundBroker(clienttools.NewSigner(pagingFixtureKey{private: privateKey}), "cht_1", "cmpl_1")
 			req := testRequest("cht_1", testUser("Consult the document in read only"))
 			req.ProjectID, req.CompletionID, req.Anonymize, req.PrivacyTurn, req.ClientTools = trustProjectA, "cmpl_1", true, turn, broker
 			var events EventBuffer
@@ -58,8 +83,7 @@ func TestProtectedChildNumericReplan(t *testing.T) {
 			ticker := time.NewTicker(5 * time.Millisecond)
 			defer ticker.Stop()
 			var outcome completed
-			var dispatched int
-			observed := map[string]bool{}
+			observed := map[string]string{}
 			waiting := true
 			for waiting {
 				select {
@@ -71,21 +95,32 @@ func TestProtectedChildNumericReplan(t *testing.T) {
 							continue
 						}
 						id := e.Payload["call_id"].(string)
-						if observed[id] {
+						if _, exists := observed[id]; exists {
 							continue
 						}
-						observed[id] = true
-						dispatched++
-						if retryWithNumber {
-							t.Fatal("rejected numeric proposal was executed")
+						if tc.wantFailure {
+							t.Fatal("rejected batch dispatched")
 						}
-						if e.Payload["tool_name"] != name {
-							t.Fatal("wrong dispatched tool")
+						if e.Payload["tool_name"] != name || !strings.HasPrefix(id, "tc_") || e.Payload["signature"] == nil {
+							t.Fatal("wrong signed child tool or correlation")
 						}
-						args, _ := e.Payload["args"].(map[string]any)
-						if len(args) != 0 {
-							t.Fatalf("unexpected dispatched arguments: %v", args)
+						raw, err := json.Marshal(e.Payload["args"])
+						if err != nil {
+							t.Fatal(err)
 						}
+						if string(raw) != "{}" && string(raw) != tc.expectedJSON {
+							t.Fatalf("unexpected dispatched arguments: %s", raw)
+						}
+						canonical, err := clienttools.CanonicalizeJSON(raw)
+						if err != nil {
+							t.Fatal(err)
+						}
+						sign := e.Payload["signature"].(map[string]any)
+						signature, err := base64.RawURLEncoding.DecodeString(sign["sig"].(string))
+						if err != nil || sign["alg"] != "EdDSA" || sign["kid"] != "fixture" || !ed25519.Verify(publicKey, []byte(id+"\n"+name+"\n"+string(canonical)), signature) {
+							t.Fatal("invalid child dispatch signature")
+						}
+						observed[id] = string(raw)
 						if err := broker.Resolve(id, `{"status":"no_data"}`, false); err != nil {
 							t.Fatal(err)
 						}
@@ -95,33 +130,46 @@ func TestProtectedChildNumericReplan(t *testing.T) {
 				}
 			}
 			calls := provider.ChildCalls()
-			if retryWithNumber {
-				if outcome.result.Status != StatusFailed || dispatched != 0 || len(calls) != 2 {
-					t.Fatalf("second rejection should fail closed: status=%s dispatches=%d child_calls=%d err=%v", outcome.result.Status, dispatched, len(calls), outcome.err)
+			if tc.wantFailure {
+				if outcome.result.Status != StatusFailed || len(observed) != 0 || len(calls) != 1 || len(eventsOfType(events.Events(), EventAgentToolRequest)) != 0 {
+					t.Fatalf("required analyzer failure did not fail atomically: status=%s dispatches=%d calls=%d err=%v", outcome.result.Status, len(observed), len(calls), outcome.err)
 				}
-			} else {
-				if outcome.err != nil || outcome.result.Status != StatusSucceeded || dispatched != 1 || len(calls) != 3 {
-					t.Fatalf("replan did not complete: status=%s dispatches=%d child_calls=%d err=%v", outcome.result.Status, dispatched, len(calls), outcome.err)
-				}
+				return
 			}
-			if len(calls) < 2 {
-				t.Fatal("no replan inference")
+			if outcome.err != nil || outcome.result.Status != StatusSucceeded || len(observed) != 2 || len(calls) != 2 {
+				t.Fatalf("valid tool calls did not complete: status=%s dispatches=%d calls=%d err=%v", outcome.result.Status, len(observed), len(calls), outcome.err)
 			}
-			hint := false
+			want := tc.expectedJSON
+			if tc.mode == clienttools.PIIRequired {
+				want = `{"limit":"[AMOUNT_1]"}`
+			}
+			projected, pairs := false, map[string]bool{}
 			for _, m := range calls[1].messages {
-				hint = hint || strings.Contains(m.Content, numericToolReplanHint)
-				if len(m.ToolCalls) != 0 || m.Role == "tool" || strings.Contains(m.Content, `"limit":20`) {
-					t.Fatal("rejected proposal entered replan history")
+				if strings.Contains(m.Content, numericToolReplanHint) {
+					t.Fatal("valid policy call received obsolete replan hint")
+				}
+				for _, c := range m.ToolCalls {
+					if !strings.HasPrefix(c.ID, "ctok_") || c.ID == "call_safe_sibling" || c.ID == "call_candidate" {
+						t.Fatal("model history lost protected correlation")
+					}
+					pairs[c.ID] = false
+					if c.Arguments == want {
+						projected = true
+					}
+				}
+				if m.Role == "tool" {
+					if _, ok := pairs[m.ToolCallID]; !ok {
+						t.Fatal("tool result lost correlation")
+					}
+					pairs[m.ToolCallID] = true
 				}
 			}
-			if !hint {
-				t.Fatal("no trusted replan hint")
+			if !projected || len(pairs) != 2 {
+				t.Fatal("missing policy projection or pair")
 			}
-			if !retryWithNumber {
-				for _, m := range calls[2].messages {
-					if strings.Contains(m.Content, numericToolReplanHint) {
-						t.Fatal("replan hint persisted after successful recovery")
-					}
+			for _, closed := range pairs {
+				if !closed {
+					t.Fatal("unclosed tool call in model history")
 				}
 			}
 		})
@@ -140,8 +188,10 @@ func TestProtectedChildDoesNotReplanUnauthorizedOrNonNumericFailure(t *testing.T
 			researcher.Agent.ExternalToolsEnabled = []ToolSpec{{Name: "list_company_counterparties"}}
 			provider := newFakeProvider([]providerHandler{
 				respond("", delegateCall("delegate_qa", "Check documents", "Read only", "researcher", "", false)),
+				respond("No data obtained"),
 			}, []providerHandler{
 				respond("", clientToolCall("unsafe_call", tc.tool, tc.args)),
+				respond("Tool not authorized"),
 			})
 			rt := newTestRuntime(&fakeResolver{team: testTeam(nil, researcher)}, provider)
 			if err := rt.SetApprovedBudgetMindProjectID(""); err != nil {
@@ -155,8 +205,25 @@ func TestProtectedChildDoesNotReplanUnauthorizedOrNonNumericFailure(t *testing.T
 			req.ProjectID, req.CompletionID, req.Anonymize, req.PrivacyTurn, req.ClientTools = trustProjectA, "cmpl_1", true, turn, broker
 			var events EventBuffer
 			result, err := rt.ExecuteTurn(ctx, req, &events)
-			if result.Status != StatusFailed || len(provider.ChildCalls()) != 1 {
-				t.Fatalf("expected no replan and failure, status=%s calls=%d err=%v", result.Status, len(provider.ChildCalls()), err)
+			calls := provider.ChildCalls()
+			if tc.name == "not_offered" {
+				// An unauthorized but syntactically valid proposal returns an
+				// ordinary forbidden-tool result, never a numeric recovery hint.
+				if result.Status != StatusSucceeded || err != nil || len(calls) != 2 {
+					t.Fatalf("unexpected forbidden continuation: status=%s calls=%d err=%v", result.Status, len(calls), err)
+				}
+				forbidden := false
+				for _, m := range calls[1].messages {
+					if strings.Contains(m.Content, numericToolReplanHint) {
+						t.Fatal("unauthorized proposal triggered numeric replan")
+					}
+					forbidden = forbidden || m.Role == "tool" && strings.Contains(m.Content, "forbidden_tool")
+				}
+				if !forbidden {
+					t.Fatal("unauthorized proposal not rejected")
+				}
+			} else if result.Status != StatusFailed || len(calls) != 1 {
+				t.Fatalf("expected no replan and fail-closed invalid placeholder, status=%s calls=%d err=%v", result.Status, len(calls), err)
 			}
 			for _, e := range events.Events() {
 				if e.Type == EventAgentToolRequest {
