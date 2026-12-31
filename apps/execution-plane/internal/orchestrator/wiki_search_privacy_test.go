@@ -61,8 +61,8 @@ func TestProtectedWikiSearchNumericMetadataCompletesForeground(t *testing.T) {
 	if !ok {
 		t.Fatal("missing tool result")
 	}
-	if strings.Contains(raw, "private@example.test") || !strings.Contains(raw, "[EMAIL_1]") {
-		t.Fatal("path not protected")
+	if !strings.Contains(raw, "private@example.test") || strings.Contains(raw, "[EMAIL_1]") {
+		t.Fatal("default-none path unexpectedly rewritten")
 	}
 	var got map[string]any
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
@@ -156,8 +156,8 @@ func TestProtectedWikiSearchLocalDirectResultProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := projected.Payload["result"].(string)
-	if strings.Contains(raw, "private@example.test") || !strings.Contains(raw, `"inventory_revision":123456789`) {
-		t.Fatal("unsafe or changed display result")
+	if !strings.Contains(raw, "private@example.test") || !strings.Contains(raw, `"inventory_revision":123456789`) {
+		t.Fatal("cleartext display result changed")
 	}
 	if provider.CallCount() != 0 {
 		t.Fatal("direct search called provider")
