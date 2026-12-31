@@ -167,6 +167,9 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		if !result.Anonymize || result.ContextDigest != "" || result.ContextSummary {
 			return result, chat.ErrProtectedContext
 		}
+		if err := validateProtectedContextWire(field); err != nil {
+			return result, chat.ErrProtectedContext
+		}
 		decoder := json.NewDecoder(bytes.NewReader(field))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&result.ProtectedContext); err != nil || result.ProtectedContext == nil || result.ProtectedContext.Dictionary == nil {

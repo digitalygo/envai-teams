@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
@@ -15,6 +16,7 @@ const MaxProtectedContextSequence int64 = 9007199254740991
 const MaxResumeAfterSequence int64 = 4503599627370495
 
 var ErrProtectedContext = errors.New("invalid or conflicting protected context")
+var ErrProtectedContextPersistence = errors.New("protected context persistence unavailable")
 
 type ProtectedMessage struct {
 	Role       string            `json:"role"`
@@ -152,33 +154,49 @@ func (c *Chat) certifyProtectedContextLocked(turnID string) {
 		return
 	}
 	c.protectedSnapshot = &candidate
+	c.protectedDurable = false
 	c.lastCertifiedTurn = turnID
 }
 
 func (c *Chat) ProtectedContextSnapshot(ctx context.Context, turnID string) (ProtectedContextSnapshot, error) {
+	c.ctxWriteMu.Lock()
+	defer c.ctxWriteMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.invalidated || c.turnInProgress || c.protectedSnapshot == nil || c.protectedSnapshot.TurnID != turnID {
 		return ProtectedContextSnapshot{}, ErrProtectedContext
 	}
 	snapshot := *c.protectedSnapshot
-	if snapshot.Dictionary == nil {
-		recovered, err := c.manager.cfg.PIIService.Recover(ctx, c.privacyScope(), turnID)
-		if err != nil {
-			return ProtectedContextSnapshot{}, err
+	if c.manager.cfg.PIIService == nil {
+		return ProtectedContextSnapshot{}, ErrProtectedContext
+	}
+	if err := c.manager.cfg.PIIService.CheckContextFreshness(ctx, c.privacyScope(), turnID); err != nil {
+		return ProtectedContextSnapshot{}, err
+	}
+	recovered, err := c.manager.cfg.PIIService.Recover(ctx, c.privacyScope(), turnID)
+	if err != nil {
+		return ProtectedContextSnapshot{}, err
+	}
+	dictionary := cloneStringMap(recovered.Seed)
+	if dictionary == nil {
+		dictionary = map[string]string{}
+	}
+	for token, original := range recovered.Delta {
+		if old, ok := dictionary[token]; ok && old != original {
+			return ProtectedContextSnapshot{}, ErrProtectedContext
 		}
-		dictionary := cloneStringMap(recovered.Seed)
-		if dictionary == nil {
-			dictionary = map[string]string{}
-		}
-		for token, original := range recovered.Delta {
-			if old, ok := dictionary[token]; ok && old != original {
-				return ProtectedContextSnapshot{}, ErrProtectedContext
-			}
-			dictionary[token] = original
-		}
-		snapshot.Dictionary = dictionary
-		if _, _, err = c.VerifyProtectedContext(ctx, &snapshot, nil); err != nil {
+		dictionary[token] = original
+	}
+	if snapshot.Dictionary != nil && !maps.Equal(snapshot.Dictionary, dictionary) {
+		return ProtectedContextSnapshot{}, ErrProtectedContext
+	}
+	snapshot.Dictionary = dictionary
+	if _, _, err = c.VerifyProtectedContext(ctx, &snapshot, nil); err != nil {
+		return ProtectedContextSnapshot{}, err
+	}
+
+	if !c.protectedDurable {
+		if err = c.writeProtectedContextLocked(ctx); err != nil {
 			return ProtectedContextSnapshot{}, err
 		}
 	}
@@ -200,14 +218,24 @@ func (c *Chat) persistProtectedTerminalLocked(turnID string) bool {
 	if c.protectedSnapshot == nil || c.protectedSnapshot.TurnID != turnID || c.manager.cfg.ContextStore == nil {
 		return true
 	}
+	_ = c.writeProtectedContextLocked(c.lifecycleCtx)
+	return true
+}
+
+func (c *Chat) writeProtectedContextLocked(parent context.Context) error {
+	if c.manager.cfg.ContextStore == nil {
+		return ErrProtectedContextPersistence
+	}
 	snap := c.snapshotContextLocked()
 	if snap.context == nil {
-		return true
+		return ErrProtectedContextPersistence
 	}
-	ctx, cancel := context.WithTimeout(c.lifecycleCtx, contextWriteTimeout)
+	ctx, cancel := context.WithTimeout(parent, contextWriteTimeout)
 	defer cancel()
-	if err := c.manager.cfg.ContextStore.Upsert(ctx, snap.projectID, snap.workspaceID, snap.chatID, snap.context, snap.compactAtSeq); err == nil {
-		c.lastContextWritten = snap.seq
+	if err := c.manager.cfg.ContextStore.Upsert(ctx, snap.projectID, snap.workspaceID, snap.chatID, snap.context, snap.compactAtSeq); err != nil {
+		return ErrProtectedContextPersistence
 	}
-	return true
+	c.lastContextWritten = snap.seq
+	c.protectedDurable = true
+	return nil
 }

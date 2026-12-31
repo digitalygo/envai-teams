@@ -82,6 +82,7 @@ type Chat struct {
 	privacyEnabled                      bool
 	protectedSnapshot                   *ProtectedContextSnapshot
 	lastCertifiedTurn                   string
+	protectedDurable                    bool
 	privacyTurn                         *pii.Turn
 	privacyDelta                        map[string]string
 	privacyRevision                     int64
@@ -990,7 +991,7 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, historyText string, comp
 			orchestrator.MarkProtectedHistory(c.history[len(c.history)-1:])
 		}
 	}
-	if !c.persistProtectedTerminalLocked(turnID) {
+	if completed && e.Type == orchestrator.EventTurnCompleted && !c.persistProtectedTerminalLocked(turnID) {
 		c.mu.Unlock()
 		return
 	}

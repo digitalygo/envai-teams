@@ -984,7 +984,10 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
 	if version == 3 && a.piiService != nil {
 		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
-		capabilities.Features = append(capabilities.Features, "pii_anonymization", "protected_client_context_v1")
+		capabilities.Features = append(capabilities.Features, "pii_anonymization")
+		if a.piiService.SupportsProtectedClientContext() && a.messageInputs != nil {
+			capabilities.Features = append(capabilities.Features, "protected_client_context_v1")
+		}
 	}
 	if version == 3 && a.clientToolSignerConfigured {
 		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")

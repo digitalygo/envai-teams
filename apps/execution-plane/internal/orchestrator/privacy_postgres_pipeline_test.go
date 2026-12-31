@@ -85,11 +85,14 @@ func (p *pipelineProvider) captured() [][]orchestrator.Message {
 }
 
 type pipelineAnalyzer struct {
-	mu    sync.Mutex
-	calls int
-	fail  bool
-	texts []string
+	mu     sync.Mutex
+	calls  int
+	fail   bool
+	texts  []string
+	pinned bool
 }
+
+func (a *pipelineAnalyzer) IsPinned() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.pinned }
 
 func (a *pipelineAnalyzer) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
 	if err := ctx.Err(); err != nil {
@@ -806,15 +809,32 @@ func TestProtectedPreparedAttachmentReplayKeepsSeedAndSkipsRawContext(t *testing
 	}
 }
 
+type protectedSnapshotWriteFixture struct {
+	chat.ContextStore
+	mu      sync.Mutex
+	blocked bool
+}
+
+func (s *protectedSnapshotWriteFixture) Upsert(ctx context.Context, project, workspace, id string, raw []byte, seq *int64) error {
+	s.mu.Lock()
+	blocked := s.blocked
+	s.mu.Unlock()
+	if blocked && strings.Contains(string(raw), `"protected_context"`) {
+		return errors.New("synthetic blocked durable snapshot write")
+	}
+	return s.ContextStore.Upsert(ctx, project, workspace, id, raw, seq)
+}
+
 func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *testing.T) {
 	fixture := newPipelineFixture(t)
 	ctx := context.Background()
 	provider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "Reply for Alice Researcher"}, PromptTokens: 5, CompletionTokens: 3, Model: "model_test"}}
+	store := &protectedSnapshotWriteFixture{ContextStore: chatcontext.NewStore(fixture.pool), blocked: true}
 	create := func() *chat.Manager {
 		runtime := orchestrator.NewRuntime(fixture.resolver, provider, subagent.Config{SubagentDepth: 1})
 		runtime.SetJournal(fixture.journal)
 		runtime.SetPIIService(fixture.service)
-		return chat.NewManager(runtime, fixture.resolver, chat.Config{PIIService: fixture.service, ContextStore: chatcontext.NewStore(fixture.pool), MaxBufferedEvents: 64, HeartbeatInterval: time.Hour})
+		return chat.NewManager(runtime, fixture.resolver, chat.Config{PIIService: fixture.service, ContextStore: store, MaxBufferedEvents: 64, HeartbeatInterval: time.Hour})
 	}
 	manager := create()
 	current, err := manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
@@ -827,6 +847,15 @@ func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *tes
 	}
 	terminal := pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
 	firstTurn := *terminal.TurnID
+	if _, err := current.ProtectedContextSnapshot(ctx, firstTurn); !errors.Is(err, chat.ErrProtectedContextPersistence) {
+		t.Fatalf("GET exposed undurable snapshot: %v", err)
+	}
+	if provider.count() != 1 {
+		t.Fatal("failed context persistence replayed provider")
+	}
+	store.mu.Lock()
+	store.blocked = false
+	store.mu.Unlock()
 	snapshot, err := current.ProtectedContextSnapshot(ctx, firstTurn)
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -910,6 +939,22 @@ func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *tes
 	if _, err = current.ProtectedContextSnapshot(ctx, firstTurn); err == nil {
 		t.Fatal("served stale completed context")
 	}
+	if _, err = fixture.pool.Exec(ctx, `UPDATE pii_dictionary_turns SET expires_at=clock_timestamp()-interval '1 second' WHERE turn_id=$1`, turnID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = current.ProtectedContextSnapshot(ctx, turnID); !errors.Is(err, pii.ErrExpired) {
+		t.Fatalf("hot GET ignored turn expiry: %v", err)
+	}
+	if _, err = fixture.pool.Exec(ctx, `UPDATE pii_dictionary_turns SET expires_at=clock_timestamp()+interval '1 hour' WHERE turn_id=$1`, turnID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fixture.pool.Exec(ctx, `UPDATE pii_dictionary_scopes SET expires_at=clock_timestamp()-interval '1 second' WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = current.ProtectedContextSnapshot(ctx, turnID); !errors.Is(err, pii.ErrExpired) {
+		t.Fatalf("hot GET ignored scope expiry: %v", err)
+	}
+
 	manager.Close()
 	if _, err = fixture.pool.Exec(ctx, `DELETE FROM pii_dictionary_turns WHERE chat_id=$1`, fixture.chat); err != nil {
 		t.Fatal(err)
@@ -941,14 +986,26 @@ func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *tes
 	if provider.count() != callsBefore {
 		t.Fatal("stale signed receipt admitted a provider call")
 	}
-	third := prepare("THIRD_SENTINEL carol@example.test")
 	overlay := map[string]string{"[EMAIL_7]": "failed-display@example.test"}
+	unpinned := prepare("rejected unpinned overlay")
+	callsBefore = provider.count()
+	if err = current.StartAnonymizedTurnWithProtectedContext(authCtx, unpinned.Message, overlay, unpinned, false, true, "", "", 0, &next, next.SourceSeq+100); err != nil {
+		t.Fatal(err)
+	}
+	pipelineWaitEvent(t, current, orchestrator.EventTurnFailed)
+	if provider.count() != callsBefore {
+		t.Fatal("untrusted pin provenance allowed provider execution")
+	}
+	fixture.analyzer.mu.Lock()
+	fixture.analyzer.pinned = true
+	fixture.analyzer.mu.Unlock()
+	third := prepare("THIRD_SENTINEL carol@example.test")
 	if err = current.StartAnonymizedTurnWithProtectedContext(authCtx, third.Message, overlay, third, false, true, "", "", 0, &next, next.SourceSeq+100); err != nil {
 		t.Fatal(err)
 	}
 	pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
 	final, err := current.ProtectedContextSnapshot(ctx, third.TurnID)
-	if err != nil || final.Dictionary["[EMAIL_7]"] != "failed-display@example.test" || final.Dictionary["[EMAIL_8]"] != "carol@example.test" || final.SourceSeq <= next.SourceSeq+100 {
+	if err != nil || final.Dictionary["[EMAIL_7]"] != "failed-display@example.test" || final.Dictionary["[EMAIL_8]"] != "carol@example.test" || final.SourceSeq <= next.SourceSeq+100 || final.DictionaryRevision <= next.DictionaryRevision+1 {
 		t.Fatalf("purged scope recovery or append-only overlay failed: %v", err)
 	}
 
