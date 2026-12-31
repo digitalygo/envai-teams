@@ -1,11 +1,15 @@
 package clienttools
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
@@ -109,11 +113,8 @@ func (r *dbRegistry) loadFromDB(ctx context.Context, projectID string) ([]Defini
 		if err := rows.Scan(&name, &description, &parameters, &timeoutSecs, &policyRaw); err != nil {
 			return nil, err
 		}
-		var policy PIIPolicy
-		if err := json.Unmarshal(policyRaw, &policy); err != nil {
-			return nil, ErrInvalidPIIPolicy
-		}
-		if err := policy.Validate(); err != nil {
+		policy, err := decodeStoredPIIPolicy(policyRaw)
+		if err != nil {
 			return nil, err
 		}
 		defs = append(defs, Definition{
@@ -128,6 +129,67 @@ func (r *dbRegistry) loadFromDB(ctx context.Context, projectID string) ([]Defini
 		return nil, err
 	}
 	return defs, nil
+}
+
+// decodeStoredPIIPolicy is deliberately confined to persisted JSONB. Older PHP
+// writers converted empty object maps to [] when encoding associative arrays.
+// Only exact empty lists are equivalent to an empty field map; malformed,
+// unknown, null or non-empty list declarations remain fail-closed.
+func decodeStoredPIIPolicy(raw []byte) (PIIPolicy, error) {
+	if !utf8.Valid(raw) {
+		return PIIPolicy{}, ErrInvalidPIIPolicy
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	value, err := decodeUnique(d, 0)
+	if err != nil {
+		return PIIPolicy{}, ErrInvalidPIIPolicy
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return PIIPolicy{}, ErrInvalidPIIPolicy
+	}
+	if list, ok := value.([]any); ok && len(list) == 0 {
+		return PIIPolicy{}, nil
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return PIIPolicy{}, ErrInvalidPIIPolicy
+	}
+	var policy PIIPolicy
+	for side, value := range object {
+		var fields PIIFields
+		switch typed := value.(type) {
+		case []any:
+			if len(typed) != 0 {
+				return PIIPolicy{}, ErrInvalidPIIPolicy
+			}
+		case map[string]any:
+			if len(typed) > 256 {
+				return PIIPolicy{}, ErrInvalidPIIPolicy
+			}
+			fields = make(PIIFields, len(typed))
+			for path, rawMode := range typed {
+				mode, ok := rawMode.(string)
+				if !ok {
+					return PIIPolicy{}, ErrInvalidPIIPolicy
+				}
+				fields[path] = PIIMode(mode)
+			}
+		default:
+			return PIIPolicy{}, ErrInvalidPIIPolicy
+		}
+		switch side {
+		case "input":
+			policy.Input = fields
+		case "output":
+			policy.Output = fields
+		default:
+			return PIIPolicy{}, ErrInvalidPIIPolicy
+		}
+	}
+	if err := policy.Validate(); err != nil {
+		return PIIPolicy{}, err
+	}
+	return policy, nil
 }
 
 func (r *dbRegistry) ForProject(ctx context.Context, projectID string) ([]Definition, error) {

@@ -67,6 +67,28 @@ describe('Project tool field-level PII policy', function (): void {
             ->and($tool->fresh()->pii)->toBe([]);
     });
 
+    it('persists canonical JSON objects for empty policy maps on create and update', function (): void {
+        $project = Project::factory()->create();
+        $token = projectToken($project);
+        $created = $this->withToken($token)->postJson('/api/v1/tools', [
+            'name' => 'pii_empty_maps_fixture',
+            'parameters' => piiToolParameters(),
+            'pii' => ['input' => (object) [], 'output' => ['/response' => 'required']],
+        ])->assertCreated();
+        $tool = ProjectTool::query()->findOrFail($created->json('data.id'));
+        $stored = json_decode($tool->getRawOriginal('pii'), false, 512, JSON_THROW_ON_ERROR);
+        expect($stored)->toBeInstanceOf(stdClass::class)
+            ->and($stored->input)->toEqual((object) [])
+            ->and($stored->output->{'/response'})->toBe('required');
+        $path = '/api/v1/tools/'.$tool->name;
+        $this->withToken($token)->putJson($path, ['pii' => ['input' => ['/name' => 'required'], 'output' => (object) []]])->assertOk();
+        $stored = json_decode($tool->fresh()->getRawOriginal('pii'), false, 512, JSON_THROW_ON_ERROR);
+        expect($stored->input->{'/name'})->toBe('required')
+            ->and($stored->output)->toEqual((object) []);
+        $this->withToken($token)->putJson($path, ['pii' => (object) []])->assertOk();
+        expect(json_decode($tool->fresh()->getRawOriginal('pii'), false, 512, JSON_THROW_ON_ERROR))->toEqual((object) []);
+    });
+
     it('rejects invalid or ambiguous declarations without storing a tool', function (mixed $policy): void {
         $project = Project::factory()->create();
         $token = projectToken($project);
@@ -83,6 +105,8 @@ describe('Project tool field-level PII policy', function (): void {
         'invalid escape' => [['output' => ['/bad~2field' => 'required']]],
         'overlapping paths' => [['output' => ['/response' => 'none', '/response/name' => 'required']]],
         'unknown direction' => [['request' => ['/name' => 'required']]],
+        'non-empty input list' => [['input' => ['required']]],
+        'non-empty output list' => [['output' => ['required']]],
     ]);
 
     it('does not let another project change the registered policy', function (): void {
