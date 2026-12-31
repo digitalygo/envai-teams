@@ -126,7 +126,7 @@ func TestAutomaticProtectedWikiLookupInheritsAliasesAndBlocksRawReads(t *testing
 			if !slices.Contains(names, "delegate_task") || !slices.Contains(names, "read") || slices.Contains(names, "wiki_read_source") || slices.Contains(names, "wiki_read_artifact") {
 				t.Fatalf("unexpected protected parent tools: %v", names)
 			}
-			return respondUsage("", 1, 1, delegateCall("find", "Find the documents", "Find budget evidence", "wiki_lookup", "", false))(ctx, call)
+			return respondUsage("", 1, 1, delegateCall("find", "Find the documents", "Read file_id source and artifact_id artifact using protected tools", "wiki_lookup", "", false))(ctx, call)
 		},
 		func(ctx context.Context, call providerCall) (ProviderResponse, error) {
 			return respondUsage("", 1, 1, ToolCall{ID: "raw", Name: "read", Arguments: `{"path":"/wiki/raw/source.md"}`}, ToolCall{ID: "derived", Name: "read", Arguments: `{"path":"/wiki/artifacts/derived.md"}`})(ctx, call)
@@ -149,8 +149,16 @@ func TestAutomaticProtectedWikiLookupInheritsAliasesAndBlocksRawReads(t *testing
 			if !slices.Contains(names, "wiki_read_source_pii") || !slices.Contains(names, "wiki_read_artifact_pii") || slices.Contains(names, "wiki_read_source") || slices.Contains(names, "wiki_read_artifact") || slices.Contains(names, "read") || slices.Contains(names, "execute") {
 				t.Fatalf("unexpected protected child tools: %v", names)
 			}
-			if !strings.Contains(firstSystem(call), "never ask the caller to read the raw path") {
-				t.Fatal("missing protected lookup guidance")
+			for _, forbidden := range []string{"wiki_list_categories", "wiki_get_category_index", "wiki_query_category_index", "wiki_search_artifacts"} {
+				if slices.Contains(names, forbidden) {
+					t.Fatalf("unassigned raw catalog capability offered: %s", forbidden)
+				}
+			}
+			guidance := strings.ToLower(firstSystem(call))
+			for _, required := range []string{"explicitly offered _pii wiki read variants", "exact file ids or citation paths", "catalog/search only if explicitly offered", "never ask the caller to read raw paths"} {
+				if !strings.Contains(guidance, required) {
+					t.Fatalf("missing protected lookup guidance: %s", required)
+				}
 			}
 			return respondUsage("", 1, 1, ToolCall{ID: "source", Name: "wiki_read_source_pii", Arguments: `{"file_id":"source"}`}, ToolCall{ID: "artifact", Name: "wiki_read_artifact_pii", Arguments: `{"artifact_id":"artifact"}`})(ctx, call)
 		},
