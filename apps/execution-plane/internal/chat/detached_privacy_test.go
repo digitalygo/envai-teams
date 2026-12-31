@@ -270,7 +270,7 @@ func TestDetachedPrivacyFinishProtectionFailureNoRawFallback(t *testing.T) {
 	exec.Finish(orchestrator.DetachedResult{
 		Task:       orchestrator.DetachedTask{TaskID: "tsk_fail_fin", OriginTurnID: "turn_origin"},
 		Completion: orchestrator.Completion{ID: "tsk_fail_fin", Status: orchestrator.StatusSucceeded},
-		Output:     "Raw secret alice@example.test",
+		Output:     "Raw secret alice@example.test [EMAIL_999]",
 		Error:      "Raw err bob@example.test",
 	})
 
@@ -327,5 +327,63 @@ func TestDetachedPrivacyMissingTurnFailsClosed(t *testing.T) {
 	}
 	if _, ok := currentChat.Task("tsk_nil_turn"); ok {
 		t.Fatal("task should not have been registered")
+	}
+}
+
+func TestDetachedProviderResultNeverAnalyzedAndExternalDeliveryNeverTrusted(t *testing.T) {
+	analyzer := &toggleAnalyzer{}
+	_, c, _, turn := newDetachedPrivacyChat(t, analyzer)
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	if _, err := turn.Text(ctx, "alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	exec, err := c.startDetached(ctx, orchestrator.DetachedTask{TaskID: "tsk_model", ProjectID: testProjectID, APIKeyID: testAPIKeyID, WorkspaceID: testWSPID, ChatID: testChatID, OriginTurnID: "turn_origin", Description: "model-authored description [EMAIL_1]", AgentName: "Researcher"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The analyzer is unavailable; a validated model response must not call it.
+	analyzer.setFail(true)
+	output := "Model answer [EMAIL_1] and bob@example.test"
+	exec.Finish(orchestrator.DetachedResult{Completion: orchestrator.Completion{ID: "tsk_model", Status: orchestrator.StatusSucceeded}, Output: output})
+	snap, ok := c.Task("tsk_model")
+	if !ok || snap.Status != "completed" || snap.Output != output {
+		t.Fatalf("model output changed or rejected: %+v", snap)
+	}
+	c.mu.Lock()
+	record := c.deliveries["result_tsk_model"]
+	c.mu.Unlock()
+	if record == nil || !record.providerDelivery || !record.anonymize || record.delivery.Output != output || record.dictionary["[EMAIL_1]"] != "alice@example.test" {
+		t.Fatal("validated scoped model output provenance lost")
+	}
+	// The public route cannot obtain internal provenance, even by claiming the
+	// same settled task and using the exact same bytes as its model result.
+	_, err = c.Deliver(ctx, Delivery{EventID: "external_same_task", TaskID: "tsk_model", OriginTurnID: "turn_origin", Status: "completed", Output: output})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	external := c.deliveries["external_same_task"]
+	c.mu.Unlock()
+	if external == nil || external.providerDelivery || !external.anonymize {
+		t.Fatal("public result bypassed protected ingress")
+	}
+}
+
+func TestSyntheticProtectedIngressMirroredHistoryMarkedOnce(t *testing.T) {
+	analyzer := &toggleAnalyzer{}
+	_, c, _, _ := newDetachedPrivacyChat(t, analyzer)
+	c.mu.Lock()
+	c.deliveryInbox = orchestrator.NewDeliveryInbox(4)
+	c.turnCtx = context.Background()
+	c.turnDone = make(chan struct{})
+	c.mu.Unlock()
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	if _, injected, err := c.DeliverSynthetic(ctx, "new raw alice@example.test", DeliveryOptions{Source: "cron"}); err != nil || !injected {
+		t.Fatalf("injected=%v err=%v", injected, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.history) != 1 || len(c.turnDeliveryMessages) != 1 || !orchestrator.IsProtectedHistory(c.history[0]) || !orchestrator.IsProtectedHistory(c.turnDeliveryMessages[0]) || c.history[0].Content != "new raw [EMAIL_1]" {
+		t.Fatal("protected ingress was not retained with runtime provenance")
 	}
 }

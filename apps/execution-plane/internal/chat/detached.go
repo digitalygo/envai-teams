@@ -24,16 +24,17 @@ type TaskSnapshot struct {
 }
 
 type taskRecord struct {
-	executionCtx         context.Context
-	privacyEnabled       bool
-	privacyTurn          *pii.Turn
-	actorAPIKeyID        string
-	pendingActorAPIKeyID string
-	suppressNotification bool
-	description          string
-	agentName            string
-	job                  *delegatedJob
-	settled              bool
+	executionCtx            context.Context
+	privacyEnabled          bool
+	privacyTurn             *pii.Turn
+	validatedProviderResult bool
+	actorAPIKeyID           string
+	pendingActorAPIKeyID    string
+	suppressNotification    bool
+	description             string
+	agentName               string
+	job                     *delegatedJob
+	settled                 bool
 	TaskSnapshot
 	broker            *clienttools.Broker
 	cancel            context.CancelFunc
@@ -166,31 +167,22 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 	}
 	privacyEnabled := task.privacyEnabled
 	privacyTurn := task.privacyTurn
-	protectCtx := task.executionCtx
-	if protectCtx == nil {
-		protectCtx = c.lifecycleCtx
-	}
-	if protectCtx == nil {
-		protectCtx = context.Background()
-	}
 	description := task.description
 	agentName := task.agentName
 	c.mu.Unlock()
 	if privacyEnabled {
-		var protectErr error
+		var validationErr error
 		if privacyTurn == nil {
-			protectErr = ErrPrivacyUnavailable
+			validationErr = ErrPrivacyUnavailable
 		}
-		if protectErr == nil && message != "" {
-			message, protectErr = protectText(protectCtx, privacyTurn, message)
+		// These values are produced by an admitted runtime task, not by an
+		// arbitrary public delivery. Do not send its model response back to PII.
+		for _, text := range []string{output, message, description, agentName} {
+			if validationErr == nil && text != "" {
+				validationErr = orchestrator.ValidateProviderText(privacyTurn, text)
+			}
 		}
-		if protectErr == nil && description != "" {
-			description, protectErr = protectText(protectCtx, privacyTurn, description)
-		}
-		if protectErr == nil && agentName != "" {
-			agentName, protectErr = protectText(protectCtx, privacyTurn, agentName)
-		}
-		if protectErr != nil {
+		if validationErr != nil {
 			output = ""
 			message = "privacy protection failed"
 			description = ""
@@ -200,6 +192,7 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 			}
 		}
 	}
+
 	c.mu.Lock()
 	task = c.tasks[taskID]
 	if task == nil || task.settled {
@@ -210,6 +203,9 @@ func (c *Chat) finishTaskResult(taskID, status, output, message, resultTurnID st
 		status = "cancelled"
 	}
 	task.settled = true
+	// A successful validation or a fixed runtime failure message is safe
+	// to carry forward as model-result data, never as public ingress.
+	task.validatedProviderResult = privacyEnabled && privacyTurn != nil
 	task.Status, task.Output, task.Error, task.ResultTurnID = status, output, message, resultTurnID
 	origin := task.OriginTurnID
 	c.appendEventLocked(orchestrator.NewEvent("task."+status, nil, map[string]any{"task_id": taskID, "origin_turn_id": origin, "status": status, "output": output, "error": message, "result_turn_id": resultTurnID}), "")
@@ -291,6 +287,7 @@ func (c *Chat) CancelTaskWithActor(taskID string, subtree bool, actorAPIKeyID st
 		}
 		if cancelled {
 			record.receipt.Status = "cancelled"
+			record.dictionary = nil
 		} else {
 			queued = append(queued, id)
 		}

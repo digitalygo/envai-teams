@@ -38,11 +38,14 @@ type DeliveryReceipt struct {
 }
 
 type deliveryRecord struct {
-	executionCtx context.Context
-	strictModel  bool
-	job          *delegatedJob
-	delivery     Delivery
-	receipt      DeliveryReceipt
+	executionCtx     context.Context
+	strictModel      bool
+	anonymize        bool
+	providerDelivery bool
+	dictionary       map[string]string
+	job              *delegatedJob
+	delivery         Delivery
+	receipt          DeliveryReceipt
 }
 
 type turnOptions struct {
@@ -160,6 +163,32 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 		c.mu.Unlock()
 		return DeliveryReceipt{}, ErrDeliveryFull
 	}
+	// Preserve protected ingress on queued notifications and never infer trust
+	// from caller-supplied task/event identifiers. Only the exact settled
+	// runtime result from the private internal path can bypass reanalysis.
+	anonymize := c.privacyEnabled || c.lastCertifiedTurn != ""
+	providerDelivery := false
+	var dictionary map[string]string
+	if task := c.tasks[d.TaskID]; task != nil && task.privacyEnabled {
+		anonymize = true
+		if internal && job == nil {
+			expected := task.Output
+			if expected == "" {
+				expected = task.Error
+			}
+			if !task.settled || !task.validatedProviderResult || task.privacyTurn == nil || d.Output != expected || d.Status != task.Status || d.OriginTurnID != task.OriginTurnID {
+				c.mu.Unlock()
+				return DeliveryReceipt{}, ErrPrivacyUnavailable
+			}
+			scope := task.privacyTurn.Scope()
+			if scope.ProjectID != c.projectID || scope.WorkspaceID != c.workspaceID || scope.ChatID != c.chatID {
+				c.mu.Unlock()
+				return DeliveryReceipt{}, ErrPrivacyUnavailable
+			}
+			providerDelivery = true
+			dictionary = task.privacyTurn.Dictionary()
+		}
+	}
 	if c.deliveries == nil {
 		c.deliveries = make(map[string]*deliveryRecord)
 	}
@@ -168,7 +197,7 @@ func (c *Chat) deliverForJob(ctx context.Context, d Delivery, internal bool, job
 	if job != nil {
 		strictModel = job.strictModel
 	}
-	c.deliveries[d.EventID] = &deliveryRecord{executionCtx: auth.CopyReauthorization(executionCtx, c.lifecycleCtx), delivery: d, receipt: receipt, job: job, strictModel: strictModel}
+	c.deliveries[d.EventID] = &deliveryRecord{executionCtx: auth.CopyReauthorization(executionCtx, c.lifecycleCtx), delivery: d, receipt: receipt, job: job, strictModel: strictModel, anonymize: anonymize, providerDelivery: providerDelivery, dictionary: dictionary}
 	c.deliveryQueue = append(c.deliveryQueue, d.EventID)
 	event := orchestrator.NewEvent("chat.delivery.queued", nil, map[string]any{"event_id": d.EventID, "task_id": d.TaskID, "origin_turn_id": d.OriginTurnID, "status": d.Status})
 	event.APIKeyID = identity.KeyID
@@ -204,7 +233,12 @@ func (c *Chat) drainDeliveries() {
 	turnID := orchestrator.NewCompletionID()
 	c.mu.Unlock()
 	payload, _ := json.Marshal(d)
-	options := turnOptions{role: "system", turnID: turnID, job: record.job, strictModel: record.strictModel}
+	options := turnOptions{role: "system", turnID: turnID, job: record.job, strictModel: record.strictModel, anonymize: record.anonymize, providerDelivery: record.providerDelivery, dictionary: record.dictionary}
+	if record.anonymize {
+		// Non-compaction system history is not part of the protected context
+		// contract. Preserve the fixed data wrapper as a normal user record.
+		options.role = "user"
+	}
 	if record.job != nil {
 		options.finish = func(id, output, eventType string) { c.finishJobTurn(record.job, id, output, eventType) }
 	}
@@ -216,6 +250,7 @@ func (c *Chat) drainDeliveries() {
 	c.mu.Lock()
 	c.deliveryRunning = false
 	if err == nil {
+		record.dictionary = nil
 		record.receipt.Status = "delivered"
 		record.receipt.TurnID = turnID
 		c.deliveryQueue = c.deliveryQueue[1:]
@@ -225,6 +260,7 @@ func (c *Chat) drainDeliveries() {
 		c.appendEventLocked(event, "")
 	}
 	if err != nil && !errors.Is(err, ErrTurnInProgress) {
+		record.dictionary = nil
 		record.receipt.Status = "failed"
 		record.receipt.Error = "delivery admission failed; outcome may be unknown"
 		if errors.Is(err, orchestrator.ErrStrictModelUnavailable) {

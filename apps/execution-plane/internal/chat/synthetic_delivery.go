@@ -194,6 +194,9 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		stop := context.AfterFunc(turnCtx, cancel)
 		var snap contextSnapshot
 		input := orchestrator.SyntheticInput{Content: admitMessage, Event: admitEvent}
+		if privacyEnabled {
+			orchestrator.MarkProtectedSyntheticInput(&input)
+		}
 		err := inbox.Admit(admissionCtx, input, func(admitCtx context.Context) error {
 			if options.Admission == nil {
 				return nil
@@ -203,6 +206,11 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 		}, func(accepted orchestrator.SyntheticInput) {
 			c.mu.Lock()
 			message := orchestrator.Message{Role: "user", Content: accepted.Content}
+			if privacyEnabled {
+				marked := []orchestrator.Message{message}
+				orchestrator.MarkProtectedHistory(marked)
+				message = marked[0]
+			}
 			c.history = append(c.history, message)
 			c.turnDeliveryMessages = append(c.turnDeliveryMessages, message)
 			if accepted.Event != nil && !isReservedDeliveryEvent(accepted.Event.Type) {
