@@ -39,3 +39,15 @@ func TestPIIBrokerCallBoundProjection(t *testing.T) {
 		t.Fatalf("second: %+v seen=%d", res, seen)
 	}
 }
+
+func TestRequiredPIIToolRejectsUnprotectedInvocationBeforeSigning(t *testing.T) {
+	for _, policy := range []PIIPolicy{{Input: PIIFields{"/name": PIIRequired}}, {Output: PIIFields{"/response": PIIRequired}}} {
+		signer := &fakeSigner{}
+		b := NewBroker(signer, "cmpl_1")
+		emitted := false
+		_, _, err := b.Request(context.Background(), Definition{Name: "lookup", Timeout: time.Second, PII: policy}, []byte(`{"name":"Alice"}`), func(string, map[string]any) error { emitted = true; return nil })
+		if !errors.Is(err, ErrInvalidPIIPolicy) || emitted || len(signer.SignedPayloads()) != 0 {
+			t.Fatal("required unprotected invocation emitted/signed")
+		}
+	}
+}

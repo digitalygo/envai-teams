@@ -228,6 +228,15 @@ func (b *Broker) RequestWithResolution(ctx context.Context, def Definition, args
 	if b == nil || b.signer == nil {
 		return "", false, false, ErrSignerNotConfigured
 	}
+	if err := def.PII.Input.ValidateSelection(def.PIISelected.Input); err != nil {
+		return "", false, false, err
+	}
+	if err := def.PII.Output.ValidateSelection(def.PIISelected.Output); err != nil {
+		return "", false, false, err
+	}
+	if def.PII.RequiresProtection(def.PIISelected) && def.PIIProtect == nil {
+		return "", false, false, ErrInvalidPIIPolicy
+	}
 	// The deadline is fixed at entry, before any work: timeout, slow signing
 	// and cancellation share one end-to-end window.
 	deadline := b.now().Add(def.Timeout)
@@ -408,6 +417,10 @@ func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []st
 		}
 	}
 	policy := e.policy.Output
+	if protect == nil && (PIIPolicy{Output: policy}).RequiresProtection(PIISelection{Output: selected}) {
+		b.mu.Unlock()
+		return ErrInvalidPIIPolicy
+	}
 	ctx := e.ctx
 	if ctx == nil {
 		ctx = context.Background()
