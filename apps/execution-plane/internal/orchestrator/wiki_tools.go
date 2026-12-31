@@ -70,6 +70,7 @@ func protectedWikiReads(agent AgentDefinition) bool {
 }
 func WikiToolsForAgent(role string, agent AgentDefinition) []Tool {
 	var out []Tool
+	protected := protectedWikiReads(agent)
 	for _, tool := range WikiTools(role) {
 		switch tool.Name {
 		case "wiki_read_source", "wiki_read_artifact":
@@ -77,10 +78,15 @@ func WikiToolsForAgent(role string, agent AgentDefinition) []Tool {
 				if !assignedNativeTool(agent, tool.Name+"_pii") {
 					continue
 				}
-				tool.Name = tool.Name + "_pii"
-				tool.Description = tool.Description + " File content is protected by PII before model use; requires an anonymized turn."
+				tool.Name += "_pii"
+				tool.Description += " File content is protected by PII before model use; requires an anonymized turn."
 				tool.PII = wikiReadPIIPolicy(tool.Name)
 			}
+		}
+		// Protected readers opt into each other managed tool explicitly, because
+		// categories, index descriptions and search results can contain document prose.
+		if protected && !hasWikiPIIAssignment(agent, tool.Name) {
+			continue
 		}
 		out = append(out, tool)
 	}
@@ -99,8 +105,7 @@ func blockedProtectedWikiPath(agent AgentDefinition, call ToolCall) bool {
 		return false
 	}
 	canonical := path.Clean(value)
-	return (hasWikiPIIAssignment(agent, "wiki_read_source_pii") && (canonical == "/wiki/raw" || strings.HasPrefix(canonical, "/wiki/raw/"))) ||
-		(hasWikiPIIAssignment(agent, "wiki_read_artifact_pii") && (canonical == "/wiki/artifacts" || strings.HasPrefix(canonical, "/wiki/artifacts/")))
+	return canonical == "/wiki/raw" || strings.HasPrefix(canonical, "/wiki/raw/") || canonical == "/wiki/artifacts" || strings.HasPrefix(canonical, "/wiki/artifacts/")
 }
 func wikiReadPIIPolicy(name string) clienttools.PIIPolicy {
 	switch name {

@@ -85,3 +85,29 @@ func TestWikiPIIAliasesProtectOnlyDocumentContent(t *testing.T) {
 		t.Fatal("unrelated read blocked")
 	}
 }
+
+func TestProtectedWikiToolsRequireExplicitCatalogSelection(t *testing.T) {
+	agent := AgentDefinition{ToolsEnabled: []ToolSpec{{Name: "wiki_read_source_pii"}, {Name: "wiki_get_category_index"}}}
+	tools := WikiToolsForAgent("retrieval", agent)
+	names := map[string]bool{}
+	for _, tool := range tools {
+		names[tool.Name] = true
+	}
+	if len(names) != 2 || !names["wiki_read_source_pii"] || !names["wiki_get_category_index"] {
+		t.Fatalf("unexpected effective tools: %v", names)
+	}
+	lookup := wikiLookupToolsForAgent(agent)
+	if len(lookup) != 2 {
+		t.Fatalf("lookup tools: %v", lookup)
+	}
+	for _, path := range []string{"/wiki/raw/file.md", "/wiki/artifacts/file.md"} {
+		raw, _ := json.Marshal(map[string]string{"path": path})
+		if !blockedProtectedWikiPath(agent, ToolCall{Name: "read", Arguments: string(raw)}) {
+			t.Fatal("unapproved generic read")
+		}
+	}
+	ordinary := WikiToolsForAgent("retrieval", AgentDefinition{})
+	if len(ordinary) <= len(tools) {
+		t.Fatal("ordinary Wiki catalog changed")
+	}
+}

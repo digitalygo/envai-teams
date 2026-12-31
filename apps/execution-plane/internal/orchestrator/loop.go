@@ -395,7 +395,7 @@ func (rt *Runtime) buildParentMessages(st *turnState) []Message {
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
 	if name := st.wikiLookupName(); name != "" {
 		if protectedWikiReads(st.team.Orchestrator) {
-			systemPrompt += "\nFor Wiki requests, delegate to " + name + " and request the relevant protected document content and citation paths. Never use generic read(path) for protected Wiki content."
+			systemPrompt += "\nFor Wiki requests, use authorized application tools to obtain authoritative opaque file IDs or citation paths if needed, then delegate to " + name + " with those references and request protected document excerpts and citation paths. Never use generic read(path) for protected Wiki content."
 		} else {
 			systemPrompt += "\nWhen the user explicitly asks for workspace Wiki content, go straight to foreground delegate_task with subagent_type " + name + ", even if application document-listing or search tools are also exposed. Application listings are not the workspace Wiki; do not call them first or use them as a substitute for Wiki evidence. Ask the Wiki lookup for exact /wiki/raw or /wiki/artifacts paths and use read(path) to inspect them before relying on them. This preference does not change routing for questions about non-Wiki application data."
 		}

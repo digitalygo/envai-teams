@@ -100,6 +100,20 @@ func (f PIIFields) ValidateSelection(selected []string) error {
 	return nil
 }
 
+func (p PIIPolicy) RequiresProtection(selected PIISelection) bool {
+	if len(selected.Input) != 0 || len(selected.Output) != 0 {
+		return true
+	}
+	for _, fields := range []PIIFields{p.Input, p.Output} {
+		for _, mode := range fields {
+			if mode == PIIRequired {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (f PIIFields) Apply(raw string, selected []string, protect func(string) (string, error)) (string, error) {
 	if err := f.ValidateSelection(selected); err != nil {
 		return "", err
