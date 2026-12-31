@@ -46,6 +46,8 @@ type deliveryRecord struct {
 }
 
 type turnOptions struct {
+	clientOwnedContext   bool
+	resumeAfterSeq       int64
 	prepared             *attachments.Prepared
 	initialEvent         *orchestrator.Event
 	admission            AdmissionCallback
@@ -71,6 +73,7 @@ type turnOptions struct {
 	skipBillingAdmission bool
 	anonymize            bool
 	dictionary           map[string]string
+	protectedContext     *ProtectedContext
 }
 
 func (c *Chat) Deliver(ctx context.Context, d Delivery) (DeliveryReceipt, error) {

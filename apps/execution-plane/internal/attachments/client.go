@@ -54,44 +54,46 @@ type NativeFile struct {
 }
 
 type Prepared struct {
-	NativeTasks     bool       `json:"native_tasks"`
-	StrictModel     bool       `json:"strict_model"`
-	Model           string     `json:"model,omitempty"`
-	ReasoningEffort string     `json:"reasoning_effort,omitempty"`
-	ContextSummary  bool       `json:"context_summary,omitempty"`
-	ContextDigest   string     `json:"context_digest,omitempty"`
-	MaxOutputTokens int        `json:"max_output_tokens,omitempty"`
-	ProjectID       string     `json:"project_id"`
-	APIKeyID        string     `json:"api_key_id"`
-	InputID         string     `json:"input_id"`
-	TurnID          string     `json:"turn_id"`
-	Message         string     `json:"message"`
-	Input           string     `json:"prepared_input"`
-	Manifest        []Manifest `json:"manifest"`
-	Accepted        bool       `json:"accepted"`
-	Anonymize       bool       `json:"anonymize"`
+	NativeTasks            bool       `json:"native_tasks"`
+	StrictModel            bool       `json:"strict_model"`
+	Model                  string     `json:"model,omitempty"`
+	ReasoningEffort        string     `json:"reasoning_effort,omitempty"`
+	ContextSummary         bool       `json:"context_summary,omitempty"`
+	ContextDigest          string     `json:"context_digest,omitempty"`
+	ProtectedContextDigest string     `json:"protected_context_digest,omitempty"`
+	MaxOutputTokens        int        `json:"max_output_tokens,omitempty"`
+	ProjectID              string     `json:"project_id"`
+	APIKeyID               string     `json:"api_key_id"`
+	InputID                string     `json:"input_id"`
+	TurnID                 string     `json:"turn_id"`
+	Message                string     `json:"message"`
+	Input                  string     `json:"prepared_input"`
+	Manifest               []Manifest `json:"manifest"`
+	Accepted               bool       `json:"accepted"`
+	Anonymize              bool       `json:"anonymize"`
 }
 
 type Request struct {
-	NativeTasks         bool              `json:"native_tasks,omitempty"`
-	StrictModel         bool              `json:"strict_model,omitempty"`
-	Model               *string           `json:"model,omitempty"`
-	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
-	ContextSummary      bool              `json:"context_summary,omitempty"`
-	ToolPIIDigest       string            `json:"tool_pii_digest,omitempty"`
-	ContextDigest       string            `json:"context_digest,omitempty"`
-	MaxOutputTokens     int               `json:"max_output_tokens,omitempty"`
-	ReplayOnly          bool              `json:"replay_only,omitempty"`
-	ProjectID           string            `json:"project_id"`
-	APIKeyID            string            `json:"api_key_id"`
-	WorkspaceID         string            `json:"workspace_id"`
-	ChatID              string            `json:"chat_id"`
-	Message             string            `json:"message"`
-	IDs                 []string          `json:"attachment_ids"`
-	Key                 string            `json:"idempotency_key"`
-	Anonymize           bool              `json:"anonymize,omitempty"`
-	DirectTextSupported bool              `json:"direct_text_supported,omitempty"`
-	Dictionary          map[string]string `json:"dictionary,omitempty"`
+	NativeTasks            bool              `json:"native_tasks,omitempty"`
+	StrictModel            bool              `json:"strict_model,omitempty"`
+	Model                  *string           `json:"model,omitempty"`
+	ReasoningEffort        string            `json:"reasoning_effort,omitempty"`
+	ContextSummary         bool              `json:"context_summary,omitempty"`
+	ContextDigest          string            `json:"context_digest,omitempty"`
+	ToolPIIDigest          string            `json:"tool_pii_digest,omitempty"`
+	ProtectedContextDigest string            `json:"protected_context_digest,omitempty"`
+	MaxOutputTokens        int               `json:"max_output_tokens,omitempty"`
+	ReplayOnly             bool              `json:"replay_only,omitempty"`
+	ProjectID              string            `json:"project_id"`
+	APIKeyID               string            `json:"api_key_id"`
+	WorkspaceID            string            `json:"workspace_id"`
+	ChatID                 string            `json:"chat_id"`
+	Message                string            `json:"message"`
+	IDs                    []string          `json:"attachment_ids"`
+	Key                    string            `json:"idempotency_key"`
+	Anonymize              bool              `json:"anonymize,omitempty"`
+	DirectTextSupported    bool              `json:"direct_text_supported,omitempty"`
+	Dictionary             map[string]string `json:"dictionary,omitempty"`
 }
 
 func (r Request) model() string {
@@ -275,7 +277,7 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if result.StrictModel != request.StrictModel {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
-	if result.Model != request.model() || result.ReasoningEffort != request.ReasoningEffort || result.ContextSummary != request.ContextSummary || result.ContextDigest != request.ContextDigest || result.MaxOutputTokens != request.MaxOutputTokens {
+	if result.Model != request.model() || result.ReasoningEffort != request.ReasoningEffort || result.ContextSummary != request.ContextSummary || result.ContextDigest != request.ContextDigest || result.ProtectedContextDigest != request.ProtectedContextDigest || result.MaxOutputTokens != request.MaxOutputTokens {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_model_policy_mismatch"}
 	}
 	if result.Anonymize != request.Anonymize {

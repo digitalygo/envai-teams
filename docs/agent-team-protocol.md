@@ -179,6 +179,7 @@ chat created (control plane) ──message──▶ turn in progress ──turn.
 ```text
 POST /api/v1/atp/v3/chats/{chat_id}/messages        send a message (starts a turn)
 GET  /api/v1/atp/v3/chats/{chat_id}/dictionary      recover chat dictionary or turn delta (?turn_id=<id>)
+GET  /api/v1/atp/v3/chats/{chat_id}/protected-context recover certified terminal context + dictionary (?turn_id=<id>)
 GET  /api/v1/atp/v3/chats/{chat_id}/events          SSE stream; ?after=<seq> for replay
 POST /api/v1/atp/v3/chats/{chat_id}/cancel          stop the active turn
 POST /api/v1/atp/v3/chats/{chat_id}/restore         rehydrate from client-held context (after eviction)
@@ -259,6 +260,27 @@ never retries the message, and reads, SSE and Stop stay available. The refusal
 is also emitted as `billing.limit_reached` or `billing.credit_exhausted` with a
 null `turn_id` and the durable notice id as the event id, which callers must
 use for deduplication. See [opt-in PII anonymization](guides/pii-anonymization.md).
+
+### Recover and reuse protected context
+
+After a successful protected turn, fetch
+`GET /api/v1/atp/v3/chats/{chat_id}/protected-context?turn_id=<turn_id>`.
+The private, no-store response contains `{turn_id, messages, dictionary_revision,
+receipt, dictionary, source_seq}`. Store the entire certified context atomically on the trusted
+client. Submit it unchanged as `protected_context` on a subsequent
+`anonymize: true` message with an idempotency key. A top-level `dictionary` is an
+optional append-only seed overlay; do not rebind signed entries. The old protected
+context is retained as model history and is not sent to PII again. The receipt is
+scope-bound and permits recovery after Teams retention expires while its signing
+key remains accepted. It is not the plain `context-import` or context-summary receipt.
+A failed or cancelled partial tool chain is not a certified successful context. Submit resume_after_seq when needed to preserve the client-observed high-water cursor including later failed-turn events across eviction; new events advance from that cursor, without re-executing prior turns.
+
+For the field policy of registered/native tools, see the
+[PII guide](guides/pii-anonymization.md#tool-field-policy). Missing policy and
+unlisted fields default to `none`. Tool authors may declare `required` or
+`optional` on selected input/output paths. The current message's `tool_pii_fields`
+and a pending call's `tool-output.pii_fields` can select declared optional paths;
+these selections cannot turn off required fields and do not persist across turns.
 
 ### Recover dictionary
 
@@ -476,7 +498,7 @@ contains `turn`, `agent` and `chat` (plus `task` when native detached tasks
 are enabled), and `features` lists `replay`, `fork`, `restore`, `ping`,
 `background_delegation`, `client_tools`, `chat_title`, `agent_set_chat_title_permission`, `turn_reasoning_effort_override`, `turn_max_output_tokens_override`, `cron`, and
 `agent_artifacts`, plus the enabled attachment, original-source, native task,
-`local_first_operations`, `local_first_delegations`, `pii_anonymization`, and `client_tool_scope_signature_v1` features (plus `client_context_import_v1` and `client_context_summary_v1` when signed client-tool scope and durable admission are configured, and `client_inference_relay` when enabled); `steer` and `approval`
+`local_first_operations`, `local_first_delegations`, `pii_anonymization`, `protected_client_context_v1`, `tool_pii_policy_v1`, and `client_tool_scope_signature_v1` features (plus `client_context_import_v1` and `client_context_summary_v1` when signed client-tool scope and durable admission are configured, and `client_inference_relay` when enabled); `steer` and `approval`
 are notably absent even though `turn.steered` and the `approval.*` shapes exist
 in the schema. Clients must use `features` to enable optional behavior, treat
 `event_types` as the current emitted union rather than a parser allowlist, and

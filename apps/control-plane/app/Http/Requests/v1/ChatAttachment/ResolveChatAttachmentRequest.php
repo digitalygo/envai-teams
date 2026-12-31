@@ -33,6 +33,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'reasoning_effort' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'in:default,none,minimal,low,medium,high,xhigh,max'],
             'tool_pii_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
+            'protected_context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'context_summary' => $content ? ['missing'] : ['sometimes', 'required', 'boolean:strict', 'accepted'],
             'max_output_tokens' => $content ? ['missing'] : ['sometimes', 'required', 'integer:strict', 'min:1'],
             'replay_only' => $content ? ['missing'] : ['sometimes', 'required', 'boolean:strict', ...($replay ? ['accepted'] : [])],
@@ -74,6 +75,9 @@ final class ResolveChatAttachmentRequest extends FormRequest
                 }
                 if ((array_key_exists('context_digest', $this->all()) || array_key_exists('max_output_tokens', $this->all())) && ! $this->filled('model')) {
                     $validator->errors()->add('model', 'A model is required with context digest or maximum output tokens.');
+                }
+                if ($this->has('protected_context_digest') && ($this->input('anonymize') !== true || $this->has('context_digest') || $this->has('context_summary'))) {
+                    $validator->errors()->add('protected_context_digest', 'Protected context requires anonymization and excludes plain context features.');
                 }
                 if ($this->input('context_summary') === true) {
                     if (! $this->filled('model') || array_key_exists('context_digest', $this->all()) || $this->input('attachment_ids') !== [] || $this->input('anonymize') === true || $this->input('dictionary', []) !== []) {

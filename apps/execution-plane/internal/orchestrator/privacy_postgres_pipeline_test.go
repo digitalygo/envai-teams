@@ -88,6 +88,7 @@ type pipelineAnalyzer struct {
 	mu    sync.Mutex
 	calls int
 	fail  bool
+	texts []string
 }
 
 func (a *pipelineAnalyzer) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
@@ -96,6 +97,7 @@ func (a *pipelineAnalyzer) Analyze(ctx context.Context, text string, dictionary 
 	}
 	a.mu.Lock()
 	a.calls++
+	a.texts = append(a.texts, text)
 	fail := a.fail
 	a.mu.Unlock()
 	if fail {
@@ -802,4 +804,152 @@ func TestProtectedPreparedAttachmentReplayKeepsSeedAndSkipsRawContext(t *testing
 	if err = fixture.pool.QueryRow(ctx, `SELECT count(*) FROM chat_contexts WHERE chat_id=$1`, fixture.chat).Scan(&contextCount); err != nil || contextCount != 1 {
 		t.Fatalf("prepared replay context rows = %d error=%v", contextCount, err)
 	}
+}
+
+func TestProtectedClientContextSurvivesRetentionWithoutReanalyzingHistory(t *testing.T) {
+	fixture := newPipelineFixture(t)
+	ctx := context.Background()
+	provider := &pipelineProvider{response: orchestrator.ProviderResponse{Message: orchestrator.AssistantMessage{Role: "assistant", Content: "Reply for Alice Researcher"}, PromptTokens: 5, CompletionTokens: 3, Model: "model_test"}}
+	create := func() *chat.Manager {
+		runtime := orchestrator.NewRuntime(fixture.resolver, provider, subagent.Config{SubagentDepth: 1})
+		runtime.SetJournal(fixture.journal)
+		runtime.SetPIIService(fixture.service)
+		return chat.NewManager(runtime, fixture.resolver, chat.Config{PIIService: fixture.service, ContextStore: chatcontext.NewStore(fixture.pool), MaxBufferedEvents: 64, HeartbeatInterval: time.Hour})
+	}
+	manager := create()
+	current, err := manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authCtx := auth.WithIdentity(ctx, auth.Identity{ProjectID: fixture.project, KeyID: fixture.apiKey})
+	if err = current.StartAnonymizedTurn(authCtx, "OLD_SENTINEL Alice Researcher", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	terminal := pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
+	firstTurn := *terminal.TurnID
+	snapshot, err := current.ProtectedContextSnapshot(ctx, firstTurn)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if len(snapshot.Messages) < 2 || len(snapshot.Dictionary) == 0 || snapshot.SourceSeq != terminal.Seq {
+		t.Fatal("incomplete protected context")
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil || strings.Contains(string(raw), "OLD_SENTINEL Alice Researcher") {
+		t.Fatal("raw historical input in snapshot projection")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var row string
+		err = fixture.pool.QueryRow(ctx, `SELECT context::text FROM chat_contexts WHERE chat_id=$1`, fixture.chat).Scan(&row)
+		if err == nil && strings.Contains(row, snapshot.Receipt) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("signed context not persisted: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	manager.Close()
+	manager = create()
+	current, err = manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := current.ProtectedContextSnapshot(ctx, firstTurn)
+	if err != nil || recovered.Receipt != snapshot.Receipt {
+		t.Fatalf("cold live snapshot retrieval: %v", err)
+	}
+	manager.Close()
+	if _, err = fixture.pool.Exec(ctx, `UPDATE pii_dictionary_scopes SET expires_at=clock_timestamp()-interval '1 second' WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fixture.pool.Exec(ctx, `DELETE FROM chat_contexts WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	manager = create()
+	defer manager.Close()
+	current, err = manager.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.analyzer.mu.Lock()
+	fixture.analyzer.texts = nil
+	fixture.analyzer.mu.Unlock()
+	inputID, turnID := usage.ID("cmi_"), usage.ID("cmpl_")
+	message := "NEW_SENTINEL Bob Builder"
+	if _, err = fixture.pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$1,repeat('b',64),$6,$7,$7,'[]'::jsonb,14,clock_timestamp(),clock_timestamp())`, inputID, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, turnID, message); err != nil {
+		t.Fatal(err)
+	}
+	prepared := &attachments.Prepared{ProjectID: fixture.project, APIKeyID: fixture.apiKey, InputID: inputID, TurnID: turnID, Message: message, Input: message, Anonymize: true}
+	if err = current.StartAnonymizedTurnWithProtectedContext(authCtx, message, nil, prepared, false, true, "", "", 0, &snapshot, snapshot.SourceSeq+42); err != nil {
+		t.Fatal(err)
+	}
+	secondTerminal := pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
+	if secondTerminal.Seq <= snapshot.SourceSeq+42 {
+		t.Fatal("cold resume did not advance events beyond client cursor")
+	}
+	fixture.analyzer.mu.Lock()
+	analyzed := append([]string(nil), fixture.analyzer.texts...)
+	fixture.analyzer.mu.Unlock()
+	for _, text := range analyzed {
+		if strings.Contains(text, "OLD_SENTINEL") {
+			t.Fatalf("reanalyzed certified history")
+		}
+	}
+	if !pipelineCapturedContains(provider.captured(), "OLD_SENTINEL [FULLNAME_1]") || !pipelineCapturedContains(provider.captured(), "NEW_SENTINEL [FULLNAME_2]") {
+		t.Fatal("provider did not receive complete protected context")
+	}
+	next, err := current.ProtectedContextSnapshot(ctx, turnID)
+	if err != nil || next.Dictionary["[FULLNAME_1]"] != "Alice Researcher" || next.Dictionary["[FULLNAME_2]"] != "Bob Builder" || next.SourceSeq != secondTerminal.Seq {
+		t.Fatalf("next snapshot: %v", err)
+	}
+	if _, _, err = current.VerifyProtectedContext(ctx, &snapshot, nil); err != nil {
+		t.Fatalf("stateless older receipt did not verify: %v", err)
+	}
+	if _, err = current.ProtectedContextSnapshot(ctx, firstTurn); err == nil {
+		t.Fatal("served stale completed context")
+	}
+	manager.Close()
+	if _, err = fixture.pool.Exec(ctx, `DELETE FROM pii_dictionary_turns WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fixture.pool.Exec(ctx, `DELETE FROM pii_dictionary_scopes WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fixture.pool.Exec(ctx, `DELETE FROM chat_contexts WHERE chat_id=$1`, fixture.chat); err != nil {
+		t.Fatal(err)
+	}
+	fresh := create()
+	defer fresh.Close()
+	current, err = fresh.GetOrCreate(ctx, fixture.project, fixture.workspace, fixture.chat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(msg string) *attachments.Prepared {
+		i, tID := usage.ID("cmi_"), usage.ID("cmpl_")
+		if _, err := fixture.pool.Exec(ctx, `INSERT INTO chat_message_inputs(id,project_id,api_key_id,workspace_id,chat_id,idempotency_key,payload_hash,turn_id,message,prepared_input,manifest,retention_days,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$1,repeat('b',64),$6,$7,$7,'[]'::jsonb,14,clock_timestamp(),clock_timestamp())`, i, fixture.project, fixture.apiKey, fixture.workspace, fixture.chat, tID, msg); err != nil {
+			t.Fatal(err)
+		}
+		return &attachments.Prepared{ProjectID: fixture.project, APIKeyID: fixture.apiKey, InputID: i, TurnID: tID, Message: msg, Input: msg, Anonymize: true}
+	}
+	old := prepare("rejected stale context")
+	callsBefore := provider.count()
+	if err = current.StartAnonymizedTurnWithProtectedContext(authCtx, old.Message, nil, old, false, true, "", "", 0, &snapshot, next.SourceSeq+10); err == nil {
+		pipelineWaitEvent(t, current, orchestrator.EventTurnFailed)
+	}
+	if provider.count() != callsBefore {
+		t.Fatal("stale signed receipt admitted a provider call")
+	}
+	third := prepare("THIRD_SENTINEL carol@example.test")
+	overlay := map[string]string{"[EMAIL_7]": "failed-display@example.test"}
+	if err = current.StartAnonymizedTurnWithProtectedContext(authCtx, third.Message, overlay, third, false, true, "", "", 0, &next, next.SourceSeq+100); err != nil {
+		t.Fatal(err)
+	}
+	pipelineWaitEvent(t, current, orchestrator.EventTurnCompleted)
+	final, err := current.ProtectedContextSnapshot(ctx, third.TurnID)
+	if err != nil || final.Dictionary["[EMAIL_7]"] != "failed-display@example.test" || final.Dictionary["[EMAIL_8]"] != "carol@example.test" || final.SourceSeq <= next.SourceSeq+100 {
+		t.Fatalf("purged scope recovery or append-only overlay failed: %v", err)
+	}
+
 }

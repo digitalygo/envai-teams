@@ -227,6 +227,9 @@ func protectMessageContent(ctx context.Context, turn *pii.Turn, message Message)
 
 func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message, offeredTools []Tool, collectDiagnostic bool) (Message, privacyRejection, error) {
 	rejection := newPrivacyRejection(len(message.ToolCalls))
+	if message.protectedHistory {
+		return message, rejection, nil
+	}
 	if len(message.Files) > 0 {
 		rejection.detail = "unsupported_json"
 		return Message{}, rejection, pii.ErrUnsupportedJSON

@@ -51,6 +51,7 @@ type contextEntry struct {
 	ToolCallID            string                   `json:"tool_call_id,omitempty"`
 	PIIPreparedTail       int                      `json:"pii_prepared_tail,omitempty"`
 	PIIPreparedToolResult bool                     `json:"pii_prepared_tool_result,omitempty"`
+	ProtectedContext      *ProtectedContext        `json:"protected_context,omitempty"`
 }
 
 // encodeContext serializes the orchestrator history into the chat_contexts
@@ -102,6 +103,15 @@ type contextSnapshot struct {
 // snapshot. Callers hold c.mu.
 func (c *Chat) snapshotContextLocked() contextSnapshot {
 	raw, err := encodeContext(c.history)
+	if err == nil && c.protectedSnapshot != nil {
+		var entries []contextEntry
+		if err = json.Unmarshal(raw, &entries); err == nil && len(entries) > 0 {
+			metadata := *c.protectedSnapshot
+			metadata.Dictionary = nil
+			entries[0].ProtectedContext = &metadata
+			raw, err = json.Marshal(entries)
+		}
+	}
 	if err != nil {
 		log.Printf("chat: encode context %s: %v", c.chatID, err)
 		return contextSnapshot{}
@@ -130,28 +140,34 @@ func (c *Chat) persistContext(snap contextSnapshot) {
 	if store == nil {
 		return
 	}
-	go func() {
-		c.ctxWriteMu.Lock()
-		defer c.ctxWriteMu.Unlock()
-		// Skip when a newer snapshot already landed while we queued.
-		c.mu.Lock()
-		if c.invalidated || snap.seq <= c.lastContextWritten {
-			c.mu.Unlock()
-			return
-		}
+	go c.persistContextNow(snap)
+}
+
+func (c *Chat) persistContextNow(snap contextSnapshot) {
+	if snap.context == nil || c.manager == nil || c.manager.cfg.ContextStore == nil {
+		return
+	}
+
+	c.ctxWriteMu.Lock()
+	defer c.ctxWriteMu.Unlock()
+	// Skip when a newer snapshot already landed while we queued.
+	c.mu.Lock()
+	if c.invalidated || snap.seq <= c.lastContextWritten {
 		c.mu.Unlock()
-		ctx, cancel := context.WithTimeout(c.lifecycleCtx, contextWriteTimeout)
-		defer cancel()
-		if err := store.Upsert(ctx, snap.projectID, snap.workspaceID, snap.chatID, snap.context, snap.compactAtSeq); err != nil {
-			log.Printf("chat: persist context %s: %v", snap.chatID, err)
-			return
-		}
-		c.mu.Lock()
-		if !c.invalidated && snap.seq > c.lastContextWritten {
-			c.lastContextWritten = snap.seq
-		}
-		c.mu.Unlock()
-	}()
+		return
+	}
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(c.lifecycleCtx, contextWriteTimeout)
+	defer cancel()
+	if err := c.manager.cfg.ContextStore.Upsert(ctx, snap.projectID, snap.workspaceID, snap.chatID, snap.context, snap.compactAtSeq); err != nil {
+		log.Printf("chat: persist context %s: %v", snap.chatID, err)
+		return
+	}
+	c.mu.Lock()
+	if !c.invalidated && snap.seq > c.lastContextWritten {
+		c.lastContextWritten = snap.seq
+	}
+	c.mu.Unlock()
 }
 
 // traceRecord builds the sanitized trace record of one buffered event: the
