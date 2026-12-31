@@ -300,11 +300,14 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &scriptedProvider{parent: []orchestrator.ProviderResponse{
+	provider := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{
 		toolCallResponse("call_1", "send_email", `{"to":"alice@example.test","member":"Alice Smith","phone":"4155550123","count":42}`),
 		textResponse("sent"),
 	}}
-	manager := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(time.Hour)})
+	def := sendEmailDef(time.Hour)
+	def.Parameters = json.RawMessage(`{"type":"object","properties":{"to":{"type":"string"},"member":{"type":"string"},"phone":{"type":"string"},"count":{"type":"integer"}}}`)
+	def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/to": clienttools.PIIRequired, "/member": clienttools.PIIRequired, "/phone": clienttools.PIIRequired}}
+	manager := managerWithClientTools(t, provider, []clienttools.Definition{def})
 	server := chatPrivacyServer(t, "success", nil)
 	t.Cleanup(server.Close)
 	analyzer, err := pii.NewClient(pii.ClientConfig{BaseURL: server.URL, Token: "fixture"})
@@ -344,8 +347,8 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 		toolName := event.Payload["tool_name"].(string)
 		args := event.Payload["args"].(map[string]any)
 		signature := event.Payload["signature"].(map[string]any)
-		if args["to"] != "[EMAIL_1]" || args["member"] != "[FULLNAME_1]" || args["phone"] != "[TELEPHONENUM_1]" || args["count"] != float64(42) {
-			t.Fatalf("signed wire args were changed or unprotected: %+v", args)
+		if args["to"] != "alice@example.test" || args["member"] != "Alice Smith" || args["phone"] != "4155550123" || args["count"] != float64(42) {
+			t.Fatalf("signed authorized dispatch args were changed: %+v", args)
 		}
 		if signature["alg"] != "EdDSA" || signature["kid"] != "sig_test" {
 			t.Fatalf("signature metadata = %+v", signature)
@@ -369,6 +372,22 @@ func TestAnonymizedClientToolSignatureCoversReplayedAndLiveArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
+	protected := false
+	for _, message := range provider.request(1) {
+		for _, call := range message.ToolCalls {
+			if call.Name != "send_email" {
+				continue
+			}
+			var args map[string]any
+			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+				t.Fatal(err)
+			}
+			protected = args["to"] == "[EMAIL_1]" && args["member"] == "[FULLNAME_1]" && args["phone"] == "[TELEPHONENUM_1]" && args["count"] == float64(42)
+		}
+	}
+	if !protected {
+		t.Fatal("provider continuation did not get protected required fields and typed none field")
+	}
 }
 
 func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
