@@ -137,9 +137,12 @@ func (c *Chat) DeliverSynthetic(ctx context.Context, message string, options Del
 				return "", false, err
 			}
 			turnID := orchestrator.NewCompletionID()
+			// A previous certified protected context must not turn a raw public
+			// delivery into an unprotected new turn merely because it was idle.
+			anonymize := c.lastCertifiedTurn != ""
 			c.lastActivity = time.Now()
 			c.mu.Unlock()
-			if err := c.startAcceptedTurn(ctx, message, turnStartOptions{admission: options.Admission, initialEvent: options.Event, turnID: turnID, admitted: true, source: options.Source}); err != nil {
+			if err := c.startAcceptedTurn(ctx, message, turnStartOptions{admission: options.Admission, initialEvent: options.Event, turnID: turnID, admitted: true, source: options.Source, anonymize: anonymize}); err != nil {
 				return "", false, err
 			}
 			if c.manager.isDraining() {

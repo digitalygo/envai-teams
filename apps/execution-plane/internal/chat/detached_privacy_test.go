@@ -469,3 +469,32 @@ func TestDetachedDerivedProtectedTurnPreservesModelOutputAndAnalyzesPublicIngres
 	}
 	t.Fatal("queued derived protected turns did not complete")
 }
+
+func TestIdleSyntheticDeliveryKeepsCertifiedChatProtected(t *testing.T) {
+	analyzer := &toggleAnalyzer{}
+	manager, c, _, turn := newDetachedPrivacyChat(t, analyzer)
+	manager.rt.SetPIIService(manager.cfg.PIIService)
+	manager.rt.SetTurnAdmission(func(_ context.Context, req orchestrator.CompletionRequest) (*completions.Claim, error) {
+		return &completions.Claim{ProtocolVersion: 3, TurnID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, Token: "claim_idle", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	if _, err := turn.Text(ctx, "alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.turnInProgress = false
+	c.terminalDone = true
+	c.lastCertifiedTurn = "turn_origin"
+	c.resetPrivacyLocked()
+	c.mu.Unlock()
+	_, injected, err := c.DeliverSynthetic(ctx, "idle raw alice@example.test", DeliveryOptions{Source: "cron"})
+	if err != nil || injected {
+		t.Fatalf("idle delivery injected=%v err=%v", injected, err)
+	}
+	waitForEventType(t, c, orchestrator.EventTurnCompleted)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.history) < 1 || c.history[0].Content != "idle raw [EMAIL_1]" || !orchestrator.IsProtectedHistory(c.history[0]) {
+		t.Fatal("idle public ingress escaped protected context")
+	}
+}
