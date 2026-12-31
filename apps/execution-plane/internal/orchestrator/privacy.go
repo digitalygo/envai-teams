@@ -211,7 +211,18 @@ func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Messa
 }
 
 func protectMessageContent(ctx context.Context, turn *pii.Turn, message Message) (string, string, error) {
-	if message.piiPrepared || message.Role == "tool" {
+	if message.Role == "tool" {
+		if err := validateAssistantDisplayText(message.Content); err != nil {
+			return "", displayContentRejectionDetail(message.Content), err
+		}
+		if turn != nil {
+			if err := pii.ValidatePlaceholderReferences(message.Content, turn.Dictionary()); err != nil {
+				return "", "placeholder_conflict", err
+			}
+		}
+		return message.Content, "", nil
+	}
+	if message.piiPrepared {
 		return message.Content, "", nil
 	}
 	if message.Attachment && message.PIIPreparedTail > 0 && message.PIIPreparedTail <= len(message.Content) {
@@ -365,6 +376,11 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 		value, err := decodeJSONValue(call.Arguments)
 		if _, ok := value.(map[string]any); err != nil || !ok || len(call.Arguments) > pii.MaxRequestBytes {
 			rejection.detail = "json_decode_or_validation_failed"
+			if strings.TrimSpace(call.Arguments) == "" {
+				rejection.detail = "empty_arguments"
+			} else if err == nil && !ok {
+				rejection.detail = "json_not_object"
+			}
 			rejection.field = "tool_call_arguments"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
