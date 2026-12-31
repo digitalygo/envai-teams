@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,7 @@ IMAGE_MANIFEST_TYPES = (
 IMMUTABLE_PIN_RE = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|dev)\.[1-9][0-9]*)?-[0-9a-f]{12}\Z"
 )
+MANIFEST_BLOB_RETRY_DELAYS = (2, 4, 8, 16, 30)
 EXPECTED_COMPONENTS = ("control-plane", "execution-plane", "edge", "console")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SHORT_SHA_RE = re.compile(r"^[0-9a-f]{12}\Z")
@@ -504,26 +506,56 @@ def plan_promotion(
     return plan
 
 
+def _transient_manifest_blob_unknown(error: DockerPublishError) -> bool:
+    detail = str(error)
+    # Retry only the specific delayed-blob visibility error from manifest PUT.
+    # Authentication, authorization, other network and registry failures remain fatal.
+    codes = set(re.findall(r"\b[A-Z][A-Z_]{2,}\b(?=:)", detail))
+    return (
+        re.search(r"\bMANIFEST_BLOB_UNKNOWN\b", detail) is not None
+        and not (codes - {"MANIFEST_BLOB_UNKNOWN"})
+        and not any(pattern.search(detail) for pattern in REGISTRY_FAILURE_PATTERNS)
+    )
+
+
 def promote_tag(check: DigestCheck, target: PromotionTarget, runner=None) -> str:
     if not target.tag or "/" in target.tag or " " in target.tag:
         raise DockerPublishError(f"tag {target.tag!r} is not a valid tag name")
     ref = f"{target.name}:{target.tag}"
-    existing = _existing_tag_digest(check.image, target.tag, runner)
-    if existing is not None:
-        current = normalize_digest(existing)
-        if current != check.digest and _is_immutable_pin(target.tag):
+    initial = _existing_tag_digest(check.image, target.tag, runner)
+    if initial is not None:
+        if initial != check.digest and _is_immutable_pin(target.tag):
             raise DockerPublishError(
                 f"immutable pin {target.tag!r} already points elsewhere on {check.image}"
             )
-        if current == check.digest:
+        if initial == check.digest:
             return ref
-    _run_crane(["tag", check.reference, target.tag], runner)
-    resolved = _run_crane(["digest", ref], runner)
-    if normalize_digest(resolved) != check.digest:
-        raise DockerPublishError(
-            f"tag {target.tag!r} on {check.image} resolved elsewhere"
-        )
-    return ref
+    for attempt in range(len(MANIFEST_BLOB_RETRY_DELAYS) + 1):
+        try:
+            _run_crane(["tag", check.reference, target.tag], runner)
+        except DockerPublishError as exc:
+            if not _transient_manifest_blob_unknown(exc) or attempt == len(MANIFEST_BLOB_RETRY_DELAYS):
+                raise
+            time.sleep(MANIFEST_BLOB_RETRY_DELAYS[attempt])
+            # Never blindly repeat a tag write. The failed PUT may actually have
+            # succeeded, or a concurrent publisher may have changed the target.
+            # The exact source remains the already scanned immutable digest.
+            verify_digest(check, runner)
+            current = _existing_tag_digest(check.image, target.tag, runner)
+            if current == check.digest:
+                return ref
+            if current != initial or (current is not None and _is_immutable_pin(target.tag)):
+                raise DockerPublishError(
+                    f"tag {target.tag!r} on {check.image} changed during retry"
+                ) from exc
+            continue
+        resolved = _run_crane(["digest", ref], runner)
+        if normalize_digest(resolved) != check.digest:
+            raise DockerPublishError(
+                f"tag {target.tag!r} on {check.image} resolved elsewhere"
+            )
+        return ref
+    raise DockerPublishError("manifest promotion retry exhausted")
 
 
 def promote_images(

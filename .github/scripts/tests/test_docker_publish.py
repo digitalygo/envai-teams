@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -410,6 +411,72 @@ class TestSingleTagPromotion(unittest.TestCase):
                 with self.assertRaises(helper.DockerPublishError) as ctx:
                     helper.promote_tag(check, helper.PromotionTarget(CP_IMAGE, "latest"), runner=fake)
                 self.assertIn(fragment, str(ctx.exception))
+
+    def _retry_fixture(self, *, probes, writes, tag="1.2.3-8360b2b7e417"):
+        check = helper.parse_digest(CP_DIGEST, CP_IMAGE)
+        target = helper.PromotionTarget(CP_IMAGE, tag)
+        fake = runner_for({
+            ("digest", f"{CP_IMAGE}:{tag}"): probes,
+            ("tag", check.reference, tag): writes,
+            ("manifest", "--platform", "linux/amd64", check.reference): (0, MANIFEST),
+            ("digest", "--platform", "linux/amd64", check.reference): (0, CP_DIGEST),
+        })
+        return check, target, fake
+
+    def test_manifest_blob_unknown_retries_same_verified_digest(self):
+        check, target, fake = self._retry_fixture(
+            probes=[(1, "not found"), (1, "not found"), (0, CP_DIGEST)],
+            writes=[(1, "PUT manifest: MANIFEST_BLOB_UNKNOWN: blob unknown to registry"), (0, "")],
+        )
+        with patch.object(helper.time, "sleep") as sleep:
+            self.assertEqual(helper.promote_tag(check, target, runner=fake), f"{CP_IMAGE}:{target.tag}")
+        sleep.assert_called_once_with(2)
+        self.assertEqual(fake.calls.count(["crane", "tag", check.reference, target.tag]), 2)
+        self.assertIn(["crane", "digest", "--platform", "linux/amd64", check.reference], fake.calls)
+
+    def test_manifest_retry_observes_completed_write(self):
+        check, target, fake = self._retry_fixture(
+            probes=[(1, "not found"), (0, CP_DIGEST)],
+            writes=[(1, "MANIFEST_BLOB_UNKNOWN")],
+        )
+        with patch.object(helper.time, "sleep"):
+            self.assertEqual(helper.promote_tag(check, target, runner=fake), f"{CP_IMAGE}:{target.tag}")
+        self.assertEqual(fake.calls.count(["crane", "tag", check.reference, target.tag]), 1)
+
+    def test_manifest_retry_rejects_new_conflicting_immutable_or_mutable_tags(self):
+        for tag in ("1.2.3-8360b2b7e417", "alpha"):
+            with self.subTest(tag=tag):
+                check, target, fake = self._retry_fixture(
+                    probes=[(1, "not found"), (0, OTHER_DIGEST)],
+                    writes=[(1, "MANIFEST_BLOB_UNKNOWN")], tag=tag,
+                )
+                with patch.object(helper.time, "sleep"), self.assertRaisesRegex(helper.DockerPublishError, "changed during retry"):
+                    helper.promote_tag(check, target, runner=fake)
+                self.assertEqual(fake.calls.count(["crane", "tag", check.reference, target.tag]), 1)
+
+    def test_manifest_retry_rejects_source_digest_mismatch(self):
+        check = helper.parse_digest(CP_DIGEST, CP_IMAGE)
+        target = helper.PromotionTarget(CP_IMAGE, "1.2.3-8360b2b7e417")
+        fake = runner_for({
+            ("digest", f"{CP_IMAGE}:{target.tag}"): (1, "not found"),
+            ("tag", check.reference, target.tag): (1, "MANIFEST_BLOB_UNKNOWN"),
+            ("manifest", "--platform", "linux/amd64", check.reference): (0, MANIFEST),
+            ("digest", "--platform", "linux/amd64", check.reference): (0, OTHER_DIGEST),
+        })
+        with patch.object(helper.time, "sleep"), self.assertRaisesRegex(helper.DockerPublishError, "registry digest does not match"):
+            helper.promote_tag(check, target, runner=fake)
+        self.assertEqual(fake.calls.count(["crane", "tag", check.reference, target.tag]), 1)
+
+    def test_manifest_retry_bounded_and_other_errors_not_retried(self):
+        for error, attempts in (("MANIFEST_BLOB_UNKNOWN", 6), ("MANIFEST_BLOB_UNKNOWN: DENIED", 1), ("MANIFEST_BLOB_UNKNOWN: blob; MANIFEST_INVALID: invalid", 1), ("unauthorized", 1), ("MANIFEST_UNKNOWN", 1)):
+            with self.subTest(error=error):
+                check, target, fake = self._retry_fixture(
+                    probes=(1, "not found"), writes=(1, error),
+                )
+                with patch.object(helper.time, "sleep") as sleep, self.assertRaises(helper.DockerPublishError):
+                    helper.promote_tag(check, target, runner=fake)
+                self.assertEqual(fake.calls.count(["crane", "tag", check.reference, target.tag]), attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
 
     def test_rejects_bad_tag_names(self):
         check = helper.parse_digest(CP_DIGEST, CP_IMAGE)
