@@ -424,6 +424,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	c.hydrationErr = hydrationErr
 	if certified != nil {
 		c.protectedSnapshot = certified
+		c.protectedDurable = true
 		c.lastCertifiedTurn = certified.TurnID
 		if certified.SourceSeq >= 1 && certified.SourceSeq <= MaxProtectedContextSequence {
 			c.nextSeq = certified.SourceSeq + 1

@@ -21,11 +21,12 @@ type ContextReceipt struct {
 }
 
 type verifiedContext struct {
-	turnID     string
-	scope      Scope
-	revision   int64
-	dictionary map[string]string
-	pinned     bool
+	overlayExpanded bool
+	turnID          string
+	scope           Scope
+	revision        int64
+	dictionary      map[string]string
+	pinned          bool
 }
 
 type verifiedContextKey struct{}
@@ -133,7 +134,7 @@ func (s *Service) VerifyContextWithOverlay(ctx context.Context, receipt ContextR
 	if err != nil {
 		return ctx, err
 	}
-	return context.WithValue(ctx, verifiedContextKey{}, verifiedContext{scope: receipt.Scope, turnID: receipt.TurnID, revision: receipt.Revision, dictionary: merged, pinned: pinned}), nil
+	return context.WithValue(ctx, verifiedContextKey{}, verifiedContext{scope: receipt.Scope, turnID: receipt.TurnID, revision: receipt.Revision, dictionary: merged, pinned: pinned, overlayExpanded: !maps.Equal(receipt.Dictionary, merged)}), nil
 }
 
 func verifiedRecovery(ctx context.Context, scope Scope, seed map[string]string) (verifiedContext, bool) {
@@ -151,4 +152,16 @@ func (s *Service) CheckContextFreshness(ctx context.Context, scope Scope, expect
 		return ErrInvalidConfig
 	}
 	return store.CheckContextFreshness(ctx, scope, expectedTurn)
+}
+
+func (s *Service) SupportsProtectedClientContext() bool {
+	if s == nil {
+		return false
+	}
+	store, ok := s.store.(contextReceiptStore)
+	if !ok || store.ContextReceiptKeyring() == nil {
+		return false
+	}
+	_, ok = s.store.(contextFreshnessStore)
+	return ok
 }

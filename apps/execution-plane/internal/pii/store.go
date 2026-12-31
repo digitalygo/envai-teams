@@ -163,6 +163,10 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if certified {
 			initialRevision = recovery.revision
 			current.pinRequired = recovery.pinned
+			if recovery.overlayExpanded {
+				initialRevision++
+				current.pinRequired = true
+			}
 		}
 		sealed, sealErr := s.keys.encrypt(recordScope, scope, "", initialRevision, effective)
 		if sealErr != nil {
