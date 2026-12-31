@@ -268,12 +268,8 @@ func TestUnapprovedProposalPreservedAndDispatchStillProtected(t *testing.T) {
 			if call.ID == protocolCallIDOne {
 				t.Fatal("provider protocol id leaked")
 			}
-			if isOfferedClientTool(call.Name, tc.offered) {
-				if call.clientCorrelation == nil || !call.clientCorrelation.valid(turn, call.ID) {
-					t.Fatal("missing authorized correlation")
-				}
-			} else if call.clientCorrelation != nil {
-				t.Fatal("unoffered client was certified")
+			if !call.clientCorrelation.valid(turn, call.ID) || call.piiBinding.client != isOfferedClientTool(call.Name, tc.offered) {
+				t.Fatal("correlation must not grant raw dispatch to unoffered tools")
 			}
 			assertNotAnalyzed(t, analyzer, protocolCallIDOne, "Din Din")
 			outbound, err := protectExternalToolCall(ctx, turn, call)

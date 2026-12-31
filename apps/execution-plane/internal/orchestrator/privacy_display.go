@@ -32,6 +32,10 @@ func withDisplayPrivacyBinding(ctx context.Context, trustedProjectID string, aut
 	return context.WithValue(ctx, privacyDisplayContextKey{}, binding)
 }
 
+func withScopedDisplayPrivacy(ctx context.Context, projectID string) context.Context {
+	return context.WithValue(ctx, privacyDisplayContextKey{}, privacyDisplayBinding{projectID: projectID, displayApproved: projectID != ""})
+}
+
 func withForegroundPrivacyApproval(ctx context.Context, trustedProjectID string, authorizedProjectID string) context.Context {
 	return withDisplayPrivacyBinding(ctx, trustedProjectID, authorizedProjectID)
 }
@@ -78,7 +82,7 @@ func (st *turnState) foregroundDisplayProducerContext() context.Context {
 	if st.req.PrivacyTurn == nil || st.rt == nil {
 		return ctx
 	}
-	return withDisplayPrivacyBinding(ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
+	return withScopedDisplayPrivacy(ctx, st.req.ProjectID)
 }
 
 func (st *turnState) displayPrivacyApproved() bool {
@@ -88,7 +92,7 @@ func (st *turnState) displayPrivacyApproved() bool {
 	if st.req.PrivacyTurn.Scope().ProjectID != st.req.ProjectID {
 		return false
 	}
-	return isApprovedDisplayProject(st.req.ProjectID, st.rt.approvedBudgetMindProject())
+	return st.req.ProjectID != ""
 }
 
 func approvedToolBinding(ctx context.Context, turn *pii.Turn) (privacyDisplayBinding, bool) {

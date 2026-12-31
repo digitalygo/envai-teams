@@ -221,7 +221,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		finishCost := usage.BeginCost(st.ctx)
 		providerCtx := st.ctx
 		if st.req.PrivacyTurn != nil {
-			providerCtx = withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject())
+			providerCtx = withScopedDisplayPrivacy(st.ctx, st.req.ProjectID)
 		}
 		if !st.isPlanTurn() {
 			providerCtx, err = parentReasoningContext(providerCtx, st.team.Orchestrator, st.req.ReasoningEffort)
@@ -332,7 +332,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			for i, result := range results {
 				message := approvedToolResultMessage(res.Message.ToolCalls[i], result.content)
 				if st.req.PrivacyTurn != nil {
-					protected, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, message)
+					protected, protectErr := protectParentToolHistoryMessage(withScopedDisplayPrivacy(st.ctx, st.req.ProjectID), st.req.PrivacyTurn, message)
 					if protectErr != nil {
 						st.failPrivacy()
 						return PrivacyBoundaryError(protectErr)
@@ -342,7 +342,7 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 				added = append(added, message)
 			}
 			if st.req.PrivacyTurn != nil {
-				protectedCall, protectErr := protectParentToolHistoryMessage(withDisplayPrivacyBinding(st.ctx, st.req.ProjectID, st.rt.approvedBudgetMindProject()), st.req.PrivacyTurn, assistantCall)
+				protectedCall, protectErr := protectParentToolHistoryMessage(withScopedDisplayPrivacy(st.ctx, st.req.ProjectID), st.req.PrivacyTurn, assistantCall)
 				if protectErr != nil {
 					st.failPrivacy()
 					return PrivacyBoundaryError(protectErr)

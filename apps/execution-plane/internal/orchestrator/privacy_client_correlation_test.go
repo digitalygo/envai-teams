@@ -36,7 +36,9 @@ func TestProtectedGenericClientResultCorrelation(t *testing.T) {
 	if err := rt.SetApprovedBudgetMindProjectID(""); err != nil {
 		t.Fatal(err)
 	}
-	rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef(name, time.Second)}})
+	def := clientToolDef(name, time.Second)
+	def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/name": clienttools.PIIRequired}, Output: clienttools.PIIFields{"/name": clienttools.PIIRequired, "/contact": clienttools.PIIRequired}}
+	rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{def}})
 	signer := &privacySigningCapture{}
 	broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
 	req := testRequest("cht_1", testUser("Find synthetic counterparty"))
@@ -154,8 +156,8 @@ func TestProtectedClientCorrelationProvenance(t *testing.T) {
 	}
 	for _, offered := range [][]Tool{nil, {{Name: tool.Name, Kind: ToolKindServer}}} {
 		got, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, offered, AssistantMessage{ToolCalls: []ToolCall{raw}})
-		if err != nil || got.ToolCalls[0].ID != raw.ID {
-			t.Fatal("unoffered client ID changed")
+		if err != nil || got.ToolCalls[0].ID == raw.ID || got.ToolCalls[0].piiBinding.client {
+			t.Fatal("unoffered correlation must not grant raw dispatch")
 		}
 	}
 	got, _, err := validateAssistantMessageForDisplayDetailed(context.Background(), nil, nil, []Tool{tool}, AssistantMessage{ToolCalls: []ToolCall{raw}})
