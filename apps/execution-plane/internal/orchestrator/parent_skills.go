@@ -58,6 +58,7 @@ func (rt *Runtime) executeParentWorkspaceTool(st *turnState, tc ToolCall) toolRe
 	}
 	started := time.Now()
 	content, isError := rt.runParentWorkspaceTool(st, tc)
+	content, isError = projectServerToolOutput(st.ctx, st, tc, content, isError)
 	payload := map[string]any{
 		"call_id":  callID,
 		"result":   content,
@@ -92,6 +93,9 @@ func (rt *Runtime) runParentWorkspaceTool(st *turnState, tc ToolCall) (string, b
 			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
 		}
 		tc = resolved
+	}
+	if blockedProtectedWikiPath(st.team.Orchestrator, tc) {
+		return StructuredToolError("protected_wiki_required", "use the approved protected Wiki read tool"), true
 	}
 	content, _, isError, _ := rt.executeAgentTool(st.ctx, st.fs, nil, tc, st.parentCanWriteSkills())
 	return content, isError

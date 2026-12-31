@@ -58,6 +58,7 @@ type status int
 
 const (
 	statusPending status = iota
+	statusResolving
 	statusResolved
 	statusTimedOut
 )
@@ -75,6 +76,9 @@ type pending struct {
 	result   chan toolResult
 	settled  chan struct{}
 	emit     EmitFunc
+	policy   PIIPolicy
+	selected PIISelection
+	ctx      context.Context
 }
 
 type toolResult struct {
@@ -286,6 +290,9 @@ func (b *Broker) RequestWithResolution(ctx context.Context, def Definition, args
 	}
 	e := b.Register(callID, b.turnID, def.Name, deadline)
 	e.emit = emit
+	e.policy = def.PII
+	e.selected = def.PIISelected
+	e.ctx = ctx
 
 	signature := map[string]any{
 		"alg": "EdDSA",
@@ -348,13 +355,17 @@ func (b *Broker) RequestWithResolution(ctx context.Context, def Definition, args
 // timed_out, the timeout result is emitted and ErrTimedOut is returned)
 // even when the timer callback is still in flight.
 func (b *Broker) Resolve(callID, output string, isError bool) error {
+	return b.ResolveWithPII(callID, output, isError, nil, nil)
+}
+
+func (b *Broker) ResolveWithPII(callID, output string, isError bool, fields []string, protect func(context.Context, string) (string, error)) error {
 	b.mu.Lock()
 	e, ok := b.pending[callID]
 	if !ok {
 		b.mu.Unlock()
 		return ErrNotFound
 	}
-	if e.status == statusResolved {
+	if e.status == statusResolved || e.status == statusResolving {
 		b.mu.Unlock()
 		return ErrAlreadyResolved
 	}
@@ -362,22 +373,70 @@ func (b *Broker) Resolve(callID, output string, isError bool) error {
 		b.mu.Unlock()
 		return ErrTimedOut
 	}
-	var res toolResult
-	var timedOut bool
 	if !b.now().Before(e.deadline) {
 		e.status = statusTimedOut
-		res = timeoutResult()
-		timedOut = true
-	} else {
-		e.status = statusResolved
-		res = toolResult{output: output, isError: isError, resolved: true}
-	}
-	b.mu.Unlock()
-
-	e.publish(res)
-	if timedOut {
+		b.mu.Unlock()
+		e.publish(timeoutResult())
 		return ErrTimedOut
 	}
+	if err := e.policy.Output.ValidateSelection(fields); err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	if protect == nil && len(fields) != 0 {
+		b.mu.Unlock()
+		return ErrInvalidPIIPolicy
+	}
+	selected := append([]string(nil), e.selected.Output...)
+	seen := map[string]bool{}
+	for _, p := range selected {
+		seen[p] = true
+	}
+	for _, p := range fields {
+		if !seen[p] {
+			selected = append(selected, p)
+		}
+	}
+	policy := e.policy.Output
+	ctx := e.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	e.status = statusResolving
+	b.mu.Unlock()
+
+	var err error
+	if protect != nil {
+		output, err = policy.Apply(output, selected, func(value string) (string, error) { return protect(ctx, value) })
+	}
+
+	b.mu.Lock()
+	if b.pending[callID] != e {
+		b.mu.Unlock()
+		return ErrNotFound
+	}
+	if e.status == statusTimedOut {
+		b.mu.Unlock()
+		return ErrTimedOut
+	}
+	if e.status != statusResolving {
+		b.mu.Unlock()
+		return ErrAlreadyResolved
+	}
+	if !b.now().Before(e.deadline) {
+		e.status = statusTimedOut
+		b.mu.Unlock()
+		e.publish(timeoutResult())
+		return ErrTimedOut
+	}
+	if err != nil {
+		e.status = statusPending
+		b.mu.Unlock()
+		return err
+	}
+	e.status = statusResolved
+	b.mu.Unlock()
+	e.publish(toolResult{output: output, isError: isError, resolved: true})
 	return nil
 }
 
@@ -388,7 +447,11 @@ func (b *Broker) Resolve(callID, output string, isError bool) error {
 // and the waiter result is already on the channel.
 func (b *Broker) expire(e *pending) (toolResult, bool) {
 	b.mu.Lock()
-	if e.status != statusPending {
+	if b.pending[e.callID] != e {
+		b.mu.Unlock()
+		return toolResult{}, false
+	}
+	if e.status != statusPending && e.status != statusResolving {
 		b.mu.Unlock()
 		<-e.settled
 		return toolResult{}, false

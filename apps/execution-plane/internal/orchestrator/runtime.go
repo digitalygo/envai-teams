@@ -118,6 +118,7 @@ type CompletionRequest struct {
 	HintHistoryLen     int
 	Anonymize          bool
 	PrivacyTurn        *pii.Turn
+	ToolPIIFields      map[string]clienttools.PIISelection
 	PreflightError     error
 	DictionaryRevision int64
 	PrepareTurn        func(context.Context, *CompletionRequest) error
@@ -380,6 +381,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 	if req.PrivacyTurn != nil {
 		ctx = pii.WithTurn(ctx, req.PrivacyTurn)
 	}
+	ctx = WithToolPIIFields(ctx, req.ToolPIIFields)
 	ctx = usage.WithScope(ctx, scope)
 	turnCtx, cancel := context.WithCancel(ctx)
 	st := &turnState{
@@ -875,6 +877,9 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 func (rt *Runtime) loadTurnClientTools(st *turnState) error {
 	defs, err := rt.loadClientTools(st.ctx, st.req.ProjectID)
 	if err != nil {
+		return err
+	}
+	if err := validateToolPIISelections(defs, st.req.ToolPIIFields); err != nil {
 		return err
 	}
 	st.clientDefs = defs

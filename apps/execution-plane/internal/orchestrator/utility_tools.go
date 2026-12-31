@@ -136,6 +136,7 @@ func (rt *Runtime) executeParentUtilityTool(st *turnState, call ToolCall) (toolR
 	spriteRAMGBMS, _ := extra["sprite_ram_gb_ms"].(int64)
 	st.lifecycle.addRootSpriteUsage(spriteMS, spriteRAMGBMS)
 	st.lifecycle.addRootToolCall()
+	result.content, result.isError = projectServerToolOutput(st.ctx, st, call, result.content, result.isError)
 	err := st.emit(EventAgentToolComplete, ref, map[string]any{
 		"call_id":  callID,
 		"result":   result.content,

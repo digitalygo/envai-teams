@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"math"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +57,71 @@ func WikiTools(role string) []Tool {
 	}
 	return out
 }
+func hasWikiPIIAssignment(agent AgentDefinition, name string) bool {
+	for _, tool := range agent.ToolsEnabled {
+		if tool.Name == name {
+			return true
+		}
+	}
+	return false
+}
+func protectedWikiReads(agent AgentDefinition) bool {
+	return hasWikiPIIAssignment(agent, "wiki_read_source_pii") || hasWikiPIIAssignment(agent, "wiki_read_artifact_pii")
+}
+func WikiToolsForAgent(role string, agent AgentDefinition) []Tool {
+	var out []Tool
+	for _, tool := range WikiTools(role) {
+		switch tool.Name {
+		case "wiki_read_source", "wiki_read_artifact":
+			if hasWikiPIIAssignment(agent, tool.Name+"_pii") {
+				if !assignedNativeTool(agent, tool.Name+"_pii") {
+					continue
+				}
+				tool.Name = tool.Name + "_pii"
+				tool.Description = tool.Description + " File content is protected by PII before model use; requires an anonymized turn."
+				tool.PII = wikiReadPIIPolicy(tool.Name)
+			}
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+func blockedProtectedWikiPath(agent AgentDefinition, call ToolCall) bool {
+	if call.Name != "read" || !protectedWikiReads(agent) {
+		return false
+	}
+	args, err := ParseToolArguments(call.Arguments)
+	if err != nil {
+		return false
+	}
+	value, ok := args["path"].(string)
+	if !ok {
+		return false
+	}
+	canonical := path.Clean(value)
+	return (hasWikiPIIAssignment(agent, "wiki_read_source_pii") && (canonical == "/wiki/raw" || strings.HasPrefix(canonical, "/wiki/raw/"))) ||
+		(hasWikiPIIAssignment(agent, "wiki_read_artifact_pii") && (canonical == "/wiki/artifacts" || strings.HasPrefix(canonical, "/wiki/artifacts/")))
+}
+func wikiReadPIIPolicy(name string) clienttools.PIIPolicy {
+	switch name {
+	case "wiki_read_source_pii":
+		return clienttools.PIIPolicy{Output: clienttools.PIIFields{"/content": clienttools.PIIRequired}}
+	case "wiki_read_artifact_pii":
+		return clienttools.PIIPolicy{Output: clienttools.PIIFields{"/document/content": clienttools.PIIRequired}}
+	default:
+		return clienttools.PIIPolicy{}
+	}
+}
+func canonicalWikiTool(name string) string {
+	switch name {
+	case "wiki_read_source_pii":
+		return "wiki_read_source"
+	case "wiki_read_artifact_pii":
+		return "wiki_read_artifact"
+	default:
+		return name
+	}
+}
 func stringSchema() map[string]any { return map[string]any{"type": "string"} }
 func stringsSchema(names ...string) map[string]any {
 	properties := map[string]any{}
@@ -93,7 +160,7 @@ func isNativeListing(name string) bool {
 
 func isReadOnlyWikiTool(name string) bool {
 	switch name {
-	case "wiki_list_categories", "wiki_get_category_index", "wiki_query_category_index", "wiki_search_artifacts", "wiki_read_source", "wiki_read_artifact":
+	case "wiki_list_categories", "wiki_get_category_index", "wiki_query_category_index", "wiki_search_artifacts", "wiki_read_source", "wiki_read_artifact", "wiki_read_source_pii", "wiki_read_artifact_pii":
 		return true
 	default:
 		return false
@@ -137,7 +204,7 @@ func wikiCatalogControlMinimum(tool, field string) (int64, bool) {
 }
 
 func isWikiRead(name string) bool {
-	return name == "wiki_read_source" || name == "wiki_read_artifact"
+	return canonicalWikiTool(name) == "wiki_read_source" || canonicalWikiTool(name) == "wiki_read_artifact"
 }
 
 func protectWikiReadResult(ctx context.Context, turn *pii.Turn, value any) (any, error) {
@@ -453,6 +520,10 @@ func validWikiInventoryInteger(value any) bool {
 }
 
 func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call ToolCall) (string, bool) {
+	policy := wikiReadPIIPolicy(call.Name)
+	if len(policy.Output) > 0 && st.req.PrivacyTurn == nil {
+		return StructuredToolError("pii_unavailable", "protected wiki read requires anonymization"), true
+	}
 	args, err := ParseToolArguments(call.Arguments)
 	if err != nil {
 		return StructuredToolError("invalid_args", ErrInvalidArgsMessage), true
@@ -462,7 +533,7 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 		return StructuredToolError("not_configured", "wiki is not configured"), true
 	}
 	startedAt := time.Now()
-	result, err := service.Execute(ctx, st.wikiActor(), call.Name, args)
+	result, err := service.Execute(ctx, st.wikiActor(), canonicalWikiTool(call.Name), args)
 	if err != nil {
 		if errors.Is(err, ErrPrivacyBoundary) {
 			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "service", err, time.Since(startedAt))
@@ -475,48 +546,28 @@ func (rt *Runtime) executeWikiTool(ctx context.Context, st *turnState, call Tool
 	if err != nil {
 		return StructuredToolError("invalid_result", "wiki result could not be encoded"), true
 	}
-	if st.req.PrivacyTurn != nil && (!isNativeListing(call.Name) || call.Name == "wiki_get_category_index") {
-		decoded, decodeErr := decodeJSONValue(encoded)
-		if decodeErr != nil {
-			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "decode", pii.ErrUnsupportedJSON, time.Since(startedAt))
+
+	if len(policy.Output) != 0 {
+		value, err := decodeJSONValue(encoded)
+		obj, ok := value.(map[string]any)
+		if !ok || err != nil {
 			st.failPrivacy()
-			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+			return StructuredToolError("pii_protection_failed", "invalid protected wiki read result"), true
 		}
-		var protected any
-		var protectErr error
-		if isWikiRead(call.Name) {
-			protected, protectErr = protectWikiReadResult(ctx, st.req.PrivacyTurn, decoded)
-		} else if call.Name == "wiki_get_category_index" {
-			protected, protectErr = protectWikiCatalogText(ctx, st.req.PrivacyTurn, decoded)
-		} else if call.Name == "wiki_query_category_index" {
-			if _, ok := result.(wiki.QueryResult); !ok {
-				protectErr = pii.ErrUnsupportedJSON
-			} else {
-				protected, protectErr = protectWikiQueryResult(ctx, st.req.PrivacyTurn, decoded)
+		if call.Name == "wiki_read_artifact_pii" {
+			obj, ok = obj["document"].(map[string]any)
+			if !ok {
+				st.failPrivacy()
+				return StructuredToolError("pii_protection_failed", "invalid protected wiki read result"), true
 			}
-		} else if call.Name == "wiki_search_artifacts" {
-			if _, ok := result.(wiki.ArtifactSearchResult); !ok {
-				protectErr = pii.ErrUnsupportedJSON
-			} else {
-				protected, protectErr = protectWikiArtifactSearchResult(ctx, st.req.PrivacyTurn, decoded)
-			}
-		} else {
-			protected, protectErr = protectDataValue(ctx, st.req.PrivacyTurn, decoded)
 		}
-		if protectErr != nil {
-			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "projection", protectErr, time.Since(startedAt))
+		if _, ok := obj["content"].(string); !ok {
 			st.failPrivacy()
-			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
+			return StructuredToolError("pii_protection_failed", "invalid protected wiki read result"), true
 		}
-		protectedBytes, marshalErr := json.Marshal(protected)
-		if marshalErr != nil {
-			logWikiToolPrivacyFailure(ctx, st.req.PrivacyTurn, call.Name, "encode", pii.ErrUnsupportedJSON, time.Since(startedAt))
-			st.failPrivacy()
-			return StructuredToolError("pii_protection_failed", "privacy protection failed"), true
-		}
-		encoded = string(protectedBytes)
+		call.piiBinding = &toolPIIBinding{policy: policy}
 	}
-	return encoded, false
+	return projectServerToolOutput(ctx, st, call, encoded, false)
 }
 func reservedTool(name string) bool {
 	if name == setChatTitleToolName || name == "delegate_task" || name == "skill_list" || name == "skill_write" || strings.HasPrefix(name, "wiki_") {

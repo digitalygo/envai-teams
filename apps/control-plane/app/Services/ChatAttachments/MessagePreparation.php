@@ -109,11 +109,15 @@ final class MessagePreparation
         if ($contextSummary && (! $modelPresent || array_key_exists('context_digest', $data) || $ids !== [] || $anonymize || $dictionary !== [])) {
             throw new WikiException('invalid_context_summary', 422);
         }
+        $toolPIIDigest = $data['tool_pii_digest'] ?? null;
+        if ($toolPIIDigest !== null && (! $anonymize || ! is_string($toolPIIDigest) || preg_match('/^[a-f0-9]{64}$/D', $toolPIIDigest) !== 1)) {
+            throw new WikiException('invalid_tool_pii_policy', 422);
+        }
         $protectedContextDigest = $data['protected_context_digest'] ?? null;
         if (array_key_exists('protected_context_digest', $data) && (! $anonymize || array_key_exists('context_digest', $data) || array_key_exists('context_summary', $data) || ! is_string($protectedContextDigest) || preg_match('/^[a-f0-9]{64}$/D', $protectedContextDigest) !== 1)) {
             throw new WikiException('invalid_protected_context', 422);
         }
-        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $toolPIIDigest);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
         if ($replayOnly) {
             if ($existing === null) {
@@ -643,6 +647,7 @@ final class MessagePreparation
         ?int $maxOutputTokens,
         bool $contextSummary,
         ?string $protectedContextDigest = null,
+        ?string $toolPIIDigest = null,
     ): string {
         if (! $anonymize) {
             $payload = [$message, $ids];
@@ -698,6 +703,10 @@ final class MessagePreparation
         }
         if ($maxOutputTokens !== null) {
             $protected['max_output_tokens'] = $maxOutputTokens;
+        }
+
+        if ($toolPIIDigest !== null) {
+            $protected['tool_pii_digest'] = $toolPIIDigest;
         }
 
         return hash('sha256', json_encode($protected, JSON_THROW_ON_ERROR));

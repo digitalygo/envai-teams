@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\ProjectTool;
 
 use App\Models\ProjectTool;
+use App\Services\ProjectToolPIIPolicy;
 use App\Services\Tenancy\ProjectContext;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
@@ -21,6 +22,8 @@ final class StoreProjectToolRequest extends FormRequest
         'delete_file',
         'execute',
         'wiki_read',
+        'wiki_read_source_pii',
+        'wiki_read_artifact_pii',
         'wiki_ls',
         'wiki_write',
         'skill_read',
@@ -62,6 +65,11 @@ final class StoreProjectToolRequest extends FormRequest
                     }
                 },
             ],
+            'pii' => ['sometimes', 'array', static function (string $attribute, mixed $value, Closure $fail): void {
+                if (! ProjectToolPIIPolicy::valid($value)) {
+                    $fail('Invalid tool PII policy.');
+                }
+            }],
             'timeout_seconds' => ['sometimes', 'integer', 'min:1', 'max:600'],
             'workspace_id' => ['prohibited'],
             'project_id' => ['prohibited'],

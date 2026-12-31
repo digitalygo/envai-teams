@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"io"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,7 @@ type messageRequest struct {
 	ContextSummary  bool
 	ContextDigest   string
 	MaxOutputTokens int
+	ToolPIIFields   map[string]clienttools.PIISelection
 }
 
 type rawMessageRequest struct {
@@ -60,6 +62,7 @@ type v3MessageRequest struct {
 	Dictionary       map[string]string
 	ProtectedContext *chat.ProtectedContext
 	ResumeAfterSeq   *int64
+	ToolPIIFields    map[string]clienttools.PIISelection
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -163,6 +166,12 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		}
 		result.Dictionary = mapping
 	}
+	if field, exists := fields["tool_pii_fields"]; exists {
+		result.ToolPIIFields, err = clienttools.DecodePIISelections(field)
+		if err != nil || !result.Anonymize {
+			return result, clienttools.ErrInvalidPIIPolicy
+		}
+	}
 	if field, exists := fields["protected_context"]; exists {
 		if !result.Anonymize || result.ContextDigest != "" || result.ContextSummary {
 			return result, chat.ErrProtectedContext
@@ -219,13 +228,19 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		if strings.EqualFold(key, "max_output_tokens") && key != "max_output_tokens" && key != "context_digest" {
 			return errInvalidMaxOutputTokens
 		}
+		if strings.EqualFold(key, "tool_pii_fields") && key != "tool_pii_fields" {
+			return clienttools.ErrInvalidPIIPolicy
+		}
 		if (strings.EqualFold(key, "resume_after_seq") && key != "resume_after_seq") || strings.EqualFold(key, "protected_context") && key != "protected_context" {
 			return chat.ErrProtectedContext
 		}
-		if key != "resume_after_seq" && key != "protected_context" && key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
+		if key != "tool_pii_fields" && key != "resume_after_seq" && key != "protected_context" && key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
 			continue
 		}
 		if _, exists := seen[key]; exists {
+			if key == "tool_pii_fields" {
+				return clienttools.ErrInvalidPIIPolicy
+			}
 			if key == "protected_context" || key == "resume_after_seq" {
 				return chat.ErrProtectedContext
 			}

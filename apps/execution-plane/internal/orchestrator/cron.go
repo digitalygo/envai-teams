@@ -365,6 +365,7 @@ func (rt *Runtime) executeCronTool(ctx context.Context, st *turnState, ref *Agen
 			}
 		}
 	}
+	result, isError = projectServerToolOutput(ctx, st, tc, result, isError)
 	if err := st.emit(EventAgentToolComplete, ref, map[string]any{
 		"call_id":  callID,
 		"result":   result,

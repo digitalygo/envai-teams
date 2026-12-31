@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/attachments"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/billing"
@@ -48,7 +49,9 @@ type ToolCall struct {
 	protectedPaging         bool
 	protectedLexicalNumeric bool                 // Exact offered current client schema with lexical numeric controls.
 	numericSchema           numericSchemaProfile // Scoped current/closed-pair registry evidence, never serialized.
-	historicalNumeric       bool                 // Registry-matched closed historical pair, never a dispatch authorization.
+	piiBinding              *toolPIIBinding
+	piiArgumentsPrepared    bool
+	historicalNumeric       bool // Registry-matched closed historical pair, never a dispatch authorization.
 }
 
 type approvedToolCallMark struct {
@@ -79,7 +82,8 @@ type Tool struct {
 	Parameters  map[string]any
 	// Kind discriminates the ATP tool family (server, client, knowledge,
 	// code). It is a runtime-only field and is never serialized.
-	Kind string `json:"-"`
+	Kind string                `json:"-"`
+	PII  clienttools.PIIPolicy `json:"-"`
 }
 
 // ProviderResponse is the parsed non-streaming chat completion result. Model

@@ -281,7 +281,7 @@ func TestDBRegistryContextCancelDoesNotPoison(t *testing.T) {
 	}
 }
 
-var toolCols = []string{"name", "description", "parameters", "timeout_seconds"}
+var toolCols = []string{"name", "description", "parameters", "timeout_seconds", "pii"}
 
 func TestDBRegistryQuery(t *testing.T) {
 	t.Parallel()
@@ -296,8 +296,8 @@ func TestDBRegistryQuery(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(projectToolsSQL)).
 		WithArgs(testProjectID).
 		WillReturnRows(pgxmock.NewRows(toolCols).
-			AddRow("send_email", "Send an email", `{"type":"object","required":["to"]}`, 120).
-			AddRow("lookup_order", nil, `{}`, 30))
+			AddRow("send_email", "Send an email", `{"type":"object","required":["to"]}`, 120, `{"input":{"/to":"required"}}`).
+			AddRow("lookup_order", nil, `{}`, 30, `{}`))
 
 	defs, err := reg.ForProject(context.Background(), testProjectID)
 	if err != nil {

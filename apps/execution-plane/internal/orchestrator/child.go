@@ -150,7 +150,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	var loopWarnings int
 	tools := buildSubagentTools(child.st.fs, ce, derived, member.Agent, childClientTools)
 	if rt.wikiService() != nil && derived.Allowed("read") {
-		for _, tool := range WikiTools("retrieval") {
+		for _, tool := range WikiToolsForAgent("retrieval", member.Agent) {
 			if (tool.Name == "wiki_create_artifact" || tool.Name == "wiki_update_artifact" || tool.Name == "wiki_request_artifact_reference") && (!derived.Allowed("write") || !member.Agent.CanWriteKnowledge) {
 				continue
 			}
@@ -159,7 +159,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 	}
 	if member.wikiLookup {
 		history[0].Content = member.Agent.SystemPrompt
-		tools = wikiLookupTools()
+		tools = wikiLookupToolsForAgent(member.Agent)
 	}
 	allowedTools := map[string]bool{}
 	for _, tool := range tools {
@@ -389,8 +389,10 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 				var content string
 				var isError bool
 				var usage map[string]any
-				wikiToolExecuted := rt.wikiService() != nil && wiki.Allowed("retrieval", tc.Name)
-				if wikiToolExecuted {
+				wikiToolExecuted := rt.wikiService() != nil && wiki.Allowed("retrieval", canonicalWikiTool(tc.Name))
+				if blockedProtectedWikiPath(member.Agent, toolCall) {
+					content, isError = StructuredToolError("protected_wiki_required", "use the approved protected Wiki read tool"), true
+				} else if wikiToolExecuted {
 					content, isError = rt.executeWikiTool(toolCtx, child.st, toolCall)
 				} else {
 					content, _, isError, usage = rt.executeAgentTool(ctx, child.st.fs, ce, toolCall, member.Agent.CanWriteSkills)
@@ -422,8 +424,11 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 					}
 					child.addSpriteUsage(spriteMS, spriteRAMGBMs)
 				}
+				if !wikiToolExecuted {
+					content, isError = projectServerToolOutput(ctx, child.st, originalCall, content, isError)
+				}
 				toolMessage := approvedToolResultMessage(originalCall, content)
-				toolMessage.PIIPreparedToolResult = !isError && (isNativeListing(tc.Name) || isWikiRead(tc.Name) || (wikiToolExecuted && (tc.Name == "wiki_query_category_index" || tc.Name == "wiki_search_artifacts")))
+				toolMessage.PIIPreparedToolResult = true
 				history = append(history, toolMessage)
 				payload := map[string]any{
 					"call_id":  callID,
@@ -445,6 +450,7 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 		}
 
 		if content != "" {
+
 			if streamed == "" {
 				if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDelta, child.agent, map[string]any{"delta": content}); err != nil {
 					return "", err
@@ -452,6 +458,14 @@ func (rt *Runtime) executeChild(ctx context.Context, team TeamDefinition, member
 			}
 			if err := child.st.emitDisplayTextWithProducer(ctx, EventAgentTextDone, child.agent, map[string]any{"text": content}); err != nil {
 				return "", err
+			}
+			if child.st.req.PrivacyTurn != nil {
+				protected, err := protectText(ctx, child.st.req.PrivacyTurn, content)
+				if err != nil {
+					child.st.failPrivacy()
+					return "", PrivacyBoundaryError(err)
+				}
+				content = protected
 			}
 			return content, nil
 		}
@@ -489,6 +503,7 @@ func (rt *Runtime) executeChildClientTool(ctx context.Context, child *childTask,
 	emit := func(eventType string, payload map[string]any) error {
 		return child.st.emit(eventType, child.agent, payload)
 	}
+	def.PIISelected = tc.piiSelection()
 	output, isError, resolved, err := child.st.clientTools.RequestWithResolution(ctx, def, json.RawMessage(tc.Arguments), emit)
 	if err != nil {
 		if ctx.Err() != nil {

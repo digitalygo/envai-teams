@@ -24,12 +24,14 @@ class ProjectTool extends Model
         'kind',
         'description',
         'parameters',
+        'pii',
         'timeout_seconds',
     ];
 
     protected $attributes = [
         'kind' => 'client',
         'parameters' => '{}',
+        'pii' => '{}',
         'timeout_seconds' => 120,
     ];
 
@@ -37,6 +39,7 @@ class ProjectTool extends Model
     {
         return [
             'parameters' => 'array',
+            'pii' => 'array',
             'timeout_seconds' => 'integer',
         ];
     }

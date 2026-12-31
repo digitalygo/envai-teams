@@ -274,6 +274,7 @@ func (rt *Runtime) executeParentClientTool(st *turnState, tc ToolCall, def clien
 	if st.clientTools == nil {
 		return toolResult{content: StructuredToolError("client_tools_error", "client tools are not configured for this chat"), isError: true}
 	}
+	def.PIISelected = tc.piiSelection()
 	output, isError, resolved, err := st.clientTools.RequestWithResolution(st.ctx, def, json.RawMessage(tc.Arguments), parentClientToolEmit(st))
 	if err != nil {
 		return toolResult{content: StructuredToolError("client_tools_error", sanitizeError(err)), isError: true}
@@ -426,6 +427,12 @@ func (rt *Runtime) executeForegroundDelegatePinned(ctx context.Context, st *turn
 	var taskErr error
 	if localDelegation {
 		out, taskErr = rt.executeLocalDelegationChild(childCtx, st, child, member, a)
+		if taskErr == nil && st.req.PrivacyTurn != nil && strings.TrimSpace(out) != "" {
+			out, taskErr = protectText(childCtx, st.req.PrivacyTurn, out)
+			if taskErr != nil {
+				taskErr = PrivacyBoundaryError(taskErr)
+			}
+		}
 	} else {
 		parentModel := st.model
 		if usePinnedModel {

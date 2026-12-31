@@ -838,6 +838,7 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		ReasoningEffort: options.reasoningEffort,
 		ContextDigest:   options.contextDigest,
 		ContextSummary:  options.contextSummary,
+		ToolPIIFields:   orchestrator.ToolPIIFieldsFromContext(ctx),
 		MaxOutputTokens: options.maxOutputTokens,
 		ExactModel:      exactModel,
 		StrictModel:     options.strictModel,
@@ -1305,11 +1306,15 @@ func (c *Chat) CancelTurn(actorAPIKeyID string) error {
 // agent.tool.result event into the chat buffer: holding c.mu across the
 // broker call would deadlock with that emission.
 func (c *Chat) ResolveClientTool(callID, output string, isError bool, actorAPIKeyID string) error {
-	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, "")
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, "", nil)
 }
 
 func (c *Chat) ResolveClientToolWithTurnProof(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
-	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof)
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof, nil)
+}
+
+func (c *Chat) ResolveClientToolWithPII(callID, output string, isError bool, actorAPIKeyID, turnProof string, fields []string) error {
+	return c.resolveClientTool(callID, output, isError, actorAPIKeyID, turnProof, fields)
 }
 
 func turnProofAuthorized(required, bound bool, storedHash [sha256.Size]byte, candidate string) bool {
@@ -1323,7 +1328,7 @@ func turnProofAuthorized(required, bound bool, storedHash [sha256.Size]byte, can
 	return subtle.ConstantTimeCompare(candidateHash[:], storedHash[:]) == 1
 }
 
-func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKeyID, turnProof string) error {
+func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKeyID, turnProof string, fields []string) error {
 	c.controlMu.Lock()
 	defer c.controlMu.Unlock()
 	c.mu.Lock()
@@ -1345,6 +1350,7 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 	if relayActive {
 		return fmt.Errorf("%w: %w: call_id %s", ErrClientInferenceUnavailable, ErrClientToolNotFound, callID)
 	}
+	var protect func(context.Context, string) (string, error)
 	if privacyEnabled {
 		if turn == nil {
 			return pii.ErrClaim
@@ -1352,12 +1358,9 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 		if turnContext == nil {
 			turnContext = context.Background()
 		}
-		protected, err := protectText(turnContext, turn, output)
-		if err != nil {
-			return err
-		}
-		output = protected
+		protect = func(ctx context.Context, value string) (string, error) { return protectText(ctx, turn, value) }
 	}
+
 	err := error(clienttools.ErrNotFound)
 	proofDenied := false
 	for _, candidate := range candidates {
@@ -1386,7 +1389,7 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 			candidate.task.pendingActorAPIKeyID = actorAPIKeyID
 		}
 		c.mu.Unlock()
-		err = candidate.broker.Resolve(callID, output, isError)
+		err = candidate.broker.ResolveWithPII(callID, output, isError, fields, protect)
 		c.mu.Lock()
 		if candidate.task == nil {
 			c.pendingControlActorAPIKeyID = ""
@@ -1759,4 +1762,8 @@ func cloneValue(v any) any {
 	default:
 		return v
 	}
+}
+
+func (c *Chat) ValidateToolPIIFields(ctx context.Context, fields map[string]clienttools.PIISelection) error {
+	return c.manager.rt.ValidateToolPIIFields(ctx, c.projectID, c.workspaceID, c.chatID, fields)
 }

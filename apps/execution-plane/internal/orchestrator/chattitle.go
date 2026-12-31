@@ -333,6 +333,7 @@ func (rt *Runtime) executeParentSetChatTitle(st *turnState, tc ToolCall) toolRes
 	}
 	started := time.Now()
 	content, isError := rt.runSetChatTitle(st, args)
+	content, isError = projectServerToolOutput(st.ctx, st, tc, content, isError)
 	st.lifecycle.addRootToolCall()
 	payload := map[string]any{
 		"call_id":  callID,
