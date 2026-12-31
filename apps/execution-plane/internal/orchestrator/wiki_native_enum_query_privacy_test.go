@@ -46,7 +46,10 @@ func TestProtectedWikiCatalogEnumSurvivesAllBoundaries(t *testing.T) {
 			t.Run(tool+"/"+enum, func(t *testing.T) {
 				turn := newWikiEnumRewriteTurn(t)
 				ctx := pii.WithTurn(context.Background(), turn)
-				call := ToolCall{Name: tool, Arguments: `{"category_id":"category","type":"` + enum + `"}`}
+				call := ToolCall{ID: "proposal", Name: tool, Arguments: `{"category_id":"category","type":"` + enum + `"}`}
+				if tool == "wiki_query_category_index" {
+					call.Arguments = `{"category_id":"category","type":"` + enum + `","query":"question"}`
+				}
 				calls, err := prepareToolDispatch(ctx, turn, []ToolCall{call})
 				if err != nil || len(calls) != 1 || !strings.Contains(calls[0].Arguments, `"type":"`+enum+`"`) {
 					t.Fatalf("dispatch changed enum: %v, %v", calls, err)
@@ -72,11 +75,11 @@ func TestProtectedWikiCatalogEnumRejectsInvalidWithoutBypass(t *testing.T) {
 		for _, value := range []string{`"private@example.test"`, `"[FULLNAME_1]"`, `"RAW"`, `"all"`, `null`, `123`, `{}`} {
 			turn := newWikiEnumRewriteTurn(t)
 			ctx := pii.WithTurn(context.Background(), turn)
-			call := ToolCall{Name: tool, Arguments: `{"category_id":"category","type":` + value + `}`}
+			call := ToolCall{ID: "proposal", Name: tool, Arguments: `{"category_id":"category","type":` + value + `}`}
 			if calls, err := prepareToolDispatch(ctx, turn, []ToolCall{call}); !errors.Is(err, ErrPrivacyBoundary) || len(calls) != 0 {
 				t.Fatalf("invalid type accepted: %s %s", tool, value)
 			}
-			if _, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{call}}); !errors.Is(err, pii.ErrUnsupportedJSON) {
+			if _, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{call}}); err == nil {
 				t.Fatalf("invalid history type accepted: %s %s", tool, value)
 			}
 			if _, err := ProtectEvent(ctx, turn, Event{Type: EventAgentToolStart, Payload: map[string]any{"tool_name": tool, "args": parsedArgsOrEmpty(call.Arguments)}}); !errors.Is(err, pii.ErrUnsupportedJSON) {
@@ -87,8 +90,11 @@ func TestProtectedWikiCatalogEnumRejectsInvalidWithoutBypass(t *testing.T) {
 	turn := newWikiEnumRewriteTurn(t)
 	ctx := pii.WithTurn(context.Background(), turn)
 	calls, err := prepareToolDispatch(ctx, turn, []ToolCall{{Name: "wiki_read_source", Arguments: `{"type":"raw"}`}})
-	if err != nil || !strings.Contains(calls[0].Arguments, "[FULLNAME_1]") {
-		t.Fatalf("unrelated field bypassed analyzer: %v %v", calls, err)
+	if err != nil || calls[0].Arguments != `{"type":"raw"}` {
+		t.Fatalf("default-none unrelated field was rewritten: %v %v", calls, err)
+	}
+	if _, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, WikiTools("retrieval"), AssistantMessage{ToolCalls: []ToolCall{{ID: "read", Name: "wiki_read_source", Arguments: `{"type":"raw"}`}}}); err == nil {
+		t.Fatal("unrelated field accepted by offered tool schema")
 	}
 }
 
@@ -149,16 +155,16 @@ func TestProtectedWikiQueryLongProbabilityCompletesForegroundTurn(t *testing.T) 
 		}
 	}
 	output, _ := tools[1].Payload["result"].(string)
-	if strings.Contains(output, "private@example.test") || !strings.Contains(output, "[EMAIL_1]") || !strings.Contains(output, `"score":0.987654321`) {
+	if !strings.Contains(output, "private@example.test") || strings.Contains(output, "[EMAIL_1]") || !strings.Contains(output, `"score":0.987654321`) {
 		t.Fatalf("query projection lacks safe typed metadata")
 	}
 	found := false
 	for _, call := range provider.ChildCalls() {
 		for _, msg := range call.messages {
-			if strings.Contains(msg.Content, "private@example.test") {
-				t.Fatal("raw description reached provider")
+			if strings.Contains(msg.Content, "[EMAIL_1]") {
+				t.Fatal("cleartext description was unexpectedly rewritten")
 			}
-			if strings.Contains(msg.Content, `"score":0.987654321`) {
+			if strings.Contains(msg.Content, `"score":0.987654321`) && strings.Contains(msg.Content, "private@example.test") {
 				found = true
 			}
 		}
@@ -225,8 +231,8 @@ func TestProtectedWikiQueryPreparedFlagCannotBeForgedFromJSON(t *testing.T) {
 		t.Fatal("client supplied prepared provenance was accepted")
 	}
 	projected, err := ProtectMessage(pii.WithTurn(context.Background(), turn), turn, msg)
-	if err != nil || projected.Content != "[EMAIL_1]" {
-		t.Fatalf("raw content reached provider: %v", err)
+	if err != nil || projected.Content != "private@example.test" {
+		t.Fatalf("default-none tool content unexpectedly rewritten: %v", err)
 	}
 }
 
@@ -299,16 +305,16 @@ func TestProtectedDelegationCorrelationOnlyOfferedServerAndScopedProvenance(t *t
 	}
 	result := approvedToolResultMessage(call, "alice@example.test")
 	protected, err := ProtectMessage(ctx, turn, result)
-	if err != nil || strings.Contains(protected.Content, "alice@example.test") || !strings.Contains(protected.Content, "[EMAIL_1]") {
-		t.Fatalf("raw delegation result or invalid correlation: %v", err)
+	if err != nil || protected.Content != "alice@example.test" {
+		t.Fatalf("default-none delegation result or invalid correlation: %v", err)
 	}
 	assistant, err := ProtectMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{call}})
-	if err != nil || strings.Contains(assistant.ToolCalls[0].Arguments, "alice@example.test") {
-		t.Fatalf("delegate args lost privacy protection: %v", err)
+	if err != nil || assistant.ToolCalls[0].Arguments != raw.Arguments {
+		t.Fatalf("delegate args unexpectedly rewritten: %v", err)
 	}
 	for _, offered := range [][]Tool{nil, {{Name: "delegate_task", Kind: ToolKindClient}}, {{Name: "other", Kind: ToolKindServer}}} {
 		response, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, offered, AssistantMessage{ToolCalls: []ToolCall{raw}})
-		if err != nil || response.ToolCalls[0].ID != raw.ID || response.ToolCalls[0].clientCorrelation != nil {
+		if err != nil || response.ToolCalls[0].Arguments != raw.Arguments || response.ToolCalls[0].approvedMark != nil {
 			t.Fatal("unoffered delegate trusted")
 		}
 	}
@@ -393,7 +399,7 @@ func TestProtectedWikiCatalogQueryDirectExecution(t *testing.T) {
 			t.Fatalf("dispatch failed: %v", err)
 		}
 		output, failed := rt.executeWikiTool(ctx, state, outbound[0])
-		if failed || ctx.Err() != nil || strings.Contains(output, "private@example.test") || !strings.Contains(output, "[EMAIL_1]") {
+		if failed || ctx.Err() != nil || !strings.Contains(output, "private@example.test") || strings.Contains(output, "[EMAIL_1]") {
 			t.Fatalf("protected direct tool failed: %s", call.Name)
 		}
 		if call.Name == "wiki_query_category_index" && !strings.Contains(output, `"score":0.987654321`) {
