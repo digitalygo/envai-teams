@@ -43,6 +43,62 @@ class TestContractNegotiation(unittest.TestCase):
         self.assertIn("operationId: streamChatEventsLegacy", source)
         self.assertEqual(source, (ROOT / "docs/openapi.yaml").read_text())
 
+    def test_protected_context_and_field_policy_contract(self):
+        spec = yaml.safe_load((CONTRACTS / "openapi.yaml").read_text())
+        paths = spec["paths"]
+        schemas = spec["components"]["schemas"]
+        get = paths["/atp/v3/chats/{chat_id}/protected-context"]["get"]
+        self.assertEqual(get["operationId"], "recoverProtectedContext")
+        self.assertEqual([p["required"] for p in get["parameters"] if p.get("name") == "turn_id"], [True])
+        self.assertEqual(get["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"], "no-store")
+        self.assertEqual(get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+                         "#/components/schemas/ProtectedContextResponse")
+        required = {"turn_id", "messages", "dictionary_revision", "receipt", "dictionary"}
+        for name in ("ProtectedContextInput", "ProtectedContextResponse"):
+            self.assertEqual(set(schemas[name]["required"]), required)
+            self.assertFalse(schemas[name]["additionalProperties"])
+        self.assertEqual(schemas["ProtectedContextInput"]["properties"]["messages"]["items"]["$ref"],
+                         "#/components/schemas/ProtectedContextMessage")
+        props = schemas["ProtectedContextMessage"]["properties"]
+        self.assertNotIn("pii_prepared_tool_result", props)
+        self.assertNotIn("pii_prepared_tail", props)
+        self.assertNotIn("files", props)
+        request = schemas["ChatMessageRequest"]
+        self.assertEqual(request["properties"]["protected_context"]["$ref"],
+                         "#/components/schemas/ProtectedContextInput")
+        self.assertEqual(request["properties"]["tool_pii_fields"]["additionalProperties"]["$ref"],
+                         "#/components/schemas/ToolPIISelection")
+        condition = next(x for x in request["allOf"]
+                         if x.get("if", {}).get("required") == ["protected_context"])
+        self.assertEqual(condition["then"]["properties"]["anonymize"]["const"], True)
+        self.assertEqual(schemas["ToolPIIFieldMode"]["enum"], ["none", "required", "optional"])
+        for name in ("ProjectTool", "ProjectToolCreateRequest", "ProjectToolUpdateRequest"):
+            self.assertEqual(schemas[name]["properties"]["pii"]["$ref"], "#/components/schemas/ToolPIIPolicy")
+        self.assertIn("pii", schemas["ProjectTool"]["required"])
+        self.assertIn({"required": ["pii"]}, schemas["ProjectToolUpdateRequest"]["anyOf"])
+        self.assertEqual(schemas["ToolOutputRequest"]["properties"]["pii_fields"]["type"], "array")
+        for path in ("/atp/v3/chats/{chat_id}/messages", "/atp/v3/chats/{chat_id}/messages-with-model"):
+            self.assertIn("post", paths[path])
+
+        fixture_dir = CONTRACTS / "fixtures" / "atp"
+        snapshot = json.loads((fixture_dir / "protected-context-snapshot.json").read_text())
+        message = json.loads((fixture_dir / "protected-context-next-message.json").read_text())
+        self.assertEqual(set(snapshot), required)
+        self.assertEqual(message["protected_context"], snapshot)
+        self.assertTrue(message["anonymize"])
+        self.assertNotIn("Alice Researcher", json.dumps(snapshot["messages"]))
+        pending = snapshot["messages"][1]["tool_calls"][0]
+        self.assertEqual(pending["id"], snapshot["messages"][2]["tool_call_id"])
+        self.assertEqual(json.loads(pending["arguments"])["limit"], 20)
+        self.assertEqual(snapshot["dictionary"]["[FULLNAME_1]"], "Alice Researcher")
+        registration = json.loads((fixture_dir / "tool-pii-policy-registration.json").read_text())
+        resolution = json.loads((fixture_dir / "tool-pii-policy-resolution.json").read_text())
+        self.assertEqual(registration["pii"]["input"]["/query"], "required")
+        self.assertEqual(registration["pii"]["input"]["/limit"], "none")
+        self.assertEqual(registration["pii"]["output"]["/response"], "optional")
+        self.assertEqual(resolution["pii_fields"], ["/response"])
+        self.assertEqual(json.loads(resolution["output"])["count"], 20)
+
     def test_aspect_ratios_stay_strings_after_yaml_generation(self):
         source = (CONTRACTS / "openapi.yaml").read_text()
         for value in ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "9:21"):

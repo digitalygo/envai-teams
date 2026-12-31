@@ -1,0 +1,7 @@
+{
+  "call_id": "tc_01J5ABCDEFGHJKMNPQRSTVWXYZ",
+  "output": "{\"id\":\"fixture-1\",\"response\":\"Alice Researcher\",\"count\":20}",
+  "pii_fields": [
+    "/response"
+  ]
+}

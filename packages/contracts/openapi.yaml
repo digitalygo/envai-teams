@@ -1145,6 +1145,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /atp/v3/chats/{chat_id}/protected-context:
+    get:
+      operationId: recoverProtectedContext
+      summary: Recover the certified protected conversation context
+      description: >-
+        Returns a matching terminal turn's protected conversation history, full chat-local dictionary and
+        integrity receipt as a single snapshot. Store the snapshot atomically on the trusted client.
+        The response is private, not cacheable, and must not be sent to a model or logged.
+      tags:
+      - Chat execution
+      parameters:
+      - $ref: '#/components/parameters/ChatId'
+      - $ref: '#/components/parameters/ContractVersion'
+      - name: turn_id
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+      responses:
+        '200':
+          description: Certified protected context and dictionary snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProtectedContextResponse'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            X-Envai-Contract-Version:
+              schema:
+                type: string
+                const: '3'
+        '400':
+          $ref: '#/components/responses/UnsupportedContractVersion'
+        '401':
+          $ref: '#/components/responses/UnauthenticatedError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Requested turn is not the matching terminal context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '426':
+          $ref: '#/components/responses/ContractUpgradeRequired'
+        '503':
+          description: Protected context is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /atp/v3/chats/{chat_id}/events:
     get:
       operationId: streamChatEvents
@@ -11070,6 +11127,8 @@ components:
           - required: [reasoning_effort]
           - required: [context_digest]
           - required: [context_summary]
+          - required: [protected_context_digest]
+          - required: [tool_pii_digest]
           - required: [max_output_tokens]
           - required: [replay_only]
       dependentRequired:
@@ -11155,6 +11214,14 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Explicit immutable imported-history receipt, exact model required; bound into the preparation fingerprint.
+        tool_pii_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Digest of turn-local optional tool PII selections, bound to the preparation fingerprint.
+        protected_context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Digest of the certified protected context, bound to the preparation fingerprint.
         context_summary:
           type: boolean
           const: true
@@ -12514,6 +12581,127 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Lowercase SHA-256 of the JCS-canonicalized messages array.
+    ProtectedContextMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant, tool]
+        content:
+          type: string
+        compact:
+          type: boolean
+        attachment:
+          type: boolean
+        tool_calls:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, arguments]
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              arguments:
+                type: string
+                description: JSON-encoded tool arguments as stored in certified context.
+        tool_call_id:
+          type: string
+    ProtectedContextInput:
+      type: object
+      additionalProperties: false
+      required: [turn_id, messages, dictionary_revision, receipt, dictionary]
+      properties:
+        turn_id:
+          type: string
+          pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 8192
+          items:
+            $ref: '#/components/schemas/ProtectedContextMessage'
+        dictionary_revision:
+          type: integer
+          minimum: 1
+        receipt:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Opaque scope-bound integrity receipt issued by Envai Teams. Never fabricate or modify.
+        dictionary:
+          $ref: '#/components/schemas/PIIDictionary'
+          description: Exact complete dictionary certified by this receipt; forward unchanged.
+    ProtectedContextResponse:
+      type: object
+      additionalProperties: false
+      required: [turn_id, messages, dictionary_revision, receipt, dictionary]
+      properties:
+        turn_id:
+          type: string
+          pattern: ^cmpl_[0-7][0-9a-hjkmnp-tv-zA-HJ-KMNP-TV-Z]{25}$
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 8192
+          items:
+            $ref: '#/components/schemas/ProtectedContextMessage'
+        dictionary_revision:
+          type: integer
+          minimum: 1
+        receipt:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Opaque scope-bound integrity receipt issued by Envai Teams. Never fabricate or modify.
+        dictionary:
+          $ref: '#/components/schemas/PIIDictionary'
+    ToolPIIFieldMode:
+      type: string
+      enum: [none, required, optional]
+      description: >-
+        none never analyzes the field; required always analyzes the field on protected turns;
+        optional is analyzed only after an authorized selection for the current request.
+    ToolPIIFieldMap:
+      type: object
+      description: JSON Pointer field paths to modes. Array wildcard * selects array elements. Unlisted paths default to none. Paths may have at most 32 segments and 512 UTF-8 bytes; overlapping ancestor/descendant rules are rejected.
+      maxProperties: 256
+      propertyNames:
+        maxLength: 512
+      additionalProperties:
+        $ref: '#/components/schemas/ToolPIIFieldMode'
+    ToolPIIPolicy:
+      type: object
+      additionalProperties: false
+      properties:
+        input:
+          $ref: '#/components/schemas/ToolPIIFieldMap'
+        output:
+          $ref: '#/components/schemas/ToolPIIFieldMap'
+      description: Trusted tool-author policy. Missing or empty policy and unlisted fields default to none. Null is invalid; on update an empty object clears the policy.
+    ToolPIISelection:
+      type: object
+      additionalProperties: false
+      properties:
+        input:
+          type: array
+          uniqueItems: true
+          maxItems: 256
+          items:
+            type: string
+            maxLength: 512
+        output:
+          type: array
+          uniqueItems: true
+          maxItems: 256
+          items:
+            type: string
+            maxLength: 512
+      description: Select declared optional fields for the current turn only; required cannot be disabled.
     ChatMessageRequest:
       type: object
       description: User text and IDs of ready native original attachments from this chat, scoped by project. Requires
@@ -12543,6 +12731,17 @@ components:
               maxProperties: 0
       - not:
           required: [context_digest, context_summary]
+      - if:
+          required: [protected_context]
+        then:
+          required: [anonymize]
+          properties:
+            anonymize:
+              const: true
+          not:
+            anyOf:
+            - required: [context_digest]
+            - required: [context_summary]
       required:
       - message
       properties:
@@ -12593,10 +12792,18 @@ components:
           type: boolean
           default: false
           description: Strict opt-in. Non-boolean values are rejected with 422 invalid_anonymize.
+        protected_context:
+          $ref: '#/components/schemas/ProtectedContextInput'
+          description: Previously certified context, including its exact complete dictionary, forwarded unchanged on a protected turn. Requires Idempotency-Key. Only new material is analyzed.
+        tool_pii_fields:
+          type: object
+          description: Optional per-tool selection of declared optional fields for this turn only.
+          additionalProperties:
+            $ref: '#/components/schemas/ToolPIISelection'
         dictionary:
           type: object
           maxProperties: 10000
-          description: Optional seed overlay of up to 10000 canonical placeholders, with values up to 4096 runes and an aggregate limit of 1048576 runes. Non-empty mappings require anonymize=true.
+          description: Optional append-only seed overlay (including additions after the certified context, when present) of up to 10000 canonical placeholders, with values up to 4096 runes and an aggregate limit of 1048576 runes. Non-empty mappings require anonymize=true.
           propertyNames:
             pattern: ^\[(AGE|AMOUNT|BUILDINGNUM|CATASTO|CF|CITY|CREDITCARDNUMBER|DATE|DOCID|EMAIL|FULLNAME|GENDER|IBAN|ID_DOC|IPADDR|ORG|PIVA|PROVINCE|STREET|TARGA|TELEPHONENUM|TIME|URL|ZIPCODE)_[1-9][0-9]{0,8}\]$
           additionalProperties:
@@ -12736,6 +12943,14 @@ components:
           description: Client output delivered to the resumed branch. 128 KiB limit enforced by the gateway.
           maxLength: 131072
           example: '{"order_id": "ord_123", "total_cents": 4900}'
+        pii_fields:
+          type: array
+          uniqueItems: true
+          maxItems: 256
+          items:
+            type: string
+            maxLength: 512
+          description: Select optional output paths for this pending call only. Does not disable required paths and is not retained for later calls.
         is_error:
           type: boolean
           default: false
@@ -12998,6 +13213,8 @@ components:
             `chat_attachment_direct_text_pii` advertises protected direct text for canonical TXT and Markdown attachments on `anonymize: true` turns.
             It requires chat attachments and the direct-text flag to be enabled on both planes, with a direct-text resolver and PII service configured, and is off by default.
             It is independent of OCR, creates no OCR attempt or charge for TXT or Markdown, and does not add a public upload mode.
+            `protected_client_context_v1` advertises client-held certified anonymized history and chat-local dictionary recovery.
+            `tool_pii_policy_v1` advertises field-level opt-in tool anonymization, with none as default.
             ATP v3 with native tasks may advertise local-first operations and delegations. The client_inference_relay feature is advertised when the foreground relay is enabled.
           items:
             type: string
@@ -13138,6 +13355,7 @@ components:
       - kind
       - description
       - parameters
+      - pii
       - timeout_seconds
       - created_at
       - updated_at
@@ -13180,6 +13398,8 @@ components:
                 description: Recipient email
             required:
             - to
+        pii:
+          $ref: '#/components/schemas/ToolPIIPolicy'
         timeout_seconds:
           type: integer
           default: 120
@@ -13268,6 +13488,8 @@ components:
                 description: Recipient email
             required:
             - to
+        pii:
+          $ref: '#/components/schemas/ToolPIIPolicy'
         timeout_seconds:
           type: integer
           default: 120
@@ -13278,7 +13500,7 @@ components:
     ProjectToolUpdateRequest:
       type: object
       description: 'Payload to update a client tool in the project registry. Only `description`, `parameters` and
-        `timeout_seconds` are accepted; `name`, `kind` and `project_id` are prohibited. At least one
+        `timeout_seconds` and `pii` are accepted; `name`, `kind` and `project_id` are prohibited. At least one
         field is required.
 
         '
@@ -13290,6 +13512,8 @@ components:
         - parameters
       - required:
         - timeout_seconds
+      - required:
+        - pii
       properties:
         description:
           type:
@@ -13316,6 +13540,8 @@ components:
                 description: Recipient email
             required:
             - to
+        pii:
+          $ref: '#/components/schemas/ToolPIIPolicy'
         timeout_seconds:
           type: integer
           minimum: 1

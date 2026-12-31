@@ -75,6 +75,20 @@ Send `X-Envai-Contract-Version: 3` on all canonical `/api/v1/atp/v3/*` execution
 
 ## Opt-in PII anonymization
 
+The protected client context contract adds `recoverProtectedContext`, the certified
+snapshot schema and `ChatMessageRequest.protected_context`. The client holds the
+exact prior protected history and dictionary as one receipt-bound snapshot, and
+can submit it after retention expires without reanalyzing prior text. The optional
+top-level dictionary is an append-only overlay. The per-field tool policy
+`ProjectTool.pii` defines `none`, `required`, and `optional` with omitted fields
+defaulting to `none`. Turn/call-limited selection is represented by
+`tool_pii_fields` and `pii_fields`. See [PII guide](../../docs/guides/pii-anonymization.md).
+Synthetic wire-shape fixtures are `fixtures/atp/protected-context-snapshot.json`,
+`protected-context-next-message.json`, `tool-pii-policy-registration.json` and
+`tool-pii-policy-resolution.json` in the same directory. The fixture receipt is
+deliberately not a valid signature and cannot be submitted to a real gateway.
+
+
 `POST /api/v1/atp/v3/chats/{chat_id}/messages` accepts an optional strict boolean `anonymize` (opt-in only, defaulting to `false`) and a `dictionary` seed overlay (`ChatMessageRequest`), and acknowledges protected turns with `"anonymize": true` (`ChatMessageAccepted`). `events.json` declares `turn.anonymization.started` (metadata-only `{ turn_id }` emitted once as an admitted opted-in turn enters initial anonymization before the first analyzer call, followed by adjacent sanitized `turn.started` and initial `turn.dictionary.delta` before inference; opt-out keeps `turn.started` first), `turn.anonymization.finished` (metadata-only `{ turn_id, status }` with `status` in `succeeded`, `failed`, or `cancelled`, same project/chat/turn envelope with `agent: null`, positive `seq`, and normal resident replay, never reconstructed across restarts, emitted once for the admitted opt-in initial privacy preflight outcome immediately after atomic `turn.started` and initial `turn.dictionary.delta` and before any model calls or a terminal event, including admitted preparation failures before `turn.anonymization.started` could be emitted, never for rejected requests, opt-out turns, or journal-only historical recovery, and with `succeeded` distinct from overall turn outcome), `turn.dictionary.delta`, and optional `anonymize`, `dictionary_revision`, and `dictionary_delta` fields on the terminal events. `GET /api/v1/atp/v3/chats/{chat_id}/dictionary` (`recoverChatDictionary`) returns `DictionaryRecoveryResponse`, either `ChatDictionaryResponse` or `TurnDictionaryResponse`. Native file originals are conservatively rejected if they would reach a provider unprotected (including in history), and dictionary mappings are never stored in the durable spool or journal. Synthetic payloads are in `fixtures/atp/pii-dictionary-delta.json`, `fixtures/atp/pii-dictionary-full.json`, and `fixtures/atp/pii-dictionary-turn.json`. The `pii_anonymization` feature and `turn.anonymization.started`, `turn.anonymization.finished`, and `turn.dictionary.delta` event types are advertised only when the gateway is configured; SDK consumers should treat capability discovery as optional and ignore unknown additive event types. ATP v2 (`events-v2.json`) and Console are unchanged. See the [PII anonymization guide](../../docs/guides/pii-anonymization.md).
 
 ## Chat cron wakeups

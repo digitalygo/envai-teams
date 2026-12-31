@@ -1,0 +1,29 @@
+{
+  "name": "lookup_fixture",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "query",
+      "limit"
+    ]
+  },
+  "pii": {
+    "input": {
+      "/query": "required",
+      "/limit": "none"
+    },
+    "output": {
+      "/id": "none",
+      "/response": "optional",
+      "/count": "none"
+    }
+  }
+}
