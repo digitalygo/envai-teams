@@ -633,7 +633,7 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids, context_digest or context_summary. Reuse on deliberate retry to recover the exact accepted turn. Explicit turn policy is bound to the durable fingerprint.
+        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq or nonempty tool_pii_fields. Reuse on deliberate retry to recover the exact accepted turn. Explicit turn policy is bound to the durable fingerprint.
       requestBody:
         required: true
         content:
@@ -685,7 +685,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: Turn in progress, changed idempotency policy, or fresh/imported context conflict.
+          description: Turn in progress, changed idempotency policy, or fresh/imported/protected context conflict (protected_context_conflict).
           content:
             application/json:
               schema:
@@ -697,7 +697,7 @@ paths:
                   message: A turn is already in progress for this chat.
                   details: null
         '422':
-          description: Invalid message or exact model selection
+          description: Invalid message, exact model selection, tool PII selection or protected context (invalid_protected_context)
           content:
             application/json:
               schema:
@@ -847,7 +847,7 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids, context_digest or context_summary; reuse on deliberate retry to recover the exact accepted turn.
+        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq or nonempty tool_pii_fields; reuse on deliberate retry to recover the exact accepted turn.
       requestBody:
         required: true
         content:
@@ -872,13 +872,13 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: Turn in progress, changed idempotency policy, or fresh/imported context conflict.
+          description: Turn in progress, changed idempotency policy, or fresh/imported/protected context conflict (protected_context_conflict).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '422':
-          description: Missing or invalid model, validation failure, or policy error
+          description: Missing or invalid model, validation failure, or protected context (invalid_protected_context) or policy error
           content:
             application/json:
               schema:
@@ -1187,7 +1187,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFoundError'
         '409':
-          description: Requested turn is not the matching terminal context
+          description: Requested turn does not have the matching certified terminal context (protected_context_unavailable)
           content:
             application/json:
               schema:
@@ -1197,7 +1197,7 @@ paths:
         '426':
           $ref: '#/components/responses/ContractUpgradeRequired'
         '503':
-          description: Protected context is unavailable
+          description: Protected context or dictionary is unavailable (protected_context_unavailable)
           content:
             application/json:
               schema:
@@ -12674,7 +12674,7 @@ components:
       type: string
       enum: [none, required, optional]
       description: >-
-        none never analyzes the field; required always analyzes the field on protected turns;
+        none never analyzes the field; required always analyzes the field (a tool with required fields fails closed if invoked without a protected turn);
         optional is analyzed only after an authorized selection for the current request.
     ToolPIIFieldMap:
       type: object
