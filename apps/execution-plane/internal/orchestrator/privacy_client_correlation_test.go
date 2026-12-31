@@ -170,17 +170,20 @@ func TestRekeyCompleteProtectedHistoryWithMixedTools(t *testing.T) {
 	old := newProtocolTurn(t, clientCorrelationAnalyzer{}, trustProjectA)
 	current := newProtocolTurnForTurn(t, clientCorrelationAnalyzer{}, trustProjectA, "cmpl_2")
 	ctx := pii.WithTurn(context.Background(), current)
+	if _, err := current.Text(ctx, "Din Din alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
 	a, b, c := "ctok_ABCDEFGHIJKLMNOPQRSTUV", "ctok_1234567890123456789012", "ctok_abcdefghijklmnopqrstuv"
-	approved := ToolCall{ID: a, Name: "get_counterparty_info", Arguments: `{"name":"Din Din"}`, approvedMark: newApprovedToolCallMark(trustProjectA, "cmpl_1", a, "get_counterparty_info", `{"name":"Din Din"}`)}
+	approved := ToolCall{ID: a, Name: "get_counterparty_info", Arguments: `{"name":"[ORG_1]"}`, approvedMark: newApprovedToolCallMark(trustProjectA, "cmpl_1", a, "get_counterparty_info", `{"name":"Din Din"}`)}
 	wiki := ToolCall{ID: b, Name: "wiki_read_artifact", Arguments: `{"artifact_id":"safe"}`, wikiCorrelationID: b}
-	generic := ToolCall{ID: c, Name: "lookup", Arguments: `{"query":"alice@example.test"}`, clientCorrelation: newClientToolCorrelation(old, c, "lookup")}
+	generic := ToolCall{ID: c, Name: "lookup", Arguments: `{"query":"[EMAIL_1]"}`, clientCorrelation: newClientToolCorrelation(old, c, "lookup")}
 	native := ToolCall{ID: "native_safe", Name: "calculator", Arguments: `{"expression":"2+2"}`}
 	history := []Message{
 		{Role: "assistant", ToolCalls: []ToolCall{approved, wiki, generic, native}},
-		approvedToolResultMessage(generic, "alice@example.test"),
+		approvedToolResultMessage(generic, "[EMAIL_1]"),
 		approvedToolResultMessage(native, "4"),
-		approvedToolResultMessage(approved, "Din Din"),
-		approvedToolResultMessage(wiki, "alice@example.test"),
+		approvedToolResultMessage(approved, "[ORG_1]"),
+		approvedToolResultMessage(wiki, "[EMAIL_1]"),
 	}
 	protected, err := RekeyProtectedHistoryCorrelations(current, history)
 	if err != nil {
