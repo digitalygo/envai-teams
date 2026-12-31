@@ -77,7 +77,7 @@ func (r *SummaryRunner) Summarize(ctx context.Context, actor wiki.Actor, request
 	if err != nil {
 		return provenance, summaryProviderError(err)
 	}
-	if strings.TrimSpace(response.Model) != request.Model && !(request.Model == openrouter.MistralSummaryModel && response.Model == "mistralai/mistral-5-flash-20261217") {
+	if strings.TrimSpace(response.Model) != request.Model && (request.Model != openrouter.MistralSummaryModel || response.Model != "mistralai/mistral-5-flash-20261217") {
 		return provenance, &wiki.DomainError{Code: "summary_model_mismatch", Message: "summary provider reported an unapproved model"}
 	}
 	if len(response.Message.ToolCalls) > 0 {

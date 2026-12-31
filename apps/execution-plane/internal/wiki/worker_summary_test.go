@@ -544,15 +544,15 @@ func TestPGWorkerCancellationDuringSummaryAndFailureHandlingIsNotReplayed(t *tes
 func TestPGWorkerSummaryFallbackOnlyForDistinctNewSource(t *testing.T) {
 	q, user, workspace := queueFixture(t)
 	seedOperation(t, q, user, workspace, "inbox", 1)
-	first := seedSource(t, q, user, workspace, "inbox")
-	second := seedSource(t, q, user, workspace, "inbox")
+	seedSource(t, q, user, workspace, "inbox")
+	seedSource(t, q, user, workspace, "inbox")
 	op := claimOperation(t, q)
 	files, err := q.Snapshot(context.Background(), op, "inbox")
 	if err != nil || len(files) != 2 {
 		t.Fatal(files, err)
 	}
 	// Actual stable queue order, independent of generated fixture IDs.
-	first, second = files[0].ID, files[1].ID
+	first, second := files[0].ID, files[1].ID
 	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1`, op.Actor.OperationID)
 	fixture := pipeline(t, q)
 	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
