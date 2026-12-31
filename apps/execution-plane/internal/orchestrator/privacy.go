@@ -495,8 +495,14 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 		return call, nil
 	}
 	if call.piiBinding != nil && call.piiBinding.client {
+		startedAt := time.Now()
 		local, err := call.authorizedClientPIIDispatch(turn)
 		if err != nil {
+			boundary := "client_local_resolution"
+			if errors.Is(err, errClientPIIBinding) {
+				boundary = "client_binding"
+			}
+			logBoundToolPrivacyFailure(ctx, turn, call.Name, boundary, err, time.Since(startedAt))
 			return ToolCall{}, PrivacyBoundaryError(err)
 		}
 		return local, nil

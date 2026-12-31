@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -141,13 +142,15 @@ type denyToolSchemaLoader struct{}
 
 func (denyToolSchemaLoader) Load(string) (any, error) { return nil, pii.ErrUnsupportedJSON }
 
+var errClientPIIBinding = errors.New("client PII dispatch binding rejected")
+
 func (c ToolCall) authorizedClientPIIDispatch(turn *pii.Turn) (ToolCall, error) {
 	binding := c.piiBinding
 	if binding == nil || !binding.client || binding.dispatch == "" {
 		return c, nil
 	}
 	if turn == nil || !binding.correlation.valid(turn, c.ID) || binding.correlation.toolName != c.Name || binding.projectID != turn.Scope().ProjectID || binding.turnID != turn.Claim().TurnID || binding.callID != c.ID || binding.toolName != c.Name || binding.digest != approvedArgumentsDigest(c.Arguments) {
-		return ToolCall{}, pii.ErrUnsupportedJSON
+		return ToolCall{}, errors.Join(errClientPIIBinding, pii.ErrUnsupportedJSON)
 	}
 	raw, err := binding.policy.Input.Apply(binding.dispatch, binding.selected.Input, turn.ResolveLocal)
 	if err != nil {

@@ -136,19 +136,23 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered .
 				continue
 			}
 			if turn := st.req.PrivacyTurn; turn != nil {
+				startedAt := time.Now()
 				a.providerPrompt = tc.piiArgumentsPrepared && tc.clientCorrelation.valid(turn, tc.ID)
 				if a.providerPrompt {
 					if err := ValidateProviderText(turn, a.Description); err != nil {
+						logBoundToolPrivacyFailure(st.ctx, turn, "delegate_task", "delegate_description", err, time.Since(startedAt))
 						st.failPrivacy()
 						return nil, PrivacyBoundaryError(err)
 					}
 					if err := ValidateProviderText(turn, a.Prompt); err != nil {
+						logBoundToolPrivacyFailure(st.ctx, turn, "delegate_task", "delegate_prompt", err, time.Since(startedAt))
 						st.failPrivacy()
 						return nil, PrivacyBoundaryError(err)
 					}
 				}
 				a.SubagentType, err = st.req.PrivacyTurn.ResolveLocal(a.SubagentType)
 				if err != nil {
+					logBoundToolPrivacyFailure(st.ctx, turn, "delegate_task", "delegate_type", err, time.Since(startedAt))
 					st.failPrivacy()
 					return nil, PrivacyBoundaryError(err)
 				}

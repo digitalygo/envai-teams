@@ -217,6 +217,20 @@ func logToolDispatchProtectionFailure(ctx context.Context, turn *pii.Turn, toolN
 	log.Printf("pii_protection_failed stage=tool_dispatch rejected_field=tool_call_arguments reason=%s rejected_kind=%s preorder_position=%d preorder_depth=%d top_level_arg_count=%d outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", privacyProtectionFailureReason(err), kind, capPrivacyDiagnosticIndex(diagnostic.rejectedPosition), capPrivacyDiagnosticDepth(diagnostic.rejectedDepth), capPrivacyDiagnosticIndex(diagnostic.topLevelArgCount), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
 }
 
+// Log only fixed diagnostic categories and vetted tool names. Never log the
+// protected argument, resolved local data, the correlation token, or an error string.
+func logBoundToolPrivacyFailure(ctx context.Context, turn *pii.Turn, toolName, boundary string, err error, duration time.Duration) {
+	if _, approved := approvedBudgetMindTools[toolName]; !approved && !fixedPrivacyToolAllowlist[toolName] {
+		toolName = "unavailable"
+	}
+	switch boundary {
+	case "client_binding", "client_local_resolution", "delegate_description", "delegate_prompt", "delegate_type":
+	default:
+		boundary = "unknown"
+	}
+	log.Printf("pii_protection_failed stage=bound_tool_dispatch boundary=%s reason=%s outcome=failed duration_ms=%d turn_correlation=%s tool_name=%s", boundary, privacyProtectionFailureReason(err), privacyDiagnosticDurationMS(duration), privacyTurnCorrelation(ctx, turn), toolName)
+}
+
 func logWikiToolPrivacyFailure(ctx context.Context, turn *pii.Turn, toolName, boundary string, err error, duration time.Duration) {
 	if !fixedPrivacyToolAllowlist[toolName] || !strings.HasPrefix(toolName, "wiki_") {
 		toolName = "unavailable"

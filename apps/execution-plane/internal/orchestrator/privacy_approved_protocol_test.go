@@ -562,3 +562,40 @@ func TestParentLoopApprovedProtocolIDsMultiLeg(t *testing.T) {
 		t.Fatal("final display text event missing or mutated")
 	}
 }
+
+func TestBoundClientDispatchDiagnosticContainsNoArguments(t *testing.T) {
+	analyzer := &protocolRewritingAnalyzer{}
+	const turnID = "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	turn := newProtocolTurnForTurn(t, analyzer, trustProjectA, turnID)
+	ctx := pii.WithTurn(context.Background(), turn)
+	tool := Tool{Name: "create_counterparty_from_document", Kind: ToolKindClient, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/business_name": clienttools.PIIRequired}}}
+	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: protocolCallIDOne, Name: tool.Name, Arguments: `{"business_name":"[ORG_1]","country":"IT"}`}}}}}
+	response, err := wrapPrivacyProvider(provider, turn).Chat(ctx, "model", []Message{{Role: "user", Content: "hello"}}, []Tool{tool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := response.Message.ToolCalls[0]
+	outbound, err := prepareToolDispatch(ctx, turn, []ToolCall{call})
+	if err != nil || len(outbound) != 1 || !strings.Contains(outbound[0].Arguments, "Din Din") {
+		t.Fatalf("valid synthetic dispatch failed: %v", err)
+	}
+	buffer := captureAssistantDiagnosticLog(t)
+	bad := call
+	bad.Arguments = `{"business_name":"PRIVATE_ARGUMENT_SENTINEL"}`
+	if out, err := prepareToolDispatch(ctx, turn, []ToolCall{bad}); out != nil || !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrUnsupportedJSON) {
+		t.Fatalf("tampered call not rejected: %v", err)
+	}
+	assertAssistantDiagnosticContains(t, buffer, []string{"PRIVATE_ARGUMENT_SENTINEL", "Din Din", call.ID, "[ORG_1]"}, "stage=bound_tool_dispatch", "boundary=client_binding", "reason=unsupported_json", "turn_correlation="+turnID)
+	buffer.Reset()
+	bad = call
+	copyBinding := *call.piiBinding
+	copyBinding.dispatch = `{"business_name":"[ORG_999]"}`
+	bad.piiBinding = &copyBinding
+	if out, err := prepareToolDispatch(ctx, turn, []ToolCall{bad}); out != nil || !errors.Is(err, ErrPrivacyBoundary) || !errors.Is(err, pii.ErrPlaceholder) {
+		t.Fatalf("unknown reference not rejected: %v", err)
+	}
+	assertAssistantDiagnosticContains(t, buffer, []string{"[ORG_999]", "Din Din", call.ID}, "stage=bound_tool_dispatch", "boundary=client_local_resolution", "reason=placeholder_conflict", "turn_correlation="+turnID)
+	buffer.Reset()
+	logBoundToolPrivacyFailure(ctx, turn, "PRIVATE_TOOL_SENTINEL", "PRIVATE_BOUNDARY_SENTINEL", errors.New("PRIVATE_ERROR_SENTINEL"), time.Millisecond)
+	assertAssistantDiagnosticContains(t, buffer, []string{"PRIVATE_TOOL_SENTINEL", "PRIVATE_BOUNDARY_SENTINEL", "PRIVATE_ERROR_SENTINEL"}, "stage=bound_tool_dispatch", "boundary=unknown", "reason=unknown", "tool_name=unavailable")
+}

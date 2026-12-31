@@ -242,36 +242,45 @@ func TestClientCancellationAndTimeout(t *testing.T) {
 			close(started)
 			<-release
 		}))
+		defer server.Close()
+		defer close(release)
 		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token"})
 		if err != nil {
-			server.Close()
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		done := make(chan error, 1)
 		go func() {
 			_, _, analyzeErr := client.Analyze(ctx, "Hello", nil)
 			done <- analyzeErr
 		}()
-		<-started
+		select {
+		case <-started:
+		case err = <-done:
+			t.Fatalf("request ended before cancellation: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("request did not reach test server")
+		}
 		cancel()
-		err = <-done
-		close(release)
-		server.Close()
+		select {
+		case err = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("cancelled request did not return")
+		}
 		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrTransport) {
 			t.Fatal(err)
 		}
 	})
 	t.Run("timeout", func(t *testing.T) {
-		started := make(chan struct{})
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-			close(started)
 			<-release
 		}))
+		defer server.Close()
+		defer close(release)
 		client, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "token", Timeout: 20 * time.Millisecond})
 		if err != nil {
-			server.Close()
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
@@ -279,10 +288,14 @@ func TestClientCancellationAndTimeout(t *testing.T) {
 			_, _, analyzeErr := client.Analyze(context.Background(), "Hello", nil)
 			done <- analyzeErr
 		}()
-		<-started
-		err = <-done
-		close(release)
-		server.Close()
+		// The deadline can expire before the handler runs on a loaded
+		// race-instrumented runner. Either order must return a timeout;
+		// waiting unconditionally on handler entry deadlocks in that case.
+		select {
+		case err = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed-out request did not return")
+		}
 		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTransport) {
 			t.Fatal(err)
 		}
