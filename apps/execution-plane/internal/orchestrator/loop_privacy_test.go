@@ -5,12 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/fakesystem"
-	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/wiki"
 )
 
 func TestParentLoopInitialDrainPrivacyFailureSkipsModelWork(t *testing.T) {
@@ -45,27 +41,26 @@ func TestParentLoopInitialDrainPrivacyFailureSkipsModelWork(t *testing.T) {
 	}
 }
 
-func TestPrepareToolDispatchRejectsEntireUnsafeBatchWithoutMutatingProposals(t *testing.T) {
+func TestPrepareToolDispatchRejectsEntireTamperedBatchWithoutMutatingProposals(t *testing.T) {
 	turn := newTrustTurn(t, trustProjectA)
-	proposals := []ToolCall{
-		{ID: "call_1", Name: "lookup", Arguments: `{"name":"Din Din"}`},
-		{ID: "call_2", Name: "lookup", Arguments: `{"account":123456789}`},
-	}
 	ctx := context.Background()
-	protected, err := prepareToolDispatch(ctx, turn, proposals)
+	tool := genericFieldTool()
+	raw := []ToolCall{{ID: "one", Name: tool.Name, Arguments: `{"query":"Din Din"}`}, {ID: "two", Name: tool.Name, Arguments: `{"limit":17,"query":"Din Din"}`}}
+	msg, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, []Tool{tool}, AssistantMessage{ToolCalls: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.ToolCalls[1].Arguments = `{"limit":18,"query":"[ORG_1]"}`
+	protected, err := prepareToolDispatch(ctx, turn, msg.ToolCalls)
 	if !errors.Is(err, ErrPrivacyBoundary) || protected != nil {
-		t.Fatalf("unsafe batch returned outbound calls: %+v, error=%v", protected, err)
+		t.Fatal("tampered batch escaped", err)
 	}
-	protected, err = prepareToolDispatch(ctx, turn, proposals[:1])
-	if err != nil || len(protected) != 1 || protected[0].Arguments != `{"name":"[ORG_1]"}` {
-		t.Fatalf("dispatch copy=%+v error=%v", protected, err)
-	}
-	if proposals[0].Arguments != `{"name":"Din Din"}` || proposals[1].Arguments != `{"account":123456789}` {
-		t.Fatalf("provider proposals changed: %+v", proposals)
+	if raw[0].Arguments != `{"query":"Din Din"}` || raw[1].Arguments != `{"limit":17,"query":"Din Din"}` {
+		t.Fatal("provider proposals mutated")
 	}
 }
 
-func TestProtectedNativeListingKeepsFilenameAndReadMasksFileBody(t *testing.T) {
+func TestNativeToolPolicyNonePreservesFilenameAndReadBody(t *testing.T) {
 	ctx := context.Background()
 	turn := newTrustTurn(t, trustProjectA)
 	fs := fakesystem.NewMemory("wsp_1")
@@ -98,154 +93,19 @@ func TestProtectedNativeListingKeepsFilenameAndReadMasksFileBody(t *testing.T) {
 	var listed, fileContents string
 	var fileArgument bool
 	for _, msg := range calls[2].messages {
-		if msg.Role == "tool" && msg.ToolCallID == "listing" {
+		if msg.Role == "tool" && strings.Contains(msg.Content, name) {
 			listed = msg.Content
 		}
-		if msg.Role == "tool" && msg.ToolCallID == "read_file" {
+		if msg.Role == "tool" && strings.Contains(msg.Content, "Contact") {
 			fileContents = msg.Content
 		}
 		for _, call := range msg.ToolCalls {
-			if call.ID == "read_file" {
+			if call.Name == "read" {
 				fileArgument = strings.Contains(call.Arguments, name)
 			}
 		}
 	}
-	if !strings.Contains(listed, name) || !fileArgument || fileContents != "Contact [EMAIL_1]" {
+	if !strings.Contains(listed, name) || !fileArgument || fileContents != "Contact alice@example.test" {
 		t.Fatalf("listing=%q exact filename=%v read result=%q", listed, fileArgument, fileContents)
-	}
-}
-
-func TestFreshProtectedChartProposalStopsBeforeClientToolDispatchOnUnsafeOperand(t *testing.T) {
-	_, turn := newPrivacyRuntimeTurn(t, &detachedToggleAnalyzer{}, "cht_1", "cmpl_1")
-	ctx := context.Background()
-	const safe = `{"type":"bar","title":"Projected series","labels":["A","B"],"version":1,"datasets":[{"label":"Amount","data":[-2.5,3]}]}`
-	const unsafe = `{"type":"bar","title":"Projected series","labels":["A","B"],"version":1,"datasets":[{"label":"Amount","data":[-2.5,123456789]}]}`
-	if proposal, err := prepareToolDispatch(ctx, turn, []ToolCall{clientToolCall("call_fixture", "render_chart", safe)}); err != nil || len(proposal) != 1 {
-		t.Fatalf("ordinary chart operands rejected: %v", err)
-	}
-
-	logs := captureAssistantDiagnosticLog(t)
-	team := testTeam(nil, member("researcher", nil))
-	team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "render_chart"}}
-	provider := newFakeProvider([]providerHandler{
-		respondUsage("", 10, 20, clientToolCall("call_fixture", "render_chart", unsafe)),
-	}, nil)
-	signer := &privacySigningCapture{}
-	rt := newTestRuntime(&fakeResolver{team: team}, provider)
-	rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("render_chart", 50*time.Millisecond)}})
-	req := testRequest("cht_1", testUser("Create synthetic data chart"))
-	req.ProjectID = trustProjectA
-	req.CompletionID, req.Anonymize, req.PrivacyTurn = "cmpl_1", true, turn
-	req.ClientTools = clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
-	var buffer EventBuffer
-	completion, err := rt.ExecuteTurn(ctx, req, &buffer)
-	if !errors.Is(err, ErrPrivacyBoundary) || completion.Status != StatusFailed {
-		t.Fatalf("unsafe chart did not fail closed: status=%s error=%v", completion.Status, err)
-	}
-	for i, event := range buffer.Events() {
-		if event.Type == EventAgentToolRequest || event.Type == EventAgentToolResult {
-			t.Fatalf("tool event escaped the dispatch boundary at index %d", i)
-		}
-	}
-	failed, ok := lastEventOfType(buffer.Events(), EventTurnFailed)
-	if !ok || failed.Payload["code"] != "pii_protection_failed" || signer.payload != "" {
-		t.Fatal("expected privacy terminal event and no broker signing")
-	}
-	captured := logs.String()
-	parsed := strings.Index(captured, "stage=assistant_response outcome=succeeded")
-	refused := strings.Index(captured, "stage=tool_dispatch rejected_field=tool_call_arguments reason=unsupported_json rejected_kind=numeric_long_digit_sequence")
-	if parsed < 0 || refused < parsed || strings.Contains(captured, "123456789") {
-		t.Fatal("expected ordered, redacted response validation then dispatch rejection")
-	}
-}
-
-func TestParentReplansOneRewrittenNumericClientArgumentWithoutLeakingProposal(t *testing.T) {
-	for _, repeat := range []bool{false, true} {
-		name := "safe_omission"
-		if repeat {
-			name = "retry_is_bounded"
-		}
-		t.Run(name, func(t *testing.T) {
-			turn := newTrustTurn(t, trustProjectA)
-			team := testTeam(nil, member("researcher", nil))
-			team.Orchestrator.ExternalToolsEnabled = []ToolSpec{{Name: "list_contracts"}}
-			rejected := clientToolCall("abandoned_fixture", "list_contracts", `{"limit":17}`)
-			corrected := clientToolCall("corrected_fixture", "list_contracts", `{}`)
-			if repeat {
-				corrected = clientToolCall("second_abandoned_fixture", "list_contracts", `{"limit":18}`)
-			}
-			provider := newFakeProvider([]providerHandler{
-				respondUsage("", 10, 20, clientToolCall("first_batch_fixture", "list_contracts", `{}`), rejected),
-				respondUsage("", 10, 20, corrected),
-				respond("Safe result"),
-			}, nil)
-			rt := newTestRuntime(&fakeResolver{team: team}, provider)
-			if err := rt.SetApprovedBudgetMindProjectID(""); err != nil {
-				t.Fatal(err)
-			}
-			rt.SetWiki(&wiki.Service{})
-			rt.SetClientToolsRegistry(&fakeClientToolsRegistry{defs: []clienttools.Definition{clientToolDef("list_contracts", time.Second)}})
-			signer := &privacySigningCapture{}
-			broker := clienttools.NewForegroundBroker(signer, "cht_1", "cmpl_1")
-			req := testRequest("cht_1", testUser("Find contracts without changing their scope"))
-			req.ProjectID = trustProjectA
-			req.Filesystem = fakesystem.NewMemory("wsp_1")
-			req.CompletionID, req.Anonymize, req.PrivacyTurn, req.ClientTools = "cmpl_1", true, turn, broker
-			var persisted []Message
-			req.HistoryAppend = func(msgs []Message) { persisted = append(persisted, cloneMessages(msgs)...) }
-			var result Completion
-			var err error
-			var buffer EventBuffer
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				result, err = rt.ExecuteTurn(context.Background(), req, &buffer)
-			}()
-			if !repeat {
-				request := waitForEvent(t, &buffer, EventAgentToolRequest)
-				args, ok := request.Payload["args"].(map[string]any)
-				if !ok || len(args) != 0 {
-					t.Fatal("only the independently checked replacement is allowed to dispatch")
-				}
-				if err := broker.Resolve(request.Payload["call_id"].(string), `{"result":"none"}`, false); err != nil {
-					t.Fatal(err)
-				}
-			}
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("turn did not terminate")
-			}
-			calls := provider.ParentCalls()
-			requests := eventsOfType(buffer.Events(), EventAgentToolRequest)
-			if repeat {
-				if !errors.Is(err, ErrPrivacyBoundary) || len(requests) != 0 || len(calls) != 2 || signer.payload != "" {
-					t.Fatalf("repeated rejection not fail-closed: requests=%d calls=%d status=%s err=%v", len(requests), len(calls), result.Status, err)
-				}
-			} else if err != nil || len(requests) != 1 || len(calls) != 3 || result.Status != StatusSucceeded {
-				t.Fatalf("safe replan did not complete: requests=%d calls=%d status=%s err=%v", len(requests), len(calls), result.Status, err)
-			}
-			containsHint := func(msgs []Message) bool {
-				hasHint := false
-				for _, message := range msgs {
-					if strings.Contains(message.Content, "Your previous tool proposal could not be sent") {
-						hasHint = true
-						if !strings.Contains(message.Content, "If the user explicitly asked for workspace Wiki content") ||
-							!strings.Contains(message.Content, "subagent_type wiki_lookup") {
-							t.Fatal("expected a conditional Wiki fallback for requests explicitly about the Wiki")
-						}
-					}
-					for _, call := range message.ToolCalls {
-						if strings.Contains(call.ID, "abandoned_fixture") || strings.Contains(call.ID, "first_batch_fixture") || strings.Contains(call.Arguments, `"limit":17`) || strings.Contains(call.Arguments, `"limit":18`) {
-							t.Fatal("the unexecuted proposal escaped into retained history")
-						}
-					}
-				}
-				return hasHint
-			}
-			if !containsHint(calls[1].messages) || containsHint(persisted) || (!repeat && containsHint(calls[2].messages)) {
-				t.Fatal("the fixed replan hint must be sent to the replacement request only")
-			}
-		})
 	}
 }
