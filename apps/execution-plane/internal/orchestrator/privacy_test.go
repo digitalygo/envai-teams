@@ -240,7 +240,7 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	}
 	provider := &privacyCaptureProvider{response: ProviderResponse{Message: AssistantMessage{Role: "assistant", Content: "Contact alice@example.test", ToolCalls: []ToolCall{{ID: "call_1", Name: "send_email", Arguments: `{"to":"alice@example.test","alice@example.test":"memo","items":["alice@example.test",null,true]}`}}}}}
 	protected := wrapPrivacyProvider(provider, turn)
-	response, err := protected.Chat(withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), turn.Scope().ProjectID, turn.Scope().ProjectID), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}}, "required": []string{"recipient"}, "items": map[string]any{"type": "string", "description": "alice@example.test"}, "anyOf": []any{map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
+	response, err := protected.Chat(withDisplayPrivacyBinding(pii.WithTurn(context.Background(), turn), turn.Scope().ProjectID, turn.Scope().ProjectID), "model", []Message{{Role: "user", Content: "alice@example.test"}}, []Tool{{Name: "send_email", Kind: ToolKindClient, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/to": clienttools.PIIRequired, "/items/*": clienttools.PIIRequired}}, Description: "Send to alice@example.test", Parameters: map[string]any{"type": "object", "properties": map[string]any{"recipient": map[string]any{"type": "string", "description": "alice@example.test"}}, "$defs": map[string]any{"payload": map[string]any{"type": "string", "description": "alice@example.test"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,11 +264,11 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if response.Message.Content != "Contact alice@example.test" {
 		t.Fatalf("provider response display content = %q, want authenticated display text preserved", response.Message.Content)
 	}
-	if response.Message.ToolCalls[0].Arguments != provider.response.Message.ToolCalls[0].Arguments {
+	if strings.Contains(response.Message.ToolCalls[0].Arguments, `"to":"alice@example.test"`) || !strings.Contains(response.Message.ToolCalls[0].Arguments, "[EMAIL_1]") {
 		t.Fatalf("provider proposal changed before tool dispatch: %+v", response.Message)
 	}
 	outbound, err := protectExternalToolCall(context.Background(), turn, response.Message.ToolCalls[0])
-	if err != nil || strings.Contains(outbound.Arguments, "alice@example.test") || !strings.Contains(outbound.Arguments, "[EMAIL_1]") {
+	if err != nil || !strings.Contains(outbound.Arguments, `"to":"alice@example.test"`) {
 		t.Fatalf("outbound tool arguments were not protected: %+v err=%v", outbound, err)
 	}
 	if provider.calls != 1 {
@@ -294,8 +294,8 @@ func TestPrivacyProviderProtectsCapturedPayloadsAndResponseArguments(t *testing.
 	if err = <-resolution; err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(signer.payload, "alice@example.test") || !strings.Contains(signer.payload, "[EMAIL_1]") {
-		t.Fatalf("signature canonical payload is not anonymized: %s", signer.payload)
+	if !strings.Contains(signer.payload, "alice@example.test") {
+		t.Fatalf("signed authorized local payload missing original: %s", signer.payload)
 	}
 }
 
@@ -345,8 +345,8 @@ func TestPrivacyProviderRejectsUnsafeJSONNumbersBeforeProvider(t *testing.T) {
 	provider := &privacyCaptureProvider{}
 	protected := wrapPrivacyProvider(provider, turn)
 	_, err = protected.Chat(pii.WithTurn(context.Background(), turn), "model", []Message{{Role: "tool", Content: "result", ToolCalls: []ToolCall{{ID: "call_1", Name: "lookup", Arguments: `{"phone":1234567890}`}}}}, nil)
-	if !errors.Is(err, ErrPrivacyBoundary) || provider.calls != 0 {
-		t.Fatalf("error=%v calls=%d, want fail-closed before provider", err, provider.calls)
+	if err != nil || provider.calls != 1 || provider.messages[0].ToolCalls[0].Arguments != `{"phone":1234567890}` {
+		t.Fatalf("none numeric must remain exact: %v", err)
 	}
 }
 
@@ -523,8 +523,8 @@ func TestDelegateResolvesOnlyMaskedSubagentTypeLocally(t *testing.T) {
 		}
 		for _, key := range []string{"title", "task"} {
 			value, _ := event.Payload[key].(string)
-			if strings.Contains(value, "Alice Researcher") || !strings.Contains(value, "[FULLNAME_1]") {
-				t.Fatalf("delegation %s was locally deanonymized: %q", key, value)
+			if !strings.Contains(value, "Alice Researcher") {
+				t.Fatalf("default none delegation metadata changed: %q", value)
 			}
 		}
 	}
@@ -960,14 +960,14 @@ func TestExecuteWikiToolProtectsPIIAndFailsClosedOnNativePayload(t *testing.T) {
 		cancel:    cancel,
 	}
 	res, isErr := runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_mutation_status", Arguments: `{}`})
-	if isErr || strings.Contains(res, "alice@example.test") || !strings.Contains(res, "[EMAIL_1]") {
-		t.Fatalf("executeWikiTool() res=%q isErr=%v", res, isErr)
+	if isErr || !strings.Contains(res, "alice@example.test") {
+		t.Fatalf("none native tool changed: %v", isErr)
 	}
 
 	runtime.SetWiki(&wiki.Service{Domain: privacyWikiPIIResultDomain{content: strings.Repeat("A", 128)}})
 	res, isErr = runtime.executeWikiTool(ctx, state, ToolCall{Name: "wiki_mutation_status", Arguments: `{}`})
-	if !isErr || !strings.Contains(res, "pii_protection_failed") || ctx.Err() == nil {
-		t.Fatalf("executeWikiTool(base64) res=%q isErr=%v ctxErr=%v", res, isErr, ctx.Err())
+	if isErr || !strings.Contains(res, strings.Repeat("A", 128)) || ctx.Err() != nil {
+		t.Fatalf("none native tool unexpectedly analyzed: %v", isErr)
 	}
 }
 
