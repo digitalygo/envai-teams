@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/auth"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/completions"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
@@ -386,4 +387,85 @@ func TestSyntheticProtectedIngressMirroredHistoryMarkedOnce(t *testing.T) {
 	if len(c.history) != 1 || len(c.turnDeliveryMessages) != 1 || !orchestrator.IsProtectedHistory(c.history[0]) || !orchestrator.IsProtectedHistory(c.turnDeliveryMessages[0]) || c.history[0].Content != "new raw [EMAIL_1]" {
 		t.Fatal("protected ingress was not retained with runtime provenance")
 	}
+}
+
+// A model-only sentinel must never reach PII, including when a detached result
+// starts a new protected turn. Other ingress is still analyzed normally.
+type noModelOutputAnalyzer struct{ toggleAnalyzer }
+
+func (a *noModelOutputAnalyzer) Analyze(ctx context.Context, text string, dictionary map[string]string) (string, map[string]string, error) {
+	if strings.Contains(text, "NEVER_ANALYZE_MODEL_RESPONSE") {
+		return "", nil, errors.New("model output sent to analyzer")
+	}
+	return a.toggleAnalyzer.Analyze(ctx, text, dictionary)
+}
+
+func TestDetachedDerivedProtectedTurnPreservesModelOutputAndAnalyzesPublicIngress(t *testing.T) {
+	analyzer := &noModelOutputAnalyzer{}
+	manager, c, _, turn := newDetachedPrivacyChat(t, analyzer)
+	manager.rt.SetPIIService(manager.cfg.PIIService)
+	manager.rt.SetTurnAdmission(func(_ context.Context, req orchestrator.CompletionRequest) (*completions.Claim, error) {
+		return &completions.Claim{ProtocolVersion: 3, TurnID: req.CompletionID, ProjectID: req.ProjectID, APIKeyID: req.APIKeyID, Token: "claim_derived", Fence: 1, StartedAt: time.Now().UTC()}, nil
+	})
+	ctx := auth.WithIdentity(context.Background(), auth.Identity{ProjectID: testProjectID, KeyID: testAPIKeyID})
+	if _, err := turn.Text(ctx, "alice@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	exec, err := c.startDetached(ctx, orchestrator.DetachedTask{TaskID: "tsk_turn", ProjectID: testProjectID, APIKeyID: testAPIKeyID, WorkspaceID: testWSPID, ChatID: testChatID, OriginTurnID: "turn_origin", Description: "model-authored task", AgentName: "Researcher"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := "NEVER_ANALYZE_MODEL_RESPONSE [EMAIL_1] bob@example.test"
+	exec.Finish(orchestrator.DetachedResult{Completion: orchestrator.Completion{ID: "tsk_turn", Status: orchestrator.StatusSucceeded}, Output: output})
+	// The public result uses the same known task ID but a distinct raw payload.
+	if _, err := c.Deliver(ctx, Delivery{EventID: "external_raw", TaskID: "tsk_turn", OriginTurnID: "turn_origin", Status: "completed", Output: "raw external alice@example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	// Finish the artificial origin fixture; both actual queued turns run through
+	// normal admission, preflight, provider, completion and history persistence.
+	c.mu.Lock()
+	c.turnInProgress = false
+	c.terminalDone = true
+	c.resetPrivacyLocked()
+	c.mu.Unlock()
+	c.scheduleDeliveries()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		first := c.deliveries["result_tsk_turn"]
+		second := c.deliveries["external_raw"]
+		idle := !c.turnInProgress && !c.deliveryRunning
+		ready := first != nil && second != nil && first.receipt.Status == "delivered" && second.receipt.Status == "delivered" && idle
+		history := cloneMessages(c.history)
+		completed := 0
+		for _, event := range c.events {
+			if event.Type == orchestrator.EventTurnCompleted {
+				completed++
+			}
+		}
+		c.mu.Unlock()
+		if ready {
+			if completed != 2 {
+				t.Fatalf("wanted two completed derived turns, got %d", completed)
+			}
+			model, external := false, false
+			for _, m := range history {
+				if strings.Contains(m.Content, output) && orchestrator.IsProtectedHistory(m) {
+					model = true
+				}
+				if strings.Contains(m.Content, "raw external [EMAIL_1]") && orchestrator.IsProtectedHistory(m) {
+					external = true
+				}
+				if strings.Contains(m.Content, "raw external alice@example.test") {
+					t.Fatal("external delivery was not analyzed")
+				}
+			}
+			if !model || !external {
+				t.Fatalf("missing validated model or protected public history: model=%v public=%v", model, external)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("queued derived protected turns did not complete")
 }
