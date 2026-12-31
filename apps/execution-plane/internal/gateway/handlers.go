@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -241,6 +243,9 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	var req messageRequest
 	anonymize := false
 	var dictionary map[string]string
+	var protectedContext *chat.ProtectedContext
+	var protectedContextDigest string
+	var resumeAfterSeq int64
 	if strings.HasPrefix(r.URL.Path, protocol.V3Prefix) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -262,6 +267,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 			case errors.Is(err, errInvalidAnonymize):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_anonymize", "anonymize must be a boolean")
+			case errors.Is(err, chat.ErrProtectedContext):
+				writeErrorCode(w, 422, "validation_error", "invalid_protected_context", "protected context is invalid")
 			case errors.Is(err, errInvalidDictionary):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary must be a valid object and requires anonymize=true")
 			default:
@@ -282,6 +289,22 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
+		protectedContext = decoded.ProtectedContext
+		if decoded.ResumeAfterSeq != nil {
+			resumeAfterSeq = *decoded.ResumeAfterSeq
+		}
+		if protectedContext != nil || decoded.ResumeAfterSeq != nil {
+			if r.Header.Get("Idempotency-Key") == "" {
+				writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "protected context requires Idempotency-Key")
+				return
+			}
+			rawContext, _ := json.Marshal(struct {
+				Context *chat.ProtectedContext
+				Cursor  *int64
+			}{protectedContext, decoded.ResumeAfterSeq})
+			digest := sha256.Sum256(rawContext)
+			protectedContextDigest = fmt.Sprintf("%x", digest)
+		}
 		limit := a.messageBodyLimit
 		if limit <= 0 {
 			limit = auth.DefaultCompletionBodyLimit
@@ -289,7 +312,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		if decoded.ContextSummary {
 			limit = chat.MaxContextImportBytes
 		}
-		if anonymize && !requireModel {
+		if anonymize && (!requireModel || protectedContext != nil || decoded.ResumeAfterSeq != nil) {
 			limit = pii.MaxRequestBytes
 		}
 		if int64(len(raw)) > limit {
@@ -344,6 +367,9 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	contextErr := c.ValidateClientContext(r.Context(), req.ContextDigest, identity.KeyID, anonymize, len(req.Attachments) > 0)
+	if contextErr == nil && protectedContext != nil {
+		_, _, contextErr = c.VerifyProtectedContext(r.Context(), protectedContext, dictionary)
+	}
 	if req.ContextSummary && contextErr == nil {
 		contextErr = c.ValidateClientContextSummary(r.Context(), req.Model, req.Message, req.MaxOutputTokens)
 	}
@@ -359,7 +385,11 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	replayOnly := reasoningErr != nil || contextErr != nil
 	writePolicyError := func() {
 		if contextErr != nil {
-			writeContextImportError(w, contextErr)
+			if errors.Is(contextErr, chat.ErrProtectedContext) {
+				writeErrorCode(w, 422, "validation_error", "invalid_protected_context", "protected context receipt invalid")
+			} else {
+				writeContextImportError(w, contextErr)
+			}
 			return
 		}
 		writeReasoningSelectionError(w, reasoningErr)
@@ -395,24 +425,25 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			exactModel = &req.Model
 		}
 		value, err := resolver.Prepare(r.Context(), attachments.Request{
-			NativeTasks:         nativeTasks,
-			StrictModel:         req.StrictModel,
-			Model:               exactModel,
-			ReasoningEffort:     req.ReasoningEffort,
-			ContextDigest:       req.ContextDigest,
-			ContextSummary:      req.ContextSummary,
-			MaxOutputTokens:     req.MaxOutputTokens,
-			ReplayOnly:          replayOnly,
-			ProjectID:           identity.ProjectID,
-			APIKeyID:            identity.KeyID,
-			WorkspaceID:         target.WorkspaceID,
-			ChatID:              target.ChatID,
-			Message:             req.Message,
-			IDs:                 req.Attachments,
-			Key:                 r.Header.Get("Idempotency-Key"),
-			Anonymize:           anonymize,
-			DirectTextSupported: attachments.DirectTextEnabled() && anonymize,
-			Dictionary:          dictionary,
+			NativeTasks:            nativeTasks,
+			StrictModel:            req.StrictModel,
+			Model:                  exactModel,
+			ReasoningEffort:        req.ReasoningEffort,
+			ContextDigest:          req.ContextDigest,
+			ProtectedContextDigest: protectedContextDigest,
+			ContextSummary:         req.ContextSummary,
+			MaxOutputTokens:        req.MaxOutputTokens,
+			ReplayOnly:             replayOnly,
+			ProjectID:              identity.ProjectID,
+			APIKeyID:               identity.KeyID,
+			WorkspaceID:            target.WorkspaceID,
+			ChatID:                 target.ChatID,
+			Message:                req.Message,
+			IDs:                    req.Attachments,
+			Key:                    r.Header.Get("Idempotency-Key"),
+			Anonymize:              anonymize,
+			DirectTextSupported:    attachments.DirectTextEnabled() && anonymize,
+			Dictionary:             dictionary,
 		})
 		if err != nil {
 			var failure *attachments.Error
@@ -453,7 +484,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
 			return
 		}
-		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort || value.MaxOutputTokens != req.MaxOutputTokens || value.ContextDigest != req.ContextDigest || value.ContextSummary != req.ContextSummary {
+		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort || value.MaxOutputTokens != req.MaxOutputTokens || value.ContextDigest != req.ContextDigest || value.ProtectedContextDigest != protectedContextDigest || value.ContextSummary != req.ContextSummary {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model, context_digest, context_summary, reasoning_effort, or max_output_tokens differs from the prepared input policy")
 			return
 		}
@@ -498,7 +529,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 		prepared = &value
 	}
-	if anonymize && (prepared == nil || !prepared.Accepted) {
+	if anonymize && protectedContext == nil && (prepared == nil || !prepared.Accepted) {
 		err := a.piiService.ValidateSeed(r.Context(), pii.Scope{ProjectID: identity.ProjectID, WorkspaceID: target.WorkspaceID, ChatID: target.ChatID}, dictionary)
 		if err != nil {
 			if invalidDictionaryError(err) {
@@ -521,7 +552,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	}
 	var startErr error
 	if anonymize {
-		startErr = c.StartAnonymizedTurnWithModelReasoningAndOutputSelection(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens)
+		startErr = c.StartAnonymizedTurnWithProtectedContext(r.Context(), req.Message, dictionary, prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens, protectedContext, resumeAfterSeq)
 	} else if prepared != nil {
 		startErr = c.StartPreparedTurnWithModelReasoningAndOutputSelection(r.Context(), *prepared, req.StrictModel, nativeTasks, req.Model, req.ReasoningEffort, req.MaxOutputTokens)
 	} else {
@@ -529,6 +560,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, chat.ErrProtectedContext):
+			writeErrorCode(w, 409, "conflict", "protected_context_conflict", "protected context conflicts")
 		case errors.Is(err, chat.ErrContextImportConflict), errors.Is(err, chat.ErrContextImportPolicy), errors.Is(err, chat.ErrContextImportUnavailable), errors.Is(err, completions.ErrContextImportConflict):
 			writeContextImportError(w, err)
 		case errors.Is(err, chat.ErrExecutionPolicyConflict):
@@ -951,7 +984,7 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
 	if version == 3 && a.piiService != nil {
 		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
-		capabilities.Features = append(capabilities.Features, "pii_anonymization")
+		capabilities.Features = append(capabilities.Features, "pii_anonymization", "protected_client_context_v1")
 	}
 	if version == 3 && a.clientToolSignerConfigured {
 		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")

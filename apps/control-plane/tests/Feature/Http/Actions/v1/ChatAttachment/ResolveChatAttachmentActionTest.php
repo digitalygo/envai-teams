@@ -747,3 +747,15 @@ it('keeps the existing context size cap for all requests without the summary mar
     expect(DB::table('chat_message_inputs')->count())->toBe(0);
     $this->postJson($url, [...$body, 'context_summary' => true])->assertOk()->assertJsonPath('data.prepared_input', $body['message']);
 });
+
+it('binds a protected context digest to durable admission idempotency', function () {
+    $body = [...resolveAttachmentBody($this, [], 'protected-context-digest'), 'anonymize' => true, 'protected_context_digest' => str_repeat('a', 64)];
+    $url = '/api/v1/internal/chat-attachments/resolve';
+    $first = $this->withToken('attachment-service')->postJson($url, $body)->assertOk()->assertJsonPath('data.protected_context_digest', str_repeat('a', 64));
+    $this->postJson($url, $body)->assertOk()->assertJsonPath('data.turn_id', $first->json('data.turn_id'));
+    $this->postJson($url, [...$body, 'protected_context_digest' => str_repeat('b', 64)])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $omitted = $body;
+    unset($omitted['protected_context_digest']);
+    $this->postJson($url, $omitted)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    $this->postJson($url, [...$body, 'anonymize' => false])->assertUnprocessable();
+});

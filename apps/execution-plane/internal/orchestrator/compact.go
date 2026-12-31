@@ -99,6 +99,15 @@ func (rt *Runtime) maybeCompact(st *turnState) error {
 		return nil
 	}
 	compactMsg := Message{Role: "system", Content: compact, Compact: true}
+	if st.req.PrivacyTurn != nil {
+		protected, err := ProtectMessage(st.ctx, st.req.PrivacyTurn, compactMsg)
+		if err != nil {
+			return PrivacyBoundaryError(err)
+		}
+		compactMsg = protected
+		compactMsg.protectedHistory = true
+		compact = compactMsg.Content
+	}
 	st.history = append([]Message{compactMsg}, cloneMessages(st.history[idx:])...)
 	st.syncHistory()
 	if err := st.emitDisplayTextWithProducer(st.ctx, EventAgentContextCompacted, orchestratorRef(st.team, st.parentInstanceID), map[string]any{

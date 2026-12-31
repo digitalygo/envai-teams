@@ -648,3 +648,10 @@ func TestMessagesChatDefaultPathMakesNoPIIStateCalls(t *testing.T) {
 		t.Fatalf("claims=%d analyzer=%d provider=%d recover=%d begin=%d", claims, analyzerCalls, providerCalls, recoverCalls, beginCalls)
 	}
 }
+
+func (privacyRecoveryStore) CheckContextFreshness(context.Context, pii.Scope, string) error {
+	return nil
+}
+func (*privacyAdmissionStore) CheckContextFreshness(context.Context, pii.Scope, string) error {
+	return nil
+}

@@ -8,6 +8,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -387,6 +388,7 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	}
 
 	var initialHistory []orchestrator.Message
+	var certified *ProtectedContext
 	var compactAtSeq int64
 	var hydrationErr error
 	if m.cfg.ContextStore == nil {
@@ -405,6 +407,10 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 				log.Printf("chat: hydrate %s: decode context: %v", chatID, decodeErr)
 			} else {
 				initialHistory = msgs
+				var entries []contextEntry
+				if json.Unmarshal(row.Context, &entries) == nil && len(entries) > 0 {
+					certified = entries[0].ProtectedContext
+				}
 			}
 			if row.CompactAtSeq != nil {
 				compactAtSeq = *row.CompactAtSeq
@@ -416,6 +422,13 @@ func (m *Manager) getOrCreate(ctx context.Context, projectID, workspaceID, chatI
 	}
 	c := newChat(m, m.cfg, projectID, workspaceID, chatID, team.ID, model, fs, initialHistory, compactAtSeq)
 	c.hydrationErr = hydrationErr
+	if certified != nil {
+		c.protectedSnapshot = certified
+		c.lastCertifiedTurn = certified.TurnID
+		if certified.SourceSeq >= 1 && certified.SourceSeq <= MaxProtectedContextSequence {
+			c.nextSeq = certified.SourceSeq + 1
+		}
+	}
 	if m.cfg.ParentLiveness != nil {
 		active, err := m.checkChatParent(ctx, projectID, workspaceID, chatID)
 		if err != nil {

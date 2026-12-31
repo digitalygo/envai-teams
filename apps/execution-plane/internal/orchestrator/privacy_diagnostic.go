@@ -244,6 +244,9 @@ func protectParentToolHistoryMessage(ctx context.Context, turn *pii.Turn, messag
 		}
 		log.Printf("pii_protection_failed stage=parent_tool_history record=%s rejected_field=%s reason=%s outcome=failed duration_ms=%d turn_correlation=%s", record, field, privacyProtectionFailureReason(err), privacyDiagnosticDurationMS(time.Since(startedAt)), privacyTurnCorrelation(ctx, turn))
 	}
+	if err == nil {
+		protected.protectedHistory = true
+	}
 	return protected, err
 }
 

@@ -47,17 +47,19 @@ type rawMessageRequest struct {
 }
 
 type v3MessageRequest struct {
-	Message         string
-	Attachments     []string
-	StrictModel     bool
-	Model           string
-	ModelSet        bool
-	ReasoningEffort string
-	ContextSummary  bool
-	ContextDigest   string
-	MaxOutputTokens int
-	Anonymize       bool
-	Dictionary      map[string]string
+	Message          string
+	Attachments      []string
+	StrictModel      bool
+	Model            string
+	ModelSet         bool
+	ReasoningEffort  string
+	ContextSummary   bool
+	ContextDigest    string
+	MaxOutputTokens  int
+	Anonymize        bool
+	Dictionary       map[string]string
+	ProtectedContext *chat.ProtectedContext
+	ResumeAfterSeq   *int64
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -161,6 +163,21 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		}
 		result.Dictionary = mapping
 	}
+	if field, exists := fields["protected_context"]; exists {
+		if !result.Anonymize || result.ContextDigest != "" || result.ContextSummary {
+			return result, chat.ErrProtectedContext
+		}
+		decoder := json.NewDecoder(bytes.NewReader(field))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&result.ProtectedContext); err != nil || result.ProtectedContext == nil || result.ProtectedContext.Dictionary == nil {
+			return result, chat.ErrProtectedContext
+		}
+	}
+	if rawCursor, exists := fields["resume_after_seq"]; exists {
+		if !result.Anonymize || json.Unmarshal(rawCursor, &result.ResumeAfterSeq) != nil || result.ResumeAfterSeq == nil || *result.ResumeAfterSeq < 0 || *result.ResumeAfterSeq > chat.MaxResumeAfterSequence || result.ProtectedContext != nil && *result.ResumeAfterSeq < result.ProtectedContext.SourceSeq {
+			return result, chat.ErrProtectedContext
+		}
+	}
 	if result.ContextSummary && (result.Anonymize || len(result.Attachments) > 0 || len(result.Dictionary) > 0 || result.ContextDigest != "") {
 		return result, errInvalidContextSummary
 	}
@@ -202,10 +219,16 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		if strings.EqualFold(key, "max_output_tokens") && key != "max_output_tokens" && key != "context_digest" {
 			return errInvalidMaxOutputTokens
 		}
-		if key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
+		if (strings.EqualFold(key, "resume_after_seq") && key != "resume_after_seq") || strings.EqualFold(key, "protected_context") && key != "protected_context" {
+			return chat.ErrProtectedContext
+		}
+		if key != "resume_after_seq" && key != "protected_context" && key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
 			continue
 		}
 		if _, exists := seen[key]; exists {
+			if key == "protected_context" || key == "resume_after_seq" {
+				return chat.ErrProtectedContext
+			}
 			if key == "anonymize" {
 				return errInvalidAnonymize
 			}

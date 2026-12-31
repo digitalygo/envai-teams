@@ -243,3 +243,7 @@ func TestMessagesMapTypedProtectedPolicyError(t *testing.T) {
 		t.Fatalf("status=%d body=%s, want typed 422 validation error", response.Code, body)
 	}
 }
+
+func (gatewayFakePIIStore) CheckContextFreshness(context.Context, pii.Scope, string) error {
+	return nil
+}

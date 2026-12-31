@@ -80,6 +80,8 @@ type Chat struct {
 	pendingDeliveryEvents               []orchestrator.Event
 	turnInProgress                      bool
 	privacyEnabled                      bool
+	protectedSnapshot                   *ProtectedContextSnapshot
+	lastCertifiedTurn                   string
 	privacyTurn                         *pii.Turn
 	privacyDelta                        map[string]string
 	privacyRevision                     int64
@@ -300,14 +302,38 @@ func (c *Chat) StartAnonymizedTurnWithModelReasoningAndOutputSelection(ctx conte
 			message = copyPrepared.Input
 		}
 	}
+	return c.startAnonymizedWithContext(ctx, message, dictionary, prepared, strictModel, nativeTasks, model, effort, maxOutputTokens, nil, false)
+}
+
+func (c *Chat) StartAnonymizedTurnWithProtectedContext(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model, effort string, maxOutputTokens int, protected *ProtectedContext, resumeAfter ...int64) error {
+	return c.startAnonymizedWithContext(ctx, message, dictionary, prepared, strictModel, nativeTasks, model, effort, maxOutputTokens, protected, true, resumeAfter...)
+}
+func (c *Chat) startAnonymizedWithContext(ctx context.Context, message string, dictionary map[string]string, prepared *attachments.Prepared, strictModel, nativeTasks bool, model, effort string, maxOutputTokens int, protected *ProtectedContext, clientOwned bool, resumeAfter ...int64) error {
+	if prepared != nil {
+		copyPrepared := clonePrepared(*prepared)
+		prepared = &copyPrepared
+		if !attachments.HasOCRText(copyPrepared.Manifest) && strings.TrimSpace(copyPrepared.Input) != "" {
+			message = copyPrepared.Input
+		}
+	}
+	cursor := int64(0)
+	if len(resumeAfter) > 0 {
+		cursor = resumeAfter[0]
+	}
+	if cursor < 0 || cursor > MaxResumeAfterSequence || protected != nil && cursor != 0 && cursor < protected.SourceSeq {
+		return ErrProtectedContext
+	}
 	return c.startUserTurnOptions(ctx, message, prepared, turnOptions{
-		strictModel:      strictModel,
-		legacyBackground: !nativeTasks,
-		requestedModel:   model,
-		reasoningEffort:  effort,
-		maxOutputTokens:  maxOutputTokens,
-		anonymize:        true,
-		dictionary:       cloneStringMap(dictionary),
+		protectedContext:   protected,
+		clientOwnedContext: clientOwned,
+		resumeAfterSeq:     cursor,
+		strictModel:        strictModel,
+		legacyBackground:   !nativeTasks,
+		requestedModel:     model,
+		reasoningEffort:    effort,
+		maxOutputTokens:    maxOutputTokens,
+		anonymize:          true,
+		dictionary:         cloneStringMap(dictionary),
 	})
 }
 
@@ -499,7 +525,51 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if role == "" {
 		role = "user"
 	}
-	history := append(cloneMessages(c.history), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
+	previousHistory := c.history
+	if options.clientOwnedContext {
+		resume := options.resumeAfterSeq
+		if options.protectedContext != nil && options.protectedContext.SourceSeq > resume {
+			resume = options.protectedContext.SourceSeq
+		}
+		if resume >= MaxProtectedContextSequence-1000000 || c.nextSeq >= MaxProtectedContextSequence-1000000 {
+			c.mu.Unlock()
+			return ErrProtectedContext
+		}
+
+		expected := ""
+		if options.protectedContext != nil {
+			expected = options.protectedContext.TurnID
+		}
+		if err := c.manager.cfg.PIIService.CheckContextFreshness(ctx, c.privacyScope(), expected); err != nil {
+			c.mu.Unlock()
+			return ErrProtectedContext
+		}
+		if options.protectedContext == nil {
+			if c.lastCertifiedTurn != "" {
+				c.mu.Unlock()
+				return ErrProtectedContext
+			}
+			previousHistory = nil
+		}
+	}
+	if options.protectedContext != nil {
+		if !options.anonymize || options.prepared == nil {
+			c.mu.Unlock()
+			return ErrProtectedContext
+		}
+		verified, restored, verifyErr := c.VerifyProtectedContext(ctx, options.protectedContext, options.dictionary)
+		if verifyErr != nil {
+			c.mu.Unlock()
+			return verifyErr
+		}
+		if c.lastCertifiedTurn != "" && c.lastCertifiedTurn != options.protectedContext.TurnID {
+			c.mu.Unlock()
+			return ErrProtectedContext
+		}
+		ctx = verified
+		previousHistory = restored
+	}
+	history := append(cloneMessages(previousHistory), orchestrator.Message{Role: role, Content: message, Attachment: options.prepared != nil && len(options.prepared.Manifest) > 0, Files: files})
 	if options.prepared != nil {
 		if attachments.HasOCRText(options.prepared.Manifest) && !options.anonymize {
 			c.mu.Unlock()
@@ -621,6 +691,16 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 	if claim != nil && claim.Replayed {
 		c.mu.Unlock()
 		return nil
+	}
+	if options.anonymize {
+		resume := options.resumeAfterSeq
+		if options.protectedContext != nil && options.protectedContext.SourceSeq > resume {
+			resume = options.protectedContext.SourceSeq
+		}
+		if resume >= c.nextSeq {
+			c.nextSeq = resume + 1
+			c.events = nil
+		}
 	}
 	c.turnInProgress = true
 	c.terminalDone = false
@@ -791,6 +871,13 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		req.DisplayInput = ""
 		req.Attachments = nil
 		req.PrepareTurn = func(prepCtx context.Context, prepReq *orchestrator.CompletionRequest) error {
+			if options.protectedContext != nil {
+				verified, _, verifyErr := c.VerifyProtectedContext(prepCtx, options.protectedContext, options.dictionary)
+				if verifyErr != nil {
+					return verifyErr
+				}
+				prepCtx = verified
+			}
 			if !c.preparePrivacyTurn(prepCtx, prepReq, history, displayInput, manifest, options.dictionary, identity, claim, strict, exactModel, model) {
 				return pii.ErrClaim
 			}
@@ -831,6 +918,19 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 				if e.Type == orchestrator.EventAgentTextDone && e.Agent != nil && e.Agent.InstanceID == turnInstanceID {
 					if text, _ := e.Payload["text"].(string); text != "" {
 						historyFinalText = text
+						if options.anonymize {
+							c.mu.Lock()
+							privacyTurn := c.privacyTurn
+							c.mu.Unlock()
+							if privacyTurn == nil {
+								return pii.ErrClaim
+							}
+							protected, err := orchestrator.ProtectMessage(turnCtx, privacyTurn, orchestrator.Message{Role: "assistant", Content: text})
+							if err != nil {
+								return err
+							}
+							historyFinalText = protected.Content
+						}
 					}
 				}
 				appendErr = c.appendEventForTurn(e, turnID)
@@ -886,6 +986,13 @@ func (c *Chat) appendTerminalTurn(e orchestrator.Event, historyText string, comp
 	c.terminalDone = true
 	if completed && historyText != "" {
 		c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: historyText})
+		if c.privacyEnabled {
+			orchestrator.MarkProtectedHistory(c.history[len(c.history)-1:])
+		}
+	}
+	if !c.persistProtectedTerminalLocked(turnID) {
+		c.mu.Unlock()
+		return
 	}
 	c.accumulateLocked(e)
 	wireEvent := cloneEvent(e)
