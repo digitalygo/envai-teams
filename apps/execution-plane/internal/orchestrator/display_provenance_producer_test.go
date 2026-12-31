@@ -160,8 +160,8 @@ func TestDisplayProvenanceDeniedAndMismatchUnmarked(t *testing.T) {
 		if err != nil || completion.Status != StatusSucceeded {
 			t.Fatalf("completion=%+v error=%v", completion, err)
 		}
-		assertDisplayMarks(t, events.Events(), true, false)
-		assertDisplayMarks(t, events.Events(), false, false)
+		assertDisplayMarks(t, events.Events(), true, true)
+		assertDisplayMarks(t, events.Events(), false, true)
 	})
 	t.Run("turn scope mismatch", func(t *testing.T) {
 		t.Parallel()

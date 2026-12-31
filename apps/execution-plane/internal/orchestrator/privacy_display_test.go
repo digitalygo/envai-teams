@@ -191,8 +191,8 @@ func TestToolPolicyDispatchRequiresOfferedClientKind(t *testing.T) {
 			if strings.Contains(local.Arguments, "Din Din") {
 				t.Fatal("server tool gained local client grant")
 			}
-		} else if call.clientCorrelation != nil {
-			t.Fatal("unoffered call got correlation grant")
+		} else if call.piiBinding.client || !call.clientCorrelation.valid(turn, call.ID) {
+			t.Fatal("unoffered correlation must not grant raw dispatch")
 		}
 	}
 }

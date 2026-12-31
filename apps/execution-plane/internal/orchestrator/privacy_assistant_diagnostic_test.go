@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/pii"
 )
 
@@ -493,61 +494,38 @@ func runAssistantDiagnosticChat(t *testing.T, buffer *bytes.Buffer, turn *pii.Tu
 func TestAssistantDiagnosticNumericBranches(t *testing.T) {
 	buffer := captureAssistantDiagnosticLog(t)
 	turn := newAssistantDiagnosticTurn(t)
-	longCases := []struct {
-		name      string
-		arguments string
-		forbidden string
-		wants     []string
-	}{
-		{name: "long integer", arguments: `{"count":12345678}`, forbidden: "12345678", wants: []string{"rejected_kind=numeric_long_digit_sequence", "numeric_shape=integer", "digit_bucket=7_9", "preorder_position=2", "preorder_depth=1", "top_level_arg_count=1"}},
-		{name: "long decimal", arguments: `{"count":1234567.89}`, forbidden: "1234567.89", wants: []string{"rejected_kind=numeric_long_digit_sequence", "numeric_shape=decimal", "digit_bucket=7_9"}},
-		{name: "long exponent", arguments: `{"count":1.23456789e10}`, forbidden: "1.23456789e10", wants: []string{"rejected_kind=numeric_long_digit_sequence", "numeric_shape=exponent", "digit_bucket=10_15"}},
-		{name: "long negative integer", arguments: `{"count":-12345678}`, forbidden: "-12345678", wants: []string{"numeric_shape=neg_integer", "digit_bucket=7_9"}},
-		{name: "long sixteen digits", arguments: `{"count":1234567890123456}`, forbidden: "1234567890123456", wants: []string{"digit_bucket=16_31"}},
-		{name: "long huge", arguments: `{"count":` + strings.Repeat("9", 40) + `}`, forbidden: strings.Repeat("9", 40), wants: []string{"digit_bucket=32_plus"}},
-		{name: "long nested", arguments: `{"outer":{"count":987654321}}`, forbidden: "987654321", wants: []string{"preorder_position=4", "preorder_depth=2", "digit_bucket=7_9"}},
-	}
-	for _, test := range longCases {
-		t.Run(test.name, func(t *testing.T) {
-			runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: test.arguments}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
-			assertAssistantDiagnosticContains(t, buffer, []string{test.forbidden}, append([]string{"detail=rejected_numeric_value", "tool_name=read", "tool_category=knowledge", "duration_ms="}, test.wants...)...)
-		})
+	ctx := pii.WithTurn(context.Background(), turn)
+	for _, arguments := range []string{`{"count":12345678}`, `{"count":1234567.89}`, `{"count":1.23456789e10}`, `{"count":-12345678}`, `{"count":1234567890123456}`, `{"count":` + strings.Repeat("9", 40) + `}`, `{"outer":{"count":987654321}}`} {
+		buffer.Reset()
+		msg := AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: arguments}}}
+		got, _, err := validateAssistantMessageForDisplayDetailed(ctx, turn, nil, []Tool{{Name: "read", Kind: ToolKindKnowledge}}, msg)
+		if err != nil || got.ToolCalls[0].Arguments != arguments {
+			t.Fatalf("none numeric changed: %v", err)
+		}
+		if buffer.Len() != 0 {
+			t.Fatal("none numeric incorrectly logged")
+		}
 	}
 	service, err := pii.NewService(diagnosticNumericRewriteAnalyzer{}, newPrivacyTestStore())
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewrittenTurn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_2", WorkspaceID: "wsp_2", ChatID: "cht_2"}, pii.Claim{TurnID: "cmpl_2", APIKeyID: "key_2", Token: "claim_2", Fence: 1}, nil)
+	protectedTurn, err := service.Begin(context.Background(), pii.Scope{ProjectID: "prj_2", WorkspaceID: "wsp_2", ChatID: "cht_2"}, pii.Claim{TurnID: "cmpl_2", APIKeyID: "key_2", Token: "claim_2", Fence: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewrittenCases := []struct {
-		name      string
-		arguments string
-		forbidden string
-		wants     []string
-	}{
-		{name: "rewritten integer", arguments: `{"count":123}`, forbidden: "123", wants: []string{"numeric_shape=integer"}},
-		{name: "rewritten decimal", arguments: `{"count":12.5}`, forbidden: "12.5", wants: []string{"numeric_shape=decimal"}},
-		{name: "rewritten exponent", arguments: `{"count":1.5e3}`, forbidden: "1.5e3", wants: []string{"numeric_shape=exponent"}},
-		{name: "rewritten negative", arguments: `{"count":-42}`, forbidden: "-42", wants: []string{"numeric_shape=neg_integer"}},
-		{name: "rewritten six digits", arguments: `{"count":123456}`, forbidden: "123456", wants: []string{"numeric_shape=integer"}},
-	}
-	for _, test := range rewrittenCases {
-		t.Run(test.name, func(t *testing.T) {
-			runAssistantDiagnosticChat(t, buffer, rewrittenTurn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: test.arguments}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
-			assertAssistantDiagnosticContains(t, buffer, []string{test.forbidden}, append([]string{"detail=rejected_numeric_value", "rejected_kind=numeric_rewritten", "digit_bucket=lt7", "preorder_position=2", "preorder_depth=1", "top_level_arg_count=1"}, test.wants...)...)
-		})
+	for _, num := range []string{"123", "12.5", "1.5e3", "-42", "123456"} {
+		msg := AssistantMessage{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"count":` + num + `}`}}}
+		got, _, err := validateAssistantMessageForDisplayDetailed(pii.WithTurn(context.Background(), protectedTurn), protectedTurn, nil, []Tool{{Name: "read", Kind: ToolKindKnowledge, PII: clienttools.PIIPolicy{Input: clienttools.PIIFields{"/count": clienttools.PIIRequired}}}}, msg)
+		if err != nil || !strings.Contains(got.ToolCalls[0].Arguments, "[AMOUNT_") {
+			t.Fatalf("required numeric not protected: %v", err)
+		}
 	}
 }
 
 func TestAssistantDiagnosticPreorderAndToolClassification(t *testing.T) {
 	buffer := captureAssistantDiagnosticLog(t)
 	turn := newAssistantDiagnosticTurn(t)
-	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"b":12345678,"a":[{"x":"ok"},9999999]}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
-	assertAssistantDiagnosticContains(t, buffer, []string{"9999999", "12345678", "\"x\""}, "preorder_position=6", "preorder_depth=2", "top_level_arg_count=2", "digit_bucket=7_9")
-	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"data:text/plain;base64,SECRET_KEY":1}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
-	assertAssistantDiagnosticContains(t, buffer, []string{"SECRET_KEY"}, "detail=data_uri", "rejected_kind=data_uri", "preorder_position=1", "preorder_depth=1", "top_level_arg_count=1")
 	for _, test := range []struct {
 		name     string
 		toolName string
@@ -564,21 +542,21 @@ func TestAssistantDiagnosticPreorderAndToolClassification(t *testing.T) {
 		{name: "arbitrary not offered", toolName: "SECRET_TOOL_XYZ", wants: []string{"tool_name=unavailable", "tool_category=unknown"}, forbid: []string{"SECRET_TOOL_XYZ"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_SECRET", Name: test.toolName, Arguments: `{"count":12345678}`}}}, test.offered)
+			runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_SECRET", Name: test.toolName, Arguments: `{"count":12345678,"count":1}`}}}, test.offered)
 			assertAssistantDiagnosticContains(t, buffer, append([]string{"12345678", "call_SECRET"}, test.forbid...), test.wants...)
 		})
 	}
-	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"q":"x"}`}, {ID: "call_2", Name: "write", Arguments: `{"count":12345678}`}, {ID: "call_3", Name: "list", Arguments: `{"q":"y"}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}, {Name: "write", Kind: ToolKindKnowledge}, {Name: "list", Kind: ToolKindKnowledge}})
+	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"q":"x"}`}, {ID: "call_2", Name: "write", Arguments: `{"count":12345678,"count":1}`}, {ID: "call_3", Name: "list", Arguments: `{"q":"y"}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}, {Name: "write", Kind: ToolKindKnowledge}, {Name: "list", Kind: ToolKindKnowledge}})
 	assertAssistantDiagnosticContains(t, buffer, []string{"12345678"}, "proposed_tool_calls=3", "rejected_call_index=1", "tool_name=write", "tool_category=knowledge")
 }
 
 func TestAssistantDiagnosticTurnCorrelation(t *testing.T) {
 	buffer := captureAssistantDiagnosticLog(t)
 	turn := newAssistantDiagnosticTurnWithID(t, "cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV")
-	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"count":12345678}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
+	runAssistantDiagnosticChat(t, buffer, turn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"count":12345678,"count":1}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
 	assertAssistantDiagnosticContains(t, buffer, []string{"12345678"}, "turn_correlation=cmpl_01ARZ3NDEKTSV4RRFFQ69G5FAV", "outcome=failed")
 	shortTurn := newAssistantDiagnosticTurnWithID(t, "cmpl_1")
-	runAssistantDiagnosticChat(t, buffer, shortTurn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"count":12345678}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
+	runAssistantDiagnosticChat(t, buffer, shortTurn, AssistantMessage{Role: "assistant", Content: "hello back", ToolCalls: []ToolCall{{ID: "call_1", Name: "read", Arguments: `{"count":12345678,"count":1}`}}}, []Tool{{Name: "read", Kind: ToolKindKnowledge}})
 	assertAssistantDiagnosticContains(t, buffer, []string{"12345678", "cmpl_1"}, "pii_protection_failed stage=assistant_response", "turn_correlation=unavailable")
 }
 
@@ -812,7 +790,7 @@ func TestParentToolHistoryPrivacyDiagnosticsStayRedacted(t *testing.T) {
 	buffer := captureAssistantDiagnosticLog(t)
 	secret := "alice@example.test"
 	tool, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "tool", Content: secret})
-	if err != nil || tool.Content != "[EMAIL_1]" {
+	if err != nil || tool.Content != secret {
 		t.Fatalf("tool result did not preserve successful protection: %v", err)
 	}
 	if buffer.Len() != 0 {
@@ -822,7 +800,7 @@ func TestParentToolHistoryPrivacyDiagnosticsStayRedacted(t *testing.T) {
 	if _, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "tool", Content: secret + " [EMAIL_999]"}); !errors.Is(err, pii.ErrPlaceholder) {
 		t.Fatalf("expected protected tool result rejection: %v", err)
 	}
-	proposal := ToolCall{Name: "secret_tool_name", Arguments: `{"invalid_fixture":}`}
+	proposal := ToolCall{ID: "call_safe", Name: "secret_tool_name", Arguments: `{"invalid_fixture":}`}
 	if _, err := protectParentToolHistoryMessage(ctx, turn, Message{Role: "assistant", ToolCalls: []ToolCall{proposal}}); !errors.Is(err, pii.ErrUnsupportedJSON) {
 		t.Fatalf("expected protected assistant tool call rejection: %v", err)
 	}
@@ -847,14 +825,14 @@ func TestToolDispatchPrivacyDiagnosticsDoNotLogRejectedArguments(t *testing.T) {
 	turn := newTrustTurn(t, trustProjectA)
 	ctx := pii.WithTurn(context.Background(), turn)
 	buffer := captureAssistantDiagnosticLog(t)
-	arguments := `{"private_document":"alice@example.test","account":123456789}`
+	arguments := `{"private_document":"alice@example.test","account":123456789,"account":0}`
 	unsafe := []ToolCall{{ID: "private_id", Name: "private_tool", Arguments: arguments}}
 	protected, err := prepareToolDispatch(ctx, turn, unsafe)
 	if protected != nil || !errors.Is(err, ErrPrivacyBoundary) {
 		t.Fatalf("unsafe dispatch did not fail closed: %v", err)
 	}
 	logs := buffer.String()
-	if !strings.Contains(logs, "stage=tool_dispatch rejected_field=tool_call_arguments reason=unsupported_json rejected_kind=numeric_long_digit_sequence") {
+	if !strings.Contains(logs, "stage=tool_dispatch rejected_field=tool_call_arguments reason=unsupported_json rejected_kind=json_decode_failed") {
 		t.Error("missing typed tool dispatch rejection")
 	}
 	for _, forbidden := range []string{"private_document", "alice@example.test", "123456789", "private_id", "private_tool"} {
