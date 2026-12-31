@@ -36,7 +36,9 @@ func TestProtectedClientHistorySurvivesDistinctTurnsAndHydration(t *testing.T) {
 	}
 	contextStore := newFakeContextStore()
 	makeManager := func(provider orchestrator.Provider) *Manager {
-		manager := managerWithClientTools(t, provider, []clienttools.Definition{sendEmailDef(time.Second)})
+		def := sendEmailDef(time.Second)
+		def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/to": clienttools.PIIRequired}, Output: clienttools.PIIFields{"/contact": clienttools.PIIRequired}}
+		manager := managerWithClientTools(t, provider, []clienttools.Definition{def})
 		manager.cfg.ContextStore = contextStore
 		manager.cfg.PIIService = service
 		manager.rt.SetPIIService(service)
@@ -116,8 +118,8 @@ func TestProtectedClientHistorySurvivesDistinctTurnsAndHydration(t *testing.T) {
 		t.Fatal("not distinct turns")
 	}
 	secondIDs := assertHistory(first.request(2))
-	if firstIDs[0] == secondIDs[0] || firstIDs[1] == secondIDs[1] {
-		t.Fatal("expired correlation retained")
+	if firstIDs[0] != secondIDs[0] || firstIDs[1] != secondIDs[1] {
+		t.Fatal("protected historical correlation changed")
 	}
 	waitForUpsertMessages(t, contextStore, testChatID, 7)
 	manager.Close()
@@ -128,8 +130,10 @@ func TestProtectedClientHistorySurvivesDistinctTurnsAndHydration(t *testing.T) {
 	}
 	waitNext(hydrated, orchestrator.EventTurnCompleted, 0)
 	thirdIDs := assertHistory(third.request(0))
+	// This fixture intentionally hydrates legacy context without a receipt.
+	// Only the certified client-owned context may retain the prior IDs cold.
 	if secondIDs[0] == thirdIDs[0] || secondIDs[1] == thirdIDs[1] {
-		t.Fatal("hydrated correlation reused")
+		t.Fatal("non-certified hydrated correlation reused")
 	}
 	for _, event := range hydrated.Replay(0) {
 		if event.Type == orchestrator.EventAgentToolRequest {

@@ -133,9 +133,10 @@ func TestProtectedForegroundDisplayNameDoesNotReanalyzeEachFragment(t *testing.T
 			}
 			t.Logf("child provider returned=%v calls=%d name analyses=%d post-provider name analyses=%d child deltas=%d status=%q", provider.childReturned.Load(), provider.calls.Load(), analyzer.nameCalls.Load(), analyzer.postChildCalls.Load(), deltas, status)
 			expectedCalls, expectedTerminal := int64(3), orchestrator.EventTurnCompleted
-			if timeout {
-				// A genuine parent-history analysis still fails closed, after child delivery.
-				expectedCalls, expectedTerminal = 2, orchestrator.EventTurnFailed
+			// The parent history is already protected; a hypothetical redundant
+			// post-child display-name lookup must not consume the timeout.
+			if analyzer.postChildCalls.Load() != 0 {
+				t.Fatal("protected display name reanalyzed after child provider returned")
 			}
 			if terminal.Type != expectedTerminal || provider.calls.Load() != expectedCalls || !provider.childReturned.Load() || status != "completed" || deltas != displayNameChunks || combined.String() != strings.Repeat("synthetic fact. ", displayNameChunks) {
 				t.Fatalf("unexpected child delivery: status=%q deltas=%d calls=%d", status, deltas, provider.calls.Load())

@@ -90,7 +90,7 @@ func TestPagingHistorySurvivesActualPreflightAndHydration(t *testing.T) {
 			for _, call := range message.ToolCalls {
 				if call.Name == name {
 					if call.Arguments != want || !strings.HasPrefix(call.ID, "ctok_") {
-						t.Fatal("wrong historical paging arguments or correlation")
+						t.Fatalf("wrong historical paging arguments or correlation: %s", call.Arguments)
 					}
 					callID = call.ID
 				}
@@ -112,9 +112,9 @@ func TestPagingHistorySurvivesActualPreflightAndHydration(t *testing.T) {
 	if secondTerminal.TurnID == nil || firstTerminal.TurnID == nil || *secondTerminal.TurnID == *firstTerminal.TurnID {
 		t.Fatal("expected distinct turns")
 	}
-	secondID := assertHistory(first.request(2), `{"limit":"[AMOUNT_1]"}`)
-	if firstID == secondID {
-		t.Fatal("persisted old correlation reused")
+	secondID := assertHistory(first.request(2), `{"limit":2}`)
+	if firstID != secondID {
+		t.Fatal("persisted protected correlation changed")
 	}
 	waitForUpsertMessages(t, contextStore, testChatID, 6)
 	manager.Close()
@@ -124,9 +124,11 @@ func TestPagingHistorySurvivesActualPreflightAndHydration(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitNext(hydrated, orchestrator.EventTurnCompleted, 0)
-	thirdID := assertHistory(third.request(0), `{"limit":"[AMOUNT_1]"}`)
+	thirdID := assertHistory(third.request(0), `{"limit":2}`)
+	// Legacy context without a receipt requires a fresh correlation; the
+	// retained tool's none field must nevertheless stay a typed integer.
 	if secondID == thirdID {
-		t.Fatal("hydrated old correlation reused")
+		t.Fatal("non-certified hydrated correlation reused")
 	}
 	for _, event := range hydrated.Replay(0) {
 		if event.Type == orchestrator.EventAgentToolRequest {
@@ -177,7 +179,11 @@ func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
 	names := []string{"list_contracts", "list_company_counterparties", "list_company_documents", "check_company_financial_statements", "render_chart", "get_company_document"}
 	defs := []clienttools.Definition{}
 	for _, name := range names {
-		defs = append(defs, clienttools.Definition{Name: name, Description: name, Parameters: schemas[name], Timeout: time.Second})
+		def := clienttools.Definition{Name: name, Description: name, Parameters: schemas[name], Timeout: time.Second}
+		if name == "render_chart" {
+			def.PII = clienttools.PIIPolicy{Input: clienttools.PIIFields{"/datasets/*/values/*": clienttools.PIIRequired}}
+		}
+		defs = append(defs, def)
 	}
 	contextStore := newFakeContextStore()
 	makeManager := func(provider orchestrator.Provider) *Manager {
@@ -221,7 +227,7 @@ func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
 					}
 					got, _ := json.Marshal(event.Payload["args"])
 					if string(got) != want {
-						t.Fatalf("unexpected current signed args %s", name)
+						t.Fatalf("unexpected current signed args %s: got %s want %s", name, got, want)
 					}
 					seen[name] = true
 					if err := chat.ResolveClientTool(event.Payload["call_id"].(string), `{"status":"ok"}`, false, testAPIKeyID); err != nil {
@@ -256,7 +262,7 @@ func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
 	current := getTestChat(t, manager)
 	seq := run(current, "Fiscal year 2026 first list mix", 0, firstExpected)
 	waitForUpsertMessages(t, contextStore, testChatID, 7)
-	run(current, "Fiscal year 2026 limit 1 chart Alfa 10 Beta 20", seq, map[string]string{names[3]: `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`, names[4]: `{"datasets":[{"label":"Comparison","values":["[AMOUNT_2]","[AMOUNT_3]"]}],"labels":["Alfa","Beta"],"title":"Comparison","type":"bar","version":"[AMOUNT_1]"}`})
+	run(current, "Fiscal year 2026 limit 1 chart Alfa 10 Beta 20", seq, map[string]string{names[3]: `{"fiscal_year":"[BUILDINGNUM_1]","limit":"1"}`, names[4]: `{"datasets":[{"label":"Comparison","values":["10","20"]}],"labels":["Alfa","Beta"],"title":"Comparison","type":"bar","version":"1"}`})
 	waitForUpsertMessages(t, contextStore, testChatID, 12)
 	assertHistory := func(messages []orchestrator.Message, expected string) {
 		t.Helper()
@@ -266,8 +272,8 @@ func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
 				if c.Name == names[3] && c.Arguments == expected {
 					found = true
 				}
-				if c.Name == names[3] && strings.Contains(c.Arguments, `"limit":1`) {
-					t.Fatal("raw fiscal history in protected provider request")
+				if c.Name == names[3] && strings.Contains(c.Arguments, "[AMOUNT_1]") {
+					t.Fatal("a none pagination field was analyzed as an amount")
 				}
 			}
 		}
@@ -275,12 +281,28 @@ func TestMixedNumericHistoryActualChatRegistryAndHydration(t *testing.T) {
 			t.Fatal("fiscal evidence missing")
 		}
 	}
-	assertHistory(firstProvider.request(2), `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`)
+	assertHistory(firstProvider.request(2), `{"fiscal_year":"[BUILDINGNUM_1]","limit":1}`)
+	// The same chart call is signed with resolved authorized local values,
+	// but its model-facing projection masks only the required values.
+	chartFound := false
+	for _, message := range firstProvider.request(3) {
+		for _, call := range message.ToolCalls {
+			if call.Name == "render_chart" {
+				chartFound = true
+				if !strings.Contains(call.Arguments, `"values":["[AMOUNT_2]","[AMOUNT_3]"]`) || !strings.Contains(call.Arguments, `"version":"1"`) {
+					t.Fatalf("mixed chart field projection changed: %s", call.Arguments)
+				}
+			}
+		}
+	}
+	if !chartFound {
+		t.Fatal("protected chart missing from model continuation")
+	}
 	manager.Close()
-	document := `{"document_id":"doc_01abcdfghjkmnpqrstvwxyz12345"}`
+	document := `{"document_id":"doc_01000000000000000000000000"}`
 	continued := &toolHistoryProvider{responses: []orchestrator.ProviderResponse{batch(call("call_7", names[5], document)), textResponse("third answer"), batch(call("call_8", names[0], `{"limit":"2","offset":"1"}`)), textResponse("fourth answer")}}
 	hydrated := getTestChat(t, makeManager(continued))
 	seq = run(hydrated, "Read PDF", 0, map[string]string{names[5]: document})
-	run(hydrated, "Repeat list", seq, map[string]string{names[0]: `{"limit":"2","offset":"[AMOUNT_1]"}`})
-	assertHistory(continued.request(0), `{"fiscal_year":"[BUILDINGNUM_1]","limit":"[AMOUNT_1]"}`)
+	run(hydrated, "Repeat list", seq, map[string]string{names[0]: `{"limit":"2","offset":"1"}`})
+	assertHistory(continued.request(0), `{"fiscal_year":"[BUILDINGNUM_1]","limit":"1"}`)
 }
