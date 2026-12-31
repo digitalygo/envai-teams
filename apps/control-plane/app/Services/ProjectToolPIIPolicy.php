@@ -32,23 +32,49 @@ final class ProjectToolPIIPolicy
     public static function matchesInputSchema(array $policy, array $parameters): bool
     {
         foreach (array_keys($policy['input'] ?? []) as $path) {
-            $schema = $parameters;
-            foreach (explode('/', substr($path, 1)) as $segment) {
-                $part = str_replace(['~1', '~0'], ['/', '~'], $segment);
-                if (($schema['type'] ?? null) === 'array') {
-                    if ($part !== '*' || ! is_array($schema['items'] ?? null)) {
-                        return false;
-                    }
-                    $schema = $schema['items'];
-                } else {
-                    if ($part === '*' || ! is_array($schema['properties'][$part] ?? null)) {
-                        return false;
-                    }
-                    $schema = $schema['properties'][$part];
-                }
+            $parts = array_map(static fn (string $segment): string => str_replace(['~1', '~0'], ['/', '~'], $segment), explode('/', substr($path, 1)));
+            if (! self::matchesPath($parameters, $parts, $parameters, 0)) {
+                return false;
             }
         }
 
         return true;
+    }
+
+    private static function matchesPath(array $schema, array $parts, array $root, int $depth): bool
+    {
+        if ($depth > 64) {
+            return false;
+        }
+        if ($parts === []) {
+            return true;
+        }
+        $ref = $schema['$ref'] ?? null;
+        if (is_string($ref) && str_starts_with($ref, '#/')) {
+            $target = $root;
+            foreach (explode('/', substr($ref, 2)) as $segment) {
+                $part = str_replace(['~1', '~0'], ['/', '~'], $segment);
+                if (! is_array($target[$part] ?? null)) {
+                    return false;
+                }
+                $target = $target[$part];
+            }
+            if (self::matchesPath($target, $parts, $root, $depth + 1)) {
+                return true;
+            }
+        }
+        foreach (['oneOf', 'anyOf', 'allOf'] as $keyword) {
+            foreach ($schema[$keyword] ?? [] as $branch) {
+                if (is_array($branch) && self::matchesPath($branch, $parts, $root, $depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        $part = array_shift($parts);
+        if ($part === '*') {
+            return is_array($schema['items'] ?? null) && self::matchesPath($schema['items'], $parts, $root, $depth + 1);
+        }
+
+        return is_array($schema['properties'][$part] ?? null) && self::matchesPath($schema['properties'][$part], $parts, $root, $depth + 1);
     }
 }

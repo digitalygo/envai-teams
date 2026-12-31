@@ -351,6 +351,12 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			rejection.field = "tool_call_arguments"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
+		if turn != nil {
+			if err := clienttools.ValidatePIIReferences(call.Arguments, func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }); err != nil {
+				rejection.field = "tool_call_arguments"
+				return AssistantMessage{}, rejection, err
+			}
+		}
 		var policy clienttools.PIIPolicy
 		var client bool
 		for _, tool := range offeredTools {
@@ -490,6 +496,11 @@ func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, cal
 	object, ok := value.(map[string]any)
 	if err != nil || !ok {
 		return ToolCall{}, "json_decode_or_validation_failed", pii.ErrUnsupportedJSON
+	}
+	if turn != nil {
+		if err := clienttools.ValidatePIIReferences(call.Arguments, func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }); err != nil {
+			return ToolCall{}, "placeholder_conflict", err
+		}
 	}
 	for key, item := range object {
 		if isWikiCatalogTypeField(call.Name, key) && !validWikiCatalogType(item) {

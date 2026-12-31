@@ -408,3 +408,41 @@ func DecodePIIResultFields(raw []byte) ([]string, error) {
 	}
 	return out, nil
 }
+
+func ValidatePIIReferences(raw string, visit func(string) error) error {
+	if !utf8.ValidString(raw) {
+		return ErrInvalidPIIPolicy
+	}
+	if !json.Valid([]byte(raw)) {
+		return visit(raw)
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	value, err := decodeUnique(d, 0)
+	if err != nil {
+		return ErrInvalidPIIPolicy
+	}
+	return walkPIIReferences(value, visit)
+}
+func walkPIIReferences(value any, visit func(string) error) error {
+	switch v := value.(type) {
+	case string:
+		return visit(v)
+	case []any:
+		for _, item := range v {
+			if err := walkPIIReferences(item, visit); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for key, item := range v {
+			if err := visit(key); err != nil {
+				return err
+			}
+			if err := walkPIIReferences(item, visit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

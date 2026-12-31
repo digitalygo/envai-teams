@@ -1352,6 +1352,7 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 		return fmt.Errorf("%w: %w: call_id %s", ErrClientInferenceUnavailable, ErrClientToolNotFound, callID)
 	}
 	var protect func(context.Context, string) (string, error)
+	var validate func(string) error
 	if privacyEnabled {
 		if turn == nil {
 			return pii.ErrClaim
@@ -1360,6 +1361,7 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 			turnContext = context.Background()
 		}
 		protect = func(ctx context.Context, value string) (string, error) { return protectText(ctx, turn, value) }
+		validate = func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }
 	}
 
 	err := error(clienttools.ErrNotFound)
@@ -1390,7 +1392,7 @@ func (c *Chat) resolveClientTool(callID, output string, isError bool, actorAPIKe
 			candidate.task.pendingActorAPIKeyID = actorAPIKeyID
 		}
 		c.mu.Unlock()
-		err = candidate.broker.ResolveWithPII(callID, output, isError, fields, protect)
+		err = candidate.broker.ResolveWithPII(callID, output, isError, fields, protect, validate)
 		c.mu.Lock()
 		if candidate.task == nil {
 			c.pendingControlActorAPIKeyID = ""
