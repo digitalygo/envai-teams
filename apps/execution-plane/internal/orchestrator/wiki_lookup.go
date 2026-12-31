@@ -25,15 +25,20 @@ func (st *turnState) addWikiLookup() {
 	for n := 2; slices.Contains(st.team.MemberNames(), name); n++ {
 		name = fmt.Sprintf("wiki_lookup_%d", n)
 	}
+	prompt := wikiLookupPrompt
+	if protectedWikiReads(st.team.Orchestrator) {
+		prompt += " Read relevant documents using the explicitly assigned _pii Wiki read variants; return protected content excerpts and exact citation paths, never ask the caller to read the raw path."
+	}
 	st.team.Members = append(slices.Clone(st.team.Members), Member{
 		wikiLookup: true, Role: "wiki_retrieval",
-		Agent: AgentDefinition{ID: "builtin_wiki_retrieval", Name: name, Description: wikiLookupDescription, SystemPrompt: wikiLookupPrompt, Mode: ModeSubagent},
+		Agent: AgentDefinition{ID: "builtin_wiki_retrieval", Name: name, Description: wikiLookupDescription, SystemPrompt: prompt, Mode: ModeSubagent, ToolsEnabled: st.team.Orchestrator.ToolsEnabled},
 	})
 }
 
-func wikiLookupTools() []Tool {
+func wikiLookupTools() []Tool { return wikiLookupToolsForAgent(AgentDefinition{}) }
+func wikiLookupToolsForAgent(agent AgentDefinition) []Tool {
 	var out []Tool
-	for _, tool := range WikiTools("retrieval") {
+	for _, tool := range WikiToolsForAgent("retrieval", agent) {
 		if isReadOnlyWikiTool(tool.Name) {
 			out = append(out, tool)
 		}

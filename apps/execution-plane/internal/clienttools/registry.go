@@ -15,7 +15,7 @@ const DefaultCacheTTL = 60 * time.Second
 
 const DefaultMaxEntries = 1024
 
-const projectToolsSQL = `SELECT name, description, parameters, timeout_seconds FROM project_tools WHERE project_id=$1 AND deleted_at IS NULL ORDER BY name`
+const projectToolsSQL = `SELECT name, description, parameters, timeout_seconds, pii FROM project_tools WHERE project_id=$1 AND deleted_at IS NULL ORDER BY name`
 
 // DB is the pgx surface used by the db Registry, satisfied by
 // *pgxpool.Pool and by pgxmock in tests.
@@ -104,11 +104,20 @@ func (r *dbRegistry) loadFromDB(ctx context.Context, projectID string) ([]Defini
 			description sql.NullString
 			parameters  []byte
 			timeoutSecs int
+			policyRaw   []byte
 		)
-		if err := rows.Scan(&name, &description, &parameters, &timeoutSecs); err != nil {
+		if err := rows.Scan(&name, &description, &parameters, &timeoutSecs, &policyRaw); err != nil {
+			return nil, err
+		}
+		var policy PIIPolicy
+		if err := json.Unmarshal(policyRaw, &policy); err != nil {
+			return nil, ErrInvalidPIIPolicy
+		}
+		if err := policy.Validate(); err != nil {
 			return nil, err
 		}
 		defs = append(defs, Definition{
+			PII:         policy,
 			Name:        name,
 			Description: description.String,
 			Parameters:  json.RawMessage(parameters),

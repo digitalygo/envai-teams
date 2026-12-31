@@ -96,6 +96,7 @@ func (rt *Runtime) executeImageTool(ctx context.Context, st *turnState, ref *Age
 		return toolResult{content: StructuredToolError("stream_error", "image tool event unavailable"), isError: true}
 	}
 	finish := func(content string, failed bool) toolResult {
+		content, failed = projectServerToolOutput(ctx, st, tc, content, failed)
 		if err := st.emit(EventAgentToolComplete, ref, map[string]any{"call_id": callID, "result": content, "is_error": failed, "usage": toolCompleteUsage(map[string]any{"cost_usd": nil}, time.Since(started))}); err != nil {
 			return toolResult{content: StructuredToolError("stream_error", "image tool event unavailable"), isError: true}
 		}

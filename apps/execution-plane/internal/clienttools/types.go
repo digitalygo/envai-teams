@@ -12,6 +12,8 @@ type Definition struct {
 	Description string
 	Parameters  json.RawMessage
 	Timeout     time.Duration
+	PII         PIIPolicy
+	PIISelected PIISelection
 }
 
 // AuthorizedTool is the minimal input of Resolve: the tool name an agent is

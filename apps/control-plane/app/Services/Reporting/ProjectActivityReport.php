@@ -78,7 +78,7 @@ final class ProjectActivityReport
                 SELECT *,
                     type IN ('agent.tool.start', 'agent.tool.request') AS tool_open,
                     type IN ('agent.tool.start', 'agent.tool.request') AND kind = 'knowledge'
-                        AND tool_name IN ('read', 'wiki_read', 'skill_read', 'wiki_read_source', 'wiki_read_artifact') AS read_open,
+                        AND tool_name IN ('read', 'wiki_read', 'skill_read', 'wiki_read_source', 'wiki_read_artifact', 'wiki_read_source_pii', 'wiki_read_artifact_pii') AS read_open,
                     type = 'turn.failed' AS turn_failure,
                     type = 'agent.done' AND status = '"failed"'::jsonb AS agent_failure,
                     type IN ('agent.tool.complete', 'agent.tool.result') AND is_error = 'true'::jsonb AS tool_failure,
@@ -149,7 +149,7 @@ final class ProjectActivityReport
                     FROM measured WHERE duration_kind IS NOT NULL AND duration_ms IS NOT NULL GROUP BY duration_kind, bucket
                 ) b) AS duration_buckets,
                 (SELECT coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) FROM (
-                    SELECT tool_name, count(*) AS count FROM measured WHERE read_open GROUP BY tool_name
+                    SELECT CASE tool_name WHEN 'wiki_read_source_pii' THEN 'wiki_read_source' WHEN 'wiki_read_artifact_pii' THEN 'wiki_read_artifact' ELSE tool_name END AS tool_name, count(*) AS count FROM measured WHERE read_open GROUP BY 1
                 ) r) AS file_reads
             SQL;
     }

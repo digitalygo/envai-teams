@@ -171,6 +171,7 @@ func runRegisterArtifact(ctx context.Context, st *turnState, agent *AgentRef, tc
 		encoded, _ := json.Marshal(payload)
 		content = string(encoded)
 	}
+	content, failed = projectServerToolOutput(ctx, st, tc, content, failed)
 	err = st.emit(EventAgentToolComplete, agent, map[string]any{"call_id": callID, "result": content, "is_error": failed, "usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "duration_ms": time.Since(started).Milliseconds()}})
 	return content, failed, err
 }
@@ -264,6 +265,7 @@ func runDeleteArtifactToTarget(ctx context.Context, st *turnState, agent *AgentR
 	} else if err = st.emit(EventAgentArtifactMutation, agent, payload); err != nil {
 		return "", true, err
 	}
+	content, failed = projectServerToolOutput(ctx, st, public, content, failed)
 	err = st.emit(EventAgentToolComplete, agent, map[string]any{"call_id": callID, "result": content, "is_error": failed, "usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "duration_ms": time.Since(started).Milliseconds()}})
 	return content, failed, err
 }
@@ -424,6 +426,7 @@ func runArtifactWriteToTarget(ctx context.Context, st *turnState, agent *AgentRe
 			}
 		}
 	}
+	content, failed = projectServerToolOutput(ctx, st, tc, content, failed)
 	err := st.emit(EventAgentToolComplete, agent, map[string]any{"call_id": callID, "result": content, "is_error": failed, "usage": map[string]any{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0, "duration_ms": time.Since(started).Milliseconds()}})
 	return content, failed, err
 }

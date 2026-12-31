@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Requests\v1\ProjectTool;
 
 use App\Models\ProjectTool;
+use App\Services\ProjectToolPIIPolicy;
 use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\Gate;
@@ -33,6 +34,11 @@ final class UpdateProjectToolRequest extends FormRequest
                     }
                 },
             ],
+            'pii' => ['sometimes', 'array', static function (string $attribute, mixed $value, Closure $fail): void {
+                if (! ProjectToolPIIPolicy::valid($value)) {
+                    $fail('Invalid tool PII policy.');
+                }
+            }],
             'timeout_seconds' => ['sometimes', 'integer', 'min:1', 'max:600'],
             'workspace_id' => ['prohibited'],
             'project_id' => ['prohibited'],

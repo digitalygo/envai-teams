@@ -78,6 +78,7 @@ type Request struct {
 	Model               *string           `json:"model,omitempty"`
 	ReasoningEffort     string            `json:"reasoning_effort,omitempty"`
 	ContextSummary      bool              `json:"context_summary,omitempty"`
+	ToolPIIDigest       string            `json:"tool_pii_digest,omitempty"`
 	ContextDigest       string            `json:"context_digest,omitempty"`
 	MaxOutputTokens     int               `json:"max_output_tokens,omitempty"`
 	ReplayOnly          bool              `json:"replay_only,omitempty"`

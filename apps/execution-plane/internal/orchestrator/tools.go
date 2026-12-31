@@ -158,6 +158,7 @@ func clientToolToTool(def clienttools.Definition) Tool {
 	}
 	return Tool{
 		Kind:        ToolKindClient,
+		PII:         def.PII,
 		Name:        def.Name,
 		Description: def.Description,
 		Parameters:  params,

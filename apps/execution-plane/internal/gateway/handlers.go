@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"io"
 	"net/http"
 	"os"
@@ -262,6 +265,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_reasoning_effort", "reasoning_effort is invalid or requires an exact model")
 			case errors.Is(err, errInvalidAnonymize):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_anonymize", "anonymize must be a boolean")
+			case errors.Is(err, clienttools.ErrInvalidPIIPolicy):
+				writeError(w, 422, "validation_error", "invalid tool pii policy")
 			case errors.Is(err, errInvalidDictionary):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_dictionary", "dictionary must be a valid object and requires anonymize=true")
 			default:
@@ -279,6 +284,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			ContextDigest:   decoded.ContextDigest,
 			ContextSummary:  decoded.ContextSummary,
 			MaxOutputTokens: decoded.MaxOutputTokens,
+			ToolPIIFields:   decoded.ToolPIIFields,
 		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
@@ -368,6 +374,20 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		writePolicyError()
 		return
 	}
+	var toolPIIDigest string
+	if len(req.ToolPIIFields) > 0 {
+		if r.Header.Get("Idempotency-Key") == "" {
+			writeErrorCode(w, 422, "validation_error", "idempotency_key_required", "Idempotency-Key is required")
+			return
+		}
+		if err := c.ValidateToolPIIFields(r.Context(), req.ToolPIIFields); err != nil {
+			writeError(w, 422, "validation_error", "invalid tool pii policy")
+			return
+		}
+		encoded, _ := json.Marshal(req.ToolPIIFields)
+		toolPIIDigest = fmt.Sprintf("%x", sha256.Sum256(encoded))
+		r = r.WithContext(orchestrator.WithToolPIIFields(r.Context(), req.ToolPIIFields))
+	}
 	var prepared *attachments.Prepared
 	if len(req.Attachments) > 0 || r.Header.Get("Idempotency-Key") != "" {
 		resolver := a.attachments
@@ -401,6 +421,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			ReasoningEffort:     req.ReasoningEffort,
 			ContextDigest:       req.ContextDigest,
 			ContextSummary:      req.ContextSummary,
+			ToolPIIDigest:       toolPIIDigest,
 			MaxOutputTokens:     req.MaxOutputTokens,
 			ReplayOnly:          replayOnly,
 			ProjectID:           identity.ProjectID,
@@ -767,14 +788,22 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		CallID  string `json:"call_id"`
-		Output  string `json:"output"`
-		IsError bool   `json:"is_error"`
+		CallID    string   `json:"call_id"`
+		Output    string   `json:"output"`
+		IsError   bool     `json:"is_error"`
+		PIIFields []string `json:"pii_fields"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	raw, readErr := io.ReadAll(r.Body)
+	if readErr != nil || json.Unmarshal(raw, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
+	fields, err := clienttools.DecodePIIResultFields(raw)
+	if err != nil {
+		writeError(w, 422, "validation_error", "invalid tool pii policy")
+		return
+	}
+	req.PIIFields = fields
 	if req.CallID == "" {
 		writeError(w, http.StatusUnprocessableEntity, "validation_error", "call_id is required")
 		return
@@ -800,8 +829,10 @@ func (a *api) toolOutputChat(w http.ResponseWriter, r *http.Request) {
 	if len(turnProof) > localDelegationMaxProofBytes {
 		turnProof = ""
 	}
-	if err := c.ResolveClientToolWithTurnProof(req.CallID, req.Output, req.IsError, identity.KeyID, turnProof); err != nil {
+	if err := c.ResolveClientToolWithPII(req.CallID, req.Output, req.IsError, identity.KeyID, turnProof, req.PIIFields); err != nil {
 		switch {
+		case errors.Is(err, clienttools.ErrInvalidPIIPolicy):
+			writeError(w, http.StatusUnprocessableEntity, "validation_error", "invalid tool pii policy")
 		case errors.Is(err, chat.ErrClientInferenceUnavailable):
 			writeErrorCode(w, http.StatusConflict, "conflict", "client_inference_unavailable", "client tool output is not allowed on a bound client inference turn")
 		case errors.Is(err, chat.ErrLocalDelegationUnavailable):
@@ -951,7 +982,7 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	capabilities := CapabilitiesWithExtensions(version, nativeTasks)
 	if version == 3 && a.piiService != nil {
 		capabilities.EventTypes = append(capabilities.EventTypes, orchestrator.EventTurnDictionaryDelta, orchestrator.EventTurnAnonymizationStarted, orchestrator.EventTurnAnonymizationFinished)
-		capabilities.Features = append(capabilities.Features, "pii_anonymization")
+		capabilities.Features = append(capabilities.Features, "pii_anonymization", "tool_pii_policy_v1")
 	}
 	if version == 3 && a.clientToolSignerConfigured {
 		capabilities.Features = append(capabilities.Features, "client_tool_scope_signature_v1")

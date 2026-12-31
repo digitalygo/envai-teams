@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"io"
 	"math"
 	"net/url"
@@ -210,7 +211,7 @@ func ProtectMessage(ctx context.Context, turn *pii.Turn, message Message) (Messa
 }
 
 func protectMessageContent(ctx context.Context, turn *pii.Turn, message Message) (string, string, error) {
-	if message.piiPrepared || (message.Role == "tool" && message.PIIPreparedToolResult) {
+	if message.piiPrepared || message.Role == "tool" {
 		return message.Content, "", nil
 	}
 	if message.Attachment && message.PIIPreparedTail > 0 && message.PIIPreparedTail <= len(message.Content) {
@@ -242,8 +243,8 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			rejection.detail = detail
 			return Message{}, rejection, err
 		}
-	} else if message.Role != "tool" || !message.clientCorrelation.valid(turn, message.ToolCallID) {
-		if detail, err = validateSchemaTextDetailed(ctx, turn, message.ToolCallID); err != nil {
+	} else if message.Role == "tool" && message.ToolCallID != "" {
+		if detail, err = validateToolPolicyCorrelation(message.ToolCallID); err != nil {
 			rejection.field = "tool_call_id"
 			rejection.detail = detail
 			return Message{}, rejection, err
@@ -271,13 +272,13 @@ func protectMessageDetailed(ctx context.Context, turn *pii.Turn, message Message
 			}
 		} else {
 			if !call.clientCorrelation.valid(turn, call.ID) || call.clientCorrelation.toolName != call.Name {
-				if detail, err = validateSchemaTextDetailed(ctx, turn, call.ID); err != nil {
+				if detail, err = validateToolPolicyCorrelation(call.ID); err != nil {
 					rejection.field = "tool_call_id"
 					rejection.detail = detail
 					return Message{}, rejection, err
 				}
 			}
-			if detail, err = validateSchemaTextDetailed(ctx, turn, call.Name); err != nil {
+			if detail, err = validateToolPolicyName(call.Name); err != nil {
 				rejection.field = "tool_call_name"
 				rejection.detail = detail
 				return Message{}, rejection, err
@@ -324,107 +325,72 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 		return AssistantMessage{}, rejection, err
 	}
 	validatedCalls := append([]ToolCall(nil), message.ToolCalls...)
-	binding, bindingApproved := approvedToolBinding(ctx, turn)
 	seenCallIDs := make(map[string]struct{}, len(message.ToolCalls))
 	for index, call := range message.ToolCalls {
 		rejection.rejectedCallIndex = index
 		rejection.toolName, rejection.toolCategory = classifyPrivacyToolCall(call.Name, offeredTools)
-		if call.ID != "" {
-			if _, duplicate := seenCallIDs[call.ID]; duplicate {
-				rejection.field = "tool_call_id"
-				rejection.detail = "duplicate_tool_call_id"
-				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-			}
-			seenCallIDs[call.ID] = struct{}{}
+		if _, duplicate := seenCallIDs[call.ID]; duplicate {
+			rejection.field = "tool_call_id"
+			rejection.detail = "duplicate_tool_call_id"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
-		_, approvedOffered := offeredApproved[call.Name]
-		if bindingApproved && approvedOffered {
-			if detail, err := validateSupportedProviderToolCallID(call.ID); err != nil {
-				rejection.field = "tool_call_id"
-				rejection.detail = detail
-				return AssistantMessage{}, rejection, err
-			}
-			if turn == nil || turn.Claim().TurnID == "" {
-				rejection.field = "tool_call_id"
-				rejection.detail = "malformed_tool_call_id"
-				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-			}
-			if topLevelArgCount, err := validateApprovedToolArgumentsDetailed(turn, call.Name, call.Arguments); err != nil {
-				rejection.field = "tool_call_arguments"
-				rejection.topLevelArgCount = topLevelArgCount
-				if errors.Is(err, pii.ErrUnsupportedJSON) {
-					rejection.detail = "unsupported_json"
+		seenCallIDs[call.ID] = struct{}{}
+		if _, err := validateToolPolicyCorrelation(call.ID); err != nil {
+			rejection.field = "tool_call_id"
+			return AssistantMessage{}, rejection, err
+		}
+		if _, err := validateToolPolicyName(call.Name); err != nil {
+			rejection.field = "tool_call_name"
+			return AssistantMessage{}, rejection, err
+		}
+		value, err := decodeJSONValue(call.Arguments)
+		if _, ok := value.(map[string]any); err != nil || !ok || len(call.Arguments) > pii.MaxRequestBytes {
+			rejection.field = "tool_call_arguments"
+			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+		}
+		var policy clienttools.PIIPolicy
+		var client bool
+		for _, tool := range offeredTools {
+			if tool.Name == call.Name {
+				policy = tool.PII
+				client = tool.Kind == ToolKindClient
+				if err := validateToolPolicyArguments(tool, value); err != nil {
+					rejection.field = "tool_call_arguments"
+					return AssistantMessage{}, rejection, err
 				}
-				return AssistantMessage{}, rejection, err
-			}
-			correlationID, err := mintApprovedCorrelationToken()
-			if err != nil {
-				rejection.field = "tool_call_id"
-				rejection.detail = "malformed_tool_call_id"
-				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-			}
-			call.ID = correlationID
-			call.approvedMark = newApprovedToolCallMark(binding.projectID, turn.Claim().TurnID, correlationID, call.Name, call.Arguments)
-			validatedCalls[index] = call
-			continue
-		}
-		for _, field := range []struct{ name, value string }{{"tool_call_id", call.ID}, {"tool_call_name", call.Name}} {
-			if err := validateAssistantDisplayText(field.value); err != nil {
-				rejection.field = field.name
-				rejection.detail = displayContentRejectionDetail(field.value)
-				return AssistantMessage{}, rejection, err
+				break
 			}
 		}
-		if strings.TrimSpace(call.Arguments) == "" {
-			rejection.field = "tool_call_arguments"
-			rejection.detail = "empty_arguments"
-			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+		original := call.Arguments
+		call.piiBinding = &toolPIIBinding{policy: policy, selected: toolPIISelection(ctx, call.Name), client: client}
+		if err := call.piiBinding.policy.Output.ValidateSelection(call.piiBinding.selected.Output); err != nil {
+			return AssistantMessage{}, rejection, err
 		}
-		if len(call.Arguments) > pii.MaxRequestBytes || !utf8.ValidString(call.Arguments) {
-			rejection.field = "tool_call_arguments"
-			rejection.detail = "json_decode_or_validation_failed"
-			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-		}
-		arguments, err := decodeJSONValue(call.Arguments)
+		protected, err := call.piiBinding.policy.Input.Apply(call.Arguments, call.piiBinding.selected.Input, func(value string) (string, error) { return protectText(ctx, turn, value) })
 		if err != nil {
 			rejection.field = "tool_call_arguments"
-			rejection.detail = "json_decode_or_validation_failed"
-			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
+			return AssistantMessage{}, rejection, err
 		}
-		if _, ok := arguments.(map[string]any); !ok {
-			rejection.field = "tool_call_arguments"
-			rejection.detail = "json_not_object"
-			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-		}
-		if turn != nil && isOfferedReadOnlyWikiTool(call.Name, offeredTools) {
+		call.Arguments = protected
+		call.piiArgumentsPrepared = true
+		if turn != nil {
 			correlation, err := mintApprovedCorrelationToken()
 			if err != nil {
-				rejection.field = "tool_call_id"
-				rejection.detail = "malformed_tool_call_id"
 				return AssistantMessage{}, rejection, err
-			}
-			call.ID = correlation
-			call.wikiCorrelationID = correlation
-			validatedCalls[index] = call
-		} else if turn != nil && (isOfferedClientTool(call.Name, offeredTools) || isOfferedDelegationTool(call.Name, offeredTools)) {
-			if strings.TrimSpace(call.ID) == "" || (call.Name == "delegate_task" && !delegationProviderCallIDPattern.MatchString(call.ID)) {
-				rejection.field = "tool_call_id"
-				rejection.detail = "malformed_tool_call_id"
-				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
-			}
-			correlation, err := mintApprovedCorrelationToken()
-			if err != nil {
-				rejection.field = "tool_call_id"
-				rejection.detail = "malformed_tool_call_id"
-				return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 			}
 			call.ID = correlation
 			call.clientCorrelation = newClientToolCorrelation(turn, correlation, call.Name)
-			call.protectedPaging = offeredProtectedPaging(call.Name, offeredTools)
-			call.numericSchema = offeredNumericProfile(call.Name, offeredTools)
-			call.protectedLexicalNumeric = liveLexicalNumericTool(call.Name, call.numericSchema)
-			validatedCalls[index] = call
+			if client && len(policy.Input) != 0 {
+				binding := call.piiBinding
+				binding.dispatch = original
+				binding.projectID = turn.Scope().ProjectID
+				binding.turnID = turn.Claim().TurnID
+				binding.callID = call.ID
+				binding.toolName = call.Name
+				binding.digest = approvedArgumentsDigest(call.Arguments)
+			}
 		}
+		validatedCalls[index] = call
 	}
 	message.ToolCalls = validatedCalls
 	return message, newPrivacyRejection(len(message.ToolCalls)), nil
@@ -474,6 +440,13 @@ func protectExternalToolCall(ctx context.Context, turn *pii.Turn, call ToolCall)
 	if turn == nil || approvedCallProvenanceValid(ctx, turn, call) {
 		return call, nil
 	}
+	if call.piiBinding != nil && call.piiBinding.client {
+		local, err := call.authorizedClientPIIDispatch(turn)
+		if err != nil {
+			return ToolCall{}, PrivacyBoundaryError(err)
+		}
+		return local, nil
+	}
 	startedAt := time.Now()
 	diagnostic := newPrivacyArgumentsDiagnostic()
 	outbound, detail, err := protectToolCallArgumentsAtBoundary(ctx, turn, call, diagnostic, true)
@@ -510,151 +483,37 @@ func protectToolCallArgumentsDetailed(ctx context.Context, turn *pii.Turn, call 
 }
 
 func protectToolCallArgumentsAtBoundary(ctx context.Context, turn *pii.Turn, call ToolCall, diagnostic *privacyArgumentsDiagnostic, localDispatch bool) (ToolCall, string, error) {
-	if strings.TrimSpace(call.Arguments) == "" {
-		return ToolCall{}, "empty_arguments", pii.ErrUnsupportedJSON
-	}
 	value, err := decodeJSONValue(call.Arguments)
-	if err != nil {
+	object, ok := value.(map[string]any)
+	if err != nil || !ok {
 		return ToolCall{}, "json_decode_or_validation_failed", pii.ErrUnsupportedJSON
 	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return ToolCall{}, "json_not_object", pii.ErrUnsupportedJSON
-	}
-	if diagnostic != nil {
-		diagnostic.topLevelArgCount = len(object)
-	}
-	var protected any
-	approvedBinding, approved := approvedToolBinding(ctx, turn)
-	useApprovedMark := approved && foregroundPrivacyApproval(ctx, turn) && call.approvedMark != nil && call.approvedMark.projectID == approvedBinding.projectID && call.approvedMark.turnID != "" && call.approvedMark.turnID == turn.Claim().TurnID && call.approvedMark.correlationID == call.ID && call.approvedMark.toolName == call.Name && call.approvedMark.argumentsDigest == approvedArgumentsDigest(call.Arguments) && approvedShapeIsValid(call.Name, object)
-	if useApprovedMark {
-		if _, err := validateOpaqueCorrelationToken(call.ID); err != nil {
-			useApprovedMark = false
-		}
-	}
-	usePagingMark := call.protectedPaging && protectedPagingFields(call.Name) != nil && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name
-	useHistoricalNumeric := !localDispatch && call.historicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && historicalNumericShape(turn, call.Name, call.numericSchema, object, true)
-	useLiveNumeric := call.protectedLexicalNumeric && call.clientCorrelation.valid(turn, call.ID) && call.clientCorrelation.toolName == call.Name && liveLexicalNumericTool(call.Name, call.numericSchema)
-	if call.protectedLexicalNumeric {
-		if !useLiveNumeric {
+	for key, item := range object {
+		if isWikiCatalogTypeField(call.Name, key) && !validWikiCatalogType(item) {
 			return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
 		}
-		if !historicalNumericShape(turn, call.Name, call.numericSchema, object, false) {
-			if localDispatch && liveShapeReplanSafe(object, turn.Dictionary()) {
-				return ToolCall{}, "unsupported_json", &rejectedLiveNumericShape{toolName: call.Name}
+		if minimum, control := wikiCatalogControlMinimum(call.Name, key); control {
+			number, ok := item.(json.Number)
+			if !ok {
+				return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
 			}
-			return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+			n, err := number.Int64()
+			if err != nil || n < minimum || n > 1<<53-1 {
+				return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
+			}
 		}
 	}
-	if useHistoricalNumeric || useLiveNumeric {
-		var detail string
-		spec, _ := numericSpec(call.Name, call.numericSchema)
-		protected, detail, err = protectHistoricalNumericObject(ctx, turn, spec, object, 0, diagnostic, useHistoricalNumeric)
+
+	if !call.piiArgumentsPrepared && call.piiBinding != nil && len(call.piiBinding.policy.Input) != 0 {
+		protected, err := call.piiBinding.policy.Input.Apply(call.Arguments, call.piiBinding.selected.Input, func(value string) (string, error) { return protectText(ctx, turn, value) })
 		if err != nil {
-			return ToolCall{}, detail, err
+			return ToolCall{}, "invalid_tool_pii_policy", err
 		}
-	} else if useApprovedMark || usePagingMark || hasNativeFilePath(call.Name) || hasWikiCatalogControlFields(call.Name) {
-		privacyNextPosition(diagnostic)
-		protectedObject := make(map[string]any, len(object))
-		keys := make([]string, 0, len(object))
-		for key := range object {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			keyPosition := privacyNextPosition(diagnostic)
-			if isWikiCatalogTypeField(call.Name, key) {
-				valuePosition := privacyNextPosition(diagnostic)
-				if !validWikiCatalogType(object[key]) {
-					markPrivacyRejection(diagnostic, valuePosition, 1)
-					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
-				}
-				protectedObject[key] = object[key]
-				continue
-			}
-			if minimum, control := wikiCatalogControlMinimum(call.Name, key); control {
-				valuePosition := privacyNextPosition(diagnostic)
-				number, ok := object[key].(json.Number)
-				value, err := number.Int64()
-				if !ok || err != nil || value < minimum || value > 1<<53-1 {
-					markPrivacyRejection(diagnostic, valuePosition, 1)
-					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
-				}
-				if localDispatch {
-					protectedObject[key] = number
-				}
-				continue
-			}
-			if (useApprovedMark && isApprovedPagingField(call.Name, key)) || isNativeFilePath(call.Name, key) {
-				if isNativeFilePath(call.Name, key) {
-					path, ok := object[key].(string)
-					if !ok {
-						return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
-					}
-					if hasReference := pii.HasPlaceholderReferences(path); hasReference && turn != nil {
-						if err := pii.ValidatePlaceholderReferences(path, turn.Dictionary()); err != nil {
-							return ToolCall{}, "placeholder_conflict", err
-						}
-					}
-				}
-				privacyNextPosition(diagnostic)
-				protectedObject[key] = object[key]
-				continue
-			}
-			protectedKey := key
-			if !useApprovedMark {
-				var detail string
-				protectedKey, detail, err = protectTextDetailed(ctx, turn, key)
-				if err != nil {
-					markPrivacyRejection(diagnostic, keyPosition, 1)
-					return ToolCall{}, detail, err
-				}
-				_, catalogControl := wikiCatalogControlMinimum(call.Name, protectedKey)
-				pagingControl := usePagingMark && (protectedKey == "limit" || protectedKey == "offset")
-				if _, exists := protectedObject[protectedKey]; exists || (protectedKey != key && (isNativeFilePath(call.Name, protectedKey) || catalogControl || isWikiCatalogTypeField(call.Name, protectedKey) || pagingControl)) {
-					return ToolCall{}, "normalized_key_collision", pii.ErrUnsupportedJSON
-				}
-			}
-			if usePagingMark && (key == "limit" || key == "offset") {
-				position := privacyNextPosition(diagnostic)
-				if protectedKey != key {
-					markPrivacyRejection(diagnostic, position, 1)
-					return ToolCall{}, "unsupported_json", pii.ErrUnsupportedJSON
-				}
-				protectedValue, detail, protectErr := protectVerifiedPagingValue(ctx, turn, key, object[key])
-				if protectErr != nil {
-					markPrivacyRejection(diagnostic, position, 1)
-					if detail == "rejected_numeric_value" {
-						markPrivacyNumericDiagnostic(diagnostic, privacyNumericDiagnostic{kind: "rewritten_numeric"})
-					}
-					return ToolCall{}, detail, protectErr
-				}
-				protectedObject[key] = protectedValue
-				continue
-			}
-			protectedValue, detail, protectErr := protectDataValueDetailed(ctx, turn, object[key], 1, diagnostic)
-			if protectErr != nil {
-				return ToolCall{}, detail, protectErr
-			}
-			protectedObject[protectedKey] = protectedValue
-		}
-		protected = protectedObject
-	} else {
-		var detail string
-		protected, detail, err = protectDataValueDetailed(ctx, turn, object, 0, diagnostic)
-		if err != nil {
-			return ToolCall{}, detail, err
-		}
-	}
-	encoded, err := json.Marshal(protected)
-	if err != nil {
-		return ToolCall{}, "", pii.ErrUnsupportedJSON
-	}
-	call.Arguments = string(encoded)
-	if useApprovedMark {
-		call.approvedMark = newApprovedToolCallMark(approvedBinding.projectID, call.approvedMark.turnID, call.approvedMark.correlationID, call.Name, call.Arguments)
+		call.Arguments = protected
+		call.piiArgumentsPrepared = true
 	}
 	return call, "", nil
+
 }
 
 // A rejected proposal is discarded, never repaired or emitted. Avoid even a
@@ -698,7 +557,9 @@ func resolveLocalToolReferences(turn *pii.Turn, call ToolCall) (ToolCall, error)
 		"wiki_get_category_index":   {"category_id"},
 		"wiki_query_category_index": {"category_id"},
 		"wiki_read_artifact":        {"artifact_id"},
+		"wiki_read_artifact_pii":    {"artifact_id"},
 		"wiki_read_source":          {"file_id", "path"},
+		"wiki_read_source_pii":      {"file_id", "path"},
 		"wiki_confirm_inbox_file":   {"path"},
 	}[call.Name]
 	if !ok {
@@ -1251,7 +1112,7 @@ func approvedResultProvenanceValid(ctx context.Context, turn *pii.Turn, message 
 }
 
 func approvedToolResultMessage(call ToolCall, content string) Message {
-	message := Message{Role: "tool", Content: content, ToolCallID: call.ID}
+	message := Message{Role: "tool", Content: content, ToolCallID: call.ID, PIIPreparedToolResult: true}
 	if call.clientCorrelation != nil && call.clientCorrelation.correlationID == call.ID && call.clientCorrelation.toolName == call.Name {
 		message.clientCorrelation = call.clientCorrelation
 	}
@@ -1600,7 +1461,17 @@ func ProtectEvent(ctx context.Context, turn *pii.Turn, event Event) (Event, erro
 	sort.Strings(keys)
 	for _, key := range keys {
 		value := event.Payload[key]
-		if (event.Type == EventAgentToolRequest && key == "args") || key == "signature" ||
+		if event.Type == EventAgentToolStart && key == "args" {
+			name, _ := event.Payload["tool_name"].(string)
+			if args, ok := value.(map[string]any); ok {
+				for field, item := range args {
+					if isWikiCatalogTypeField(name, field) && !validWikiCatalogType(item) {
+						return Event{}, pii.ErrUnsupportedJSON
+					}
+				}
+			}
+		}
+		if ((event.Type == EventAgentToolRequest || event.Type == EventAgentToolStart) && key == "args") || ((event.Type == EventAgentToolResult || event.Type == EventAgentToolComplete) && (key == "output" || key == "result")) || key == "signature" ||
 			(event.providerOutput && event.Type == EventAgentToolStart && event.Payload["tool_name"] == setChatTitleToolName && key == "args") ||
 			(event.preparedToolMetadata && event.Type == EventAgentToolComplete && key == "result") {
 			continue

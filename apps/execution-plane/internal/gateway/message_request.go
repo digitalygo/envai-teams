@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
 	"io"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,7 @@ type messageRequest struct {
 	ContextSummary  bool
 	ContextDigest   string
 	MaxOutputTokens int
+	ToolPIIFields   map[string]clienttools.PIISelection
 }
 
 type rawMessageRequest struct {
@@ -58,6 +60,7 @@ type v3MessageRequest struct {
 	MaxOutputTokens int
 	Anonymize       bool
 	Dictionary      map[string]string
+	ToolPIIFields   map[string]clienttools.PIISelection
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -161,6 +164,12 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		}
 		result.Dictionary = mapping
 	}
+	if field, exists := fields["tool_pii_fields"]; exists {
+		result.ToolPIIFields, err = clienttools.DecodePIISelections(field)
+		if err != nil || !result.Anonymize {
+			return result, clienttools.ErrInvalidPIIPolicy
+		}
+	}
 	if result.ContextSummary && (result.Anonymize || len(result.Attachments) > 0 || len(result.Dictionary) > 0 || result.ContextDigest != "") {
 		return result, errInvalidContextSummary
 	}
@@ -202,10 +211,16 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		if strings.EqualFold(key, "max_output_tokens") && key != "max_output_tokens" && key != "context_digest" {
 			return errInvalidMaxOutputTokens
 		}
-		if key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
+		if strings.EqualFold(key, "tool_pii_fields") && key != "tool_pii_fields" {
+			return clienttools.ErrInvalidPIIPolicy
+		}
+		if key != "tool_pii_fields" && key != "anonymize" && key != "dictionary" && key != "reasoning_effort" && key != "max_output_tokens" && key != "context_digest" && key != "context_summary" {
 			continue
 		}
 		if _, exists := seen[key]; exists {
+			if key == "tool_pii_fields" {
+				return clienttools.ErrInvalidPIIPolicy
+			}
 			if key == "anonymize" {
 				return errInvalidAnonymize
 			}
