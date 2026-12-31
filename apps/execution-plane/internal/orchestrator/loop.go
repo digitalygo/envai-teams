@@ -60,7 +60,7 @@ type turnState struct {
 	lastCompactTokens int
 
 	bg            *bgScheduler
-	inject        chan string
+	inject        chan backgroundNotification
 	deliveryInbox *DeliveryInbox
 
 	billingNoticeMu  sync.Mutex

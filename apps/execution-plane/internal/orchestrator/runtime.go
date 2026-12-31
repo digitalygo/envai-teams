@@ -393,7 +393,7 @@ func (rt *Runtime) ExecuteTurn(ctx context.Context, req CompletionRequest, sink 
 		parent:           parent,
 		turnID:           parent.ID,
 		parentInstanceID: parent.InstanceID,
-		inject:           make(chan string, maxRunningBackground+maxQueuedBackground),
+		inject:           make(chan backgroundNotification, maxRunningBackground+maxQueuedBackground),
 		clientTools:      req.ClientTools,
 		deliveryInbox:    req.DeliveryInbox,
 		provider:         rt.provider,
@@ -768,12 +768,17 @@ func (rt *Runtime) waitForTurnInput(st *turnState) error {
 		select {
 		case <-st.ctx.Done():
 			return errTurnCancelled
-		case w := <-st.inject:
+		case notification := <-st.inject:
 			st.bg.consume()
-			if st.req.PrivacyTurn != nil {
-				// Private inject channel receives only runtime-produced child
-				// outcomes (not external delivery requests).
-				if err := ValidateProviderText(st.req.PrivacyTurn, w); err != nil {
+			w := notification.content
+			if turn := st.req.PrivacyTurn; turn != nil {
+				var err error
+				if notification.providerOutput {
+					err = ValidateProviderText(turn, w)
+				} else {
+					w, err = protectText(st.ctx, turn, w)
+				}
+				if err != nil {
 					st.failPrivacy()
 					return PrivacyBoundaryError(err)
 				}

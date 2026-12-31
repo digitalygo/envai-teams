@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -289,5 +290,51 @@ func TestRunBackgroundCancelled(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("cancelled synthetic injection missing; users:\n%+v", userMessages(parentCalls[2]))
+	}
+}
+
+func TestProtectedBackgroundNeverAnalyzesProviderResult(t *testing.T) {
+	analyzer := &recordingDisplayAnalyzer{failMarker: "MODEL_BG"}
+	_, turn := newPrivacyRuntimeTurn(t, analyzer, "cht_1", "cmpl_1")
+	description, prompt, output := "MODEL_BG description", "MODEL_BG prompt", "MODEL_BG result alice@example.test"
+	team := testTeam(nil, member("researcher", nil))
+	resolver := &fakeResolver{team: team, defaults: map[string]string{RoleOrchestrator: "orch-model", RoleSubagent: "sub-model"}}
+	provider := newFakeProvider([]providerHandler{
+		respondUsage("", 10, 20, delegateCall("call_1", description, prompt, "researcher", "", true)),
+		respondUsage("started", 10, 20),
+		respondUsage("finished", 10, 20),
+	}, []providerHandler{respondUsage(output, 10, 20)})
+	rt := newTestRuntime(resolver, provider)
+	req := testRequest("cht_1", testUser("Find alice@example.test"))
+	req.ProjectID, req.CompletionID, req.Anonymize, req.PrivacyTurn = trustProjectA, "cmpl_1", true, turn
+	var events EventBuffer
+	result, err := rt.ExecuteTurn(context.Background(), req, &events)
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("background failed: %v / %s", err, result.Status)
+	}
+	calls := provider.ParentCalls()
+	if len(calls) != 3 || len(provider.ChildCalls()) != 1 || provider.ChildCalls()[0].messages[1].Content != prompt {
+		t.Fatal("background prompt changed")
+	}
+	found := false
+	for _, msg := range calls[2].messages {
+		if msg.Role == "user" && strings.Contains(msg.Content, description) && strings.Contains(msg.Content, output) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("background model result changed before parent continuation")
+	}
+	for _, text := range analyzer.analyzedTexts() {
+		if strings.Contains(text, "MODEL_BG") {
+			t.Fatal("model-authored background data was analyzed")
+		}
+	}
+}
+
+func TestBackgroundFailureNotificationIsNotProviderProvenance(t *testing.T) {
+	notification, err := (&bgScheduler{}).renderOutcome(&childTask{id: "cmpl_1"}, "", errors.New("untrusted runtime error"))
+	if err != nil || notification.providerOutput || !strings.Contains(notification.content, "untrusted runtime error") {
+		t.Fatal("runtime failure was incorrectly marked as trusted model output")
 	}
 }

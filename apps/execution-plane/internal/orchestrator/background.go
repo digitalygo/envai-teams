@@ -162,19 +162,41 @@ func (s *bgScheduler) execute(child *childTask) {
 	if st.ctx.Err() != nil || st.lifecycle.isClosed() {
 		return
 	}
+	notification, err := s.renderOutcome(child, out, taskErr)
+	if err != nil {
+		st.failPrivacy()
+		return
+	}
 	select {
-	case st.inject <- s.renderOutcome(child, out, taskErr):
+	case st.inject <- notification:
 	case <-st.ctx.Done():
 	}
 }
 
-func (s *bgScheduler) renderOutcome(child *childTask, out string, taskErr error) string {
+type backgroundNotification struct {
+	content        string
+	providerOutput bool
+}
+
+func (s *bgScheduler) renderOutcome(child *childTask, out string, taskErr error) (backgroundNotification, error) {
 	switch {
 	case taskErr == nil:
-		return BackgroundCompleted(child.id, child.description, out)
+		description := child.description
+		if turn := s.st.req.PrivacyTurn; turn != nil && !child.providerPrompt {
+			// A direct (non-provider) description must still be protected;
+			// never send the child's generated response through the analyzer.
+			var err error
+			description, err = protectText(s.st.ctx, turn, description)
+			if err != nil {
+				return backgroundNotification{}, err
+			}
+		}
+		return backgroundNotification{content: BackgroundCompleted(child.id, description, out), providerOutput: true}, nil
 	case errors.Is(taskErr, errChildCancelled):
-		return BackgroundCancelled(child.id)
+		return backgroundNotification{content: BackgroundCancelled(child.id), providerOutput: true}, nil
 	default:
-		return BackgroundFailed(child.id, sanitizeError(taskErr))
+		// Tool/runtime failures can include raw external data. They are
+		// not verified model output and must retain the ingress boundary.
+		return backgroundNotification{content: BackgroundFailed(child.id, sanitizeError(taskErr))}, nil
 	}
 }
