@@ -250,3 +250,19 @@ it('accepts the exact Go actor envelope without a user owner field', function ()
     $this->flushHeaders();
     expect(DispatchWikiAction::run($data))->toHaveKey('categories', []);
 });
+
+it('admits only the authorized ZDR fallback model and keeps its exact plain summary binding', function (): void {
+    $source = WikiFixtures::source($this->workspace);
+    $operation = WikiFixtures::operation($this->workspace);
+    WikiFixtures::assign($operation, $source);
+    $actor = WikiFixtures::actor($operation);
+    $call = fn (string $action, array $arguments = []) => $this->withToken('testing-service-token')->postJson('/api/v1/internal/wiki/dispatch', ['project_id' => $actor->projectId, 'api_key_id' => $actor->apiKeyId, 'workspace_id' => $actor->workspaceId, 'actor' => $actor->proof, 'action' => $action, 'arguments' => $arguments]);
+    $arguments = ['file_id' => $source->id, 'model' => 'mistralai/mistral-5-flash', 'prompt_version' => 'wiki-summary-v2', 'invocable' => true];
+    $call('begin_source_summary', [...$arguments, 'model' => 'mistralai/other-model'])->assertConflict();
+    $summary = $call('begin_source_summary', $arguments)->assertSuccessful()->assertJsonPath('data.invoke', true)->assertJsonPath('data.model', $arguments['model'])->json('data');
+    $description = "  First paragraph.\n\nSecond paragraph.  ";
+    $complete = ['file_id' => $source->id, 'owner_nonce' => $summary['owner_nonce'], 'source_checksum' => $summary['source_checksum'], 'invocation_id' => 'ainv_fallback', 'description' => $description, 'model' => $arguments['model'], 'prompt_version' => $arguments['prompt_version']];
+    $call('complete_source_summary', [...$complete, 'model' => 'scaledown/summarize'])->assertConflict();
+    $call('complete_source_summary', $complete)->assertSuccessful()->assertJsonPath('data.status', 'ready')->assertJsonPath('data.description', $description);
+    $call('begin_source_summary', [...$arguments, 'model' => 'scaledown/summarize'])->assertSuccessful()->assertJsonPath('data.invoke', false)->assertJsonPath('data.model', $arguments['model'])->assertJsonPath('data.description', $description);
+});

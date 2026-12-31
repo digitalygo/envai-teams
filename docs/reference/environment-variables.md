@@ -381,7 +381,8 @@ Lo staging dei soli originali si attiva con `WIKI_ORIGINAL_SOURCES_ENABLED=true`
 | `OPENROUTER_ACCOUNT_ID` | No | `default` | Identificatore compatibile con il servizio | Identificativo account provider per l'accounting |
 | `WIKI_DECISIONS_MAX_INPUT_BYTES` | No | `8388608` | Intero positivo | Input massimo del classificatore |
 | `WIKI_QUERY_THRESHOLD` | No | `0.5` | Numero reale finito tra 0 e 1 | Soglia di rilevanza `[0, 1]` |
-| `WIKI_SUMMARY_MODEL` | No | `scaledown/summarize` | Solo `scaledown/summarize` o non impostata | Modello dei riassunti. Gli altri valori causano rifiuto della configurazione. |
+| `WIKI_SUMMARY_MODEL` | No | `scaledown/summarize` | Solo `scaledown/summarize` o non impostata | Modello primario dei riassunti. Fallback approvato `mistralai/mistral-5-flash` solo su endpoint `mistral/zdr`, con output JSON schema stretto. |
+| `WIKI_SUMMARY_FORCE_FALLBACK` | No | `false` | Booleano | Override dell’execution-plane per sole nuove richieste di riassunto: seleziona Mistral ZDR se disponibile, senza rieseguire checkpoint esistenti o incerti. |
 | `WIKI_SUMMARY_PROMPT_VERSION` | No | `wiki-summary-v2` | Versione non vuota fino a 64 byte, oppure non impostata | Etichetta di versione del prompt per le nuove operazioni di riassunto. Deve coincidere tra PHP e Go; i checkpoint già avviati mantengono il proprio binding. |
 | `WIKI_PUBLIC_LISTING_PAGE_SIZE` | No | `500` | Intero positivo | Voci chieste per pagina al livello storage durante i listing Wiki pubblicati. |
 | `WIKI_PUBLIC_LISTING_MAX_ENTRIES` | No | `10000` | Intero positivo | Massimo di voci esaminate per una richiesta di listing. |

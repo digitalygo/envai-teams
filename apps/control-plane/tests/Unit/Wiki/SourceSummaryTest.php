@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Models\AiInvocation;
 use App\Models\WikiOperationFile;
 use App\Models\Workspace;
 use App\Services\Wiki\SourceStagingService;
@@ -243,8 +244,61 @@ it('rejects cross-workspace access and clears every assignment for a deleted sou
     WikiFixtures::assign($secondOperation, $this->source);
     $secondActor = WikiFixtures::actor($secondOperation);
     $secondCheckpoint = $this->service->begin($secondActor, ['file_id' => $this->source->id, 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version'), 'invocable' => true]);
-    $this->service->complete($secondActor, ['file_id' => $this->source->id, 'owner_nonce' => $secondCheckpoint['owner_nonce'], 'source_checksum' => $secondCheckpoint['source_checksum'], 'invocation_id' => 'ainv_second', 'description' => 'Second description', 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')]);
+    expect($secondCheckpoint)->toMatchArray(['invoke' => false, 'status' => 'ready', 'invocation_id' => 'ainv_first', 'description' => 'First description']);
+    expect($this->service->authoritativeDescription($secondActor, $this->source->id, 'First description'))->toBe('First description');
+    expect(fn () => $this->service->complete($secondActor, ['file_id' => $this->source->id, 'owner_nonce' => $secondCheckpoint['owner_nonce'], 'source_checksum' => $secondCheckpoint['source_checksum'], 'invocation_id' => 'ainv_second', 'description' => 'Second description', 'model' => config('wiki.summary_model'), 'prompt_version' => config('wiki.summary_prompt_version')]))->toThrow(WikiException::class, 'summary ready conflict');
     $this->service->clearForSource($this->workspace->id, $this->source->id);
     expect($this->assignment->fresh()->source_summary)->toBeNull()
         ->and(WikiOperationFile::query()->where('operation_id', $secondOperation->id)->where('file_id', $this->source->id)->value('source_summary'))->toBeNull();
 });
+
+it('pins fallback to Mistral and preserves historical model binding on recovery', function (): void {
+    $fallback = [...$this->arguments, 'model' => 'mistralai/mistral-5-flash'];
+    $checkpoint = $this->service->begin($this->actor, $fallback);
+    expect($checkpoint)->toMatchArray(['invoke' => true, 'model' => 'mistralai/mistral-5-flash']);
+    $complete = ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'invocation_id' => 'ainv_fallback', 'description' => "  First.\n\nSecond.  ", 'model' => 'mistralai/mistral-5-flash', 'prompt_version' => config('wiki.summary_prompt_version')];
+    expect(fn () => $this->service->complete($this->actor, [...$complete, 'model' => 'scaledown/summarize']))->toThrow(WikiException::class, 'summary binding mismatch');
+    expect($this->service->complete($this->actor, $complete))->toMatchArray(['status' => 'ready', 'model' => 'mistralai/mistral-5-flash', 'description' => $complete['description']]);
+    expect($this->service->begin($this->actor, $this->arguments))->toMatchArray(['invoke' => false, 'status' => 'ready', 'model' => 'mistralai/mistral-5-flash']);
+});
+
+it('does not re-admit an uncertain source revision in a new operation after fallback selection', function (): void {
+    $checkpoint = $this->service->begin($this->actor, $this->arguments);
+    $this->service->fail($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'status' => 'outcome_unknown', 'invocation_id' => 'ainv_unknown', 'error_code' => 'provider_outcome_unknown', 'model' => 'scaledown/summarize', 'prompt_version' => config('wiki.summary_prompt_version')]);
+    $this->operation->update(['status' => 'failed']);
+    $next = WikiFixtures::operation($this->workspace);
+    $assignment = WikiFixtures::assign($next, $this->source);
+    $actor = WikiFixtures::actor($next);
+    expect($this->service->begin($actor, [...$this->arguments, 'model' => 'mistralai/mistral-5-flash']))->toMatchArray(['invoke' => false, 'model' => 'scaledown/summarize', 'status' => 'outcome_unknown']);
+    expect($assignment->fresh()->source_summary)->toBeNull()->and($this->assignment->fresh()->source_summary['invocation_id'])->toBe('ainv_unknown');
+    $fresh = WikiFixtures::source($this->workspace);
+    WikiFixtures::assign($next, $fresh, 2);
+    expect($this->service->begin($actor, [...$this->arguments, 'file_id' => $fresh->id, 'model' => 'mistralai/mistral-5-flash']))->toMatchArray(['invoke' => true, 'model' => 'mistralai/mistral-5-flash']);
+});
+
+it('allows a new operation after a proven terminal 429 but not a failed label for uncertain 502 or foreign invocation', function (string $ledgerStatus, string $ledgerCode, bool $exactFile, bool $retry): void {
+    $checkpoint = $this->service->begin($this->actor, $this->arguments);
+    $invocation = AiInvocation::query()->create([
+        'id' => 'ainv_'.Str::ulid(), 'attempt_id' => 'iat_'.Str::ulid(), 'logical_request_id' => 'lrq_'.Str::ulid(),
+        'actor_user_id' => null, 'project_id' => $this->operation->project_id, 'api_key_id' => $this->operation->api_key_id,
+        'workspace_id' => $this->workspace->id, 'origin_type' => 'wiki_operation', 'origin_id' => $this->operation->id,
+        'phase' => 'inbox', 'purpose' => 'wiki_summary', 'provider' => 'openrouter', 'provider_account' => 'fixture',
+        'requested_model' => 'scaledown/summarize', 'status' => $ledgerStatus, 'error_code' => $ledgerCode,
+        'metadata' => ['file_id' => $exactFile ? $this->source->id : 'wsrc_'.Str::ulid()], 'usage' => [],
+        'started_at' => now()->subSecond(), 'finished_at' => now(), 'owner_token' => 'owner_'.Str::ulid(), 'revision' => 1,
+    ]);
+    $this->service->fail($this->actor, ['file_id' => $this->source->id, 'owner_nonce' => $checkpoint['owner_nonce'], 'source_checksum' => $checkpoint['source_checksum'], 'status' => 'failed', 'invocation_id' => $invocation->id, 'error_code' => 'summary_provider_failed', 'model' => 'scaledown/summarize', 'prompt_version' => config('wiki.summary_prompt_version')]);
+    $this->operation->update(['status' => 'failed']);
+    $next = WikiFixtures::operation($this->workspace);
+    $assignment = WikiFixtures::assign($next, $this->source);
+    $result = $this->service->begin(WikiFixtures::actor($next), [...$this->arguments, 'model' => 'mistralai/mistral-5-flash']);
+    expect($result['invoke'])->toBe($retry)
+        ->and($result['model'])->toBe($retry ? 'mistralai/mistral-5-flash' : 'scaledown/summarize')
+        ->and($assignment->fresh()->source_summary !== null)->toBe($retry)
+        ->and($this->assignment->fresh()->source_summary['invocation_id'])->toBe($invocation->id);
+})->with([
+    'definitive 429' => ['failed', 'http_429', true, true],
+    'uncertain 502' => ['outcome_unknown', 'http_502', true, false],
+    'mislabelled 502' => ['failed', 'http_502', true, false],
+    'wrong file' => ['failed', 'http_429', false, false],
+]);

@@ -20,6 +20,7 @@ type Worker struct {
 	Summarizer           Summarizer
 	SummaryModel         string
 	SummaryPromptVersion string
+	SummaryAvailability  *SummaryAvailability
 	PollInterval         time.Duration
 	OnError              func(error)
 }
@@ -248,7 +249,8 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 	if promptVersion == "" {
 		return w.failInboxFile(ctx, actor, file, "failed", "summary_prompt_unavailable")
 	}
-	checkpoint, err := w.Service.BeginSummary(ctx, actor, file.ID, model, promptVersion, w.Summarizer != nil)
+	model, available := w.SummaryAvailability.SelectFor(ctx, model)
+	checkpoint, err := w.Service.BeginSummary(ctx, actor, file.ID, model, promptVersion, w.Summarizer != nil && available)
 	if err != nil {
 		return w.handleInboxDomainFailure(ctx, actor, file, err)
 	}
@@ -283,6 +285,7 @@ func (w *Worker) processInboxFile(ctx context.Context, operation *Operation, fil
 		}
 		result, summarizeErr := w.Summarizer.Summarize(ctx, actor, SummaryRequest{FileID: file.ID, SourceChecksum: checkpoint.SourceChecksum, SourceRevision: checkpoint.SourceRevision, Content: document.Content, Model: checkpoint.Model, PromptVersion: checkpoint.PromptVersion})
 		if summarizeErr != nil {
+			w.SummaryAvailability.RecordFailure(checkpoint.Model, summarizeErr)
 			if ctx.Err() != nil {
 				return errors.Join(summarizeErr, ctx.Err())
 			}

@@ -250,3 +250,74 @@ func TestSummaryRunnerRejectsProviderModelMismatchAfterMetering(t *testing.T) {
 		t.Fatalf("error=%v recorder=%+v", err, recorder)
 	}
 }
+
+func TestMistralSummaryUsesStrictDescriptionSchemaAndOnlyZDR(t *testing.T) {
+	content := "synthetic unchanged source\nwith two lines"
+	expected := "  First paragraph.\n\nSecond paragraph.  "
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		if body["model"] != wiki.FallbackSummaryModel {
+			t.Error(body["model"])
+		}
+		provider := body["provider"].(map[string]any)
+		only := provider["only"].([]any)
+		if len(only) != 1 || only[0] != "mistral/zdr" || provider["allow_fallbacks"] != false || provider["zdr"] != true || provider["require_parameters"] != true {
+			t.Error(provider)
+		}
+		format := body["response_format"].(map[string]any)
+		js := format["json_schema"].(map[string]any)
+		schema := js["schema"].(map[string]any)
+		if format["type"] != "json_schema" || js["strict"] != true || schema["additionalProperties"] != false || schema["required"].([]any)[0] != "description" {
+			t.Error(format)
+		}
+		if body["tools"] != nil || body["messages"].([]any)[1].(map[string]any)["content"] != content {
+			t.Error("unexpected tools or modified source")
+		}
+		message, _ := json.Marshal(map[string]string{"description": expected})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "fixture", "model": "mistralai/mistral-5-flash-20261217", "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": string(message)}}}, "usage": map[string]any{"prompt_tokens": 12, "completion_tokens": 9, "cost": 0.000002}})
+	}))
+	defer server.Close()
+	client := NewOpenRouterClient("fixture-not-a-credential", server.URL)
+	client.SetUsageRecorder(&captureUsageRecorder{}, "account")
+	runner := &SummaryRunner{Provider: client, MaxInputBytes: 4096}
+	result, err := runner.Summarize(context.Background(), wiki.Actor{ProjectID: "prj_a", APIKeyID: "key_a", WorkspaceID: "wsp_a", OperationID: "wop_a", ClaimToken: "claim", Fence: 1, Phase: "inbox"}, wiki.SummaryRequest{FileID: "wsrc_a", SourceChecksum: summaryChecksum(content), SourceRevision: 1, Content: content, Model: wiki.FallbackSummaryModel, PromptVersion: "wiki-summary-v2"})
+	if err != nil || result.Description != expected || result.InvocationID == "" || requests != 1 {
+		t.Fatal(result, err, requests)
+	}
+}
+
+func TestMistralSummaryRejectsMalformedExtraDuplicateAndIncompleteOutput(t *testing.T) {
+	for _, body := range []string{`plain`, `[]`, `{}`, `{"description":null}`, `{"description":1}`, `{"description":"good","description":"other"}`, `{"description":"good","extra":"value"}`, `{"description":"good"}{}`, `{"description":"   "}`, `{"description":"x\u0000y"}`} {
+		t.Run(body, func(t *testing.T) {
+			runner := summaryRunnerForResponse(ProviderResponse{Model: wiki.FallbackSummaryModel, providerFinishReason: "stop", Message: AssistantMessage{Content: body}, InvocationID: "ainv_fixture"})
+			_, err := runner.Summarize(context.Background(), wiki.Actor{}, wiki.SummaryRequest{FileID: "wsrc_a", Content: "source", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Model: wiki.FallbackSummaryModel, PromptVersion: "wiki-summary-v2"})
+			if wiki.ErrorCode(err) != "summary_output_invalid" {
+				t.Fatal(err)
+			}
+		})
+	}
+	runner := summaryRunnerForResponse(ProviderResponse{Model: wiki.FallbackSummaryModel, providerFinishReason: "length", Message: AssistantMessage{Content: `{"description":"not complete"}`}, InvocationID: "ainv_fixture"})
+	_, err := runner.Summarize(context.Background(), wiki.Actor{}, wiki.SummaryRequest{FileID: "wsrc_a", Content: "source", SourceChecksum: summaryChecksum("source"), SourceRevision: 1, Model: wiki.FallbackSummaryModel, PromptVersion: "wiki-summary-v2"})
+	if wiki.ErrorCode(err) != "summary_output_invalid" {
+		t.Fatal(err)
+	}
+}
+
+func TestSummaryPrimaryUnavailableDistinguishes429FromAmbiguous502(t *testing.T) {
+	rejected := summaryProviderError(&ProviderError{StatusCode: 429})
+	if !errors.Is(rejected, wiki.ErrSummaryPrimaryUnavailable) || errors.Is(rejected, wiki.ErrSummaryOutcomeUnknown) || wiki.ErrorCode(rejected) != "summary_provider_failed" {
+		t.Fatal(rejected)
+	}
+	uncertain := summaryProviderError(&ProviderError{StatusCode: 502})
+	if !errors.Is(uncertain, wiki.ErrSummaryOutcomeUnknown) || errors.Is(uncertain, wiki.ErrSummaryPrimaryUnavailable) {
+		t.Fatal(uncertain)
+	}
+}

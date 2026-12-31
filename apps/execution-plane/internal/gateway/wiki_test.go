@@ -272,13 +272,21 @@ func TestValidateWikiChatModelsChecksEveryOrdinaryChatRole(t *testing.T) {
 	if err := validateWikiChatModels(context.Background(), config, catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.checked) != 7 {
+	if len(catalog.checked) != 8 {
 		t.Fatalf("checked models = %v", catalog.checked)
 	}
 	for _, model := range catalog.checked {
 		if model == config.DecisionsModel {
 			t.Fatal("Decisions model was checked as an ordinary Chat role")
 		}
+	}
+}
+
+func TestValidateWikiSummaryFallbackCapabilityBeforeTransport(t *testing.T) {
+	config := validWikiChatModels()
+	catalog := &wikiModelCatalogFixture{unsupported: map[string]bool{wiki.FallbackSummaryModel: true}}
+	if err := validateWikiChatModels(context.Background(), config, catalog); err == nil || !strings.Contains(err.Error(), "no chat provider") {
+		t.Fatal(err)
 	}
 }
 
@@ -450,5 +458,24 @@ func TestUsageSpoolRejectsInvalidRedisURLWithWikiDisabled(t *testing.T) {
 	t.Setenv("REDIS_URL", "://invalid")
 	if _, err := wireWiki(context.Background(), nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("invalid Redis URL accepted")
+	}
+}
+
+func TestWikiSummaryForceFallbackIsExplicitAndStrict(t *testing.T) {
+	t.Setenv("WIKI_ENABLED", "false")
+	t.Setenv("WIKI_SUMMARY_MODEL", "")
+	t.Setenv("WIKI_SUMMARY_FORCE_FALLBACK", "")
+	config, err := wikiConfigFromEnv()
+	if err != nil || config.SummaryForceFallback || config.SummaryModel != wiki.DefaultSummaryModel {
+		t.Fatal(config, err)
+	}
+	t.Setenv("WIKI_SUMMARY_FORCE_FALLBACK", "true")
+	config, err = wikiConfigFromEnv()
+	if err != nil || !config.SummaryForceFallback || config.SummaryModel != wiki.DefaultSummaryModel {
+		t.Fatal(config, err)
+	}
+	t.Setenv("WIKI_SUMMARY_FORCE_FALLBACK", "unexpected")
+	if _, err = wikiConfigFromEnv(); err == nil {
+		t.Fatal("invalid force setting accepted")
 	}
 }

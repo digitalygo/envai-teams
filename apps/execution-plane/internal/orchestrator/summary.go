@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -27,7 +29,7 @@ func (r *SummaryRunner) Summarize(ctx context.Context, actor wiki.Actor, request
 	if r.Provider == nil {
 		return wiki.SummaryResult{}, &wiki.DomainError{Code: "summary_provider_unavailable", Message: "summary provider is not configured"}
 	}
-	if request.Model != openrouter.ScaleDownSummaryModel {
+	if request.Model != openrouter.ScaleDownSummaryModel && request.Model != openrouter.MistralSummaryModel {
 		return wiki.SummaryResult{}, &wiki.DomainError{Code: "summary_model_unavailable", Message: "summary model is not approved"}
 	}
 	if strings.TrimSpace(request.PromptVersion) == "" {
@@ -61,20 +63,37 @@ func (r *SummaryRunner) Summarize(ctx context.Context, actor wiki.Actor, request
 		scoped.FileID = request.FileID
 	}
 	policy := openrouter.SummaryPolicy()
+	prompt := summarySystemPrompt()
+	options := chatOptions{providerPolicy: &policy}
+	if request.Model == openrouter.MistralSummaryModel {
+		policy = openrouter.MistralSummaryPolicy()
+		prompt += " Return exactly the JSON object required by the response schema, with the complete plain-text description in its description field."
+		options.responseFormat = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "wiki_summary", "strict": true, "schema": map[string]any{"type": "object", "properties": map[string]any{"description": map[string]any{"type": "string"}}, "required": []string{"description"}, "additionalProperties": false}}}
+	}
 	ctx = usage.WithScope(ctx, scoped.Scope("wiki_summary"))
-	ctx = withChatOptions(ctx, chatOptions{providerPolicy: &policy})
-	response, err := r.Provider.Chat(ctx, request.Model, []Message{{Role: "system", Content: summarySystemPrompt()}, {Role: "user", Content: modelContent}}, nil)
+	ctx = withChatOptions(ctx, options)
+	response, err := r.Provider.Chat(ctx, request.Model, []Message{{Role: "system", Content: prompt}, {Role: "user", Content: modelContent}}, nil)
 	provenance := wiki.SummaryResult{InvocationID: response.InvocationID, Model: response.Model}
 	if err != nil {
 		return provenance, summaryProviderError(err)
 	}
-	if strings.TrimSpace(response.Model) != request.Model {
+	if strings.TrimSpace(response.Model) != request.Model && !(request.Model == openrouter.MistralSummaryModel && response.Model == "mistralai/mistral-5-flash-20261217") {
 		return provenance, &wiki.DomainError{Code: "summary_model_mismatch", Message: "summary provider reported an unapproved model"}
 	}
 	if len(response.Message.ToolCalls) > 0 {
 		return provenance, &wiki.DomainError{Code: "summary_output_invalid", Message: "summary output must not contain tool calls"}
 	}
 	description := response.Message.Content
+	if request.Model == openrouter.MistralSummaryModel {
+		if response.providerFinishReason != "stop" {
+			return provenance, &wiki.DomainError{Code: "summary_output_invalid", Message: "summary response was incomplete"}
+		}
+		var parseErr error
+		description, parseErr = parseStructuredSummary(description)
+		if parseErr != nil {
+			return provenance, &wiki.DomainError{Code: "summary_output_invalid", Message: "summary JSON did not match the strict description schema"}
+		}
+	}
 	if strings.TrimSpace(description) == "" || !utf8.ValidString(description) || strings.ContainsRune(description, '\x00') {
 		return provenance, &wiki.DomainError{Code: "summary_output_invalid", Message: "summary output must be nonempty valid plain text without NUL bytes"}
 	}
@@ -106,7 +125,42 @@ func summaryProviderError(err error) error {
 	}
 	var providerErr *ProviderError
 	if errors.As(err, &providerErr) && providerErr.StatusCode < 500 {
-		return &wiki.DomainError{Code: "summary_provider_failed", Message: "summary provider rejected the request"}
+		rejected := &wiki.DomainError{Code: "summary_provider_failed", Message: "summary provider rejected the request"}
+		if providerErr.StatusCode == 429 {
+			return errors.Join(rejected, wiki.ErrSummaryPrimaryUnavailable)
+		}
+		return rejected
 	}
 	return fmt.Errorf("%w: %v", wiki.ErrSummaryOutcomeUnknown, err)
+}
+
+// Parse exactly one object with exactly one string member. Unlike unmarshalling
+// a map this rejects duplicate members and trailing values.
+func parseStructuredSummary(raw string) (string, error) {
+	invalid := errors.New("invalid structured summary")
+	if !utf8.ValidString(raw) {
+		return "", invalid
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return "", invalid
+	}
+	key, err := decoder.Token()
+	if err != nil || key != "description" {
+		return "", invalid
+	}
+	value, err := decoder.Token()
+	description, ok := value.(string)
+	if err != nil || !ok {
+		return "", invalid
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim('}') {
+		return "", invalid
+	}
+	if _, err = decoder.Token(); err != io.EOF {
+		return "", invalid
+	}
+	return description, nil
 }

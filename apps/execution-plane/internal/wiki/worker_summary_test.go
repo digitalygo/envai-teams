@@ -540,3 +540,49 @@ func TestPGWorkerCancellationDuringSummaryAndFailureHandlingIsNotReplayed(t *tes
 		}
 	})
 }
+
+func TestPGWorkerSummaryFallbackOnlyForDistinctNewSource(t *testing.T) {
+	q, user, workspace := queueFixture(t)
+	seedOperation(t, q, user, workspace, "inbox", 1)
+	first := seedSource(t, q, user, workspace, "inbox")
+	second := seedSource(t, q, user, workspace, "inbox")
+	op := claimOperation(t, q)
+	files, err := q.Snapshot(context.Background(), op, "inbox")
+	if err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+	// Actual stable queue order, independent of generated fixture IDs.
+	first, second = files[0].ID, files[1].ID
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operation_files SET classification_status='assigned',category_id='cat' WHERE operation_id=$1`, op.Actor.OperationID)
+	fixture := pipeline(t, q)
+	fixture.categories = Categories{Revision: 1, Categories: []Category{{ID: "cat", Name: "Category", Description: "Source material"}}}
+	fixture.summaryFailures[first] = ErrSummaryOutcomeUnknown
+	worker := fixture.worker()
+	worker.SummaryAvailability = &SummaryAvailability{}
+	if err = worker.Process(context.Background(), op); err != nil {
+		t.Fatal(err)
+	}
+	// Verify actual persisted checkpoints and exact number of provider calls.
+	if len(fixture.summaryCalls) != 2 {
+		t.Fatal(fixture.summaryCalls)
+	}
+	a := fixture.loadSummary(op.Actor.OperationID, first)
+	b := fixture.loadSummary(op.Actor.OperationID, second)
+	if a == nil || a.Status != "outcome_unknown" || a.Model != DefaultSummaryModel || b == nil || b.Status != "ready" || b.Model != FallbackSummaryModel {
+		t.Fatal(a, b)
+	}
+	if status, code := inboxFileStatus(t, q, op.Actor.OperationID, first); status != "deferred" || code != "provider_outcome_unknown" {
+		t.Fatal(status, code)
+	}
+	if status, code := inboxFileStatus(t, q, op.Actor.OperationID, second); status != "succeeded" || code != "" {
+		t.Fatal(status, code)
+	}
+	mustExec(t, q.DB.(*pgxpool.Pool), `UPDATE wiki_operations SET status='running',lease_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, op.Actor.OperationID)
+	retry := claimOperation(t, q)
+	if err = worker.Process(context.Background(), retry); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.summaryCalls) != 2 {
+		t.Fatal("same operation replayed inference", fixture.summaryCalls)
+	}
+}

@@ -541,15 +541,16 @@ type wirePDFParser struct {
 }
 
 type wireChatRequest struct {
-	Model         string                      `json:"model"`
-	Messages      []wireChatMessage           `json:"messages"`
-	Tools         []wireToolDef               `json:"tools,omitempty"`
-	Stream        bool                        `json:"stream,omitempty"`
-	StreamOptions map[string]any              `json:"stream_options,omitempty"`
-	Provider      *openrouter.ProviderRouting `json:"provider"`
-	Reasoning     *wireReasoning              `json:"reasoning,omitempty"`
-	MaxTokens     int                         `json:"max_tokens,omitempty"`
-	Plugins       []wirePlugin                `json:"plugins,omitempty"`
+	Model          string                      `json:"model"`
+	Messages       []wireChatMessage           `json:"messages"`
+	Tools          []wireToolDef               `json:"tools,omitempty"`
+	Stream         bool                        `json:"stream,omitempty"`
+	StreamOptions  map[string]any              `json:"stream_options,omitempty"`
+	Provider       *openrouter.ProviderRouting `json:"provider"`
+	Reasoning      *wireReasoning              `json:"reasoning,omitempty"`
+	MaxTokens      int                         `json:"max_tokens,omitempty"`
+	Plugins        []wirePlugin                `json:"plugins,omitempty"`
+	ResponseFormat map[string]any              `json:"response_format,omitempty"`
 }
 
 type wireReasoning struct {
@@ -558,6 +559,7 @@ type wireReasoning struct {
 
 type chatOptions struct {
 	providerPolicy *openrouter.ProviderRouting
+	responseFormat map[string]any
 }
 
 type chatOptionsKey struct{}
@@ -581,6 +583,9 @@ func buildWireChatRequestWithFiles(ctx context.Context, resolver FileResolver, m
 
 func buildWireChatRequestWithFilesAndPolicy(ctx context.Context, resolver FileResolver, model string, messages []Message, tools []Tool, stream bool, policy openrouter.ProviderRouting) (wireChatRequest, error) {
 	w := wireChatRequest{Model: model, Stream: stream}
+	if options, ok := ctx.Value(chatOptionsKey{}).(chatOptions); ok {
+		w.ResponseFormat = options.responseFormat
+	}
 	if messagesHaveNativeFiles(messages) {
 		allow := false
 		policy.AllowFallbacks = &allow

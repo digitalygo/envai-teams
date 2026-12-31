@@ -8,6 +8,7 @@ import (
 const DefaultAllowFallbacks = true
 
 const ScaleDownSummaryModel = "scaledown/summarize"
+const MistralSummaryModel = "mistralai/mistral-5-flash"
 
 type ProviderRouting struct {
 	Order             []string          `json:"order,omitempty"`
@@ -15,6 +16,7 @@ type ProviderRouting struct {
 	AllowFallbacks    *bool             `json:"allow_fallbacks"`
 	MaxPrice          *ProviderMaxPrice `json:"max_price,omitempty"`
 	RequireParameters *bool             `json:"require_parameters,omitempty"`
+	ZDR               *bool             `json:"zdr,omitempty"`
 }
 
 type ProviderMaxPrice struct {
@@ -79,4 +81,11 @@ func Policy() ProviderRouting {
 func SummaryPolicy() ProviderRouting {
 	allow := false
 	return ProviderRouting{Only: []string{"scaledown"}, AllowFallbacks: &allow}
+}
+
+// MistralSummaryPolicy is the only approved fallback for raw Wiki source text.
+// A unavailable ZDR endpoint fails closed rather than routing to a contributor.
+func MistralSummaryPolicy() ProviderRouting {
+	no, yes := false, true
+	return ProviderRouting{Only: []string{"mistral/zdr"}, AllowFallbacks: &no, RequireParameters: &yes, ZDR: &yes}
 }

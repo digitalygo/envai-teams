@@ -46,6 +46,7 @@ type wikiConfig struct {
 	DecisionsModel        string
 	SummaryModel          string
 	SummaryPromptVersion  string
+	SummaryForceFallback  bool
 	ProviderAccount       string
 	DecisionsURL          string
 	OperationLease        time.Duration
@@ -121,6 +122,13 @@ func wikiConfigFromEnv() (wikiConfig, error) {
 	}
 	if config.ProviderAccount == "" {
 		config.ProviderAccount = "default"
+	}
+	if raw := strings.TrimSpace(os.Getenv("WIKI_SUMMARY_FORCE_FALLBACK")); raw != "" {
+		force, err := strconv.ParseBool(raw)
+		if err != nil {
+			return config, errors.New("invalid wiki summary fallback setting")
+		}
+		config.SummaryForceFallback = force
 	}
 	if config.SummaryModel != wiki.DefaultSummaryModel {
 		return config, errors.New("invalid wiki summary model")
@@ -220,7 +228,13 @@ func wireWikiWithUsageAndModelCatalog(ctx context.Context, rt *orchestrator.Runt
 	rt.SetWiki(service)
 	queue := &wiki.Queue{DB: pool, Lease: config.OperationLease}
 	summarizer := &orchestrator.SummaryRunner{Provider: provider, MaxInputBytes: config.SummaryMaxInputBytes}
-	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, InboxProposerModels: config.InboxProposerModels, FallbackSubagentModel: config.FallbackSubagentModel, Reasoning: config.Reasoning, Queue: queue, RetryPolicy: config.RetryPolicy}, Summarizer: summarizer, SummaryModel: config.SummaryModel, SummaryPromptVersion: config.SummaryPromptVersion, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
+	availability := &wiki.SummaryAvailability{ForceFallback: config.SummaryForceFallback}
+	if catalog, ok := modelCatalog.(interface {
+		ModelAvailable(context.Context, string) (bool, error)
+	}); ok {
+		availability.Available = catalog.ModelAvailable
+	}
+	worker := &wiki.Worker{Queue: queue, Service: service, Runner: &orchestrator.ManagedRunner{Provider: provider, Wiki: service, SupervisorModel: config.SupervisorModel, SubagentModel: config.SubagentModel, InboxProposerModels: config.InboxProposerModels, FallbackSubagentModel: config.FallbackSubagentModel, Reasoning: config.Reasoning, Queue: queue, RetryPolicy: config.RetryPolicy}, Summarizer: summarizer, SummaryModel: config.SummaryModel, SummaryPromptVersion: config.SummaryPromptVersion, SummaryAvailability: availability, PollInterval: config.PollInterval, OnError: func(err error) { log.Printf("wiki worker: %s", wiki.ErrorCode(err)) }}
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); worker.Run(workerCtx) }()
@@ -298,7 +312,7 @@ func validateWikiChatModels(ctx context.Context, config wikiConfig, modelCatalog
 	if modelCatalog == nil {
 		return errors.New("wiki chat model capability catalog is not configured")
 	}
-	models := []string{config.SupervisorModel, config.SubagentModel, config.FallbackSubagentModel, config.SummaryModel}
+	models := []string{config.SupervisorModel, config.SubagentModel, config.FallbackSubagentModel, config.SummaryModel, wiki.FallbackSummaryModel}
 	models = append(models, config.InboxProposerModels[:]...)
 	checked := make(map[string]struct{}, len(models))
 	for _, model := range models {

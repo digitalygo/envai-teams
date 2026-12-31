@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Wiki;
 
+use App\Models\AiInvocation;
+use App\Models\WikiOperation;
 use App\Models\WikiOperationFile;
 use App\Models\WikiSource;
 use Illuminate\Support\Str;
@@ -15,6 +17,8 @@ final class SourceSummaryService
     private const CHECKSUM_PATTERN = '/^[a-f0-9]{64}$/D';
 
     private const APPROVED_MODEL = 'scaledown/summarize';
+
+    private const FALLBACK_MODEL = 'mistralai/mistral-5-flash';
 
     public function __construct(private WikiState $state) {}
 
@@ -35,6 +39,33 @@ final class SourceSummaryService
             $this->assertSourceAvailable($source);
             $checkpoint = $this->checkpoint($assignment);
             if ($checkpoint === null) {
+                // A fresh operation is not a license to repeat an already
+                // submitted source/revision, including uncertain paid outcomes.
+                $priors = WikiOperationFile::query()->where('workspace_id', $actor->workspaceId)
+                    ->where('file_id', $fileId)->where('phase', 'inbox')
+                    ->where('source_revision', $source->source_revision)
+                    ->whereKeyNot($assignment->id)->whereNotNull('source_summary')
+                    ->orderByDesc('created_at')->orderByDesc('id')->lockForUpdate()->get();
+                foreach ($priors as $prior) {
+                    $checkpoint = $this->checkpoint($prior);
+                    if ($checkpoint === null) {
+                        throw new WikiException('summary_checkpoint_invalid');
+                    }
+                    $this->assertSourceBinding($checkpoint, $source);
+                    if ($this->definitivelyFinishedFailure($actor, $prior, $checkpoint)) {
+                        continue;
+                    }
+                    if ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion && $requestedPromptVersion !== $checkpoint['prompt_version']) {
+                        throw new WikiException('summary_binding_mismatch');
+                    }
+                    // Only immutable ready descriptions are copied; an old
+                    // submitting nonce cannot authorize completion by a new operation.
+                    if ($checkpoint['status'] === 'ready') {
+                        $assignment->update(['source_summary' => $checkpoint]);
+                    }
+
+                    return $this->response($checkpoint, false);
+                }
                 if ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion) {
                     throw new WikiException('summary_binding_mismatch');
                 }
@@ -58,7 +89,7 @@ final class SourceSummaryService
                 return $this->response($checkpoint, true);
             }
             $this->assertSourceBinding($checkpoint, $source);
-            if ($checkpoint['model'] !== $model || ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion && $requestedPromptVersion !== $checkpoint['prompt_version'])) {
+            if ($requestedPromptVersion !== null && $requestedPromptVersion !== $promptVersion && $requestedPromptVersion !== $checkpoint['prompt_version']) {
                 throw new WikiException('summary_binding_mismatch');
             }
 
@@ -228,7 +259,7 @@ final class SourceSummaryService
         $description = $raw['description'] ?? null;
         $descriptionHash = $raw['description_sha256'] ?? null;
         $errorCode = $raw['error_code'] ?? null;
-        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ! is_int($revision) || $revision < 1 || $model !== self::APPROVED_MODEL || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64 || ! $this->isSupportedPromptVersion($promptVersion)) {
+        if (! is_string($status) || ! in_array($status, self::STATUSES, true) || ! is_string($nonce) || $nonce === '' || Str::length($nonce) > 64 || ! is_string($checksum) || preg_match(self::CHECKSUM_PATTERN, $checksum) !== 1 || ! is_int($revision) || $revision < 1 || ! in_array($model, [self::APPROVED_MODEL, self::FALLBACK_MODEL], true) || ! is_string($promptVersion) || $promptVersion === '' || Str::length($promptVersion) > 64 || ! $this->isSupportedPromptVersion($promptVersion)) {
             throw new WikiException('summary_checkpoint_invalid');
         }
         if ($invocationId !== null && (! is_string($invocationId) || $invocationId === '' || Str::length($invocationId) > 64)) {
@@ -252,6 +283,36 @@ final class SourceSummaryService
         }
 
         return [...$raw, 'source_revision' => $revision, 'invocation_id' => $invocationId, 'description' => $description, 'error_code' => $errorCode];
+    }
+
+    private function definitivelyFinishedFailure(WikiActor $actor, WikiOperationFile $prior, array $checkpoint): bool
+    {
+        if ($checkpoint['status'] !== 'failed') {
+            return false;
+        }
+        if ($checkpoint['invocation_id'] === null) {
+            // These are static local validation failures before any call.
+            return in_array($checkpoint['error_code'], ['summary_input_empty', 'summary_input_too_large', 'summary_source_changed', 'summary_configuration_invalid', 'summary_model_unavailable', 'summary_prompt_unavailable', 'summary_source_unavailable'], true);
+        }
+        // A generic failed checkpoint is insufficient: only exact, terminal
+        // ledger evidence tied to the same operation/file/model admits a new intent.
+        $operation = WikiOperation::query()->whereKey($prior->operation_id)
+            ->where('workspace_id', $actor->workspaceId)->where('project_id', $actor->projectId)->first();
+        if ($operation === null) {
+            return false;
+        }
+        $invocation = AiInvocation::query()->whereKey($checkpoint['invocation_id'])
+            ->where('workspace_id', $actor->workspaceId)->where('project_id', $actor->projectId)
+            ->where('api_key_id', $operation->api_key_id)->where('origin_type', 'wiki_operation')
+            ->where('origin_id', $prior->operation_id)->where('phase', 'inbox')->where('purpose', 'wiki_summary')
+            ->where('provider', 'openrouter')->where('requested_model', $checkpoint['model'])
+            ->where('metadata->file_id', $prior->file_id)->whereNotNull('finished_at')->first(['status', 'error_code']);
+        if ($invocation === null) {
+            return false;
+        }
+
+        return ($invocation->status === 'completed' && $invocation->error_code === null)
+            || ($invocation->status === 'failed' && $invocation->error_code === 'http_429' && $checkpoint['error_code'] === 'summary_provider_failed');
     }
 
     private function response(array $checkpoint, bool $invoke): array
@@ -316,7 +377,7 @@ final class SourceSummaryService
         if ($requested === '') {
             return null;
         }
-        if ($requested !== self::APPROVED_MODEL) {
+        if (! in_array($requested, [self::APPROVED_MODEL, self::FALLBACK_MODEL], true)) {
             throw new WikiException('summary_binding_mismatch');
         }
 
@@ -387,11 +448,11 @@ final class SourceSummaryService
         if ($configured !== self::APPROVED_MODEL) {
             throw new WikiException('summary_configuration_invalid', 500);
         }
-        if ($requested !== '' && $requested !== $configured) {
+        if ($requested !== '' && ! in_array($requested, [$configured, self::FALLBACK_MODEL], true)) {
             throw new WikiException('summary_binding_mismatch');
         }
 
-        return $configured;
+        return $requested === '' ? $configured : $requested;
     }
 
     private function configuredPromptVersion(string $requested): string
