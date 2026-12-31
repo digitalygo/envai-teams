@@ -84,7 +84,11 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if current.exists && !current.live {
+	recovery, certified := verifiedRecovery(ctx, scope, seed)
+	if certified {
+		seed = copyMapping(recovery.dictionary)
+	}
+	if current.exists && !current.live && !certified {
 		return Snapshot{}, ErrExpired
 	}
 	existingTurn, err := s.loadTurn(ctx, tx, scope, claim.TurnID, true)
@@ -126,6 +130,21 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 			PinRequired:  current.pinRequired,
 		}, nil
 	}
+	if certified {
+		if err = checkContextFreshness(ctx, tx, scope, recovery.turnID); err != nil {
+			return Snapshot{}, err
+		}
+	}
+
+	if certified && current.exists {
+		if current.revision < recovery.revision {
+			return Snapshot{}, ErrRevision
+		}
+		if _, err = mergeMappings(current.dictionary, seed); err != nil {
+			return Snapshot{}, err
+		}
+	}
+
 	effective, err := mergeMappings(current.dictionary, seed)
 	if err != nil {
 		return Snapshot{}, err
@@ -137,17 +156,22 @@ func (s *PostgresStore) Begin(ctx context.Context, scope Scope, claim Claim, see
 		if historyErr != nil {
 			return Snapshot{}, historyErr
 		}
-		if history {
+		if history && !certified {
 			return Snapshot{}, ErrCorrupt
 		}
-		sealed, sealErr := s.keys.encrypt(recordScope, scope, "", 1, effective)
+		initialRevision := int64(1)
+		if certified {
+			initialRevision = recovery.revision
+			current.pinRequired = recovery.pinned
+		}
+		sealed, sealErr := s.keys.encrypt(recordScope, scope, "", initialRevision, effective)
 		if sealErr != nil {
 			return Snapshot{}, sealErr
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at) VALUES($1,$2,$3,1,$4,$5,clock_timestamp(),clock_timestamp())`, scope.ChatID, scope.ProjectID, scope.WorkspaceID, sealed, expires); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO pii_dictionary_scopes(chat_id,project_id,workspace_id,revision,envelope,expires_at,created_at,updated_at,pin_required) VALUES($1,$2,$3,$6,$4,$5,clock_timestamp(),clock_timestamp(),$7)`, scope.ChatID, scope.ProjectID, scope.WorkspaceID, sealed, expires, initialRevision, current.pinRequired); err != nil {
 			return Snapshot{}, fmt.Errorf("pii: insert scope: %w", err)
 		}
-		scopeRevision = 1
+		scopeRevision = initialRevision
 	} else if !maps.Equal(effective, current.dictionary) {
 		scopeRevision = current.revision + 1
 		sealed, sealErr := s.keys.encrypt(recordScope, scope, "", scopeRevision, effective)
@@ -588,4 +612,32 @@ func mappingSubset(subset, full map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func checkContextFreshness(ctx context.Context, tx pgx.Tx, scope Scope, expectedTurn string) error {
+	var stale bool
+	err := tx.QueryRow(ctx, `WITH completed AS (
+ SELECT turn_id, COALESCE((terminal_payload->>'occurred_at')::timestamptz, finished_at) AS finished
+ FROM execution_turn_journal WHERE chat_id=$1 AND project_id=$2 AND workspace_id=$3 AND status='completed'
+ ), expected AS (SELECT finished FROM completed WHERE turn_id=$4)
+ SELECT EXISTS(SELECT 1 FROM completed WHERE turn_id<>$4 AND (NOT EXISTS(SELECT 1 FROM expected) OR finished>(SELECT finished FROM expected)))`, scope.ChatID, scope.ProjectID, scope.WorkspaceID, expectedTurn).Scan(&stale)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return ErrRevision
+	}
+	return nil
+}
+
+func (s *PostgresStore) CheckContextFreshness(ctx context.Context, scope Scope, expectedTurn string) error {
+	if err := scope.validate(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return checkContextFreshness(ctx, tx, scope, expectedTurn)
 }

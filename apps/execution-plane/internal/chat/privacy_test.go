@@ -402,8 +402,8 @@ func TestAnonymizedTurnProtectsAdmissionProviderAndTerminalWire(t *testing.T) {
 	currentChat.mu.Lock()
 	history := append([]orchestrator.Message(nil), currentChat.history...)
 	currentChat.mu.Unlock()
-	if len(history) != 2 || strings.Contains(history[0].Content, "alice@example.test") || history[1].Content != "Contact alice@example.test" {
-		t.Fatalf("history must preserve the provider reply but not raw user input: %+v", history)
+	if len(history) != 2 || strings.Contains(history[0].Content, "alice@example.test") || history[1].Content != "Contact [EMAIL_1]" {
+		t.Fatalf("history must retain the protected assistant reply and user input: %+v", history)
 	}
 
 	destination, err := manager.GetOrCreate(context.Background(), testProjectID, testWSPID, "cht_forked")
@@ -913,7 +913,7 @@ func TestAnonymizedTurnWithoutAdmissionFailsSafe(t *testing.T) {
 	}
 }
 
-func TestProtectedCompactionPreservesProviderSummary(t *testing.T) {
+func TestProtectedCompactionRetainsProtectedProviderSummary(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	manager, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
 	manager.rt.SetCompaction(orchestrator.CompactionConfig{ContextWindowTokens: 64, Threshold: 0.0001})
@@ -925,12 +925,12 @@ func TestProtectedCompactionPreservesProviderSummary(t *testing.T) {
 	}
 	waitForEventType(t, currentChat, orchestrator.EventTurnCompleted)
 	compacted := waitForEventType(t, currentChat, orchestrator.EventAgentContextCompacted)
-	if compacted.Payload["new_context"] != "Contact alice@example.test" {
-		t.Fatalf("provider summary was changed: %+v", compacted.Payload)
+	if compacted.Payload["new_context"] != "Contact [EMAIL_1]" {
+		t.Fatalf("provider summary was not protected: %+v", compacted.Payload)
 	}
 }
 
-func TestProviderResponseIsUnchangedWithoutNewDictionaryEntries(t *testing.T) {
+func TestProviderDisplayIsUnchangedAndNewHistoryProtected(t *testing.T) {
 	provider := &chatPrivacyProvider{}
 	manager, currentChat, _, _ := newPrivacyChat(t, provider, "success", nil)
 	manager.rt.SetChatTitleStore(&historyTitleStore{})
@@ -954,7 +954,7 @@ func TestProviderResponseIsUnchangedWithoutNewDictionaryEntries(t *testing.T) {
 			dependentText = index
 		}
 	}
-	if initialDelta < 1 || allocatedDelta != -1 || dependentText <= initialDelta {
+	if initialDelta < 1 || allocatedDelta <= initialDelta || dependentText <= allocatedDelta {
 		t.Fatalf("delta ordering invalid: initial=%d allocated=%d text=%d events=%+v", initialDelta, allocatedDelta, dependentText, events)
 	}
 	if events[dependentText].Payload["text"].(string) != "Contact alice@example.test" {
@@ -974,8 +974,8 @@ func TestProviderResponseIsUnchangedWithoutNewDictionaryEntries(t *testing.T) {
 	history := append([]orchestrator.Message(nil), currentChat.history...)
 	currentChat.mu.Unlock()
 	last := history[len(history)-1]
-	if last.Role != "assistant" || last.Content != "Contact alice@example.test" {
-		t.Fatalf("persisted history assistant = %+v, want unchanged provider reply", last)
+	if last.Role != "assistant" || last.Content != "Contact [EMAIL_1]" {
+		t.Fatalf("persisted history assistant = %+v, want protected provider reply", last)
 	}
 }
 

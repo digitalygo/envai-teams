@@ -146,7 +146,11 @@ func (c *Chat) preparePrivacyTurnInternal(
 	}
 	if preflightErr == nil {
 		tracker.enter(privacyPreflightStepDisplayText)
-		protectedDisplay, preflightErr = protectText(turnCtx, privacyTurn, displayInput)
+		if len(history) > 0 && len(protectedHistory) == len(history) && history[len(history)-1].Content == displayInput {
+			protectedDisplay = protectedHistory[len(protectedHistory)-1].Content
+		} else {
+			protectedDisplay, preflightErr = protectText(turnCtx, privacyTurn, displayInput)
+		}
 	}
 	if preflightErr == nil {
 		tracker.enter(privacyPreflightStepManifest)
@@ -164,6 +168,9 @@ func (c *Chat) preparePrivacyTurnInternal(
 			tracker.enter(privacyPreflightStepProtectedText)
 			protectedHistory, preflightErr = c.protectProtectedFiles(turnCtx, privacyTurn, protectedHistory, protectedManifest, req.InputID, identity, claim)
 		}
+	}
+	if preflightErr == nil {
+		orchestrator.MarkProtectedHistory(protectedHistory)
 	}
 	if preflightErr == nil && strict {
 		tracker.enter(privacyPreflightStepModelContext)
@@ -499,10 +506,16 @@ func validateInitialPrivacyReferences(turn *pii.Turn, history []orchestrator.Mes
 }
 
 func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.Message, rt *orchestrator.Runtime) ([]orchestrator.Message, error) {
-	history, err := rt.RekeyProtectedHistory(ctx, turn, history)
+	split := 0
+	for split < len(history) && orchestrator.IsProtectedHistory(history[split]) {
+		split++
+	}
+	prefix := history[:split]
+	suffix, err := rt.RekeyProtectedHistory(ctx, turn, history[split:])
 	if err != nil {
 		return nil, err
 	}
+	history = append(append([]orchestrator.Message{}, prefix...), suffix...)
 	protected := make([]orchestrator.Message, len(history))
 	for index, message := range history {
 		protectedMessage, err := orchestrator.ProtectMessage(ctx, turn, message)
@@ -511,6 +524,7 @@ func protectHistory(ctx context.Context, turn *pii.Turn, history []orchestrator.
 		}
 		protected[index] = protectedMessage
 	}
+	orchestrator.MarkProtectedHistory(protected)
 	return protected, nil
 }
 

@@ -59,6 +59,13 @@ func (c *Chat) recoverTerminal(req orchestrator.CompletionRequest, finalText str
 			c.terminalDone = true
 			if event.Type == orchestrator.EventTurnCompleted && finalText != "" {
 				c.history = append(c.history, orchestrator.Message{Role: "assistant", Content: finalText})
+				if c.privacyEnabled {
+					orchestrator.MarkProtectedHistory(c.history[len(c.history)-1:])
+				}
+			}
+			if event.Type == orchestrator.EventTurnCompleted && !c.persistProtectedTerminalLocked(req.CompletionID) {
+				c.mu.Unlock()
+				return ""
 			}
 			projected := event
 			projected.Payload = maps.Clone(event.Payload)
