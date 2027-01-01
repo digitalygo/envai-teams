@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +38,29 @@ type Client struct {
 type analysisRequest struct {
 	Text       string            `json:"text"`
 	Dictionary map[string]string `json:"dictionary"`
+	Categories []string          `json:"categories"`
+}
+
+// analysisCategories is the explicit Teams-wide allocation policy for fresh
+// PII detections. CanonicalCategories remains the independent validation
+// vocabulary, including older signed tokens and dictionary entries.
+func analysisCategories() []string {
+	return []string{
+		"BUILDINGNUM", "CATASTO", "CF", "CREDITCARDNUMBER", "EMAIL",
+		"FULLNAME", "IBAN", "ID_DOC", "ORG", "PIVA", "STREET", "TARGA",
+		"TELEPHONENUM", "ZIPCODE",
+	}
+}
+
+func validateAnalysisDeltaCategories(delta map[string]string) error {
+	categories := analysisCategories()
+	for token := range delta {
+		label, _, ok := parsePlaceholder(token)
+		if !ok || !slices.Contains(categories, label) {
+			return ErrPlaceholder
+		}
+	}
+	return nil
 }
 
 type analysisStatistics struct {
@@ -132,7 +156,7 @@ func (c *Client) Analyze(ctx context.Context, text string, dictionary map[string
 	if err := validateMapping(dictionary); err != nil {
 		return "", nil, err
 	}
-	payload, err := json.Marshal(analysisRequest{Text: text, Dictionary: copyMapping(dictionary)})
+	payload, err := json.Marshal(analysisRequest{Text: text, Dictionary: copyMapping(dictionary), Categories: analysisCategories()})
 	if err != nil {
 		return "", nil, ErrInvalidResponse
 	}
@@ -184,6 +208,9 @@ func (c *Client) Analyze(ctx context.Context, text string, dictionary map[string
 	}
 	if len(decoded.Results) != 1 || decoded.Results[0].InputID != "text" || decoded.DictionaryDelta == nil {
 		return "", nil, ErrInvalidResponse
+	}
+	if err := validateAnalysisDeltaCategories(decoded.DictionaryDelta); err != nil {
+		return "", nil, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
 	}
 	anonymized := decoded.Results[0].AnonymizedText
 	if _, err = validateTurnMapping(copyMapping(dictionary), text, anonymized, decoded.DictionaryDelta); err != nil {

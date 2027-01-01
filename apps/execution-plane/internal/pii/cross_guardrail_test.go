@@ -245,3 +245,36 @@ func TestCrossRepoGuardrailHTTPContractWithSeedBeyond256(t *testing.T) {
 		t.Fatalf("pipeline dictionary = %+v", turn.Dictionary())
 	}
 }
+
+// This exercises the actual analyzer's category contract through Teams, not
+// a second implementation of detection. Semantic classification can vary;
+// require the excluded labels never to be allocated, and email still masked.
+func TestCrossRepoGuardrailHTTPSelectedCategories(t *testing.T) {
+	baseURL := crossBaseURL(os.Getenv("TEST_PII_API_URL"))
+	token := os.Getenv("TEST_PII_API_TOKEN")
+	if baseURL == "" || token == "" {
+		t.Skip("TEST_PII_API_URL and TEST_PII_API_TOKEN required for cross-repo PII contract")
+	}
+	client, err := pii.NewClient(pii.ClientConfig{BaseURL: baseURL, Token: token, Timeout: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[AGE_2]": "32"}
+	text := "Storico [DATE_4]. Totale 25 EUR. Data 2026-03-15. Contatto: fixture@example.test."
+	anonymized, delta, err := client.Analyze(context.Background(), text, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(anonymized, "[DATE_4]") || strings.Contains(anonymized, "fixture@example.test") || delta["[EMAIL_1]"] != "fixture@example.test" {
+		t.Fatalf("unexpected synthetic output: %q %+v", anonymized, delta)
+	}
+	if !strings.Contains(anonymized, "25 EUR") || !strings.Contains(anonymized, "2026-03-15") {
+		t.Fatalf("clear date or amount changed in selected fixture: %q", anonymized)
+	}
+	if len(delta) != 1 {
+		t.Fatalf("unexpected additional allocations: %+v", delta)
+	}
+	if len(seed) != 3 {
+		t.Fatal("seed mutated")
+	}
+}

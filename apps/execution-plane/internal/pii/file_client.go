@@ -113,6 +113,10 @@ func (c *FileClient) AnalyzeFiles(ctx context.Context, files []FileInput, text s
 	if err != nil {
 		return FileResult{}, ErrInvalidResponse
 	}
+	categoriesJSON, err := json.Marshal(analysisCategories())
+	if err != nil {
+		return FileResult{}, ErrInvalidResponse
+	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	for index, file := range files {
@@ -138,6 +142,9 @@ func (c *FileClient) AnalyzeFiles(ctx context.Context, files []FileInput, text s
 		}
 	}
 	if err := writer.WriteField("dictionary", string(seedJSON)); err != nil {
+		return FileResult{}, ErrTransport
+	}
+	if err := writer.WriteField("categories", string(categoriesJSON)); err != nil {
 		return FileResult{}, ErrTransport
 	}
 	if err := writer.Close(); err != nil {
@@ -195,6 +202,9 @@ func (c *FileClient) AnalyzeFiles(ctx context.Context, files []FileInput, text s
 	}
 	if decoded.DictionaryDelta == nil {
 		return FileResult{}, ErrInvalidResponse
+	}
+	if err := validateAnalysisDeltaCategories(decoded.DictionaryDelta); err != nil {
+		return FileResult{}, fmt.Errorf("%w: %w", ErrInvalidResponse, err)
 	}
 	wantResults := len(files)
 	hasText := text != ""
