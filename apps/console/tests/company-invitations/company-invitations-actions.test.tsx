@@ -8,6 +8,7 @@ import { CompanyInvitationsManager } from '@/components/settings/company-setting
 import { renderWithProviders, secondaryCompany, testCompany, testUser } from '../helpers';
 import {
   fixtureInvitation,
+  fixtureRenewedInvitationExpiresAt,
   setCompanyInvitationMock,
   type CompanyInvitationMock,
 } from './fixtures';
@@ -198,7 +199,7 @@ describe('company invitations manager actions', () => {
         body: {
           data: {
             ...fixtureInvitation,
-            expires_at: '2027-02-01T00:00:00.000000Z',
+            expires_at: fixtureRenewedInvitationExpiresAt,
             updated_at: '2026-10-30T10:15:00.000000Z',
           },
         },
@@ -228,7 +229,7 @@ describe('company invitations manager actions', () => {
         body: {
           data: {
             ...fixtureInvitation,
-            expires_at: '2027-02-01T00:00:00.000000Z',
+            expires_at: fixtureRenewedInvitationExpiresAt,
             updated_at: '2026-10-30T10:15:00.000000Z',
           },
         },

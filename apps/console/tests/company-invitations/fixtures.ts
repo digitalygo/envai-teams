@@ -53,13 +53,19 @@ export type CompanyInvitationMock = {
   members: CompanyMember[];
 };
 
+// These fixtures model relative invitation lifetimes, not a calendar deadline.
+const fixtureClock = Date.now();
+const dayMs = 24 * 60 * 60 * 1000;
+export const fixtureRenewedInvitationExpiresAt = new Date(fixtureClock + 60 * dayMs).toISOString();
+export const fixtureExpiredInvitationExpiresAt = new Date(fixtureClock - 30 * dayMs).toISOString();
+
 export const fixtureInvitation: CompanyInvitation = {
   id: 'cin_01j5invitation0000000000a',
   company_id: testCompany.id,
   email: 'invitee@example.com',
   role: 'user',
   status: 'pending',
-  expires_at: '2027-01-01T00:00:00.000000Z',
+  expires_at: new Date(fixtureClock + 30 * dayMs).toISOString(),
   accepted_user_id: null,
   accepted_at: null,
   invited_by_user_id: testUser.id,
@@ -305,7 +311,7 @@ export function setCompanyInvitationMock(
           ? fixtureInvitation
           : {
               ...row,
-              expires_at: '2027-02-01T00:00:00.000000Z',
+              expires_at: fixtureRenewedInvitationExpiresAt,
               updated_at: '2026-10-30T10:15:00.000000Z',
             };
       const configured = options.resend;

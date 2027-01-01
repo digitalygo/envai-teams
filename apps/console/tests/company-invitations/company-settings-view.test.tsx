@@ -22,6 +22,7 @@ import {
 } from '../helpers';
 import {
   fixtureInvitation,
+  fixtureExpiredInvitationExpiresAt,
   setCompanyInvitationMock,
   type CompanyInvitationMock,
 } from './fixtures';
@@ -489,7 +490,7 @@ describe('company settings view', () => {
   it('lists expired and revoked invitations with their actions disabled', async () => {
     const mock = setCompanyInvitationMock({
       invitations: [
-        { ...fixtureInvitation, expires_at: '2026-01-01T00:00:00.000000Z' },
+        { ...fixtureInvitation, expires_at: fixtureExpiredInvitationExpiresAt },
         {
           ...fixtureInvitation,
           id: 'cin_revoked',

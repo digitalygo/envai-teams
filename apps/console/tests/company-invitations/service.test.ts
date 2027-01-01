@@ -13,6 +13,7 @@ import { testCompany, testUser } from '../helpers';
 import { headerValue } from '../mock-api';
 import {
   fixtureInvitation,
+  fixtureRenewedInvitationExpiresAt,
   invitationPage,
   setCompanyInvitationMock,
   type CompanyInvitationMock,
@@ -229,7 +230,10 @@ describe('company invitation service', () => {
       `/companies/${testCompany.id}/invitations/${fixtureInvitation.id}/resend`,
     );
     expect(headerValue(request?.headers ?? {}, 'X-CSRF-TOKEN')).toBe('csrf-invitation-1');
-    expect(invitation.expires_at).toBe('2027-02-01T00:00:00.000000Z');
+    expect(invitation.expires_at).toBe(fixtureRenewedInvitationExpiresAt);
+    expect(Date.parse(invitation.expires_at)).toBeGreaterThan(
+      Date.parse(fixtureInvitation.expires_at),
+    );
     expect(invitation).not.toHaveProperty('token');
   });
 
