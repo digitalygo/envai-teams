@@ -53,13 +53,17 @@ export type CompanySettingsFixture = {
   members: CompanyMemberFixture[];
 };
 
+// Model invitation lifetimes relative to the test clock.
+const fixtureClock = Date.now();
+const dayMs = 24 * 60 * 60 * 1000;
+
 export const companyInvitationFixture: CompanyInvitationFixture = {
   id: 'cin_01j5invitation0000000000a',
   company_id: demoCompany.id,
   email: 'invitee@example.com',
   role: 'user',
   status: 'pending',
-  expires_at: '2027-01-01T00:00:00.000000Z',
+  expires_at: new Date(fixtureClock + 30 * dayMs).toISOString(),
   accepted_user_id: null,
   accepted_at: null,
   invited_by_user_id: demoUser.id,
@@ -189,7 +193,7 @@ export async function mockCompanySettingsApi(
           await fulfillJson(route, 404, { error: { type: 'not_found', message: 'Not found.' } });
           return;
         }
-        invitation.expires_at = '2027-02-01T00:00:00.000000Z';
+        invitation.expires_at = new Date(fixtureClock + 60 * dayMs).toISOString();
         invitation.updated_at = '2026-10-30T10:15:00.000000Z';
         await fulfillJson(route, 200, { data: invitation });
         return;
