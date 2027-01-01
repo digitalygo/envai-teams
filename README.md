@@ -80,3 +80,7 @@ The root `Makefile` is the single entrypoint for local commands; do not use `ven
 ## Contributing
 
 Read [Development workflow](docs/contributing/development.md), [Testing](docs/contributing/testing.md), [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) before opening a pull request.
+
+### Disposable email abuse protection
+
+New accounts and invitations reject disposable email domains on the backend, including subdomains. Existing accounts can still sign in. The bundled offline list comes from [disposable-email-domains](https://github.com/disposable/disposable-email-domains/tree/4d8352792693506f962e6274e41f9efa7bd8f8c1) (MIT; license alongside the bundled data). The Laravel scheduler refreshes a validated last-known-good copy daily via `security:refresh-disposable-email-domains`; a failed, truncated, or invalid download leaves the prior list intact. Email addresses are checked locally and never sent to the list provider. Operators can configure trusted domains in `config/disposable-email-domains.php` (control-plane for Teams).

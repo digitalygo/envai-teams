@@ -208,3 +208,14 @@ describe('Store CompanyInvitation endpoint', function (): void {
             ->assertUnauthorized();
     });
 });
+
+it('does not create or send invitations to disposable addresses', function (): void {
+    Notification::fake();
+    $company = $this->createCompany('Disposable Test');
+    $admin = $this->companyAdmin($company);
+    $this->actingAs($admin)->postJson('/api/v1/companies/'.$company->getKey().'/invitations', [
+        'email' => 'test@mailinator.com', 'role' => 'user',
+    ])->assertUnprocessable()->assertJsonPath('error.details.email.0', 'Disposable email addresses are not allowed. Please use a permanent email address.');
+    expect(CompanyInvitation::query()->count())->toBe(0);
+    Notification::assertNothingSent();
+});

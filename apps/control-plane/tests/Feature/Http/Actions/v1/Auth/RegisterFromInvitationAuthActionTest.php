@@ -721,3 +721,18 @@ describe('RegisterFromInvitation Auth endpoint', function (): void {
         Notification::assertNothingSent();
     });
 });
+
+it('does not register disposable users from a historical invitation', function (): void {
+    Notification::fake();
+    [$invitation, $token] = pendingCompanyInvitation('test@mailinator.com');
+    $users = User::query()->count();
+    $memberships = CompanyMembership::query()->count();
+    $this->postJson('/api/v1/auth/register-from-invitation', [
+        'token' => $token, 'name' => 'Disposable Person', 'email' => $invitation->email,
+        'password' => 'correct-password', 'password_confirmation' => 'correct-password',
+    ])->assertUnprocessable()->assertJsonPath('error.details.email.0', 'Disposable email addresses are not allowed. Please use a permanent email address.');
+    expect(User::query()->count())->toBe($users)
+        ->and(CompanyMembership::query()->count())->toBe($memberships)
+        ->and($invitation->fresh()->status)->toBe(CompanyInvitationStatus::Pending);
+    Notification::assertNothingSent();
+});

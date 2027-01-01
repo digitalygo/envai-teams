@@ -11,6 +11,7 @@ use App\Models\CompanyInvitation;
 use App\Models\CompanyMembership;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\DisposableEmailDomains;
 use App\Services\Tenancy\InvitationLock;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
@@ -81,6 +82,8 @@ final class RegisterFromInvitationAuthAction
                 if ($existingUser !== null) {
                     return ['failure' => 'account_exists', 'invitation' => $invitation, 'company' => $company];
                 }
+
+                app(DisposableEmailDomains::class)->assertAllowed($email);
 
                 $user = User::query()->create([
                     'name' => (string) $data->get('name'),

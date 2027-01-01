@@ -257,3 +257,16 @@ describe('Register Auth endpoint', function (): void {
         expect(User::query()->count())->toBe(5);
     });
 });
+
+it('blocks disposable registration before creating an identity, company, membership or sending mail', function (string $email): void {
+    Notification::fake();
+    $this->postJson('/api/v1/auth/register', [
+        'name' => 'Disposable Person', 'email' => $email,
+        'password' => 'correct-password', 'password_confirmation' => 'correct-password', 'company_name' => 'Disposable Company',
+    ])->assertUnprocessable()->assertJsonPath('error.type', 'validation_error')
+        ->assertJsonPath('error.details.email.0', 'Disposable email addresses are not allowed. Please use a permanent email address.');
+    expect(User::query()->count())->toBe(0)
+        ->and(Company::query()->count())->toBe(0)
+        ->and(CompanyMembership::query()->count())->toBe(0);
+    Notification::assertNothingSent();
+})->with(['test@guerrillamailblock.com', 'test@MAILINATOR.COM', 'test@sub.mailinator.com']);

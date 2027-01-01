@@ -12,6 +12,7 @@ use App\Models\CompanyInvitation;
 use App\Models\User;
 use App\Notifications\CompanyInvitationNotification;
 use App\Services\Audit\AuditLogger;
+use App\Services\DisposableEmailDomains;
 use App\Services\Tenancy\TenancyAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -39,6 +40,7 @@ final class StoreCompanyInvitationAction
         $role = CompanyRole::from((string) $data->get('role'));
 
         $this->enforceRateLimits($user, $email, (string) $company->getKey());
+        app(DisposableEmailDomains::class)->assertAllowed($email);
 
         $result = DB::transaction(function () use ($user, $companyId, $email, $role): array {
             $lockedCompany = $this->access->lockedCompany($companyId);

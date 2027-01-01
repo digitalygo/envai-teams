@@ -169,3 +169,15 @@ describe('Resend CompanyInvitation endpoint', function (): void {
             ->assertUnauthorized();
     });
 });
+
+it('does not rotate or resend a disposable historical invitation', function (): void {
+    Notification::fake();
+    $company = $this->createCompany('Disposable Test');
+    $admin = $this->companyAdmin($company);
+    [$invitation] = $this->pendingInvitation($company, 'test@mailinator.com', CompanyRole::User, $admin);
+    $digest = $invitation->token_hash;
+    $this->actingAs($admin)->postJson('/api/v1/companies/'.$company->getKey().'/invitations/'.$invitation->getKey().'/resend')
+        ->assertConflict()->assertJsonPath('error.type', 'conflict');
+    expect($invitation->fresh()->token_hash)->toBe($digest);
+    Notification::assertNothingSent();
+});

@@ -11,6 +11,7 @@ use App\Models\Company;
 use App\Models\CompanyMembership;
 use App\Models\User;
 use App\Services\Audit\AuditLogger;
+use App\Services\DisposableEmailDomains;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -45,6 +46,7 @@ final class RegisterAuthAction
         }
 
         RateLimiter::hit($rateLimitKey, 300);
+        app(DisposableEmailDomains::class)->assertAllowed($email);
 
         try {
             [$user, $company] = DB::transaction(function () use ($data, $email): array {

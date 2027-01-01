@@ -11,6 +11,7 @@ use App\Models\CompanyInvitation;
 use App\Models\User;
 use App\Notifications\CompanyInvitationNotification;
 use App\Services\Audit\AuditLogger;
+use App\Services\DisposableEmailDomains;
 use App\Services\Tenancy\TenancyAccess;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
@@ -72,6 +73,10 @@ final class ResendCompanyInvitationAction
                 $invitation->update(['status' => CompanyInvitationStatus::Expired]);
 
                 return ['failure' => 'expired', 'invitation' => $invitation];
+            }
+
+            if (app(DisposableEmailDomains::class)->isBlocked((string) $invitation->email)) {
+                throw new ConflictHttpException('Disposable email addresses are no longer eligible for invitations.');
             }
 
             $token = Str::random(64);

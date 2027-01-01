@@ -202,3 +202,13 @@ describe('Login Auth endpoint', function (): void {
         'missing password' => [['email' => 'person@example.com']],
     ]);
 });
+
+it('keeps login available for an existing disposable email identity', function (): void {
+    $this->useDatabaseSessionsWithCsrf();
+    $user = User::factory()->create(['email' => 'legacy@mailinator.com', 'password' => Hash::make('correct-password')]);
+    $this->bootstrapHumanSession();
+
+    $this->postWithHumanCsrf('/api/v1/auth/login', [
+        'email' => $user->email, 'password' => 'correct-password',
+    ])->assertOk()->assertJsonPath('data.id', $user->getKey());
+});
