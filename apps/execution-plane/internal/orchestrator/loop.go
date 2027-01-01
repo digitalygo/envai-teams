@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -19,20 +20,24 @@ const numericToolReplanHint = "Your previous tool proposal could not be sent bec
 
 const liveShapeToolReplanHint = "Your previous proposed tool arguments did not match the authorized tool schema and were not executed. Build a fresh request from the offered schema and the user inputs and verified evidence already available. Preserve every necessary filter and identifier exactly; do not broaden the request, guess, approximate, reconstruct or re-encode rejected values. If an equivalent schema-valid request is not available, explain the limitation."
 
+const delegateReferenceReplanHint = "Your previous proposed delegation contained an invalid protected reference and the entire proposal was not executed. Build a fresh request using only exact existing protected references already provided in verified context. Do not invent or reconstruct any token, remove required evidence, guess or repeat prior completed actions. If you cannot safely delegate, explain the limitation or use equivalent authorized tools."
+
 type turnState struct {
-	skillCatalog              []skillSummary
-	usedNumericToolReplan     bool
-	usedShapeToolReplan       bool
-	pendingShapeToolReplan    bool
-	pendingNumericToolReplan  bool
-	numericToolReplanVerified bool
-	pendingNumericToolRefusal bool
-	rt                        *Runtime
-	ctx                       context.Context
-	provider                  Provider
-	req                       CompletionRequest
-	team                      TeamDefinition
-	sink                      EventSink
+	skillCatalog                   []skillSummary
+	usedNumericToolReplan          bool
+	usedShapeToolReplan            bool
+	usedDelegateReferenceReplan    bool
+	pendingDelegateReferenceReplan bool
+	pendingShapeToolReplan         bool
+	pendingNumericToolReplan       bool
+	numericToolReplanVerified      bool
+	pendingNumericToolRefusal      bool
+	rt                             *Runtime
+	ctx                            context.Context
+	provider                       Provider
+	req                            CompletionRequest
+	team                           TeamDefinition
+	sink                           EventSink
 
 	parent           *Completion
 	lifecycle        *turnLifecycle
@@ -163,6 +168,10 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 			msgs = append(msgs, Message{Role: "system", Content: liveShapeToolReplanHint, piiPrepared: true})
 			st.pendingShapeToolReplan = false
 		}
+		if st.pendingDelegateReferenceReplan {
+			msgs = append(msgs, Message{Role: "system", Content: delegateReferenceReplanHint, piiPrepared: true})
+			st.pendingDelegateReferenceReplan = false
+		}
 		tools := make([]Tool, 0, 2)
 		if names := invocableNames(st.team); len(names) > 0 {
 			tools = append(tools, DelegateTaskTool(names, strings.Join(invocableDescriptions(st.team), ", ")))
@@ -260,6 +269,22 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 		if err != nil {
 			if st.ctx.Err() != nil {
 				return errTurnCancelled
+			}
+			// The privacy wrapper rejected the full proposal before dispatch
+			// or display. Only a fixed hint, never rejected model arguments,
+			// is sent to one fresh authorized inference.
+			var rejected *rejectedDelegateReference
+			if errors.As(err, &rejected) && st.req.PrivacyTurn != nil &&
+				!st.usedDelegateReferenceReplan && !st.usedShapeToolReplan && !st.usedNumericToolReplan &&
+				!refusalOnly && !st.isPlanTurn() && !st.req.ContextSummary && !st.foregroundOnlyBoundTurn() &&
+				streamed == "" && st.turns < maxParentIterations && !st.lifecycle.isClosed() &&
+				st.reauthorizeAdmission() == nil {
+				if noticeErr := st.emitBillingSettlement(res.SettlementNotices); noticeErr != nil {
+					return noticeErr
+				}
+				st.usedDelegateReferenceReplan = true
+				st.pendingDelegateReferenceReplan = true
+				continue
 			}
 			if noticeErr := st.emitBillingFailure(err); noticeErr != nil {
 				return noticeErr

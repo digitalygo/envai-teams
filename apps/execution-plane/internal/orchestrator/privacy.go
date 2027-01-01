@@ -40,6 +40,13 @@ type rejectedLiveNumericShape struct{ toolName string }
 func (e *rejectedLiveNumericShape) Error() string { return pii.ErrUnsupportedJSON.Error() }
 func (e *rejectedLiveNumericShape) Unwrap() error { return pii.ErrUnsupportedJSON }
 
+// Only a malformed reference in an actually offered native delegation is
+// eligible for a fresh proposal. Never carry the rejected arguments in an error.
+type rejectedDelegateReference struct{}
+
+func (*rejectedDelegateReference) Error() string { return pii.ErrPlaceholder.Error() }
+func (*rejectedDelegateReference) Unwrap() error { return pii.ErrPlaceholder }
+
 func (st *turnState) failPrivacy() {
 	st.lifecycle.latchIntent(turnOutcome{status: StatusFailed, reason: FinishError, code: "pii_protection_failed", message: "privacy protection failed"})
 	st.cancel()
@@ -412,6 +419,9 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 					if err := ValidateProviderText(turn, text); err != nil {
 						rejection.field = "tool_call_arguments"
 						rejection.detail = "delegate_" + field
+						if rejection.toolName == "delegate_task" && rejection.toolCategory == ToolKindServer && errors.Is(err, pii.ErrPlaceholder) {
+							return AssistantMessage{}, rejection, &rejectedDelegateReference{}
+						}
 						return AssistantMessage{}, rejection, err
 					}
 				}
