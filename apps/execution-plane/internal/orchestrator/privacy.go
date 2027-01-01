@@ -402,14 +402,11 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 			rejection.field = "tool_call_arguments"
 			return AssistantMessage{}, rejection, pii.ErrUnsupportedJSON
 		}
-		if turn != nil {
-			if err := clienttools.ValidatePIIReferences(call.Arguments, func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }); err != nil {
-				rejection.field = "tool_call_arguments"
-				return AssistantMessage{}, rejection, err
-			}
-		}
 		// Delegated provider text has an existing stricter validation at
-		// dispatch. Check it now, while validating the complete proposal
+		// dispatch. Check it before generic reference validation so a
+		// malformed or unknown prompt/description reference is eligible for
+		// the bounded replan, but invalid routing fields remain fail-closed.
+		// Validate the complete proposal
 		// batch, so a preceding write cannot execute before a malformed
 		// delegation is rejected. This does not call the PII analyzer.
 		if turn != nil && call.Name == "delegate_task" {
@@ -425,6 +422,12 @@ func validateAssistantMessageForDisplayDetailed(ctx context.Context, turn *pii.T
 						return AssistantMessage{}, rejection, err
 					}
 				}
+			}
+		}
+		if turn != nil {
+			if err := clienttools.ValidatePIIReferences(call.Arguments, func(value string) error { return pii.ValidatePlaceholderReferences(value, turn.Dictionary()) }); err != nil {
+				rejection.field = "tool_call_arguments"
+				return AssistantMessage{}, rejection, err
 			}
 		}
 		var policy clienttools.PIIPolicy

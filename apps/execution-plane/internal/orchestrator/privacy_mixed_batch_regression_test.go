@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ func TestProtectedMixedBatchRejectsInvalidDelegationBeforeClientWrite(t *testing
 		{"invalid delegation", "Inspect [ORG]", false, false},
 		{"valid delegation", "Inspect [ORG_1]", true, false},
 		{"repaired delegation", "Inspect [ORG]", true, true},
+		{"unknown indexed delegation", "Inspect [ORG_999]", false, false},
+		{"repaired unknown indexed delegation", "Inspect [ORG_999]", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			analyzer := &protocolRewritingAnalyzer{}
@@ -38,7 +41,7 @@ func TestProtectedMixedBatchRejectsInvalidDelegationBeforeClientWrite(t *testing
 						if strings.Contains(msg.Content, "previous proposed delegation contained an invalid protected reference") {
 							found = true
 						}
-						if strings.Contains(msg.Content, "Inspect [ORG]") {
+						if strings.Contains(msg.Content, tc.prompt) {
 							t.Error("rejected proposal returned to provider")
 						}
 					}
@@ -119,5 +122,16 @@ func TestProtectedMixedBatchRejectsInvalidDelegationBeforeClientWrite(t *testing
 				}
 			}
 		})
+	}
+}
+
+func TestUnknownReferenceInUnofferedDelegationIsNotReplanEligible(t *testing.T) {
+	turn := newProtocolTurn(t, &protocolRewritingAnalyzer{}, trustProjectA)
+	_, _, err := validateAssistantMessageForDisplayDetailed(context.Background(), turn, nil, nil, AssistantMessage{
+		ToolCalls: []ToolCall{delegateCall("call_delegate", "Review", "Inspect [ORG_999]", "researcher", "", false)},
+	})
+	var replan *rejectedDelegateReference
+	if !errors.Is(err, pii.ErrPlaceholder) || errors.As(err, &replan) {
+		t.Fatalf("unoffered delegate did not fail closed: %v", err)
 	}
 }
