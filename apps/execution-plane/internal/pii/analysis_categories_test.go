@@ -134,3 +134,47 @@ func TestAnalysisWireRejectsNewDisabledCategories(t *testing.T) {
 		}
 	}
 }
+
+// A disabled category is no longer allocated, but an existing signed seed
+// reference can be returned without a new dictionary entry.
+func TestSelectedCategoriesPreserveExistingSeedIdentity(t *testing.T) {
+	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR"}
+	original := "Historical 2025-03-20 and 90 EUR"
+	masked := "Historical [DATE_4] and [AMOUNT_2]"
+	for _, mode := range []string{"text", "files"} {
+		t.Run(mode, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				id := "text"
+				if mode == "files" {
+					id = "file_1"
+				}
+				if err := json.NewEncoder(w).Encode(analysisResponse{
+					Results:         []analysisResult{{InputID: id, AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 2}}},
+					DictionaryDelta: map[string]string{},
+				}); err != nil {
+					t.Errorf("encode: %v", err)
+				}
+			}))
+			defer server.Close()
+			if mode == "text" {
+				c, err := NewClient(ClientConfig{BaseURL: server.URL, Token: "fixture-token"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, delta, err := c.Analyze(context.Background(), original, seed)
+				if err != nil || out != masked || len(delta) != 0 {
+					t.Fatalf("existing seed rejected: %q %v %v", out, delta, err)
+				}
+			} else {
+				c := fileTestClient(t, server)
+				out, err := c.AnalyzeFiles(context.Background(), []FileInput{{MIME: "application/pdf", Data: []byte("%PDF-fixture")}}, "", seed)
+				if err != nil || len(out.Files) != 1 || out.Files[0] != masked || len(out.Delta) != 0 {
+					t.Fatalf("existing seed rejected: %+v %v", out, err)
+				}
+			}
+			if !maps.Equal(seed, map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR"}) {
+				t.Fatal("seed mutated")
+			}
+		})
+	}
+}
