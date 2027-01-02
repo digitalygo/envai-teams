@@ -14,6 +14,8 @@ test('opens the call history, fills a second page, shares filters and shows a sc
     input_tokens: 1200,
     output_tokens: 42,
     cached_input_tokens: index === 0 ? null : index === 1 ? 0 : 800,
+    reasoning_effort:
+      index === 0 ? 'max' : index === 1 ? 'none' : index === 2 ? 'invalid' : undefined,
     customer_cost: index === 0 ? null : { currency: 'EUR', amount: index === 1 ? '0' : '0.0007' },
     cost:
       index === 0
@@ -63,6 +65,9 @@ test('opens the call history, fills a second page, shares filters and shows a sc
   await expect(table.getByText('Cache in: 0', { exact: true })).toBeVisible();
   await expect(table.getByText('Cache in: 800', { exact: true }).first()).toBeVisible();
   await expect(table.getByText('Cache in: –', { exact: true })).toBeVisible();
+  await expect(table.getByText('Reasoning effort: max', { exact: true })).toBeVisible();
+  await expect(table.getByText('Reasoning effort: none', { exact: true })).toBeVisible();
+  await expect(table.getByText(/Reasoning effort: invalid/)).toHaveCount(0);
   await expect(
     table.getByRole('row').filter({ hasText: 'lab/unknown' }).getByText('–', { exact: true }),
   ).toBeVisible();
@@ -100,6 +105,8 @@ test('opens the call history, fills a second page, shares filters and shows a sc
   const detail = page.getByRole('dialog', { name: 'lab/unknown' });
   await expect(detail.getByText('128 ms')).toBeVisible();
   await expect(detail.getByText('Chiave prova')).toBeVisible();
+  await expect(detail.getByText('Reasoning effort', { exact: true })).toBeVisible();
+  await expect(detail.getByText('max', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(detail).toHaveCount(0);
   await expect

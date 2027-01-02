@@ -2,12 +2,14 @@ import { z } from 'zod';
 import { readResource } from '@/lib/api/request';
 import { activityReportParams, isSafeReportKeyId } from '@/lib/activity/url-state';
 import type { ActivityWindow } from '@/lib/activity/service';
+import { recordedReasoningEffortSchema } from '@/lib/models/reasoning-effort';
 import { recentCallSchema } from '@/lib/overview/schemas';
 import { managementQueryKey, type TenancyScope } from '@/lib/tenancy/query-keys';
 
 const callSchema = recentCallSchema.extend({
   cost: recentCallSchema.shape.cost.nullable(),
   cached_input_tokens: z.number().int().nonnegative().nullish().catch(null),
+  reasoning_effort: recordedReasoningEffortSchema.nullish().catch(null),
   status: z.enum(['completed', 'failed', 'cancelled', 'other']),
   error_code: z.string().nullable(),
   duration_ms: z.number().int().nonnegative().nullable(),

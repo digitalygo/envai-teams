@@ -106,6 +106,11 @@ export function ActivityEventsTable({ entries }: { entries: ProjectLogEntry[] })
                           {metadata.role}
                         </p>
                       )}
+                      {metadata.reasoningEffort !== null && (
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {t('reasoningEffort')}: {metadata.reasoningEffort}
+                        </p>
+                      )}
                     </td>
                     {[metadata.inputTokens, metadata.outputTokens, metadata.durationMs].map(
                       (value, index) => (

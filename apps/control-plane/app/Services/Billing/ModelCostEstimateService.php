@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Billing;
 
+use App\Services\ModelCatalog\ReasoningEfforts;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -63,9 +64,7 @@ final class ModelCostEstimateService
 
     public static function reasoningEffort(mixed $value): ?string
     {
-        return is_string($value) && in_array($value, ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], true)
-            ? $value
-            : null;
+        return ReasoningEfforts::recorded($value);
     }
 
     public function p95For(string $model, ?string $reasoning): ?string

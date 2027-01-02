@@ -65,6 +65,7 @@
     "retryMore": "Riprova a caricare altre chiamate",
     "tokens": "Token in / out",
     "inputCache": "Token di input dalla cache",
+    "reasoningEffort": "Reasoning effort",
     "cacheValue": "Cache in: {value}",
     "details": "Dettaglio chiamata",
     "openCall": "Dettaglio chiamata: {model}, {when}",

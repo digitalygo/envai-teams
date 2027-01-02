@@ -6,6 +6,7 @@ namespace App\Services\Reporting;
 
 use App\Models\AiInvocation;
 use App\Models\Project;
+use App\Services\ModelCatalog\ReasoningEfforts;
 use App\Services\Wiki\DecimalAmount;
 use Carbon\CarbonImmutable;
 use Carbon\Exceptions\InvalidFormatException;
@@ -45,6 +46,7 @@ final class ProjectCallReport
         $limit = 30;
         $query = $this->withCustomerSpend($this->filteredHistory($project, $from, $to, $filters), $project)
             ->addSelect(['i.status', 'i.finished_at', 'i.error_code', 'k.name as key_label', 'charged.amount as customer_amount'])
+            ->selectRaw("CASE WHEN jsonb_typeof(i.metadata->'reasoning_effort') = 'string' THEN i.metadata->>'reasoning_effort' END AS reasoning_effort")
             ->leftJoin('api_keys as k', fn ($join) => $join
                 ->on('k.id', '=', 'i.api_key_id')->on('k.project_id', '=', 'i.project_id'));
         if ($before !== null) {
@@ -64,6 +66,7 @@ final class ProjectCallReport
                 'error_code' => $this->errorCode($row->error_code),
                 'api_key_label' => $row->key_label,
                 'cached_input_tokens' => $this->cachedInputTokens($row),
+                'reasoning_effort' => ReasoningEfforts::recorded($row->reasoning_effort),
                 'customer_cost' => CustomerSpend::amount($row->customer_amount),
             ])->all(),
             'next_cursor' => $tail === null ? null : $this->encodeCursor($tail),

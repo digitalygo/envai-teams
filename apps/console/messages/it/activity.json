@@ -95,6 +95,7 @@
   "actorKey": "Chiave attore",
   "sequence": "Sequenza",
   "model": "Modello",
+  "reasoningEffort": "Reasoning effort richiesto",
   "durationMs": "Durata (ms)",
   "inputTokens": "Token input",
   "outputTokens": "Token output",

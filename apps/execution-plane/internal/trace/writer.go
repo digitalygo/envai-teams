@@ -53,36 +53,38 @@ type Record struct {
 // usage, cost, finish reason, error code, call id, tool name, tool kind,
 // status, duration, model, names, roles, ids and artifact metadata.
 var keepKeys = map[string]bool{
-	"usage":             true,
-	"cost":              true,
-	"cost_usd":          true,
-	"finish_reason":     true,
-	"code":              true,
-	"call_id":           true,
-	"tool_name":         true,
-	"kind":              true,
-	"status":            true,
-	"duration_ms":       true,
-	"duration":          true,
-	"reason":            true,
-	"model":             true,
-	"name":              true,
-	"role":              true,
-	"mode":              true,
-	"title":             true,
-	"source":            true,
-	"cron_id":           true,
-	"occurrence_id":     true,
-	"scheduled_at":      true,
-	"delivered_at":      true,
-	"target_mode":       true,
-	"dispatch_mode":     true,
-	"parent_id":         true,
-	"instance_id":       true,
-	"child_instance_id": true,
-	"artifact_id":       true,
-	"media_type":        true,
-	"size":              true,
+	"usage":                      true,
+	"cost":                       true,
+	"cost_usd":                   true,
+	"finish_reason":              true,
+	"code":                       true,
+	"call_id":                    true,
+	"tool_name":                  true,
+	"kind":                       true,
+	"status":                     true,
+	"duration_ms":                true,
+	"duration":                   true,
+	"reason":                     true,
+	"model":                      true,
+	"reasoning_effort":           true,
+	"requested_reasoning_effort": true,
+	"name":                       true,
+	"role":                       true,
+	"mode":                       true,
+	"title":                      true,
+	"source":                     true,
+	"cron_id":                    true,
+	"occurrence_id":              true,
+	"scheduled_at":               true,
+	"delivered_at":               true,
+	"target_mode":                true,
+	"dispatch_mode":              true,
+	"parent_id":                  true,
+	"instance_id":                true,
+	"child_instance_id":          true,
+	"artifact_id":                true,
+	"media_type":                 true,
+	"size":                       true,
 	// signature keeps the key id of a client tool request while the sig is
 	// stripped by the content blacklist; is_error is the boolean error flag
 	// of a client tool result (metadata, like status/code).
@@ -131,6 +133,17 @@ func sanitizeMap(m map[string]any, top bool) map[string]any {
 			continue
 		}
 		if excludeKeys[k] {
+			continue
+		}
+		if k == "reasoning_effort" || k == "requested_reasoning_effort" {
+			effort, ok := v.(string)
+			if !ok {
+				continue
+			}
+			switch effort {
+			case "default", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+				out[k] = effort
+			}
 			continue
 		}
 		out[k] = sanitizeValue(v)

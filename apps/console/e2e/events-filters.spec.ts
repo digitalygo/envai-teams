@@ -68,7 +68,12 @@ async function stubEventsPage(page: Page, options: StubOptions = {}) {
     const rows =
       selectedTypes.length > 0 && !selectedTypes.includes('turn.completed')
         ? []
-        : [demoLogEntry({ ts: '2026-01-15T12:00:00Z' })];
+        : [
+            demoLogEntry({
+              ts: '2026-01-15T12:00:00Z',
+              data: { status: 'completed', reasoning_effort: 'max' },
+            }),
+          ];
     await route.fulfill({
       json: {
         data: rows,
@@ -427,4 +432,15 @@ test('events header keeps one activity backlink inside the header without a UTC 
   await page.setViewportSize({ width: 320, height: 900 });
   await expect(backlink).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test('shows the recorded reasoning effort in event rows and details', async ({ page }) => {
+  await stubEventsPage(page);
+  await page.goto(`/console/events/?${scopeQuery}&${windowQuery}`);
+  const table = page.getByRole('table', { name: 'Eventi del progetto' });
+  await expect(table.getByText('Reasoning effort richiesto: max', { exact: true })).toBeVisible();
+  await table.getByRole('button', { name: /Apri dettagli turn.completed/ }).click();
+  const detail = page.getByRole('dialog', { name: 'Dettagli evento' });
+  await expect(detail.getByText('Reasoning effort richiesto', { exact: true })).toBeVisible();
+  await expect(detail.getByText('max', { exact: true })).toBeVisible();
 });

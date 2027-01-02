@@ -207,6 +207,7 @@ export function ActivityEventDetails({
               [t('type'), entry.type],
               [t('role'), metadata.role],
               [t('model'), metadata.model],
+              [t('reasoningEffort'), metadata.reasoningEffort],
               [t('status'), metadata.status],
               [t('finishReason'), metadata.finishReason],
               [t('toolName'), metadata.toolName],

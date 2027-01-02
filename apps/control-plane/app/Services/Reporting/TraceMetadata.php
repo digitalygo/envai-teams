@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Reporting;
 
+use App\Services\ModelCatalog\ReasoningEfforts;
+
 final class TraceMetadata
 {
     public const array DATA_KEYS = [
@@ -11,6 +13,7 @@ final class TraceMetadata
         'kind', 'status', 'duration_ms', 'duration', 'reason', 'model', 'role', 'mode',
         'parent_id', 'instance_id', 'child_instance_id', 'artifact_id', 'media_type',
         'size', 'is_error', 'turn_id', 'chat_usage', 'chat_cost',
+        'reasoning_effort', 'requested_reasoning_effort',
     ];
 
     public const array AGENT_KEYS = ['id', 'role', 'mode', 'parent_id', 'instance_id'];
@@ -75,6 +78,15 @@ final class TraceMetadata
 
         foreach ($value as $key => $item) {
             if (! is_string($key) || ! in_array($key, $allowed, true) || $this->isContentKey($key)) {
+                continue;
+            }
+
+            if (in_array($key, ['reasoning_effort', 'requested_reasoning_effort'], true)) {
+                $effort = ReasoningEfforts::recorded($item);
+                if ($effort !== null) {
+                    $result[$key] = $effort;
+                }
+
                 continue;
             }
 

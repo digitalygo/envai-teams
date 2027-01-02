@@ -128,6 +128,35 @@ describe('Project call history', function (): void {
         }
     });
 
+    it('returns only recorded valid reasoning effort with no fallback for historical calls', function (): void {
+        $user = $this->companyAdmin($this->createCompany());
+        $project = $this->projectFor($user);
+        [$key] = $this->projectKey($project);
+        [$workspace] = $this->conversation($project);
+        $expected = [];
+        foreach ([
+            ['default', 'default'], ['none', 'none'], ['minimal', 'minimal'], ['low', 'low'],
+            ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max'],
+            ['MAX', null], ['private-prompt', null], [null, null], [42, null], [true, null],
+            [['max'], null], [['secret' => 'private'], null],
+        ] as [$value, $effort]) {
+            [$id] = $this->seedInvocation($project, $workspace, $key);
+            DB::table('ai_invocations')->where('id', $id)->update([
+                'metadata' => json_encode(['reasoning_effort' => $value], JSON_THROW_ON_ERROR),
+            ]);
+            $expected[$id] = $effort;
+        }
+        [$historical] = $this->seedInvocation($project, $workspace, $key);
+        $expected[$historical] = null;
+
+        $rows = $this->actingAs($user)->getJson(projectCallsUrl($project))->assertOk()->json('data');
+        expect($rows)->toHaveCount(count($expected));
+        foreach ($rows as $row) {
+            expect($row['reasoning_effort'])->toBe($expected[$row['id']])
+                ->and($row)->not->toHaveKey('metadata');
+        }
+    });
+
     it('aggregates calls and reported token counts by UTC day with the same filters as history', function (): void {
         $company = $this->createCompany();
         $user = $this->companyAdmin($company);

@@ -11,6 +11,13 @@ final class ReasoningEfforts
 {
     public const array EXPLICIT = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+    public static function recorded(mixed $value): ?string
+    {
+        return is_string($value) && ($value === 'default' || in_array($value, self::EXPLICIT, true))
+            ? $value
+            : null;
+    }
+
     /**
      * Only upstream-declared concrete levels are capabilities, not the
      * existence of recorded usage or a generic reasoning parameter.

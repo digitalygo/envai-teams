@@ -211,7 +211,7 @@ create table chat_contexts (
 );
 ```
 
-`chat_events.data` carries metadata only fields; `chat_contexts.context` holds the compacted context plus the messages after the compact point and is replaced on compaction.
+`chat_events.data` carries metadata only fields, including explicitly recorded, whitelisted reasoning effort values (never reasoning text); `chat_contexts.context` holds the compacted context plus the messages after the compact point and is replaced on compaction.
 
 ## Edge and failure cases
 

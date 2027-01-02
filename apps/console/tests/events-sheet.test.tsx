@@ -39,6 +39,7 @@ const entries = [
     data: {
       model: 'model/first',
       status: 'completed',
+      reasoning_effort: 'max',
       usage: { input_tokens: 10, output_tokens: 0 },
     },
   }),
@@ -47,7 +48,7 @@ const entries = [
     type: 'tool.completed',
     data: { tool_name: 'lookup', duration_ms: 25 },
   }),
-  logEntry({ id: 'event-3', type: 'agent.done', data: {} }),
+  logEntry({ id: 'event-3', type: 'agent.done', data: { requested_reasoning_effort: 'none' } }),
 ];
 const reportProps = {
   scope: { companyId: testCompany.id, projectId: testProject.id },
@@ -108,6 +109,9 @@ describe('event table and right-side sheet', () => {
     }
     expect(within(eventRow()).getByText('10')).toBeInTheDocument();
     expect(within(eventRow()).getByText('0')).toBeInTheDocument();
+    expect(within(eventRow()).getByText('Reasoning effort richiesto: max')).toBeVisible();
+    expect(within(eventRow('event-3')).getByText('Reasoning effort richiesto: none')).toBeVisible();
+    expect(within(eventRow('event-2')).queryByText(/Reasoning effort/)).toBeNull();
     expect(within(table).queryByText(/costo|spesa|fattur/i)).toBeNull();
     await userEvent.click(eventRow());
     const sheet = eventSheet();
@@ -116,6 +120,8 @@ describe('event table and right-side sheet', () => {
     expect(sheet).toHaveAttribute('aria-describedby');
     expect(within(sheet).getByText('event-1')).toBeVisible();
     expect(within(sheet).getByText('model/first')).toBeVisible();
+    expect(within(sheet).getByText('Reasoning effort richiesto', { exact: true })).toBeVisible();
+    expect(within(sheet).getByText('max', { exact: true })).toBeVisible();
     expect(within(sheet).getByRole('region', { name: 'Panoramica' })).toBeInTheDocument();
     expect(
       within(sheet).getByRole('region', { name: 'Contesto e identificativi' }),

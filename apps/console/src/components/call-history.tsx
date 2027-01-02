@@ -41,6 +41,7 @@ function CallDetails({ call, onClose }: { call: CallHistoryRow; onClose: () => v
   const rows = [
     [t('columns.when'), formatUtcDateTime(call.started_at)],
     [t('columns.provider'), providerName(call.provider)],
+    [h('reasoningEffort'), call.reasoning_effort],
     [t('columns.input'), formatTokens(call.input_tokens)],
     [h('inputCache'), formatTokens(call.cached_input_tokens)],
     [t('columns.output'), formatTokens(call.output_tokens)],
@@ -116,17 +117,24 @@ function CallsTable({
           const values = {
             when: formatUtcDateTime(row.started_at),
             model: (
-              <button
-                type="button"
-                className="cursor-pointer text-left font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
-                onClick={() => onSelect(row.id)}
-                aria-label={h('openCall', {
-                  model: row.model ?? h('details'),
-                  when: formatUtcDateTime(row.started_at) ?? '',
-                })}
-              >
-                {row.model ?? h('details')}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="cursor-pointer text-left font-medium text-accent underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+                  onClick={() => onSelect(row.id)}
+                  aria-label={h('openCall', {
+                    model: row.model ?? h('details'),
+                    when: formatUtcDateTime(row.started_at) ?? '',
+                  })}
+                >
+                  {row.model ?? h('details')}
+                </button>
+                {row.reasoning_effort != null && (
+                  <span className="block text-ink-muted">
+                    {h('reasoningEffort')}: {row.reasoning_effort}
+                  </span>
+                )}
+              </>
             ),
             provider: providerName(row.provider),
             tokens: (

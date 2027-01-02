@@ -59,6 +59,35 @@ describe('Project logs endpoint', function (): void {
             ->and(json_encode($response->json('data'), JSON_THROW_ON_ERROR))->not->toContain('Leaky agent');
     });
 
+    it('preserves valid requested reasoning metadata and excludes invalid or absent values', function (): void {
+        $project = $this->projectFor($this->companyAdmin($this->createCompany()));
+        [$key, $token] = $this->projectKey($project);
+        [$workspace, , $chat] = $this->conversation($project);
+        $expected = [];
+        $sequence = 0;
+        foreach ([
+            ['turn.started', 'reasoning_effort', 'max', 'max'],
+            ['agent.started', 'reasoning_effort', 'none', 'none'],
+            ['agent.done', 'requested_reasoning_effort', 'high', 'high'],
+            ['turn.completed', 'reasoning_effort', 'default', 'default'],
+            ['turn.failed', 'reasoning_effort', ['secret' => 'private'], null],
+            ['agent.done', 'requested_reasoning_effort', 'private-prompt', null],
+            ['turn.cancelled', 'reasoning_effort', null, null],
+            ['agent.started', 'reasoning_effort', 42, null],
+        ] as [$type, $field, $value, $effort]) {
+            insertActivityEvent($project, $workspace, $chat, $key, ++$sequence, $type, [$field => $value, 'text' => 'private']);
+            $expected[$sequence] = $effort === null ? [] : [$field => $effort];
+        }
+        insertActivityEvent($project, $workspace, $chat, $key, ++$sequence, 'agent.done', []);
+        $expected[$sequence] = [];
+        $rows = $this->withToken($token)->getJson('/api/v1/projects/'.$project->getKey().'/logs?from=2026-10-10&to=2026-10-10')
+            ->assertOk()->json('data');
+        expect($rows)->toHaveCount(count($expected));
+        foreach ($rows as $row) {
+            expect($row['data'])->toBe($expected[$row['seq']]);
+        }
+    });
+
     it('filters by chat and by either origin or actor key', function (): void {
         $project = $this->projectFor($this->companyAdmin($this->createCompany()));
         [$key, $token] = $this->projectKey($project);

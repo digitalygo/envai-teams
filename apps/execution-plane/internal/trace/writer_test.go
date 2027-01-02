@@ -91,6 +91,25 @@ func TestSanitizeDropsContentAndKeepsMetadata(t *testing.T) {
 	}
 }
 
+func TestSanitizeReasoningEfforts(t *testing.T) {
+	t.Parallel()
+	for _, effort := range []string{"default", "none", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		got := Sanitize(map[string]any{"reasoning_effort": effort, "requested_reasoning_effort": effort, "input": "private"})
+		if got["reasoning_effort"] != effort || got["requested_reasoning_effort"] != effort || len(got) != 2 {
+			t.Errorf("valid reasoning effort lost: %q, got %v", effort, got)
+		}
+	}
+	for _, effort := range []any{nil, "", "MAX", "private prompt", 42, true, map[string]any{"secret": "private"}, []any{"max"}} {
+		got := Sanitize(map[string]any{"reasoning_effort": effort, "requested_reasoning_effort": effort})
+		if len(got) != 0 {
+			t.Errorf("invalid effort exposed: %v", got)
+		}
+	}
+	if got := Sanitize(map[string]any{"usage": map[string]any{"reasoning_effort": map[string]any{"secret": "private"}}}); len(got["usage"].(map[string]any)) != 0 {
+		t.Errorf("invalid nested effort exposed: %v", got)
+	}
+}
+
 // assertNoKeys walks the value tree and fails when any excluded key exists.
 func assertNoKeys(t *testing.T, v any, excluded []string) {
 	t.Helper()

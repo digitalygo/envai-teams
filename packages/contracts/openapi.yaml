@@ -6380,6 +6380,10 @@ paths:
                             minimum: 0
                             nullable: true
                             description: Explicitly observed input tokens read from cache, already included in input_tokens.
+                          reasoning_effort:
+                            type: [string, 'null']
+                            enum: [default, none, minimal, low, medium, high, xhigh, max, null]
+                            description: Recorded per-invocation reasoning policy, not provider-confirmed reasoning. Null if unavailable or invalid; default means no explicit effort requested.
                           customer_cost:
                             type: object
                             nullable: true
@@ -10939,7 +10943,8 @@ components:
         data:
           type: object
           description: Sanitized event metadata subset limited to safe keys such as usage, cost, status, duration
-            and identifiers
+            and identifiers. When recorded, reasoning_effort and requested_reasoning_effort contain only
+            the requested policy for the event, not provider-confirmed reasoning; missing fields are not inferred.
     ProjectEventTypeFilters:
       type: object
       additionalProperties: false
