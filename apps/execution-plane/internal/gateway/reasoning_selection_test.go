@@ -57,9 +57,12 @@ func newReasoningSelectionAPI(t *testing.T) (*api, *chat.Manager, *reasoningGate
 	t.Cleanup(manager.Close)
 	return &api{mgr: manager, authDB: gwTargetResolver{}, modelCatalog: &stubModelCatalog{}}, manager, provider, checker
 }
-func exactReasoningRequest(a *api, body, key string) *httptest.ResponseRecorder {
+func exactReasoningRequest(a *api, body, key string, extensions ...string) *httptest.ResponseRecorder {
 	request := v3TestRequest(http.MethodPost, "/api/v1/atp/v3/chats/cht_1/messages-with-model", strings.NewReader(body))
 	request = request.WithContext(auth.WithIdentity(context.Background(), auth.Identity{ProjectID: "prj_test", KeyID: "key_test"}))
+	if len(extensions) > 0 {
+		request.Header.Set("X-Envai-Extensions", strings.Join(extensions, ","))
+	}
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}

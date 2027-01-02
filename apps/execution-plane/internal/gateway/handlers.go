@@ -365,10 +365,11 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	if req.ClientTurnContext != nil {
-		if !requireModel || !req.ModelSet || r.Header.Get("Idempotency-Key") == "" || a.messageInputs == nil || a.mgr == nil || !a.mgr.ContextImportAvailable() || !a.clientToolSignerConfigured || nativeTasks || anonymize || len(dictionary) > 0 || len(req.Attachments) > 0 || len(req.ToolPIIFields) > 0 || req.ContextSummary && len(req.ClientTurnContext.Tools) > 0 {
+		if !requireModel || !req.ModelSet || r.Header.Get("Idempotency-Key") == "" || a.messageInputs == nil || a.mgr == nil || !a.mgr.ContextImportAvailable() || !a.clientToolSignerConfigured || anonymize || len(dictionary) > 0 || len(req.Attachments) > 0 || len(req.ToolPIIFields) > 0 || req.ContextSummary && len(req.ClientTurnContext.Tools) > 0 {
 			writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "client turn context requires signed exact-model plain message admission")
 			return
 		}
+		nativeTasks = false
 		r = r.WithContext(orchestrator.WithClientTurnContext(r.Context(), req.ClientTurnContext))
 	}
 	if req.ClientTurnContext != nil || a.mgr != nil && a.mgr.ContextImportAvailable() {

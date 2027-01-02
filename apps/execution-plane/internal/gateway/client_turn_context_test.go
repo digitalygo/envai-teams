@@ -38,6 +38,9 @@ func TestATPClientTurnContextAdmission(t *testing.T) {
 	prepares := 0
 	a.messageInputs = attachmentPrepareFunc(func(_ context.Context, r attachments.Request) (attachments.Prepared, error) {
 		prepares++
+		if r.NativeTasks {
+			t.Fatal("native-tasks-v1 negotiation must not enable execution mode for client-only profile")
+		}
 		return attachments.Prepared{Model: "vendor/model", ClientTurnContextDigest: r.ClientTurnContextDigest, TurnID: "cmpl_accepted", Accepted: true}, nil
 	})
 	body := `{"message":"go","model":"vendor/model","client_turn_context":` + raw + `}`
@@ -58,7 +61,10 @@ func TestATPClientTurnContextAdmission(t *testing.T) {
 	if prepares != 0 || checker.callCount() != 0 {
 		t.Fatal("invalid context reached durable preparation")
 	}
-	rec := exactReasoningRequest(a, body, "key")
+	rec := exactReasoningRequest(a, body, "key", "native-tasks-v1")
+	if rec.Header().Get("X-Envai-Extensions") != "native-tasks-v1" {
+		t.Fatal("Pi negotiated extension was not acknowledged")
+	}
 	var ack map[string]any
 	if rec.Code != 202 || json.Unmarshal(rec.Body.Bytes(), &ack) != nil || ack["client_turn_context_digest"] != v.Digest() || prepares != 1 || checker.callCount() != 0 {
 		t.Fatalf("wrong replay %d %s prepares=%d", rec.Code, rec.Body.String(), prepares)

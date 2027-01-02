@@ -12874,7 +12874,7 @@ components:
           description: Required on the first exact-model turn consuming an imported context receipt, with Idempotency-Key. Omitted on subsequent turns except matching accepted replay. Never combined with context_summary or anonymization/attachments.
         client_turn_context:
           $ref: '#/components/schemas/ClientTurnContext'
-          description: Exact-model ATP v3 messages-with-model only, for a standalone opt-in client_turn_context_v1 agent. Requires Idempotency-Key and capability. Never combined with attachments, PII, native tasks, or external server inference; context_summary requires empty tools.
+          description: Exact-model ATP v3 messages-with-model only, for a standalone opt-in client_turn_context_v1 agent. Requires Idempotency-Key and capability. Never combined with attachments, PII, native task execution, or external server inference; native-tasks-v1 transport negotiation is acknowledged without enabling native task execution; context_summary requires empty tools.
         context_summary:
           type: boolean
           const: true

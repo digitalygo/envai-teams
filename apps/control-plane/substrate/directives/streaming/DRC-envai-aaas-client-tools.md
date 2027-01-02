@@ -327,7 +327,8 @@ Permission, chat and turn binding remain enforced by the existing signed
 foreground tool broker. Different chats can execute concurrently using the
 same generic agent and different turn envelopes; the one-active-turn lock
 remains per chat. The envelope is not a grant of server permissions; it
-cannot be combined with anonymization, attachments, native tasks or local
-inference relay. Client-owned chat history import and fresh standalone
+cannot be combined with anonymization, attachments, native task execution or local
+inference relay. Negotiated native-tasks-v1 response projection remains compatible
+with native Pi clients, without enabling native task execution for this profile. Client-owned chat history import and fresh standalone
 summary remain available; summaries declare no tools. The client controls
 compaction and branching, and may create new chats without mutating the team.
