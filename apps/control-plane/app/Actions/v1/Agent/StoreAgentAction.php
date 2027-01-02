@@ -7,6 +7,7 @@ namespace App\Actions\v1\Agent;
 use App\Http\Requests\v1\Agent\StoreAgentRequest;
 use App\Http\Resources\v1\Agent\AgentResource;
 use App\Models\AgentDefinition;
+use App\Rules\ClientTurnContextProfile;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
@@ -18,7 +19,7 @@ final class StoreAgentAction
 
     public function handle(Collection $data, ProjectContext $context): AgentDefinition
     {
-        $agent = new AgentDefinition($data->only([
+        $agent = new AgentDefinition(ClientTurnContextProfile::validate($data->only([
             'name',
             'description',
             'system_prompt',
@@ -30,7 +31,7 @@ final class StoreAgentAction
             'can_write_knowledge',
             'can_write_skills',
             'config',
-        ])->all());
+        ])->all()));
         $agent->forceFill([
             'project_id' => $context->projectId(),
             'created_by_user_id' => $context->actorUserId(),

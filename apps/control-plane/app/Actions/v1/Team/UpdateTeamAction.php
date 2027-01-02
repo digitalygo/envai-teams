@@ -8,6 +8,7 @@ use App\Http\Requests\v1\Team\UpdateTeamRequest;
 use App\Http\Resources\v1\Team\TeamResource;
 use App\Models\AgentDefinition;
 use App\Models\Team;
+use App\Rules\ClientTurnContextProfile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -72,8 +73,12 @@ final class UpdateTeamAction
             ]);
         }
 
+        if (ClientTurnContextProfile::present($orchestrator->config) && $memberIds !== []) {
+            throw ValidationException::withMessages(['members' => 'A client turn context team must have no members.']);
+        }
+
         foreach (array_values($memberIds) as $index => $memberId) {
-            if (! $agents->has($memberId)) {
+            if (! $agents->has($memberId) || ClientTurnContextProfile::present($agents->get($memberId)->config)) {
                 throw ValidationException::withMessages([
                     "members.{$index}.agent_definition_id" => ['The selected agent definition is invalid.'],
                 ]);

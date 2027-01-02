@@ -6,6 +6,7 @@ namespace App\Http\Requests\v1\Agent;
 
 use App\Models\AgentDefinition;
 use App\Rules\AvailableCatalogModel;
+use App\Rules\ClientTurnContextProfile;
 use App\Rules\ForbiddenConfigKey;
 use App\Services\Tenancy\ProjectContext;
 use Illuminate\Foundation\Http\FormRequest;
@@ -29,7 +30,7 @@ final class StoreAgentRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:255', Rule::unique('agent_definitions', 'name')->where('project_id', $projectId)],
             'description' => ['nullable', 'string', 'max:65535'],
-            'system_prompt' => ['required', 'string'],
+            'system_prompt' => ClientTurnContextProfile::present($this->input('config')) ? ['present', 'nullable', 'string'] : ['required', 'string'],
             'model' => ['nullable', 'string', 'max:255', new AvailableCatalogModel],
             'mode' => ['required', Rule::in(['primary', 'subagent'])],
             'tools_enabled' => ['sometimes', 'array'],

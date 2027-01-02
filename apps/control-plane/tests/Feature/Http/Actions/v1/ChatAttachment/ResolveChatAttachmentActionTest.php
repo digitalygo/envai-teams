@@ -759,3 +759,31 @@ it('binds a protected context digest to durable admission idempotency', function
     $this->postJson($url, $omitted)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
     $this->postJson($url, [...$body, 'anonymize' => false])->assertUnprocessable();
 });
+
+it('binds client turn context digest into plain preparation and accepted replay', function (): void {
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $replay = '/api/v1/internal/chat-attachments/replay';
+    $body = [...resolveAttachmentBody($this, [], 'client-turn-context'), 'model' => 'vendor/default', 'client_turn_context_digest' => str_repeat('a', 64)];
+    $first = $this->withToken('attachment-service')->postJson($resolve, $body)->assertOk()->assertJsonPath('data.client_turn_context_digest', str_repeat('a', 64));
+    $id = $first->json('data.input_id');
+    $hashPayload = [$body['message'], [], ['model' => 'vendor/default'], ['client_turn_context_digest' => str_repeat('a', 64)]];
+    expect(DB::table('chat_message_inputs')->where('id', $id)->value('payload_hash'))->toBe(hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, $body)->assertOk()->assertJsonPath('data.input_id', $id);
+    $this->postJson($replay, $body)->assertNotFound();
+    acceptMessageInput($id);
+    $this->postJson($replay, $body)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.client_turn_context_digest', str_repeat('a', 64));
+    $changed = [...$body, 'client_turn_context_digest' => str_repeat('b', 64)];
+    $absent = $body;
+    unset($absent['client_turn_context_digest']);
+    foreach ([$resolve, $replay] as $url) {
+        $this->postJson($url, $changed)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+        $this->postJson($url, $absent)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(1);
+});
+
+it('rejects invalid client turn context preparation policies', function (array $additional): void {
+    $body = [...resolveAttachmentBody($this, [], 'invalid-client-turn-context'), 'model' => 'vendor/default', 'client_turn_context_digest' => str_repeat('a', 64), ...$additional];
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertUnprocessable();
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+})->with([[['native_tasks' => true]], [['anonymize' => true]], [['client_turn_context_digest' => 'bad']]]);

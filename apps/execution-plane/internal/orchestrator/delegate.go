@@ -128,6 +128,15 @@ func (rt *Runtime) executeParentTools(st *turnState, calls []ToolCall, offered .
 			results[i] = toolResult{content: StructuredToolError("authorization_revoked", "project key is no longer active"), isError: true}
 			continue
 		}
+		if st.req.ClientTurnContext != nil {
+			if def, ok := st.parentClientToolByName[tc.Name]; ok {
+				results[i] = rt.executeParentClientTool(st, tc, def)
+				st.lifecycle.addRootToolCall()
+			} else {
+				results[i] = toolResult{content: StructuredToolError("permission_denied", "tool is not declared for this turn"), isError: true}
+			}
+			continue
+		}
 		switch tc.Name {
 		case "delegate_task":
 			a, err := parseDelegateArgs(tc.Arguments)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/clienttools"
+	"github.com/digitalygo/envai-teams/apps/execution-plane/internal/orchestrator"
 	"io"
 	"strings"
 	"unicode/utf8"
@@ -25,16 +26,17 @@ var errInvalidAnonymize = errors.New("invalid anonymize")
 var errInvalidDictionary = errors.New("invalid dictionary")
 
 type messageRequest struct {
-	Message         string
-	Attachments     []string
-	StrictModel     bool
-	Model           string
-	ModelSet        bool
-	ReasoningEffort string
-	ContextSummary  bool
-	ContextDigest   string
-	MaxOutputTokens int
-	ToolPIIFields   map[string]clienttools.PIISelection
+	Message           string
+	Attachments       []string
+	StrictModel       bool
+	Model             string
+	ModelSet          bool
+	ReasoningEffort   string
+	ContextSummary    bool
+	ContextDigest     string
+	MaxOutputTokens   int
+	ToolPIIFields     map[string]clienttools.PIISelection
+	ClientTurnContext *orchestrator.ClientTurnContext
 }
 
 type rawMessageRequest struct {
@@ -49,20 +51,21 @@ type rawMessageRequest struct {
 }
 
 type v3MessageRequest struct {
-	Message          string
-	Attachments      []string
-	StrictModel      bool
-	Model            string
-	ModelSet         bool
-	ReasoningEffort  string
-	ContextSummary   bool
-	ContextDigest    string
-	MaxOutputTokens  int
-	Anonymize        bool
-	Dictionary       map[string]string
-	ProtectedContext *chat.ProtectedContext
-	ResumeAfterSeq   *int64
-	ToolPIIFields    map[string]clienttools.PIISelection
+	Message           string
+	Attachments       []string
+	StrictModel       bool
+	Model             string
+	ModelSet          bool
+	ReasoningEffort   string
+	ContextSummary    bool
+	ContextDigest     string
+	MaxOutputTokens   int
+	Anonymize         bool
+	Dictionary        map[string]string
+	ProtectedContext  *chat.ProtectedContext
+	ResumeAfterSeq    *int64
+	ToolPIIFields     map[string]clienttools.PIISelection
+	ClientTurnContext *orchestrator.ClientTurnContext
 }
 
 func decodeMessageRequest(body io.Reader) (messageRequest, error) {
@@ -166,6 +169,12 @@ func decodeV3MessageRequest(raw []byte) (v3MessageRequest, error) {
 		}
 		result.Dictionary = mapping
 	}
+	if field, exists := fields["client_turn_context"]; exists {
+		result.ClientTurnContext, err = orchestrator.DecodeClientTurnContext(field)
+		if err != nil {
+			return result, err
+		}
+	}
 	if field, exists := fields["tool_pii_fields"]; exists {
 		result.ToolPIIFields, err = clienttools.DecodePIISelections(field)
 		if err != nil || !result.Anonymize {
@@ -218,6 +227,13 @@ func rejectDuplicatePrivacyFields(raw []byte) error {
 		var value json.RawMessage
 		if err = decoder.Decode(&value); err != nil {
 			return nil
+		}
+		if strings.EqualFold(key, "client_turn_context") {
+			if _, exists := seen[key]; exists || key != "client_turn_context" {
+				return orchestrator.ErrClientTurnContext
+			}
+			seen[key] = struct{}{}
+			continue
 		}
 		if strings.EqualFold(key, "reasoning_effort") && key != "reasoning_effort" {
 			return errInvalidReasoningEffort

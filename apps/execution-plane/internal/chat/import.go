@@ -351,8 +351,19 @@ func (c *Chat) ValidateClientContextSummary(ctx context.Context, model, message 
 	if team.ID != c.teamID {
 		return ErrContextImportPolicy
 	}
-	if err = c.manager.rt.ValidateContextSummary(ctx, team, model, []orchestrator.Message{{Role: "user", Content: message}}, maxOutput); err != nil {
+	if err = c.manager.rt.ValidateContextSummary(ctx, team, model, []orchestrator.Message{{Role: "user", Content: message}}, maxOutput, orchestrator.ClientTurnContextFromContext(ctx)); err != nil {
 		return ErrContextImportPolicy
 	}
 	return nil
+}
+
+func (c *Chat) ValidateClientTurnContext(ctx context.Context, value *orchestrator.ClientTurnContext) error {
+	team, err := c.manager.resolver.ResolveTeam(ctx, c.projectID, c.workspaceID, c.chatID)
+	if err != nil {
+		return err
+	}
+	if team.ID != c.teamID {
+		return orchestrator.ErrClientTurnContext
+	}
+	return orchestrator.ValidateClientTurnContext(team, value)
 }

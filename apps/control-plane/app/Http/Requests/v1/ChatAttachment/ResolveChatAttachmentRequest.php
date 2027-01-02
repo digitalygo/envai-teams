@@ -31,6 +31,7 @@ final class ResolveChatAttachmentRequest extends FormRequest
             'strict_model' => $ocr ? ['missing'] : ['sometimes', 'boolean'],
             'model' => $content ? $messageField : ['sometimes', 'string', 'min:1', 'regex:/^\S(?:.*\S)?$/D'],
             'reasoning_effort' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'in:default,none,minimal,low,medium,high,xhigh,max'],
+            'client_turn_context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'tool_pii_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
             'protected_context_digest' => $content ? ['missing'] : ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],

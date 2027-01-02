@@ -543,3 +543,36 @@ describe('Store Agent endpoint', function (): void {
             ->assertJsonPath('error.type', 'unauthenticated');
     });
 });
+
+it('creates an empty client-managed agent only with the explicit safe profile', function (): void {
+    $project = Project::factory()->create();
+    $token = projectToken($project);
+    $permissions = array_fill_keys(['read', 'list', 'stat', 'write', 'write_skills', 'delete_file', 'execute', 'calculator', 'websearch', 'webfetch', 'unit_converter', 'generate_image', 'register_artifact', 'cron', 'set_chat_title'], false);
+    $profile = [
+        'name' => 'Client managed',
+        'system_prompt' => '',
+        'model' => null,
+        'mode' => 'primary',
+        'permissions' => $permissions,
+        'config' => ['client_turn_context_v1' => true],
+    ];
+    $agent = $this->withToken($token)->postJson('/api/v1/agents', $profile)->assertCreated()->assertJsonPath('data.system_prompt', '')->assertJsonPath('data.config.client_turn_context_v1', true);
+    expect(AgentDefinition::query()->findOrFail($agent->json('data.id'))->system_prompt)->toBe('');
+    $invalid = [
+        ['system_prompt' => 'stored prompt'],
+        ['permissions' => [...$permissions, 'read' => true]],
+        ['external_tools_enabled' => [['name' => 'registered']]],
+        ['tools_enabled' => [['name' => 'execute']]],
+        ['config' => ['client_turn_context_v1' => true, 'reasoning_effort' => 'high']],
+        ['config' => []],
+        ['mode' => 'subagent'],
+    ];
+    foreach ($invalid as $changes) {
+        $this->postJson('/api/v1/agents', [...$profile, ...$changes, 'name' => 'Invalid'])->assertUnprocessable();
+    }
+    $url = '/api/v1/agents/'.$agent->json('data.id');
+    $this->putJson($url, ['system_prompt' => 'override'])->assertUnprocessable();
+    $this->putJson($url, ['config' => []])->assertUnprocessable();
+    $this->putJson($url, ['description' => 'Renamed description'])->assertOk()->assertJsonPath('data.system_prompt', '');
+    expect(AgentDefinition::query()->where('project_id', $project->getKey())->count())->toBe(1);
+});

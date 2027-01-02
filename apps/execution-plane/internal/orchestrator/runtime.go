@@ -120,6 +120,7 @@ type CompletionRequest struct {
 	Anonymize          bool
 	PrivacyTurn        *pii.Turn
 	ToolPIIFields      map[string]clienttools.PIISelection
+	ClientTurnContext  *ClientTurnContext
 	PreflightError     error
 	DictionaryRevision int64
 	PrepareTurn        func(context.Context, *CompletionRequest) error
@@ -595,6 +596,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, &codedError{code: "team_resolution_failed", err: err})
 	}
 	st.team = team
+	if err := ValidateClientTurnContext(team, st.req.ClientTurnContext); err != nil || st.req.ClientTurnContext != nil && (!st.req.ExactModel || st.req.Anonymize || len(st.req.Attachments) > 0 || st.req.ClientInference != nil || st.req.LocalOperation != nil || st.req.LocalDelegation != nil || st.clientTools == nil || hasAttachmentContext(st.req.Messages)) {
+		return rt.finish(st, &codedError{code: "invalid_client_turn_context", err: ErrClientTurnContext})
+	}
 	if st.req.ContextSummary && (!st.req.ExactModel || st.req.LocalOperation != nil || st.req.LocalDelegation != nil || st.req.ClientInference != nil || st.req.Anonymize || len(st.req.Attachments) > 0) {
 		return rt.finish(st, &codedError{code: "context_import_policy", err: errors.New("invalid client summary policy")})
 	}
@@ -668,11 +672,11 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	st.model = model
 	st.compaction = rt.compactionConfig().forChat(team.ChatCompactionThreshold)
 	if st.req.ContextSummary {
-		if err := rt.ValidateContextSummary(st.ctx, team, model, st.req.Messages, st.req.MaxOutputTokens); err != nil || !st.req.ExactModel || st.req.Anonymize || len(st.req.Attachments) > 0 {
+		if err := rt.ValidateContextSummary(st.ctx, team, model, st.req.Messages, st.req.MaxOutputTokens, st.req.ClientTurnContext); err != nil || !st.req.ExactModel || st.req.Anonymize || len(st.req.Attachments) > 0 {
 			return rt.finish(st, &codedError{code: "context_import_policy", err: errors.New("invalid client summary policy")})
 		}
 	}
-	if st.isPlanTurn() || st.req.ContextSummary {
+	if st.isPlanTurn() || st.req.ContextSummary || st.req.ClientTurnContext != nil {
 		st.compaction = CompactionConfig{}
 	} else if st.compaction.Enabled() {
 		window, err := rt.attachmentWindow(st.ctx, model)
@@ -685,7 +689,9 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 		return rt.finish(st, errTurnCancelled)
 	}
 	st.perms = rootPermissions(team.Orchestrator)
-	st.addWikiLookup()
+	if st.req.ClientTurnContext == nil {
+		st.addWikiLookup()
+	}
 	st.history = cloneMessages(st.req.Messages)
 	// The compaction estimate starts from the previous turn's provider-
 	// reported prompt tokens; the first provider call of this turn replaces
@@ -696,8 +702,10 @@ func (rt *Runtime) executeTurn(st *turnState) (Completion, error) {
 	if err := st.reauthorizeAdmission(); err != nil {
 		return rt.finish(st, &codedError{code: "authorization_revoked", err: err})
 	}
-	if err := rt.loadProjectSkills(st); err != nil {
-		return rt.finish(st, &codedError{code: "project_skills_resolution_failed", err: err})
+	if st.req.ClientTurnContext == nil {
+		if err := rt.loadProjectSkills(st); err != nil {
+			return rt.finish(st, &codedError{code: "project_skills_resolution_failed", err: err})
+		}
 	}
 	if err := rt.loadTurnClientTools(st); err != nil {
 		return rt.finish(st, &codedError{code: "client_tools_resolution_failed", err: err})
@@ -883,6 +891,15 @@ func outcomeForTurnError(turnErr error) turnOutcome {
 // resolves the orchestrator's visible client tools from its
 // external_tools_enabled names.
 func (rt *Runtime) loadTurnClientTools(st *turnState) error {
+	if st.req.ClientTurnContext != nil {
+		st.parentClientTools = st.req.ClientTurnContext.definitions()
+		st.clientDefs = st.parentClientTools
+		st.parentClientToolByName = make(map[string]clienttools.Definition, len(st.parentClientTools))
+		for _, def := range st.parentClientTools {
+			st.parentClientToolByName[def.Name] = def
+		}
+		return nil
+	}
 	defs, err := rt.loadClientTools(st.ctx, st.req.ProjectID)
 	if err != nil {
 		return err

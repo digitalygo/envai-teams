@@ -417,6 +417,9 @@ func (rt *Runtime) executeParentLoop(st *turnState) error {
 }
 
 func (rt *Runtime) buildParentMessages(st *turnState) []Message {
+	if st.req.ClientTurnContext != nil {
+		return append([]Message{{Role: "system", Content: st.req.ClientTurnContext.SystemPrompt}}, cloneMessages(st.history)...)
+	}
 	systemPrompt := OrchestratorPrompt(st.team.Orchestrator, invocableDescriptions(st.team))
 	if name := st.wikiLookupName(); name != "" {
 		if protectedWikiReads(st.team.Orchestrator) {

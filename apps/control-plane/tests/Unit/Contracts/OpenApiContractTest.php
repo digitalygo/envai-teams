@@ -454,7 +454,7 @@ describe('OpenAPI contract', function (): void {
 
             expect($resolve['properties']['content']['oneOf'][3]['$ref'])->toBe('#/components/schemas/InternalAttachmentOcrPollRequest')
                 ->and($resolve['if']['properties']['content']['properties']['purpose']['const'])->toBe('ocr_text')
-                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids'], ['reasoning_effort'], ['context_digest'], ['context_summary'], ['protected_context_digest'], ['tool_pii_digest'], ['max_output_tokens'], ['replay_only']])
+                ->and(array_column($resolve['oneOf'][1]['not']['anyOf'], 'required'))->toBe([['message'], ['idempotency_key'], ['attachment_ids'], ['reasoning_effort'], ['context_digest'], ['context_summary'], ['protected_context_digest'], ['tool_pii_digest'], ['client_turn_context_digest'], ['max_output_tokens'], ['replay_only']])
                 ->and(array_column($resolve['then']['not']['anyOf'], 'required'))->toBe([
                     ['anonymize'], ['dictionary'], ['model'], ['native_tasks'], ['strict_model'], ['user_id'],
                 ])

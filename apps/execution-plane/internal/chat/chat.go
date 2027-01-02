@@ -347,6 +347,14 @@ func (c *Chat) startUserTurnOptions(ctx context.Context, message string, prepare
 	if strings.TrimSpace(message) == "" {
 		return ErrInvalidMessage
 	}
+	if value := orchestrator.ClientTurnContextFromContext(ctx); value != nil {
+		if prepared == nil || prepared.ClientTurnContextDigest != value.Digest() || options.requestedModel == "" || options.anonymize || len(prepared.Manifest) != 0 {
+			return orchestrator.ErrClientTurnContext
+		}
+		if err := c.ValidateClientTurnContext(ctx, value); err != nil {
+			return err
+		}
+	}
 	options.prepared = prepared
 	if prepared != nil {
 		options.contextDigest = prepared.ContextDigest
@@ -824,27 +832,28 @@ func (c *Chat) startAcceptedTurn(ctx context.Context, message string, options tu
 		snap = c.snapshotContextLocked()
 	}
 	req := orchestrator.CompletionRequest{
-		ProtocolVersion: 3,
-		PrepareTerminal: c.prepareTerminal,
-		Claim:           claim,
-		ProjectID:       c.projectID,
-		APIKeyID:        identity.KeyID,
-		WorkspaceID:     c.workspaceID,
-		ChatID:          c.chatID,
-		TeamID:          c.teamID,
-		TurnSource:      options.source,
-		CompletionID:    turnID,
-		InstanceID:      turnInstanceID,
-		RequestedModel:  model,
-		ReasoningEffort: options.reasoningEffort,
-		ContextDigest:   options.contextDigest,
-		ContextSummary:  options.contextSummary,
-		ToolPIIFields:   orchestrator.ToolPIIFieldsFromContext(ctx),
-		MaxOutputTokens: options.maxOutputTokens,
-		ExactModel:      exactModel,
-		StrictModel:     options.strictModel,
-		Filesystem:      c.fs,
-		Messages:        cloneMessages(c.history),
+		ProtocolVersion:   3,
+		PrepareTerminal:   c.prepareTerminal,
+		Claim:             claim,
+		ProjectID:         c.projectID,
+		APIKeyID:          identity.KeyID,
+		WorkspaceID:       c.workspaceID,
+		ChatID:            c.chatID,
+		TeamID:            c.teamID,
+		TurnSource:        options.source,
+		CompletionID:      turnID,
+		InstanceID:        turnInstanceID,
+		RequestedModel:    model,
+		ReasoningEffort:   options.reasoningEffort,
+		ContextDigest:     options.contextDigest,
+		ContextSummary:    options.contextSummary,
+		ToolPIIFields:     orchestrator.ToolPIIFieldsFromContext(ctx),
+		ClientTurnContext: orchestrator.ClientTurnContextFromContext(ctx),
+		MaxOutputTokens:   options.maxOutputTokens,
+		ExactModel:        exactModel,
+		StrictModel:       options.strictModel,
+		Filesystem:        c.fs,
+		Messages:          cloneMessages(c.history),
 		HistoryAppend: func(messages []orchestrator.Message) {
 			c.appendRuntimeHistory(turnID, messages)
 		},

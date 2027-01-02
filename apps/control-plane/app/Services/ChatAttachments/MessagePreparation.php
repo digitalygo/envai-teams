@@ -117,17 +117,21 @@ final class MessagePreparation
         if (array_key_exists('protected_context_digest', $data) && (! $anonymize || array_key_exists('context_digest', $data) || array_key_exists('context_summary', $data) || ! is_string($protectedContextDigest) || preg_match('/^[a-f0-9]{64}$/D', $protectedContextDigest) !== 1)) {
             throw new WikiException('invalid_protected_context', 422);
         }
-        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $toolPIIDigest);
+        $clientTurnContextDigest = $data['client_turn_context_digest'] ?? null;
+        if ($clientTurnContextDigest !== null && ($anonymize || $nativeTasks || ! $modelPresent || $ids !== [] || ! is_string($clientTurnContextDigest) || preg_match('/^[a-f0-9]{64}$/D', $clientTurnContextDigest) !== 1)) {
+            throw new WikiException('invalid_client_turn_context', 422);
+        }
+        $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $toolPIIDigest, $clientTurnContextDigest);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();
         if ($replayOnly) {
             if ($existing === null) {
                 throw new WikiException('reasoning_replay_not_accepted', 404);
             }
 
-            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, replayOnly: true);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest, replayOnly: true);
         }
         if ($existing !== null) {
-            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+            return $this->replay($existing, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest);
         }
 
         $manifest = [];
@@ -376,11 +380,11 @@ final class MessagePreparation
             return $id;
         });
         if (is_object($inputId)) {
-            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+            return $this->replay($inputId, $hash, $projectId, $strictModel, $nativeTasks, $model, $anonymize, $directSupported, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest);
         }
         app(AcceptedInputStore::class)->snapshot($inputId);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $inputId)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest);
     }
 
     private function sealPayload(string $projectId, string $workspaceId, string $chatId, string $inputId, string $message, string $input): string
@@ -413,7 +417,7 @@ final class MessagePreparation
         return [$payload['message'], $payload['prepared_input']];
     }
 
-    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, bool $directSupported, ?string $reasoningEffort, ?string $contextDigest, ?int $maxOutputTokens, bool $contextSummary, ?string $protectedContextDigest = null, bool $replayOnly = false): array
+    private function replay(object $row, string $hash, string $projectId, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, bool $directSupported, ?string $reasoningEffort, ?string $contextDigest, ?int $maxOutputTokens, bool $contextSummary, ?string $protectedContextDigest = null, ?string $clientTurnContextDigest = null, bool $replayOnly = false): array
     {
         $this->assertExistingProject($row, $projectId);
         if ($replayOnly) {
@@ -458,11 +462,11 @@ final class MessagePreparation
         }
         if ($replayOnly) {
             // Admission probes must never create or repair snapshots.
-            return $this->result($row, $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+            return $this->result($row, $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest);
         }
         app(AcceptedInputStore::class)->snapshot((string) $row->id);
 
-        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest);
+        return $this->result(DB::table('chat_message_inputs')->where('id', $row->id)->firstOrFail(), $hash, $strictModel, $nativeTasks, $model, $anonymize, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $clientTurnContextDigest);
     }
 
     private function replayManifest(object $row): array
@@ -648,6 +652,7 @@ final class MessagePreparation
         bool $contextSummary,
         ?string $protectedContextDigest = null,
         ?string $toolPIIDigest = null,
+        ?string $clientTurnContextDigest = null,
     ): string {
         if (! $anonymize) {
             $payload = [$message, $ids];
@@ -671,6 +676,10 @@ final class MessagePreparation
             }
             if ($contextSummary) {
                 $payload[] = ['context_summary' => true];
+            }
+
+            if ($clientTurnContextDigest !== null) {
+                $payload[] = ['client_turn_context_digest' => $clientTurnContextDigest];
             }
 
             return hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
@@ -729,7 +738,7 @@ final class MessagePreparation
         }
     }
 
-    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, ?string $reasoningEffort = null, ?string $contextDigest = null, ?int $maxOutputTokens = null, bool $contextSummary = false, ?string $protectedContextDigest = null): array
+    private function result(object $row, string $hash, bool $strictModel, bool $nativeTasks, ?string $model, bool $anonymize, ?string $reasoningEffort = null, ?string $contextDigest = null, ?int $maxOutputTokens = null, bool $contextSummary = false, ?string $protectedContextDigest = null, ?string $clientTurnContextDigest = null): array
     {
         if (! hash_equals($row->payload_hash, $hash)) {
             throw new WikiException('idempotency_conflict');
@@ -773,6 +782,6 @@ final class MessagePreparation
             }
         }
 
-        return ['anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'reasoning_effort' => $reasoningEffort, ...($contextDigest !== null ? ['context_digest' => $contextDigest] : []), ...($protectedContextDigest !== null ? ['protected_context_digest' => $protectedContextDigest] : []), ...($maxOutputTokens !== null ? ['max_output_tokens' => $maxOutputTokens] : []), ...($contextSummary ? ['context_summary' => true] : []), 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $messageValue, 'prepared_input' => $inputValue, 'manifest' => $manifest, 'accepted' => $row->accepted_at !== null];
+        return [...($clientTurnContextDigest !== null ? ['client_turn_context_digest' => $clientTurnContextDigest] : []), 'anonymize' => $anonymize, 'native_tasks' => $nativeTasks, 'strict_model' => $strictModel, 'model' => $model, 'reasoning_effort' => $reasoningEffort, ...($contextDigest !== null ? ['context_digest' => $contextDigest] : []), ...($protectedContextDigest !== null ? ['protected_context_digest' => $protectedContextDigest] : []), ...($maxOutputTokens !== null ? ['max_output_tokens' => $maxOutputTokens] : []), ...($contextSummary ? ['context_summary' => true] : []), 'project_id' => $row->project_id, 'api_key_id' => $row->api_key_id, 'input_id' => $row->id, 'turn_id' => $row->turn_id, 'message' => $messageValue, 'prepared_input' => $inputValue, 'manifest' => $manifest, 'accepted' => $row->accepted_at !== null];
     }
 }

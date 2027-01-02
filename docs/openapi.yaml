@@ -633,13 +633,16 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq or nonempty tool_pii_fields. Reuse on deliberate retry to recover the exact accepted turn. Explicit turn policy is bound to the durable fingerprint.
+        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq, or nonempty tool_pii_fields. Reuse on deliberate retry to recover the exact accepted turn. Explicit turn policy is bound to the durable fingerprint.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ChatMessageRequest'
+              allOf:
+              - $ref: '#/components/schemas/ChatMessageRequest'
+              - not:
+                  required: [client_turn_context]
       responses:
         '202':
           description: Message accepted, turn started
@@ -847,7 +850,7 @@ paths:
           minLength: 1
           maxLength: 255
           pattern: ^[!-~]+$
-        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq or nonempty tool_pii_fields; reuse on deliberate retry to recover the exact accepted turn.
+        description: Required with attachment_ids, context_digest, context_summary, protected_context, resume_after_seq, client_turn_context, or nonempty tool_pii_fields; reuse on deliberate retry to recover the exact accepted turn.
       requestBody:
         required: true
         content:
@@ -11134,6 +11137,7 @@ components:
           - required: [context_summary]
           - required: [protected_context_digest]
           - required: [tool_pii_digest]
+          - required: [client_turn_context_digest]
           - required: [max_output_tokens]
           - required: [replay_only]
       dependentRequired:
@@ -11219,6 +11223,10 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Explicit immutable imported-history receipt, exact model required; bound into the preparation fingerprint.
+        client_turn_context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Internal JCS SHA-256 digest of the immutable client turn context, exact plain model request only; never includes prompt or tool schemas in this internal request.
         tool_pii_digest:
           type: string
           pattern: ^[a-f0-9]{64}$
@@ -11475,6 +11483,10 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Present only with the explicit prepared imported-context receipt.
+        client_turn_context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Present only with the exact admitted client turn context digest.
         context_summary:
           type: boolean
           const: true
@@ -12720,6 +12732,46 @@ components:
             maxLength: 512
             pattern: "^/(?:[^/~]|~[01])+(?:/(?:[^/~]|~[01])+)*$"
       description: Select declared optional fields for the current turn only; required cannot be disabled.
+    ClientTurnTool:
+      type: object
+      additionalProperties: false
+      required: [name, description, parameters]
+      properties:
+        name:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,64}$
+          description: Unique within this turn; reserved native tool names prohibited.
+        description:
+          type: string
+          maxLength: 16384
+        parameters:
+          type: object
+          required: [type]
+          properties:
+            type:
+              const: object
+          additionalProperties: true
+          description: JSON Schema object, at most 128 KiB UTF-8 encoded.
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 120
+    ClientTurnContext:
+      type: object
+      additionalProperties: false
+      required: [system_prompt, tools]
+      description: Immutable exact prompt and client tool declarations for one turn and its continuations; at most 768 KiB encoded and 512 KiB prompt.
+      properties:
+        system_prompt:
+          type: string
+          maxLength: 524288
+          description: Complete client-composed system prompt, not stored as agent configuration.
+        tools:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/ClientTurnTool'
     ChatMessageRequest:
       type: object
       description: User text and IDs of ready native original attachments from this chat, scoped by project. Requires
@@ -12734,6 +12786,7 @@ components:
         context_digest: [model]
         context_summary: [model]
         max_output_tokens: [model]
+        client_turn_context: [model]
       allOf:
       - if:
           anyOf:
@@ -12774,6 +12827,21 @@ components:
           properties:
             anonymize:
               const: true
+      - if:
+          required: [client_turn_context]
+        then:
+          properties:
+            attachment_ids:
+              maxItems: 0
+            anonymize:
+              const: false
+            dictionary:
+              maxProperties: 0
+          not:
+            anyOf:
+            - required: [protected_context]
+            - required: [resume_after_seq]
+            - required: [tool_pii_fields]
       required:
       - message
       properties:
@@ -12804,6 +12872,9 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Required on the first exact-model turn consuming an imported context receipt, with Idempotency-Key. Omitted on subsequent turns except matching accepted replay. Never combined with context_summary or anonymization/attachments.
+        client_turn_context:
+          $ref: '#/components/schemas/ClientTurnContext'
+          description: Exact-model ATP v3 messages-with-model only, for a standalone opt-in client_turn_context_v1 agent. Requires Idempotency-Key and capability. Never combined with attachments, PII, native tasks, or external server inference; context_summary requires empty tools.
         context_summary:
           type: boolean
           const: true
@@ -12882,6 +12953,10 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
           description: Echo of explicitly admitted imported context receipt, including matching replay.
+        client_turn_context_digest:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Echo of canonical client turn context SHA-256 digest, including matching replay.
         context_summary:
           type: boolean
           const: true
@@ -13241,7 +13316,7 @@ components:
         features:
           type: array
           description: >-
-            Optional protocol features implemented by the server. `turn_reasoning_effort_override` advertises exact-model per-message root effort selection. `turn_max_output_tokens_override` advertises exact-model root output limits. `client_context_import_v1` and `client_context_summary_v1` advertise plain durable context import and a tool-free fresh-chat summary when signed client-tool scope and durable admission are configured. `agent_set_chat_title_permission` advertises
+            Optional protocol features implemented by the server. `turn_reasoning_effort_override` advertises exact-model per-message root effort selection. `turn_max_output_tokens_override` advertises exact-model root output limits. `client_context_import_v1` and `client_context_summary_v1` advertise plain durable context import and a tool-free fresh-chat summary when signed client-tool scope and durable admission are configured. `client_turn_context_v1` advertises immutable per-turn prompt and inline signed client tools on opt-in standalone client-only agents. `agent_set_chat_title_permission` advertises
             the ATP v3 primary-agent opt-out of automatic title inference and runtime title mutation, along with initial chat title support
             in the control-plane create request.
             Require `delegated_job_lifecycle` before enabling
@@ -14492,6 +14567,20 @@ components:
       - name
       - system_prompt
       - mode
+      allOf:
+      - if:
+          required: [config]
+          properties:
+            config:
+              required: [client_turn_context_v1]
+        then:
+          properties:
+            system_prompt:
+              const: ''
+        else:
+          properties:
+            system_prompt:
+              minLength: 1
       properties:
         name:
           type: string
@@ -14507,8 +14596,7 @@ components:
           description: Free text description
         system_prompt:
           type: string
-          minLength: 1
-          description: System prompt of the agent
+          description: System prompt of the agent. Empty only for the explicit client_turn_context_v1 generic profile.
         model:
           type:
           - string
@@ -14557,7 +14645,7 @@ components:
           type: object
           additionalProperties: true
           description: 'Free form agent configuration, default empty object. Must not contain `max_tokens` at any
-            nesting depth.
+            nesting depth. The client_turn_context_v1 flag, if present, must be true and the sole config entry; the primary agent has an empty prompt, null model, no tools or write privileges and all server permissions explicitly false. Fixed at creation.
 
             '
     AgentUpdateRequest:
@@ -14605,8 +14693,7 @@ components:
           description: Free text description
         system_prompt:
           type: string
-          minLength: 1
-          description: System prompt of the agent
+          description: System prompt of the agent. Empty only for the explicit client_turn_context_v1 generic profile.
         model:
           type:
           - string
@@ -14655,7 +14742,7 @@ components:
           type: object
           additionalProperties: true
           description: 'Free form agent configuration, default empty object. Must not contain `max_tokens` at any
-            nesting depth.
+            nesting depth. The client_turn_context_v1 flag, if present, must be true and the sole config entry; the primary agent has an empty prompt, null model, no tools or write privileges and all server permissions explicitly false. Fixed at creation.
 
             '
     AgentTool:

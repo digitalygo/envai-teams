@@ -6,6 +6,7 @@ namespace App\Http\Requests\v1\Agent;
 
 use App\Models\AgentDefinition;
 use App\Rules\AvailableCatalogModel;
+use App\Rules\ClientTurnContextProfile;
 use App\Rules\ForbiddenConfigKey;
 use App\Rules\RequiredWithAnyUpdatableField;
 use App\Services\Tenancy\ProjectContext;
@@ -36,7 +37,7 @@ final class UpdateAgentRequest extends FormRequest
         return [
             'name' => [$gate, 'string', 'min:1', 'max:255', Rule::unique('agent_definitions', 'name')->where('project_id', $projectId)->ignore($agent)],
             'description' => [$gate, 'nullable', 'string', 'max:65535'],
-            'system_prompt' => [$gate, 'string'],
+            'system_prompt' => ClientTurnContextProfile::present($agent?->config) ? [$gate, 'nullable', 'string'] : [$gate, 'string'],
             'model' => [$gate, 'nullable', 'string', 'max:255', new AvailableCatalogModel],
             'mode' => [$gate, Rule::in(['primary', 'subagent'])],
             'tools_enabled' => ['sometimes', 'array'],

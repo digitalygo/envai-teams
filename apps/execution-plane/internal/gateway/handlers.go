@@ -183,7 +183,7 @@ func (a *api) chatByRequest(w http.ResponseWriter, r *http.Request) (*chat.Chat,
 	return a.loadChat(w, r, target, false)
 }
 
-func writeMessageAcceptedPolicy(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort, contextDigest string, contextSummary bool, maxOutputTokens ...int) {
+func writeMessageAcceptedPolicy(w http.ResponseWriter, turnID string, attachmentIDs []string, anonymize bool, reasoningEffort, contextDigest string, contextSummary bool, clientTurnDigest string, maxOutputTokens ...int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	response := map[string]any{"status": "accepted", "turn_id": turnID, "attachment_ids": attachmentIDs}
@@ -195,6 +195,9 @@ func writeMessageAcceptedPolicy(w http.ResponseWriter, turnID string, attachment
 	}
 	if contextSummary {
 		response["context_summary"] = true
+	}
+	if clientTurnDigest != "" {
+		response["client_turn_context_digest"] = clientTurnDigest
 	}
 	if contextDigest != "" {
 		response["context_digest"] = contextDigest
@@ -256,6 +259,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		decoded, err := decodeV3MessageRequest(raw)
 		if err != nil {
 			switch {
+			case errors.Is(err, orchestrator.ErrClientTurnContext):
+				writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "invalid client turn context")
 			case errors.Is(err, errInvalidMessageModel):
 				writeErrorCode(w, http.StatusUnprocessableEntity, "validation_error", "invalid_model", "model is invalid")
 			case errors.Is(err, errInvalidContextSummary):
@@ -280,16 +285,17 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			return
 		}
 		req = messageRequest{
-			Message:         decoded.Message,
-			Attachments:     decoded.Attachments,
-			StrictModel:     decoded.StrictModel,
-			Model:           decoded.Model,
-			ModelSet:        decoded.ModelSet,
-			ReasoningEffort: decoded.ReasoningEffort,
-			ContextDigest:   decoded.ContextDigest,
-			ContextSummary:  decoded.ContextSummary,
-			MaxOutputTokens: decoded.MaxOutputTokens,
-			ToolPIIFields:   decoded.ToolPIIFields,
+			Message:           decoded.Message,
+			Attachments:       decoded.Attachments,
+			StrictModel:       decoded.StrictModel,
+			Model:             decoded.Model,
+			ModelSet:          decoded.ModelSet,
+			ReasoningEffort:   decoded.ReasoningEffort,
+			ContextDigest:     decoded.ContextDigest,
+			ContextSummary:    decoded.ContextSummary,
+			MaxOutputTokens:   decoded.MaxOutputTokens,
+			ToolPIIFields:     decoded.ToolPIIFields,
+			ClientTurnContext: decoded.ClientTurnContext,
 		}
 		anonymize = decoded.Anonymize
 		dictionary = decoded.Dictionary
@@ -357,6 +363,23 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	if anonymize && a.piiService == nil {
 		writeErrorCode(w, http.StatusServiceUnavailable, "server_error", "pii_unavailable", "privacy protection is unavailable")
 		return
+	}
+	if req.ClientTurnContext != nil {
+		if !requireModel || !req.ModelSet || r.Header.Get("Idempotency-Key") == "" || a.messageInputs == nil || a.mgr == nil || !a.mgr.ContextImportAvailable() || !a.clientToolSignerConfigured || nativeTasks || anonymize || len(dictionary) > 0 || len(req.Attachments) > 0 || len(req.ToolPIIFields) > 0 || req.ContextSummary && len(req.ClientTurnContext.Tools) > 0 {
+			writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "client turn context requires signed exact-model plain message admission")
+			return
+		}
+		r = r.WithContext(orchestrator.WithClientTurnContext(r.Context(), req.ClientTurnContext))
+	}
+	if req.ClientTurnContext != nil || a.mgr != nil && a.mgr.ContextImportAvailable() {
+		if err := c.ValidateClientTurnContext(r.Context(), req.ClientTurnContext); err != nil {
+			if errors.Is(err, orchestrator.ErrClientTurnContext) {
+				writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "client turn context policy unavailable")
+			} else {
+				writeErrorCode(w, 503, "server_error", "client_turn_context_unavailable", "team policy unavailable")
+			}
+			return
+		}
 	}
 	// Validate explicit new model policies before preparing any attachment or
 	// durable idempotency draft. A catalog failure may still be a matching accepted
@@ -443,26 +466,27 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			exactModel = &req.Model
 		}
 		value, err := resolver.Prepare(r.Context(), attachments.Request{
-			NativeTasks:            nativeTasks,
-			StrictModel:            req.StrictModel,
-			Model:                  exactModel,
-			ReasoningEffort:        req.ReasoningEffort,
-			ContextDigest:          req.ContextDigest,
-			ProtectedContextDigest: protectedContextDigest,
-			ToolPIIDigest:          toolPIIDigest,
-			ContextSummary:         req.ContextSummary,
-			MaxOutputTokens:        req.MaxOutputTokens,
-			ReplayOnly:             replayOnly,
-			ProjectID:              identity.ProjectID,
-			APIKeyID:               identity.KeyID,
-			WorkspaceID:            target.WorkspaceID,
-			ChatID:                 target.ChatID,
-			Message:                req.Message,
-			IDs:                    req.Attachments,
-			Key:                    r.Header.Get("Idempotency-Key"),
-			Anonymize:              anonymize,
-			DirectTextSupported:    attachments.DirectTextEnabled() && anonymize,
-			Dictionary:             dictionary,
+			NativeTasks:             nativeTasks,
+			StrictModel:             req.StrictModel,
+			Model:                   exactModel,
+			ReasoningEffort:         req.ReasoningEffort,
+			ContextDigest:           req.ContextDigest,
+			ProtectedContextDigest:  protectedContextDigest,
+			ToolPIIDigest:           toolPIIDigest,
+			ClientTurnContextDigest: req.ClientTurnContext.Digest(),
+			ContextSummary:          req.ContextSummary,
+			MaxOutputTokens:         req.MaxOutputTokens,
+			ReplayOnly:              replayOnly,
+			ProjectID:               identity.ProjectID,
+			APIKeyID:                identity.KeyID,
+			WorkspaceID:             target.WorkspaceID,
+			ChatID:                  target.ChatID,
+			Message:                 req.Message,
+			IDs:                     req.Attachments,
+			Key:                     r.Header.Get("Idempotency-Key"),
+			Anonymize:               anonymize,
+			DirectTextSupported:     attachments.DirectTextEnabled() && anonymize,
+			Dictionary:              dictionary,
 		})
 		if err != nil {
 			var failure *attachments.Error
@@ -503,7 +527,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "strict_model differs from the prepared input policy")
 			return
 		}
-		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort || value.MaxOutputTokens != req.MaxOutputTokens || value.ContextDigest != req.ContextDigest || value.ProtectedContextDigest != protectedContextDigest || value.ContextSummary != req.ContextSummary {
+		if value.Model != req.Model || value.ReasoningEffort != req.ReasoningEffort || value.MaxOutputTokens != req.MaxOutputTokens || value.ContextDigest != req.ContextDigest || value.ProtectedContextDigest != protectedContextDigest || value.ContextSummary != req.ContextSummary || value.ClientTurnContextDigest != req.ClientTurnContext.Digest() {
 			writeErrorCode(w, http.StatusConflict, "conflict", "idempotency_conflict", "model, context_digest, context_summary, reasoning_effort, or max_output_tokens differs from the prepared input policy")
 			return
 		}
@@ -560,7 +584,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		}
 	}
 	if prepared != nil && prepared.Accepted {
-		writeMessageAcceptedPolicy(w, prepared.TurnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.MaxOutputTokens)
+		writeMessageAcceptedPolicy(w, prepared.TurnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.ClientTurnContext.Digest(), req.MaxOutputTokens)
 		return
 	}
 	if req.ModelSet && req.ReasoningEffort == "" && req.MaxOutputTokens == 0 {
@@ -579,6 +603,8 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	}
 	if err := startErr; err != nil {
 		switch {
+		case errors.Is(err, orchestrator.ErrClientTurnContext):
+			writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "client turn context policy unavailable")
 		case errors.Is(err, chat.ErrProtectedContext):
 			writeErrorCode(w, 409, "conflict", "protected_context_conflict", "protected context conflicts")
 		case errors.Is(err, chat.ErrContextImportConflict), errors.Is(err, chat.ErrContextImportPolicy), errors.Is(err, chat.ErrContextImportUnavailable), errors.Is(err, completions.ErrContextImportConflict):
@@ -653,7 +679,7 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 	if prepared != nil {
 		turnID = prepared.TurnID
 	}
-	writeMessageAcceptedPolicy(w, turnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.MaxOutputTokens)
+	writeMessageAcceptedPolicy(w, turnID, req.Attachments, anonymize, req.ReasoningEffort, req.ContextDigest, req.ContextSummary, req.ClientTurnContext.Digest(), req.MaxOutputTokens)
 }
 
 // eventsChat serves the Agent Team Protocol SSE stream of one chat, replaying
@@ -1024,7 +1050,7 @@ func (a *api) capabilities(w http.ResponseWriter, r *http.Request) {
 	if version == 3 && a.messageInputs != nil {
 		capabilities.Features = append(capabilities.Features, "message_idempotency")
 		if a.mgr != nil && a.mgr.ContextImportAvailable() && a.clientToolSignerConfigured {
-			capabilities.Features = append(capabilities.Features, "client_context_import_v1", "client_context_summary_v1")
+			capabilities.Features = append(capabilities.Features, "client_context_import_v1", "client_context_summary_v1", "client_turn_context_v1")
 		}
 	}
 	if version == 3 && protectedTextUsable(a) {

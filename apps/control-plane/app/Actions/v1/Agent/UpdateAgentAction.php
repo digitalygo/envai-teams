@@ -7,6 +7,7 @@ namespace App\Actions\v1\Agent;
 use App\Http\Requests\v1\Agent\UpdateAgentRequest;
 use App\Http\Resources\v1\Agent\AgentResource;
 use App\Models\AgentDefinition;
+use App\Rules\ClientTurnContextProfile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Lorisleiva\Actions\Concerns\AsAction;
@@ -31,7 +32,7 @@ final class UpdateAgentAction
                 throw new ConflictHttpException('Cannot change the mode of an agent that is the orchestrator of at least one team.');
             }
 
-            $live->update($data->only([
+            $changes = $data->only([
                 'name',
                 'description',
                 'system_prompt',
@@ -43,7 +44,14 @@ final class UpdateAgentAction
                 'can_write_knowledge',
                 'can_write_skills',
                 'config',
-            ])->all());
+            ])->all();
+            $config = $changes['config'] ?? $live->config;
+            ClientTurnContextProfile::assertUnchangedKind($live->config, $config);
+            if (ClientTurnContextProfile::present($config)) {
+                $validated = ClientTurnContextProfile::validate(array_replace($live->toArray(), $changes));
+                $changes['system_prompt'] = $validated['system_prompt'];
+            }
+            $live->update($changes);
 
             return $live;
         });

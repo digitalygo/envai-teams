@@ -301,3 +301,33 @@ No `agent.tool.start`/`delta`/`complete` for client tools: they use the `request
 - [ ] A client tool is visible to an agent only when both in `agent_definition.external_tools_enabled` and registered in the same project.
 - [ ] An agent without a client tool in `external_tools_enabled` never sees it; no derived restrictions strip client tools from subagents.
 - [ ] `cron` is rejected as a client tool name, a legacy colliding registration is filtered at exposure and dispatch, and the native tool is gated by `tools_enabled` plus derived native permissions.
+
+### Client-owned turn context (ATP v3)
+
+The `client_turn_context_v1` capability enables a standalone primary agent with
+`config: {"client_turn_context_v1": true}`, empty stored system prompt, null
+model, no server or registered client tools, no team members, no writing
+permissions and every server permission explicitly false. Its profile is fixed
+at creation. A regular agent cannot accept the client-owned envelope.
+
+An exact-model `messages-with-model` request with an Idempotency-Key must include
+`client_turn_context: {"system_prompt": "...", "tools": [...]}` on every new
+turn. Each tool declares a unique non-reserved function name, description,
+object JSON Schema and optional timeout_seconds (1–600, default 120). A request
+supports at most 128 tools, a 512 KiB prompt and 768 KiB context envelope. The
+server offers exactly the turn's tool definitions without registry mutations,
+uses the exact provided system prompt, and retains the same snapshot across
+all signed tool-output continuations. The digest is the lowercase SHA-256 of
+the JCS canonical envelope, including exactly the optional fields supplied.
+The durable preparation fingerprint binds this digest; acceptance echoes
+`client_turn_context_digest`. Changing the prompt or tools on the same
+idempotency key cannot start a second turn.
+
+Permission, chat and turn binding remain enforced by the existing signed
+foreground tool broker. Different chats can execute concurrently using the
+same generic agent and different turn envelopes; the one-active-turn lock
+remains per chat. The envelope is not a grant of server permissions; it
+cannot be combined with anonymization, attachments, native tasks or local
+inference relay. Client-owned chat history import and fresh standalone
+summary remain available; summaries declare no tools. The client controls
+compaction and branching, and may create new chats without mutating the team.
