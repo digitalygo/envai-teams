@@ -9,7 +9,7 @@ import (
 
 func TestContextReceiptBinding(t *testing.T) {
 	old := testKeyring(t, "old", 3)
-	r := ContextReceipt{Scope: Scope{ProjectID: "prj_a", WorkspaceID: "wsp_a", ChatID: "cht_a"}, TurnID: "cmpl_a", Revision: 2, SourceSeq: 4, Messages: json.RawMessage(`[{"role":"user","content":"[EMAIL_1]"}]`), Dictionary: map[string]string{"[EMAIL_1]": "alice@example.test"}}
+	r := ContextReceipt{Scope: Scope{ProjectID: "prj_a", WorkspaceID: "wsp_a", ChatID: "cht_a"}, TurnID: "cmpl_a", Revision: 2, SourceSeq: 4, Messages: json.RawMessage(`[{"role":"user","content":"[EMAIL_1] [ZIPCODE_3]"}]`), Dictionary: map[string]string{"[EMAIL_1]": "alice@example.test", "[ZIPCODE_3]": "43121"}}
 	token, err := old.signContext(r, true)
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +29,9 @@ func TestContextReceiptBinding(t *testing.T) {
 		func(r *ContextReceipt) { r.Revision++ },
 		func(r *ContextReceipt) { r.SourceSeq++ },
 		func(r *ContextReceipt) { r.Messages = json.RawMessage(`[{"role":"user","content":"tampered"}]`) },
-		func(r *ContextReceipt) { r.Dictionary = map[string]string{"[EMAIL_1]": "bob@example.test"} },
+		func(r *ContextReceipt) {
+			r.Dictionary = map[string]string{"[EMAIL_1]": "bob@example.test", "[ZIPCODE_3]": "43121"}
+		},
 	} {
 		current := r
 		mutate(&current)

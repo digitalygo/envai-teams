@@ -48,7 +48,7 @@ func analysisCategories() []string {
 	return []string{
 		"BUILDINGNUM", "CATASTO", "CF", "CREDITCARDNUMBER", "EMAIL",
 		"FULLNAME", "IBAN", "ID_DOC", "ORG", "PIVA", "STREET", "TARGA",
-		"TELEPHONENUM", "ZIPCODE",
+		"TELEPHONENUM",
 	}
 }
 

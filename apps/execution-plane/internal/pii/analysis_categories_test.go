@@ -13,11 +13,11 @@ import (
 )
 
 func TestAnalysisWireUsesSelectedCategories(t *testing.T) {
-	want := []string{"BUILDINGNUM", "CATASTO", "CF", "CREDITCARDNUMBER", "EMAIL", "FULLNAME", "IBAN", "ID_DOC", "ORG", "PIVA", "STREET", "TARGA", "TELEPHONENUM", "ZIPCODE"}
-	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[AGE_2]": "32"}
-	original := "Historical [DATE_4]; total 25 EUR; email fixture@example.test"
-	masked := "Historical [DATE_4]; total 25 EUR; email [EMAIL_1]"
-	response := analysisResponse{Results: []analysisResult{{InputID: "text", AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 2}}}, DictionaryDelta: map[string]string{"[EMAIL_1]": "fixture@example.test"}}
+	want := []string{"BUILDINGNUM", "CATASTO", "CF", "CREDITCARDNUMBER", "EMAIL", "FULLNAME", "IBAN", "ID_DOC", "ORG", "PIVA", "STREET", "TARGA", "TELEPHONENUM"}
+	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[AGE_2]": "32", "[ZIPCODE_3]": "43121"}
+	original := "Historical [DATE_4] [ZIPCODE_3]; quanto fa 10532€ + 1023€ ?; email fixture@example.test"
+	masked := "Historical [DATE_4] [ZIPCODE_3]; quanto fa 10532€ + 1023€ ?; email [EMAIL_1]"
+	response := analysisResponse{Results: []analysisResult{{InputID: "text", AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 3}}}, DictionaryDelta: map[string]string{"[EMAIL_1]": "fixture@example.test"}}
 	for _, mode := range []string{"text", "files", "files+text"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func TestAnalysisWireUsesSelectedCategories(t *testing.T) {
 					if err := json.Unmarshal([]byte(fields["dictionary"]), &dictionary); err != nil {
 						t.Errorf("dictionary: %v", err)
 					}
-					got = analysisResponse{Results: []analysisResult{{InputID: "file_1", AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 2}}}, DictionaryDelta: response.DictionaryDelta}
+					got = analysisResponse{Results: []analysisResult{{InputID: "file_1", AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 3}}}, DictionaryDelta: response.DictionaryDelta}
 					if mode == "files+text" {
 						if fields["text"] != original {
 							t.Error("original text changed")
@@ -92,7 +92,7 @@ func TestAnalysisWireUsesSelectedCategories(t *testing.T) {
 					t.Fatalf("unexpected result: %+v %v", out, err)
 				}
 			}
-			if err := ValidateKnownPlaceholders("[DATE_4] [AMOUNT_2] [AGE_2]", seed); err != nil {
+			if err := ValidateKnownPlaceholders("[DATE_4] [AMOUNT_2] [AGE_2] [ZIPCODE_3]", seed); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -100,7 +100,7 @@ func TestAnalysisWireUsesSelectedCategories(t *testing.T) {
 }
 
 func TestAnalysisWireRejectsNewDisabledCategories(t *testing.T) {
-	for _, category := range []string{"DOCID", "CITY", "PROVINCE", "DATE", "TIME", "AMOUNT", "URL", "IPADDR", "AGE", "GENDER"} {
+	for _, category := range []string{"DOCID", "CITY", "PROVINCE", "DATE", "TIME", "AMOUNT", "URL", "IPADDR", "AGE", "GENDER", "ZIPCODE"} {
 		for _, mode := range []string{"text", "files"} {
 			t.Run(category+"/"+mode, func(t *testing.T) {
 				token := fmt.Sprintf("[%s_1]", category)
@@ -138,9 +138,9 @@ func TestAnalysisWireRejectsNewDisabledCategories(t *testing.T) {
 // A disabled category is no longer allocated, but an existing signed seed
 // reference can be returned without a new dictionary entry.
 func TestSelectedCategoriesPreserveExistingSeedIdentity(t *testing.T) {
-	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR"}
-	original := "Historical 2025-03-20 and 90 EUR"
-	masked := "Historical [DATE_4] and [AMOUNT_2]"
+	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[ZIPCODE_3]": "43121"}
+	original := "Historical 2025-03-20 and 90 EUR and 43121"
+	masked := "Historical [DATE_4] and [AMOUNT_2] and [ZIPCODE_3]"
 	for _, mode := range []string{"text", "files"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -149,7 +149,7 @@ func TestSelectedCategoriesPreserveExistingSeedIdentity(t *testing.T) {
 					id = "file_1"
 				}
 				if err := json.NewEncoder(w).Encode(analysisResponse{
-					Results:         []analysisResult{{InputID: id, AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 2}}},
+					Results:         []analysisResult{{InputID: id, AnonymizedText: masked, Statistics: &analysisStatistics{PlaceholderCount: 3}}},
 					DictionaryDelta: map[string]string{},
 				}); err != nil {
 					t.Errorf("encode: %v", err)
@@ -172,7 +172,7 @@ func TestSelectedCategoriesPreserveExistingSeedIdentity(t *testing.T) {
 					t.Fatalf("existing seed rejected: %+v %v", out, err)
 				}
 			}
-			if !maps.Equal(seed, map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR"}) {
+			if !maps.Equal(seed, map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[ZIPCODE_3]": "43121"}) {
 				t.Fatal("seed mutated")
 			}
 		})

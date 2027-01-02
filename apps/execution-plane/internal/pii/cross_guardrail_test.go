@@ -259,13 +259,13 @@ func TestCrossRepoGuardrailHTTPSelectedCategories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[AGE_2]": "32"}
-	text := "Storico [DATE_4]. Totale 25 EUR. Data 2026-03-15. Contatto: fixture@example.test."
+	seed := map[string]string{"[DATE_4]": "2025-03-20", "[AMOUNT_2]": "90 EUR", "[AGE_2]": "32", "[ZIPCODE_3]": "43121"}
+	text := "Storico [DATE_4] [ZIPCODE_3]. Totale 25 EUR. Data 2026-03-15. Contatto: fixture@example.test."
 	anonymized, delta, err := client.Analyze(context.Background(), text, seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(anonymized, "[DATE_4]") || strings.Contains(anonymized, "fixture@example.test") || delta["[EMAIL_1]"] != "fixture@example.test" {
+	if !strings.Contains(anonymized, "[DATE_4]") || !strings.Contains(anonymized, "[ZIPCODE_3]") || strings.Contains(anonymized, "fixture@example.test") || delta["[EMAIL_1]"] != "fixture@example.test" {
 		t.Fatalf("unexpected synthetic output: %q %+v", anonymized, delta)
 	}
 	if !strings.Contains(anonymized, "25 EUR") || !strings.Contains(anonymized, "2026-03-15") {
@@ -274,7 +274,15 @@ func TestCrossRepoGuardrailHTTPSelectedCategories(t *testing.T) {
 	if len(delta) != 1 {
 		t.Fatalf("unexpected additional allocations: %+v", delta)
 	}
-	if len(seed) != 3 {
+	if len(seed) != 4 {
 		t.Fatal("seed mutated")
+	}
+	arithmetic := "quanto fa 10532€ + 1023€ ?"
+	arithmeticOutput, arithmeticDelta, err := client.Analyze(context.Background(), arithmetic, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arithmeticOutput != arithmetic || len(arithmeticDelta) != 0 {
+		t.Fatalf("five-digit amount changed in selected fixture: %q %+v", arithmeticOutput, arithmeticDelta)
 	}
 }

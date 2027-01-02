@@ -53,6 +53,7 @@ describe('chat attachment PII options', function (): void {
         $dictionary = [
             '[FULLNAME_1]' => 'Mario Rossi',
             '[EMAIL_1]' => 'mario@example.com',
+            '[ZIPCODE_3]' => '43121',
         ];
         $body = piiResolveBody($this, [
             'message' => 'Read',
