@@ -835,3 +835,17 @@ it('rejects whitespace-only client turn message without creating a draft', funct
     }
     expect(DB::table('chat_message_inputs')->count())->toBe(0);
 });
+
+it('prepares and echoes a large exact client-owned summary above one MiB response size', function (): void {
+    $message = str_repeat("Client summary line with newline\n", 20_000)." ";
+    $body = [...resolveAttachmentBody($this, [], 'large-client-summary', $message), 'model' => 'vendor/default', 'context_summary' => true, 'client_turn_context_digest' => str_repeat('a', 64)];
+    $first = $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertOk()
+        ->assertJsonPath('data.message', $message)
+        ->assertJsonPath('data.prepared_input', $message);
+    expect(strlen($first->getContent()))->toBeGreaterThan(1024 * 1024);
+    acceptMessageInput($first->json('data.input_id'));
+    $this->postJson('/api/v1/internal/chat-attachments/replay', $body)->assertOk()
+        ->assertJsonPath('data.accepted', true)
+        ->assertJsonPath('data.message', $message)
+        ->assertJsonPath('data.prepared_input', $message);
+});

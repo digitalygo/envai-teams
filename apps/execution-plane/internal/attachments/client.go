@@ -25,6 +25,9 @@ const PurposeProtectedText = "protected_text"
 var safeErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,119}$`)
 
 const maxPrepareResponseBytes = 1 << 20
+const maxClientTurnMessageBytes = 8 << 20
+const clientTurnPrepareMetadataBytes = 64 << 10
+const maxClientTurnPrepareResponseBytes = 6*maxClientTurnMessageBytes + clientTurnPrepareMetadataBytes
 
 const maxContentResponseBytes = 32 << 20
 
@@ -215,6 +218,34 @@ func NativeFiles(projectID, originAPIKeyID, workspaceID, chatID, inputID string,
 	return out
 }
 
+func prepareResponseLimit(request Request) int64 {
+	if len(request.ClientTurnContextDigest) != 64 || request.Anonymize || request.NativeTasks || len(request.IDs) != 0 || request.Model == nil || *request.Model == "" {
+		return maxPrepareResponseBytes
+	}
+	if _, err := hex.DecodeString(request.ClientTurnContextDigest); err != nil {
+		return maxPrepareResponseBytes
+	}
+	if len(request.Message) > maxClientTurnMessageBytes {
+		return maxClientTurnPrepareResponseBytes
+	}
+	encoded := int64(0)
+	for _, r := range request.Message {
+		switch {
+		case r < 0x20:
+			encoded += 6
+		case r == '"' || r == '\\' || r == '/':
+			encoded += 2
+		case r < 0x80:
+			encoded++
+		case r <= 0xffff:
+			encoded += 6
+		default:
+			encoded += 12
+		}
+	}
+	return min(maxClientTurnPrepareResponseBytes, max(maxPrepareResponseBytes, 2*encoded+clientTurnPrepareMetadataBytes))
+}
+
 func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error) {
 	var result Prepared
 	if c.Token == "" {
@@ -236,7 +267,7 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 			return result, &Error{Status: 503, Code: "reasoning_replay_unavailable"}
 		}
 	}
-	data, status, err := c.postTo(ctx, endpoint, body, maxPrepareResponseBytes)
+	data, status, err := c.postTo(ctx, endpoint, body, prepareResponseLimit(request))
 	if err != nil {
 		return result, err
 	}

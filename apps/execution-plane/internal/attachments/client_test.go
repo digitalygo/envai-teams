@@ -415,3 +415,73 @@ func TestPreparePreservesClientTurnMessageBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareLargeClientOwnedSummaryResponseBudget(t *testing.T) {
+	model := "vendor/model"
+	digest := strings.Repeat("a", 64)
+	message := strings.Repeat("summary line\n", 50_000)
+	req := Request{ProjectID: "prj_test", APIKeyID: "key_test", Model: &model, Message: message, Key: "stable", ContextSummary: true, ClientTurnContextDigest: digest}
+	for _, tc := range []struct {
+		name      string
+		modify    func(*Request)
+		oversized bool
+		expected  string
+	}{
+		{"client_owned", nil, false, ""},
+		{"over_budget", nil, true, "attachment_response_incomplete"},
+		{"legacy", func(r *Request) { r.ClientTurnContextDigest = "" }, false, "attachment_response_incomplete"},
+		{"anonymize", func(r *Request) { r.Anonymize = true }, false, "attachment_response_incomplete"},
+		{"native_tasks", func(r *Request) { r.NativeTasks = true }, false, "attachment_response_incomplete"},
+		{"attachments", func(r *Request) { r.IDs = []string{"file"} }, false, "attachment_response_incomplete"},
+		{"no_model", func(r *Request) { r.Model = nil }, false, "attachment_response_incomplete"},
+		{"invalid_digest", func(r *Request) { r.ClientTurnContextDigest = strings.Repeat("z", 64) }, false, "attachment_response_incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := req
+			if tc.modify != nil {
+				tc.modify(&request)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.oversized {
+					_, _ = w.Write([]byte(strings.Repeat("x", int(prepareResponseLimit(request))+1)))
+					return
+				}
+				var echoed Request
+				if err := json.NewDecoder(r.Body).Decode(&echoed); err != nil || echoed.Message != message {
+					t.Errorf("large message changed: %v", err)
+				}
+				response := map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_test", InputID: "input", TurnID: "turn", ContextSummary: true, Model: model, Message: message, Input: message, ClientTurnContextDigest: request.ClientTurnContextDigest, Manifest: []Manifest{}}}
+				encoded, err := json.Marshal(response)
+				if err != nil || len(encoded) <= maxPrepareResponseBytes {
+					t.Errorf("fixture must exceed old limit: %d %v", len(encoded), err)
+				}
+				_, _ = w.Write(encoded)
+			}))
+			defer srv.Close()
+			result, err := NewClient(srv.URL, "fixture-token").Prepare(context.Background(), request)
+			if tc.expected == "" {
+				if err != nil || result.Input != message || result.Message != message {
+					t.Fatalf("large exact echo failed: %v", err)
+				}
+			} else if err == nil || err.Error() != tc.expected {
+				t.Fatalf("expected %s, got %v", tc.expected, err)
+			}
+		})
+	}
+	for _, m := range []string{
+		strings.Repeat("é", maxClientTurnMessageBytes/2),
+		strings.Repeat("\x01", maxClientTurnMessageBytes),
+		strings.Repeat("😀", maxClientTurnMessageBytes/4),
+	} {
+		request := req
+		request.Message = m
+		if limit := prepareResponseLimit(request); limit != maxClientTurnPrepareResponseBytes {
+			t.Errorf("unexpected capped budget %d", limit)
+		}
+	}
+	request := req
+	request.Message = "short"
+	if limit := prepareResponseLimit(request); limit != maxPrepareResponseBytes {
+		t.Errorf("unexpected short-message budget %d", limit)
+	}
+}

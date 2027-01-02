@@ -11226,7 +11226,7 @@ components:
         client_turn_context_digest:
           type: string
           pattern: ^[a-f0-9]{64}$
-          description: Internal JCS SHA-256 digest of the immutable client turn context, exact plain model request only; never includes prompt or tool schemas in this internal request. The message and prepared input retain byte-exact whitespace and participate unchanged in the fingerprint.
+          description: Internal JCS SHA-256 digest of the immutable client turn context, exact plain model request only; never includes prompt or tool schemas in this internal request. The message and prepared input retain byte-exact whitespace and participate unchanged in the fingerprint. For plain client-owned preparation only, the execution plane bounds the internal response using the worst-case JSON encoding of both exact echoes plus 64 KiB of metadata, with a 1 MiB minimum and 48 MiB + 64 KiB maximum. The legacy 1 MiB internal preparation response limit and gateway request limits are unchanged.
         tool_pii_digest:
           type: string
           pattern: ^[a-f0-9]{64}$
