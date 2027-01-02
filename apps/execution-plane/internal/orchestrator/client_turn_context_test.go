@@ -93,7 +93,6 @@ func TestClientTurnContextEightConcurrentChats(t *testing.T) {
 		buf    *EventBuffer
 		broker *clienttools.Broker
 		done   chan error
-		result string
 	}
 	fx := make([]fixture, 8)
 	for i := range fx {
