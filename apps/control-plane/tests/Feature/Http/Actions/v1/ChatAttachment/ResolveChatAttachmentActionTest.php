@@ -787,3 +787,51 @@ it('rejects invalid client turn context preparation policies', function (array $
     $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertUnprocessable();
     expect(DB::table('chat_message_inputs')->count())->toBe(0);
 })->with([[['native_tasks' => true]], [['anonymize' => true]], [['client_turn_context_digest' => 'bad']]]);
+
+it('preserves exact client turn message bytes and rejects changed whitespace on replay', function (bool $summary): void {
+    $resolve = '/api/v1/internal/chat-attachments/resolve';
+    $replay = '/api/v1/internal/chat-attachments/replay';
+    $message = " \t\nTest client message.\r\n ";
+    $body = [...resolveAttachmentBody($this, [], 'client-exact-message', $message), 'model' => 'vendor/default', 'client_turn_context_digest' => str_repeat('a', 64)];
+    if ($summary) {
+        $body['context_summary'] = true;
+    }
+    $first = $this->withToken('attachment-service')->postJson($resolve, $body)->assertOk()
+        ->assertJsonPath('data.message', $message)
+        ->assertJsonPath('data.prepared_input', $message)
+        ->assertJsonPath('data.client_turn_context_digest', str_repeat('a', 64));
+    $id = $first->json('data.input_id');
+    $hashPayload = [$message, [], ['model' => 'vendor/default'], ...($summary ? [['context_summary' => true]] : []), ['client_turn_context_digest' => str_repeat('a', 64)]];
+    $row = DB::table('chat_message_inputs')->where('id', $id)->first();
+    expect($row->message)->toBe($message)
+        ->and($row->prepared_input)->toBe($message)
+        ->and($row->payload_hash)->toBe(hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR)));
+    $this->postJson($resolve, $body)->assertOk()->assertJsonPath('data.input_id', $id)->assertJsonPath('data.prepared_input', $message);
+    $this->postJson($replay, $body)->assertNotFound();
+    foreach ([trim($message), $message.' ', substr($message, 1)] as $changed) {
+        $this->postJson($resolve, [...$body, 'message' => $changed])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    }
+    acceptMessageInput($id);
+    $this->postJson($replay, $body)->assertOk()->assertJsonPath('data.accepted', true)->assertJsonPath('data.message', $message)->assertJsonPath('data.prepared_input', $message);
+    foreach ([$resolve, $replay] as $url) {
+        foreach ([trim($message), $message.' ', substr($message, 1)] as $changed) {
+            $this->postJson($url, [...$body, 'message' => $changed])->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+        }
+        $downgrade = $body;
+        unset($downgrade['client_turn_context_digest']);
+        $this->postJson($url, $downgrade)->assertConflict()->assertJsonPath('error.code', 'idempotency_conflict');
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(1);
+})->with([false, true]);
+
+it('rejects whitespace-only client turn message without creating a draft', function (): void {
+    $body = [...resolveAttachmentBody($this, [], 'client-empty-message', " \t\r\n "), 'model' => 'vendor/default', 'client_turn_context_digest' => str_repeat('a', 64)];
+    $this->withToken('attachment-service')->postJson('/api/v1/internal/chat-attachments/resolve', $body)->assertUnprocessable();
+    try {
+        app(MessagePreparation::class)->prepare($body);
+        $this->fail('Whitespace-only client message was accepted');
+    } catch (WikiException $exception) {
+        expect($exception->errorCode)->toBe('invalid_message')->and($exception->status)->toBe(422);
+    }
+    expect(DB::table('chat_message_inputs')->count())->toBe(0);
+});

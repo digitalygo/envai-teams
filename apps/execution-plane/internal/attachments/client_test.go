@@ -382,3 +382,36 @@ func TestReasoningReplayProbeUsesDedicatedReadOnlyEndpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparePreservesClientTurnMessageBytes(t *testing.T) {
+	const message = " \t\nClient message.\r\n "
+	digest := strings.Repeat("a", 64)
+	model := "vendor/model"
+	for _, tc := range []struct {
+		name, echoedMessage, echoedInput string
+		valid                            bool
+	}{
+		{"exact", message, message, true},
+		{"trimmed_message", strings.TrimSpace(message), message, false},
+		{"trimmed_input", message, strings.TrimSpace(message), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Message != message || req.ClientTurnContextDigest != digest {
+					t.Errorf("request changed: %+v %v", req, err)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": Prepared{ProjectID: "prj_test", APIKeyID: "key_test", InputID: "input", TurnID: "turn", Model: model, Message: tc.echoedMessage, Input: tc.echoedInput, ClientTurnContextDigest: digest, Manifest: []Manifest{}}})
+			}))
+			defer server.Close()
+			result, err := NewClient(server.URL, "fixture-token").Prepare(context.Background(), Request{ProjectID: "prj_test", APIKeyID: "key_test", Model: &model, Message: message, Key: "stable", ClientTurnContextDigest: digest})
+			if tc.valid {
+				if err != nil || result.Message != message || result.Input != message {
+					t.Fatalf("exact bytes not preserved: %+v %v", result, err)
+				}
+			} else if err == nil || err.Error() != "attachment_response_invalid" {
+				t.Fatalf("modified bytes accepted: %+v %v", result, err)
+			}
+		})
+	}
+}

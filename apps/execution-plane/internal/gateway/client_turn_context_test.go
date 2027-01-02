@@ -41,10 +41,13 @@ func TestATPClientTurnContextAdmission(t *testing.T) {
 		if r.NativeTasks {
 			t.Fatal("native-tasks-v1 negotiation must not enable execution mode for client-only profile")
 		}
+		if r.Message != "  go \n" {
+			t.Fatalf("client-owned message changed: %q", r.Message)
+		}
 		return attachments.Prepared{Model: "vendor/model", ClientTurnContextDigest: r.ClientTurnContextDigest, TurnID: "cmpl_accepted", Accepted: true}, nil
 	})
-	body := `{"message":"go","model":"vendor/model","client_turn_context":` + raw + `}`
-	for _, bad := range []string{`{"message":"go","model":"vendor/model"}`, strings.Replace(body, "client prompt", "changed", 1) + `x`, strings.Replace(body, "\"tools\":[]", "\"tools\":null", 1), strings.Replace(body, "\"message\":\"go\"", "\"message\":\"go\",\"anonymize\":true", 1)} {
+	body := `{"message":"  go \n","model":"vendor/model","client_turn_context":` + raw + `}`
+	for _, bad := range []string{strings.Replace(body, "  go ", "   ", 1), `{"message":"go","model":"vendor/model"}`, strings.Replace(body, "client prompt", "changed", 1) + `x`, strings.Replace(body, "\"tools\":[]", "\"tools\":null", 1), strings.Replace(body, "\"message\":\"  go \\n\"", "\"message\":\"  go \\n\",\"anonymize\":true", 1)} {
 		rec := exactReasoningRequest(a, bad, "key")
 		if rec.Code < 400 {
 			t.Fatalf("invalid admitted %d: %s", rec.Code, rec.Body.String())

@@ -288,7 +288,7 @@ func (c *Client) Prepare(ctx context.Context, request Request) (Prepared, error)
 	if result.ProjectID != request.ProjectID || result.APIKeyID == "" {
 		return Prepared{}, ErrAttributionMismatch
 	}
-	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || len(result.Manifest) != len(request.IDs) {
+	if result.InputID == "" || result.TurnID == "" || strings.TrimSpace(result.Input) == "" || result.Message != request.Message || request.ClientTurnContextDigest != "" && result.Input != request.Message || len(result.Manifest) != len(request.IDs) {
 		return Prepared{}, &Error{Status: 503, Code: "attachment_response_invalid"}
 	}
 	requireOCROrDirectText := request.Anonymize && ProtectedOCREnabled()

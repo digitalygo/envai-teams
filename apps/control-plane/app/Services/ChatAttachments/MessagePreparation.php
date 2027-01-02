@@ -49,7 +49,6 @@ final class MessagePreparation
         if (array_key_exists('context_summary', $data) && (! $contextSummary || strlen($message) > 8 * 1024 * 1024)) {
             throw new WikiException('invalid_context_summary', 422);
         }
-        $message = Str::trim($message);
         try {
             app(ProjectAccess::class)->activeKey($projectId, $apiKeyId);
         } catch (\Throwable) {
@@ -120,6 +119,11 @@ final class MessagePreparation
         $clientTurnContextDigest = $data['client_turn_context_digest'] ?? null;
         if ($clientTurnContextDigest !== null && ($anonymize || $nativeTasks || ! $modelPresent || $ids !== [] || ! is_string($clientTurnContextDigest) || preg_match('/^[a-f0-9]{64}$/D', $clientTurnContextDigest) !== 1)) {
             throw new WikiException('invalid_client_turn_context', 422);
+        }
+        if ($clientTurnContextDigest === null) {
+            $message = Str::trim($message);
+        } elseif (Str::trim($message) === '') {
+            throw new WikiException('invalid_message', 422);
         }
         $hash = $this->payloadHash($message, $ids, $strictModel, $nativeTasks, $modelPresent, $model, $anonymize, $dictionary, $reasoningEffort, $contextDigest, $maxOutputTokens, $contextSummary, $protectedContextDigest, $toolPIIDigest, $clientTurnContextDigest);
         $existing = DB::table('chat_message_inputs')->where('project_id', $projectId)->where('chat_id', $chat->id)->where('idempotency_key', $idempotencyKey)->first();

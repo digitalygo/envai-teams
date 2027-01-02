@@ -365,6 +365,10 @@ func (a *api) messagesChatWithPolicy(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	if req.ClientTurnContext != nil {
+		if strings.TrimSpace(req.Message) == "" {
+			writeErrorCode(w, 422, "validation_error", "invalid_message", "message is required")
+			return
+		}
 		if !requireModel || !req.ModelSet || r.Header.Get("Idempotency-Key") == "" || a.messageInputs == nil || a.mgr == nil || !a.mgr.ContextImportAvailable() || !a.clientToolSignerConfigured || anonymize || len(dictionary) > 0 || len(req.Attachments) > 0 || len(req.ToolPIIFields) > 0 || req.ContextSummary && len(req.ClientTurnContext.Tools) > 0 {
 			writeErrorCode(w, 422, "validation_error", "invalid_client_turn_context", "client turn context requires signed exact-model plain message admission")
 			return

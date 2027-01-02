@@ -11226,7 +11226,7 @@ components:
         client_turn_context_digest:
           type: string
           pattern: ^[a-f0-9]{64}$
-          description: Internal JCS SHA-256 digest of the immutable client turn context, exact plain model request only; never includes prompt or tool schemas in this internal request.
+          description: Internal JCS SHA-256 digest of the immutable client turn context, exact plain model request only; never includes prompt or tool schemas in this internal request. The message and prepared input retain byte-exact whitespace and participate unchanged in the fingerprint.
         tool_pii_digest:
           type: string
           pattern: ^[a-f0-9]{64}$

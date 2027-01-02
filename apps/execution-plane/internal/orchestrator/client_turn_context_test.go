@@ -76,7 +76,7 @@ func TestClientTurnContextEightConcurrentChats(t *testing.T) {
 			return ProviderResponse{}, fmt.Errorf("unexpected provider envelope")
 		}
 		id := strings.TrimPrefix(messages[0].Content, "prompt_")
-		if tools[0].Name != "tool_"+id || tools[0].Kind != ToolKindClient || tools[0].Description != "desc_"+id || messages[1].Content != "request_"+id {
+		if tools[0].Name != "tool_"+id || tools[0].Kind != ToolKindClient || tools[0].Description != "desc_"+id || messages[1].Content != " \trequest_"+id+" \n" {
 			return ProviderResponse{}, fmt.Errorf("cross-chat envelope contamination")
 		}
 		if len(messages) == 2 {
@@ -105,7 +105,7 @@ func TestClientTurnContextEightConcurrentChats(t *testing.T) {
 		broker := clienttools.NewForegroundBroker(&fakeClientSigner{sig: "signature", kid: "key"}, "cht_"+id, "cmpl_"+id)
 		buf := &EventBuffer{}
 		fx[i] = fixture{buf: buf, broker: broker, done: make(chan error, 1)}
-		req := testRequest("cht_"+id, testUser("request_"+id))
+		req := testRequest("cht_"+id, testUser(" \trequest_"+id+" \n"))
 		req.TeamID = team.ID
 		req.CompletionID = "cmpl_" + id
 		req.ExactModel = true
