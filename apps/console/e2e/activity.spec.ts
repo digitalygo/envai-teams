@@ -247,8 +247,10 @@ for (const width of [320, 1440]) {
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
     await expect(eventRow).toBeFocused();
-    await page.getByRole('button', { name: 'Successiva' }).click();
-    await expect(page.getByText('Pagina 2 di 2 · 21 eventi')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(page.getByRole('row', { name: /event-page-2/ })).toBeVisible();
+    await expect(page.getByText('2 di 21 eventi caricati')).toBeVisible();
+    expect(new URL(page.url()).searchParams.has('page')).toBe(false);
     await page.locator('#activity-filter-types').click();
     const tipoPanel = page.getByRole('dialog', { name: 'Tipo' });
     await tipoPanel.getByRole('checkbox', { name: /Agente completato/ }).check();
@@ -258,7 +260,8 @@ for (const width of [320, 1440]) {
     await page.getByRole('button', { name: 'Applica filtri' }).click();
     await expect(page.getByText('Nessun evento corrisponde ai filtri e al periodo.')).toBeVisible();
     await page.getByRole('button', { name: 'Azzera filtri' }).click();
-    await expect(page.getByText('Pagina 1 di 2 · 21 eventi')).toBeVisible();
+    await expect(page.getByRole('row', { name: /event-page-1/ })).toBeVisible();
+    expect(new URL(page.url()).searchParams.has('page')).toBe(false);
     await page.goBack();
     await expect(page.locator('#activity-filter-types')).toHaveText(
       'Agente completato · agent.done',

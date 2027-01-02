@@ -56,6 +56,7 @@ const reportProps = {
   filters: { types: [], workspaceIds: [], apiKeyIds: [], chatId: '' },
   page: 1,
   onChange: vi.fn(),
+  onRefresh: vi.fn(),
 };
 
 function eventRow(id = 'event-1') {
@@ -174,7 +175,7 @@ describe('event table and right-side sheet', () => {
     await userEvent.click(next);
     expect(within(eventSheet()).getByText('event-2')).toBeVisible();
     expect(previous).toBeEnabled();
-    expect(screen.getByText('Evento 2 di 3 in questa pagina')).toBeVisible();
+    expect(screen.getByText('Evento 2 di 3 caricati')).toBeVisible();
     await userEvent.click(next);
     expect(within(eventSheet()).getByText('event-3')).toBeVisible();
     expect(next).toBeDisabled();

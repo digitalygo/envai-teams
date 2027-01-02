@@ -67,13 +67,23 @@ function EventsReport({ scope, projectName }: { scope: TenancyScope; projectName
       return;
     }
     const href = eventsHref(nextWindow, nextFilters, nextPage);
+    void queryClient.resetQueries({
+      queryKey: activityLogsQueryKey(scope, nextWindow, nextFilters, nextPage),
+      exact: true,
+    });
     if (scroll) router.push(href);
     else router.push(href, { scroll: false });
   }
 
+  function resetLogs() {
+    if (!canRefresh) return;
+    if (page !== 1) navigate(window, filters);
+    else void queryClient.resetQueries({ queryKey: logsKey, exact: true });
+  }
+
   function refresh() {
     if (!canRefresh) return;
-    void queryClient.invalidateQueries({ queryKey: logsKey, exact: true });
+    resetLogs();
     void queryClient.invalidateQueries({ queryKey: diagnosticsKey, exact: true });
   }
 
@@ -145,31 +155,31 @@ function EventsReport({ scope, projectName }: { scope: TenancyScope; projectName
               action={{ label: t('resetPage'), onClick: () => navigate(window, filters) }}
             />
           ) : (
-            <>
-              <ActivityEvents
-                key={`${window.from}:${window.to}:${JSON.stringify(filters)}:${page}`}
-                scope={scope}
-                window={window}
-                filters={filters}
-                page={page}
-                onChange={(nextFilters, nextPage) => navigate(window, nextFilters, nextPage)}
-              />
-              <EventsDiagnostics
-                scope={scope}
-                window={window}
-                apiKeyId={backlinkKey}
-                chatId={filters.chatId}
-                hasTableOnlyFilters={
-                  filters.types.length > 0 ||
-                  filters.workspaceIds.length > 0 ||
-                  filters.apiKeyIds.length > 1
-                }
-                onWindowChange={(nextWindow) => navigate(nextWindow, filters, 1, false)}
-                eventsHref={(type) =>
-                  eventsHref(window, { ...filters, types: type === undefined ? [] : [type] })
-                }
-              />
-            </>
+            <ActivityEvents
+              scope={scope}
+              window={window}
+              filters={filters}
+              page={page}
+              onChange={(nextFilters) => navigate(window, nextFilters)}
+              onRefresh={resetLogs}
+              diagnostics={
+                <EventsDiagnostics
+                  scope={scope}
+                  window={window}
+                  apiKeyId={backlinkKey}
+                  chatId={filters.chatId}
+                  hasTableOnlyFilters={
+                    filters.types.length > 0 ||
+                    filters.workspaceIds.length > 0 ||
+                    filters.apiKeyIds.length > 1
+                  }
+                  onWindowChange={(nextWindow) => navigate(nextWindow, filters, 1, false)}
+                  eventsHref={(type) =>
+                    eventsHref(window, { ...filters, types: type === undefined ? [] : [type] })
+                  }
+                />
+              }
+            />
           )}
         </>
       )}

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityPeriod } from '@/components/activity/activity-period';
 import { EventsView } from '@/components/activity/events-view';
 import { getActivityObservability } from '@/lib/activity/observability';
@@ -144,6 +144,7 @@ async function toggleOption(pickerLabel: string, optionName: RegExp | string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('IntersectionObserver', undefined);
   context.status = 'ready';
   context.scope = { companyId: testCompany.id, projectId: testProject.id };
   context.project = { name: testProject.name };
@@ -166,6 +167,8 @@ beforeEach(() => {
   workspacesMock.mockResolvedValue([workspaceDemo, workspaceData]);
   keysMock.mockResolvedValue([keyWeb, keyMobile]);
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('activity URL window and shared controls', () => {
   it.each([
@@ -250,7 +253,14 @@ describe('event diagnostics', () => {
       initialQuery + '&api_key_id=key_web&chat_id=cht_demo&workspace_ids[0]=wsp_a',
     );
     renderWithProviders(<EventsView />);
-    await screen.findByRole('table', { name: 'Eventi del progetto' });
+    const table = await screen.findByRole('table', { name: 'Eventi del progetto' });
+    const diagnostic = screen.getByText('Diagnostica eventi', { selector: 'summary' });
+    expect(
+      diagnostic.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      picker('Tipo').compareDocumentPosition(diagnostic) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(diagnosticsMock).not.toHaveBeenCalled();
     await userEvent.click(screen.getByText('Diagnostica eventi', { selector: 'summary' }));
     expect(await screen.findByRole('heading', { name: 'Letture file e conoscenza' })).toBeVisible();
@@ -559,7 +569,7 @@ describe('events filter dropdowns and draft application', () => {
       `${initialQuery}&types[0]=agent.done&workspace_ids[0]=wsp_a&api_key_ids[0]=key_web&page=2`,
     );
     renderWithProviders(<EventsView />);
-    await screen.findByText('Pagina 2 di 2 · 21 eventi');
+    await screen.findByText('1 di 21 eventi caricati');
     await userEvent.click(screen.getByRole('button', { name: 'Azzera filtri' }));
     await waitFor(() => expect(logsMock.mock.calls.at(-1)?.[0].page).toBe(1));
     const cleared = currentParams();
@@ -812,22 +822,22 @@ describe('events history, pagination and guards', () => {
     logsMock.mockImplementation(async ({ page }) => logsPage(page, 2));
     navigation.params = new URLSearchParams(`${initialQuery}&api_key_id=key_web&page=2`);
     renderWithProviders(<EventsView />);
-    await screen.findByText('Pagina 2 di 2 · 21 eventi');
+    await screen.findByText('1 di 21 eventi caricati');
     await userEvent.click(screen.getByRole('button', { name: /^Periodo:/ }));
     fireEvent.change(screen.getByLabelText('Dal'), { target: { value: '2026-10-02' } });
     await userEvent.click(screen.getByRole('button', { name: 'Applica periodo' }));
-    await screen.findByText('Pagina 1 di 2 · 21 eventi');
+    await screen.findByText('1 di 21 eventi caricati');
     expect(currentParams().get('api_key_ids[0]')).toBe('key_web');
     expect(currentParams().has('page')).toBe(false);
     const nextHref = navigation.push.mock.calls.at(-1)?.[0];
     await toggleOption('Tipo', /Agente completato/);
     act(() => setLocation(`/events?${initialQuery}&api_key_id=key_web&page=2`));
-    await screen.findByText('Pagina 2 di 2 · 21 eventi');
+    await screen.findByText('1 di 21 eventi caricati');
     await userEvent.click(screen.getByRole('button', { name: /^Periodo:/ }));
     expect(screen.getByLabelText('Dal')).toHaveValue('2026-10-01');
     expect(picker('Tipo')).toHaveTextContent('Nessun filtro');
     act(() => setLocation(nextHref));
-    await screen.findByText('Pagina 1 di 2 · 21 eventi');
+    await screen.findByText('1 di 21 eventi caricati');
     expect(screen.getByRole('button', { name: /^Periodo:/ })).toHaveAttribute(
       'aria-expanded',
       'true',
@@ -835,18 +845,94 @@ describe('events history, pagination and guards', () => {
     expect(screen.getByLabelText('Dal')).toHaveValue('2026-10-02');
   });
 
-  it('paginates through scoped URL navigation keeping the applied filters', async () => {
-    logsMock.mockImplementation(async ({ page }) => logsPage(page, 2));
+  it('appends pages once without URL changes and preserves row order and details across the boundary', async () => {
+    const callbacks: IntersectionObserverCallback[] = [];
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          callbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const pageOne = [
+      logEntry({ id: 'newest', type: 'turn.started' }),
+      logEntry({ id: 'overlap', type: 'agent.done' }),
+    ];
+    const pageTwo = [pageOne[1]!, logEntry({ id: 'oldest', type: 'turn.completed' })];
+    logsMock.mockImplementation(async ({ page, filters }) => {
+      if (filters.types.includes('turn.completed'))
+        return { ...logsPage(), data: [logEntry({ id: 'filtered', type: 'turn.completed' })] };
+      return {
+        data: page === 1 ? pageOne : pageTwo,
+        meta: { current_page: page, last_page: 2, per_page: 20, total: 3 },
+      };
+    });
     navigation.params = new URLSearchParams(`${initialQuery}&types[0]=agent.done`);
     renderWithProviders(<EventsView />);
-    await screen.findByText('turn.completed');
-    expect(screen.getByRole('button', { name: 'Precedente' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('button', { name: 'Successiva' }));
-    await screen.findByText('Pagina 2 di 2 · 21 eventi');
-    expect(currentParams().get('page')).toBe('2');
-    expect(currentParams().get('types[0]')).toBe('agent.done');
-    await userEvent.click(screen.getByRole('button', { name: 'Precedente' }));
-    await screen.findByText('Pagina 1 di 2 · 21 eventi');
+    await screen.findByText('2 di 3 eventi caricati');
+    await waitFor(() => expect(callbacks).toHaveLength(1));
+    const notify = callbacks[0]!;
+    act(() => {
+      notify([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    expect(logsMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      notify([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      notify([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+    await screen.findByText('3 di 3 eventi caricati');
+    expect(logsMock.mock.calls.map(([args]) => args.page)).toEqual([1, 2]);
+    expect(navigation.push).not.toHaveBeenCalled();
+    const table = screen.getByRole('table', { name: 'Eventi del progetto' });
+    const rows = within(table).getAllByRole('row', { name: /^Apri dettagli/ });
+    expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual([
+      'Apri dettagli turn.started · newest',
+      'Apri dettagli agent.done · overlap',
+      'Apri dettagli turn.completed · oldest',
+    ]);
+    await userEvent.click(rows[2]!);
+    const dialog = screen.getByRole('dialog', { name: 'Dettagli evento' });
+    expect(within(dialog).getByText('Evento 3 di 3 caricati')).toBeVisible();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Evento precedente' }));
+    expect(within(dialog).getByText('Evento 2 di 3 caricati')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: 'Carica altri eventi' })).toBeNull();
+
+    await toggleOption('Tipo', /Turno completato/);
+    await userEvent.click(screen.getByRole('button', { name: 'Applica filtri' }));
+    await screen.findByRole('row', { name: 'Apri dettagli turn.completed · filtered' });
+    expect(screen.queryByRole('row', { name: /oldest|newest|overlap/ })).toBeNull();
+    expect(logsMock.mock.calls.at(-1)?.[0].page).toBe(1);
+    expect(currentParams().has('page')).toBe(false);
+    act(() => setLocation(`/events?${initialQuery}&types[0]=agent.done`));
+    await screen.findByText('2 di 3 eventi caricati');
+    expect(screen.queryByRole('row', { name: /oldest|filtered/ })).toBeNull();
+    expect(logsMock.mock.calls.at(-1)?.[0].page).toBe(1);
+  });
+
+  it('keeps loaded rows on a next-page error, retries manually, and refreshes from the initial page', async () => {
+    let secondAttempt = 0;
+    logsMock.mockImplementation(async ({ page }) => {
+      if (page === 2 && secondAttempt++ === 0) throw new ApiError('network');
+      return logsPage(page, 2);
+    });
+    renderWithProviders(<EventsView />);
+    const initial = await screen.findByRole('row', { name: /event-1/ });
+    await userEvent.click(screen.getByRole('button', { name: 'Carica altri eventi' }));
+    const retry = await screen.findByRole('button', { name: 'Riprova a caricare altri eventi' });
+    expect(initial).toBeVisible();
+    expect(screen.queryByRole('row', { name: /event-2/ })).toBeNull();
+    await userEvent.click(retry);
+    await screen.findByRole('row', { name: /event-2/ });
+    expect(initial).toBeVisible();
+    expect(logsMock.mock.calls.map(([args]) => args.page)).toEqual([1, 2, 2]);
+    await userEvent.click(screen.getByRole('button', { name: 'Aggiorna' }));
+    await screen.findByRole('row', { name: /event-1/ });
+    expect(screen.queryByRole('row', { name: /event-2/ })).toBeNull();
+    expect(logsMock.mock.calls.map(([args]) => args.page)).toEqual([1, 2, 2, 1]);
   });
 
   it('closes details on URL history changes and never restores an obsolete selection', async () => {
@@ -910,6 +996,11 @@ describe('events retrieval and safe details', () => {
       await screen.findByText('Nessun evento corrisponde ai filtri e al periodo.'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('table', { name: 'Eventi del progetto' })).toBeNull();
+    const empty = screen.getByText('Nessun evento corrisponde ai filtri e al periodo.');
+    const diagnostic = screen.getByText('Diagnostica eventi', { selector: 'summary' });
+    expect(
+      diagnostic.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(logsMock).toHaveBeenCalledTimes(2);
   });
 
